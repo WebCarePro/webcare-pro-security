@@ -212,6 +212,7 @@ final class ScanController extends AbstractApiController {
         if ($issue_id > 0) {
             global $wpdb;
             $table = $wpdb->prefix . 'webcareproscan_findings';
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $wpdb->update($table, ['status' => 'resolved'], ['id' => $issue_id], ['%s'], ['%d']);
         }
 
@@ -630,16 +631,14 @@ final class ScanController extends AbstractApiController {
                         \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records);
                     }
                     $rem = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes);
+                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $tot_val = (int) $wpdb->get_var(
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                         $wpdb->prepare("SELECT total_files FROM `{$table_scans}` WHERE id = %d", $scan_id)
                     );
                     $iss_val = (int) $wpdb->get_var(
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                         $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
                     );
                     $done_so_far = max(0, $tot_val - $rem);
-                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $wpdb->query(
                         $wpdb->prepare(
                             "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s",
@@ -730,10 +729,11 @@ final class ScanController extends AbstractApiController {
             $batch_custom_options = self::get_scan_custom_options($scan_id);
             $accumulated_weight = 0.0;
             $start_micro = get_transient("webcareproscan_scan_start_micro_{$scan_id}");
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $cached_total_files = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $wpdb->prepare("SELECT total_files FROM `{$table_scans}` WHERE id = %d", $scan_id)
             );
+            // phpcs:enable
 
             foreach ($files_to_process as $idx => $filepath) {
                 // Adaptive breathing and resource headroom check before each file (always advance at least 1 file)
@@ -789,6 +789,7 @@ final class ScanController extends AbstractApiController {
                     $valid_scan = $wpdb->get_var($wpdb->prepare($scan_check_sql, $scan_id, $lease_token));
                     if (!$valid_scan) {
                         if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                             $cur_status = (string) ($wpdb->get_var($wpdb->prepare("SELECT status FROM `{$table_scans}` WHERE id = %d", $scan_id)) ?? 'missing');
                             \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_ownership_lost', "409 scan_ownership_lost during finding insert (db_status={$cur_status}).", [
                                 'from_browser' => $is_from_browser ? 1 : 0,
@@ -839,11 +840,10 @@ final class ScanController extends AbstractApiController {
                     $checkpointed_bytes = $bytes_consumed;
 
                     $cp_scanned = max(0, $cached_total_files - $cp_remaining);
+                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $cp_issues = (int) $wpdb->get_var(
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                         $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
                     );
-                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $wpdb->query(
                         $wpdb->prepare(
                             "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s",
@@ -2499,9 +2499,12 @@ final class ScanController extends AbstractApiController {
 
         // If no lock option exists, check if there is an active scan record in the DB created recently
         if (!$locked_id) {
-            $running_sql = "SELECT * FROM `{$table_scans}` WHERE status = 'running' ORDER BY id DESC LIMIT 10";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $running_rows = $wpdb->get_results($running_sql, ARRAY_A);
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $running_rows = $wpdb->get_results(
+                $wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE status = %s ORDER BY id DESC LIMIT 10", 'running'),
+                ARRAY_A
+            );
+            // phpcs:enable
             $now_ts = time();
 
             if (!empty($running_rows)) {
