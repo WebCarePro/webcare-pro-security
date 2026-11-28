@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-28T22:54:31.230Z",
+  "generated_at": "2026-11-28T23:27:23.690Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -664,8 +664,8 @@
       "size": 25611
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
-      "sha256": "3458565a42161ba61da7a532cc407a2126c96ffc98136e7756372aeffe3055e0",
-      "size": 29632
+      "sha256": "af64015c31dac49a2f260b04c1bec5522f83d4fc4af35ad0b398cda38a6cd78a",
+      "size": 30401
     },
     "includes/Firewall/Evaluators/CommerceAndUploadEvaluator.php": {
       "sha256": "9f024d98c6bdf718b2babb7bae3a5751c69c5040279043a73b5f931414d3bf41",
@@ -924,8 +924,8 @@
       "size": 11696
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "a3d2ccf8da524a92404c562fbc695c7dc6a036ad013172abd58cf9a4b4909b83",
-      "size": 29178
+      "sha256": "3322bdc0204d83e7d7338587f8ceb9f82ad4671951887a05d1ec1d535e262a28",
+      "size": 31209
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "e4d19026340c314309c9fe2df4eb78c0f1b839008556b8a04dfa56c9e6a26951",
@@ -964,8 +964,8 @@
       "size": 4314
     },
     "includes/Security/AtomicNonceStore.php": {
-      "sha256": "1b92b6092d94548d334bb5b7aac78f85843ad033ce77064e846c15266dfb240f",
-      "size": 12413
+      "sha256": "f07979b7e01be0eec15860df254886e8479ffca38b30e1ff8600907f2cd46550",
+      "size": 14658
     },
     "includes/Security/AttackSimulationEngine.php": {
       "sha256": "bdc238687cb7e231cb3d46424763b354f36312dd1ff91e2df03abbf743448093",

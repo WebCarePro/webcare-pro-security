@@ -68,6 +68,98 @@ final class ScanBackgroundWorker {
     }
 
     /**
+     * Build a cryptographically signed, single-use loopback token for background tick dispatch.
+     *
+     * @param int  $scan_id           Target scan ID.
+     * @param bool $bypass_idle_check Whether the loopback worker may bypass the browser idle check.
+     * @return string|null Signed token string or null when signing key is unavailable.
+     */
+    public static function build_loopback_token(int $scan_id, bool $bypass_idle_check = false): ?string {
+        if ($scan_id <= 0) {
+            return null;
+        }
+
+        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
+            ? \WebCareProScanner\Security\SecretVault::get_key()
+            : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
+        if ($salt === '') {
+            return null;
+        }
+
+        $now = time();
+        $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
+        $bypass_flag = $bypass_idle_check ? '1' : '0';
+        $signature = hash_hmac('sha256', "scan_tick|{$scan_id}|{$now}|{$random_nonce}|{$bypass_flag}", $salt);
+
+        return "{$scan_id}:{$now}:{$random_nonce}:{$bypass_flag}:{$signature}";
+    }
+
+    /**
+     * Cryptographically verify a loopback tick token (structure, timestamp window, HMAC signature,
+     * and single-use nonce freshness).
+     *
+     * @param string $token         Raw loopback token from POST body.
+     * @param bool   $consume_nonce True when handling the request; false for non-mutating WAF inspection.
+     * @return array{scan_id: int, timestamp: int, nonce: string, bypass_idle_check: bool}|\WP_Error
+     */
+    public static function verify_loopback_token(string $token, bool $consume_nonce = false): array|\WP_Error {
+        $parts = explode(':', $token, 5);
+        if (count($parts) !== 5) {
+            return new \WP_Error('malformed_loopback_token', 'Malformed loopback token.', ['status' => 403]);
+        }
+
+        [$scan_id_raw, $timestamp_raw, $rand_nonce, $bypass_flag, $sig] = $parts;
+        if (
+            !ctype_digit($scan_id_raw)
+            || (int) $scan_id_raw <= 0
+            || !ctype_digit($timestamp_raw)
+            || $rand_nonce === ''
+            || !in_array($bypass_flag, ['0', '1'], true)
+            || $sig === ''
+        ) {
+            return new \WP_Error('malformed_loopback_token', 'Malformed loopback token.', ['status' => 403]);
+        }
+
+        $scan_id = (int) $scan_id_raw;
+        $timestamp = (int) $timestamp_raw;
+
+        // 5-minute replay/drift protection window
+        if (abs(time() - $timestamp) > 300) {
+            return new \WP_Error('expired_loopback_token', 'Expired loopback token.', ['status' => 403, 'scan_id' => $scan_id]);
+        }
+
+        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
+            ? \WebCareProScanner\Security\SecretVault::get_key()
+            : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
+        if ($salt === '') {
+            return new \WP_Error('secret_vault_unavailable', 'Secret vault unavailable.', ['status' => 403, 'scan_id' => $scan_id]);
+        }
+
+        $expected_sig = hash_hmac('sha256', "scan_tick|{$scan_id}|{$timestamp}|{$rand_nonce}|{$bypass_flag}", $salt);
+        if (!hash_equals($expected_sig, $sig)) {
+            return new \WP_Error('invalid_loopback_signature', 'Invalid loopback signature.', ['status' => 403, 'scan_id' => $scan_id]);
+        }
+
+        if (!class_exists(\WebCareProScanner\Security\AtomicNonceStore::class)) {
+            return new \WP_Error('replayed_loopback_nonce', 'Replayed or invalid loopback token.', ['status' => 403, 'scan_id' => $scan_id]);
+        }
+
+        $nonce_ok = $consume_nonce
+            ? \WebCareProScanner\Security\AtomicNonceStore::consume('scan_tick', $rand_nonce, 300)
+            : !\WebCareProScanner\Security\AtomicNonceStore::is_consumed('scan_tick', $rand_nonce);
+        if (!$nonce_ok) {
+            return new \WP_Error('replayed_loopback_nonce', 'Replayed or invalid loopback token.', ['status' => 403, 'scan_id' => $scan_id]);
+        }
+
+        return [
+            'scan_id'           => $scan_id,
+            'timestamp'         => $timestamp,
+            'nonce'             => $rand_nonce,
+            'bypass_idle_check' => ($bypass_flag === '1'),
+        ];
+    }
+
+    /**
      * Trigger immediate non-blocking loopback request to advance the background scan
      * without relying on incoming site visitors or WP-Cron's 60-second lock.
      *
@@ -76,10 +168,7 @@ final class ScanBackgroundWorker {
      * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
      */
     public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false): bool {
-        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
-            ? \WebCareProScanner\Security\SecretVault::get_key()
-            : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
-        if ($salt === '' || !function_exists('wp_safe_remote_post')) {
+        if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')) {
             return false;
         }
 
@@ -88,15 +177,14 @@ final class ScanBackgroundWorker {
         // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
         // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
-        $bypass_flag = $bypass_idle_check ? '1' : '0';
         $max_attempts = $is_testing ? 1 : 2;
         $dispatched_ok = false;
 
         for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
-            $now = time();
-            $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
-            $signature = hash_hmac('sha256', "scan_tick|{$scan_id}|{$now}|{$random_nonce}|{$bypass_flag}", $salt);
-            $token = "{$scan_id}:{$now}:{$random_nonce}:{$bypass_flag}:{$signature}";
+            $token = self::build_loopback_token($scan_id, $bypass_idle_check);
+            if ($token === null) {
+                return false;
+            }
 
             $resp = wp_safe_remote_post($ajax_url, [
                 'timeout'             => $is_testing ? 1 : 6.0,
@@ -163,55 +251,18 @@ final class ScanBackgroundWorker {
     public static function handle_loopback_tick(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $token = isset($_POST['token']) ? sanitize_text_field(wp_unslash($_POST['token'])) : '';
-        $parts = explode(':', $token, 5);
-        if (count($parts) === 5) {
-            [$scan_id_raw, $timestamp, $rand_nonce, $bypass_flag, $sig] = $parts;
-            $hmac_payload = "scan_tick|{$scan_id_raw}|{$timestamp}|{$rand_nonce}|{$bypass_flag}";
-        } elseif (count($parts) === 4) {
-            [$scan_id_raw, $timestamp, $rand_nonce, $sig] = $parts;
-            $bypass_flag = '0';
-            $hmac_payload = "scan_tick|{$scan_id_raw}|{$timestamp}|{$rand_nonce}";
-        } else {
-            wp_send_json_error(['message' => 'Malformed loopback token.'], 403);
-        }
-
-        $scan_id = (int) $scan_id_raw;
-        $bypass_idle_check = ($bypass_flag === '1');
-        $now = time();
-
-        // 5-minute replay/drift protection window
-        if (abs($now - (int) $timestamp) > 300) {
-            if (class_exists(ScanExecutionTrace::class)) {
-                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Expired loopback token (>300s drift).');
+        $auth = self::verify_loopback_token($token, true);
+        if (is_wp_error($auth)) {
+            $err_data = $auth->get_error_data();
+            $err_scan_id = is_array($err_data) ? (int) ($err_data['scan_id'] ?? 0) : 0;
+            if ($err_scan_id > 0 && $auth->get_error_code() !== 'malformed_loopback_token' && class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($err_scan_id, 'loopback_rejected', $auth->get_error_message());
             }
-            wp_send_json_error(['message' => 'Expired loopback token.'], 403);
+            wp_send_json_error(['message' => $auth->get_error_message()], 403);
         }
 
-        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
-            ? \WebCareProScanner\Security\SecretVault::get_key()
-            : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
-        if ($salt === '') {
-            if (class_exists(ScanExecutionTrace::class)) {
-                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Secret vault unavailable during loopback check.');
-            }
-            wp_send_json_error(['message' => 'Secret vault unavailable.'], 403);
-        }
-
-        $expected_sig = hash_hmac('sha256', $hmac_payload, $salt);
-        if (!hash_equals($expected_sig, $sig)) {
-            if (class_exists(ScanExecutionTrace::class)) {
-                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Invalid loopback HMAC signature.');
-            }
-            wp_send_json_error(['message' => 'Invalid loopback signature.'], 403);
-        }
-
-        // Prevent token replay attacks via AtomicNonceStore
-        if (!class_exists(\WebCareProScanner\Security\AtomicNonceStore::class) || !\WebCareProScanner\Security\AtomicNonceStore::consume('scan_tick', $rand_nonce, 300)) {
-            if (class_exists(ScanExecutionTrace::class)) {
-                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Replayed or rejected loopback nonce.');
-            }
-            wp_send_json_error(['message' => 'Replayed or invalid loopback token.'], 403);
-        }
+        $scan_id = (int) $auth['scan_id'];
+        $bypass_idle_check = (bool) $auth['bypass_idle_check'];
 
         // Verify that target scan is still active and locked
         $locked_id = ScanLock::get_locked_scan_id();

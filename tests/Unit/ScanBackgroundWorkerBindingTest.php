@@ -836,7 +836,8 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             $resAfterHandoff = ScanBackgroundWorker::run_background_step(false, $scanId);
             $this->assertNotSame('Browser tab is actively driving scan batches.', $resAfterHandoff['summary'] ?? '');
 
-            // 3. AuthAndAjaxSurfaceEvaluator blocks hostile guest AJAX bursts while exempting signed webcare_scan_bg_tick
+            // 3. AuthAndAjaxSurfaceEvaluator exempts ONLY cryptographically valid, fresh signed webcare_scan_bg_tick tokens
+            $GLOBALS['wpdb'] = $origWpdb;
             update_option('webcareproscan_settings', [
                 'waf_enabled'                  => true,
                 'waf_mode'                     => 'enabled',
@@ -846,6 +847,10 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             ]);
             \WebCareProScanner\System\SettingsManager::reset_settings_cache();
 
+            $validSignedToken = ScanBackgroundWorker::build_loopback_token($scanId, true);
+            $this->assertIsString($validSignedToken);
+            $this->assertNotSame('', $validSignedToken);
+
             $evaluator = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
             $ctx = new \WebCareProScanner\Contracts\RequestContext();
             $ctx->ip = '203.0.113.55';
@@ -854,17 +859,68 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             $ctx->cleanUri = '/wp-admin/admin-ajax.php';
             $ctx->formParams = [
                 'action' => ScanBackgroundWorker::AJAX_ACTION,
-                'token'  => "{$scanId}:" . time() . ':nonce:1:sig',
+                'token'  => $validSignedToken,
             ];
             $ctx->headers = ['X-WebCare-Loopback' => '1'];
             $ctx->userAgent = 'WordPress/7.0';
 
+            // 3a. Genuine fresh signed token passes WAF without consuming nonce prematurely
             $this->assertNull($evaluator->evaluate_runtime_request($ctx));
 
-            // Verify non-loopback arbitrary guest action would still be rate-limited under limit=0
+            // Negative test cases: malformed, invalid-HMAC, expired, and already-consumed tokens MUST NOT bypass WAF
+            // 3b. Shape-only garbage token with colon is rejected/rate-limited by WAF
+            $garbageCtx = clone $ctx;
+            $garbageCtx->formParams = [
+                'action' => ScanBackgroundWorker::AJAX_ACTION,
+                'token'  => 'garbage:1',
+            ];
+            $this->assertNotNull($evaluator->evaluate_runtime_request($garbageCtx));
+
+            // 3c. Five-part token with invalid HMAC signature is rejected/rate-limited by WAF
+            $forgedCtx = clone $ctx;
+            $forgedCtx->formParams = [
+                'action' => ScanBackgroundWorker::AJAX_ACTION,
+                'token'  => "{$scanId}:" . time() . ':forgednonce123:1:' . str_repeat('a', 64),
+            ];
+            $this->assertNotNull($evaluator->evaluate_runtime_request($forgedCtx));
+            $this->assertTrue(is_wp_error(ScanBackgroundWorker::verify_loopback_token($forgedCtx->formParams['token'], true)));
+
+            // 3d. Expired token outside 300s drift window fails verification (even with valid HMAC) & WAF blocks it
+            $salt = \WebCareProScanner\Security\SecretVault::get_key();
+            $expiredTs = time() - 600;
+            $expiredSig = hash_hmac('sha256', "scan_tick|{$scanId}|{$expiredTs}|expirednonce|1", $salt);
+            $expiredCtx = clone $ctx;
+            $expiredCtx->formParams = [
+                'action' => ScanBackgroundWorker::AJAX_ACTION,
+                'token'  => "{$scanId}:{$expiredTs}:expirednonce:1:{$expiredSig}",
+            ];
+            $this->assertNotNull($evaluator->evaluate_runtime_request($expiredCtx));
+
+            // 3e. Non-loopback arbitrary guest action remains rate-limited
             $otherCtx = clone $ctx;
             $otherCtx->formParams = ['action' => 'arbitrary_probe_action'];
             $this->assertNotNull($evaluator->evaluate_runtime_request($otherCtx));
+
+            // 3f. Also verify evaluate_guest_action_matrix independently when burst rate limiter is off
+            update_option('webcareproscan_settings', [
+                'waf_enabled'           => true,
+                'waf_mode'              => 'enabled',
+                'waf_limit_admin_ajax'  => false,
+                'waf_guest_ajax_policy' => 'block',
+            ]);
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+            $matrixVerdict = $evaluator->evaluate_runtime_request($forgedCtx);
+            $this->assertNotNull($matrixVerdict);
+            $this->assertStringStartsWith('WAF-GUEST-AJAX', $matrixVerdict->ruleId);
+
+            // 3g. Consuming the genuine signed token once succeeds; replay in handler OR WAF is rejected
+            $consumed = ScanBackgroundWorker::verify_loopback_token($validSignedToken, true);
+            $this->assertIsArray($consumed);
+            $this->assertSame($scanId, $consumed['scan_id'] ?? 0);
+            $this->assertTrue($consumed['bypass_idle_check'] ?? false);
+            $this->assertTrue(is_wp_error(ScanBackgroundWorker::verify_loopback_token($validSignedToken, true)));
+            $this->assertNotNull($evaluator->evaluate_runtime_request($ctx));
         } finally {
             $GLOBALS['wpdb'] = $origWpdb;
             if ($origSettings === null) {

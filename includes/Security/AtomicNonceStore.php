@@ -141,6 +141,54 @@ final class AtomicNonceStore {
     }
 
     /**
+     * Check non-destructively whether a nonce has already been consumed and is still within its TTL window.
+     *
+     * Used by pre-handler WAF checks so fresh cryptographically signed internal loopback tokens
+     * remain valid for single-use atomic consumption in the target AJAX handler, while replayed
+     * or empty tokens are rejected.
+     *
+     * @param string $namespace Logical grouping for the nonce.
+     * @param string $nonce     Raw nonce string.
+     * @return bool True if empty, invalid state, or actively consumed; false if unconsumed.
+     */
+    public static function is_consumed(string $namespace, string $nonce): bool {
+        if ($nonce === '') {
+            return true;
+        }
+
+        $key = 'wcp_nonce_' . substr(hash('sha256', $namespace . '|' . $nonce), 0, 40);
+        $group = 'webcare_nonces';
+
+        if (wp_using_ext_object_cache()) {
+            $found = false;
+            wp_cache_get($key, $group, false, $found);
+            return (bool) $found;
+        }
+
+        global $wpdb;
+        $now = time();
+        $db_state = self::resolve_db_options_state();
+        if ($db_state['status'] === 'invalid') {
+            return true;
+        }
+        if ($db_state['status'] === 'valid') {
+            $options_table = $db_state['table'];
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $options_table is strictly validated as [A-Za-z0-9_]+ from $wpdb->options; lookup value is prepared.
+            $val = $wpdb->get_var(
+                $wpdb->prepare(
+                    "SELECT option_value FROM {$options_table} WHERE option_name = %s LIMIT 1",
+                    $key
+                )
+            );
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            return ($val !== null && (int) $val >= $now);
+        }
+
+        $existing = get_option($key, null);
+        return ($existing !== null && (int) $existing >= $now);
+    }
+
+    /**
      * Throttled opportunistic cleanup of expired wcp_nonce_% database rows.
      * Uses an atomic single-statement DB claim so concurrent requests cannot race into duplicate prunes;
      * runs at most once every PRUNE_THROTTLE_SECONDS (60s) and removes up to PRUNE_BATCH_LIMIT (50) expired rows.

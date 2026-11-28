@@ -12,6 +12,7 @@ use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\Core\TransientRateLimiter;
 use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Scan\ScanBackgroundWorker;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -163,9 +164,10 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $ajax_action_raw = $ctx->queryParams['action'] ?? ($ctx->formParams['action'] ?? ($ctx->params['action'] ?? ''));
         $ajax_action = is_string($ajax_action_raw) ? sanitize_text_field(wp_unslash($ajax_action_raw)) : '';
 
+        // Verify server origin loopback or cryptographically authenticated background scan loopback tick (without consuming nonce yet)
+        $is_server_or_scan_loopback = self::is_verified_scan_loopback_request($ctx, $ajax_action, $is_ajax);
+
         // Burst rate limiter for unauthenticated admin-ajax.php hits
-        $is_server_or_scan_loopback = FirewallEngine::is_server_origin_or_loopback($client_ip)
-            || ($ajax_action === 'webcare_scan_bg_tick' && is_string($ctx->formParams['token'] ?? null) && str_contains((string) $ctx->formParams['token'], ':'));
         if ($is_ajax && !$is_logged_in && !$is_server_or_scan_loopback && !empty($settings['waf_limit_admin_ajax'])) {
             $is_woo_public = !empty($settings['waf_ecommerce_safe_mode']) && in_array($ajax_action, [
                 'woocommerce_get_refreshed_fragments',
@@ -221,7 +223,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         }
 
         // Guest admin-ajax.php & admin-post.php Action Matrix Guard
-        if (!$is_logged_in) {
+        if (!$is_logged_in && !$is_server_or_scan_loopback) {
             $policy = $settings['waf_guest_ajax_policy'] ?? 'monitor';
             if ($policy !== 'off') {
                 $matrix_verdict = self::evaluate_guest_action_matrix($ctx, $settings, $ajax_action, $is_ajax, $policy);
@@ -232,6 +234,25 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         }
 
         return null;
+    }
+
+    /**
+     * Check whether an incoming AJAX/admin-post request originates from the server/loopback
+     * or carries a cryptographically verified, unconsumed internal background-scan loopback token.
+     */
+    private static function is_verified_scan_loopback_request(RequestContext $ctx, string $ajax_action, bool $is_ajax): bool {
+        if (FirewallEngine::is_server_origin_or_loopback($ctx->ip)) {
+            return true;
+        }
+        if (!$is_ajax || $ajax_action !== ScanBackgroundWorker::AJAX_ACTION) {
+            return false;
+        }
+        $raw_token = $ctx->formParams['token'] ?? null;
+        if (!is_string($raw_token) || $raw_token === '' || !class_exists(ScanBackgroundWorker::class)) {
+            return false;
+        }
+        $clean_token = sanitize_text_field(wp_unslash($raw_token));
+        return !is_wp_error(ScanBackgroundWorker::verify_loopback_token($clean_token, false));
     }
 
     /**
@@ -247,10 +268,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $endpoint_name = $is_ajax ? 'admin-ajax.php' : 'admin-post.php';
         $client_ip = $ctx->ip;
 
-        if (
-            FirewallEngine::is_server_origin_or_loopback($client_ip)
-            || ($is_ajax && $action === 'webcare_scan_bg_tick' && is_string($ctx->formParams['token'] ?? null) && str_contains((string) $ctx->formParams['token'], ':'))
-        ) {
+        if (self::is_verified_scan_loopback_request($ctx, $action, $is_ajax)) {
             return null;
         }
 
@@ -299,7 +317,6 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             $tier1_actions = array_fill_keys([
                 'heartbeat',
                 'webcare_flush_cf_ban_queue',
-                'webcare_scan_bg_tick',
                 'webcare_ast_bg_tick',
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',
