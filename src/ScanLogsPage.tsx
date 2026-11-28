@@ -777,6 +777,28 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                             ? 'ABORTED'
                             : (s.status || 'PENDING').toUpperCase()}
                         </span>
+                        {(s.status === 'aborted' || s.status === 'interrupted' || s.status === 'failed') && s.interruption?.reason_code && (
+                          <div className="webcare-log-reason-sub">
+                            {(() => {
+                              const rc = String(s.interruption.reason_code);
+                              const actor = s.interruption?.abort_actor?.user_login;
+                              const labels: Record<string, string> = {
+                                manual_abort: actor ? `Stopped by ${actor}` : 'Stopped manually',
+                                cancelled_cleanup: 'Cancelled transient cleanup',
+                                orphan_abort: 'Orphaned run swept',
+                                loopback_blocked: 'Loopback request blocked',
+                                lock_contention: 'Batch lock contention',
+                                ownership_lost: 'Lease ownership mismatch',
+                                php_timeout: 'PHP timeout limit',
+                                memory_exhaustion: 'PHP memory exhaustion',
+                                fatal_error: 'Fatal PHP error',
+                                stale_heartbeat: 'Worker heartbeat lost',
+                                exception_caught: 'Engine exception',
+                              };
+                              return labels[rc] || rc;
+                            })()}
+                          </div>
+                        )}
                       </td>
                       <td>
                         <div className="webcare-log-files-cell">
@@ -924,26 +946,56 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
           {/* Interruption Forensic Incident Card (Rendered if scan was stopped prematurely) */}
           {(selectedScanDetail?.interruption || selectedScanDetail?.scan?.interruption || selectedScanDetail?.scan?.status === 'interrupted' || selectedScanDetail?.scan?.status === 'aborted') && (() => {
             const intData = selectedScanDetail?.interruption || selectedScanDetail?.scan?.interruption || {};
-            const isAborted = selectedScanDetail?.scan?.status === 'aborted' || intData.reason_code === 'manual_abort';
+            const isManualAbort = intData.reason_code === 'manual_abort';
+            const isAbortedStatus = selectedScanDetail?.scan?.status === 'aborted' || isManualAbort || intData.reason_code === 'cancelled_cleanup' || intData.reason_code === 'orphan_abort';
+            const traceList = Array.isArray(intData.execution_trace) ? intData.execution_trace : [];
             return (
-              <div className={`webcare-interruption-dossier-card ${isAborted ? 'is-aborted' : 'is-error'}`}>
+              <div className={`webcare-interruption-dossier-card ${isAbortedStatus ? 'is-aborted' : 'is-error'}`}>
                 <div className="webcare-interruption-header">
                   <div className="webcare-interruption-icon-wrap">
-                    <ShieldAlert size={22} color={isAborted ? '#f59e0b' : '#ef4444'} />
+                    <ShieldAlert size={22} color={isManualAbort ? '#f59e0b' : '#ef4444'} />
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                      <span className={`webcare-interruption-badge ${isAborted ? 'is-amber' : 'is-red'}`}>
-                        {isAborted ? 'SCAN MANUALLY ABORTED' : 'SCAN PREMATURELY INTERRUPTED'}
-                      </span>
-                      {intData.reason_code && (
-                        <span className="webcare-interruption-code-pill">
-                          Reason: {intData.reason_code}
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', justifyContent: 'space-between' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        <span className={`webcare-interruption-badge ${isManualAbort ? 'is-amber' : 'is-red'}`}>
+                          {isManualAbort ? 'SCAN MANUALLY ABORTED' : isAbortedStatus ? 'SCAN ABORTED' : 'SCAN PREMATURELY INTERRUPTED'}
                         </span>
-                      )}
+                        {intData.reason_code && (
+                          <span className="webcare-interruption-code-pill">
+                            Reason: {intData.reason_code}
+                          </span>
+                        )}
+                        {intData.abort_actor?.user_login && (
+                          <span className="webcare-interruption-code-pill">
+                            Actor: {intData.abort_actor.user_login} ({intData.abort_actor.source || 'system'})
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        className="webcare-interruption-copy-btn"
+                        onClick={() => {
+                          try {
+                            const dump = JSON.stringify({
+                              scan_id: selectedScanDetail?.scan?.id,
+                              status: selectedScanDetail?.scan?.status,
+                              target: selectedScanDetail?.scan?.scan_target,
+                              interruption: intData,
+                            }, null, 2);
+                            navigator.clipboard?.writeText(dump);
+                            toast.success('Copied abort & flight-recorder debug dossier to clipboard.');
+                          } catch {
+                            toast.error('Could not copy debug dossier.');
+                          }
+                        }}
+                      >
+                        <Copy size={12} />
+                        <span>Copy Debug Dossier</span>
+                      </button>
                     </div>
                     <h3 className="webcare-interruption-title">
-                      {intData.title || (isAborted ? 'Audit Was Manually Stopped by Administrator' : 'Scan Stopped Before Full Filesystem Completion')}
+                      {intData.title || (isManualAbort ? 'Audit Was Manually Stopped by Administrator' : 'Scan Stopped Before Full Filesystem Completion')}
                     </h3>
                     <p className="webcare-interruption-summary">
                       {intData.summary || 'The scan worker was terminated before all queued files could be analyzed.'}
@@ -1031,6 +1083,30 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                       </pre>
                     )}
                   </div>
+                )}
+
+                {traceList.length > 0 && (
+                  <details className="webcare-interruption-trace-box" open>
+                    <summary className="webcare-interruption-trace-toggle">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                        <Clock size={13} />
+                        <span>Background &amp; Execution Timeline ({traceList.length} recorded events)</span>
+                      </span>
+                      <span className="webcare-interruption-trace-meta">Latest first at bottom</span>
+                    </summary>
+                    <div className="webcare-interruption-trace-list">
+                      {traceList.map((ev: any, idx: number) => (
+                        <div key={`${ev.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
+                          <span className="webcare-interruption-trace-ts">{ev.ts || ''}</span>
+                          <span className="webcare-interruption-trace-ev">{ev.event || 'event'}</span>
+                          <span>{ev.detail || ''}</span>
+                          <span className="webcare-interruption-trace-meta">
+                            {ev.sapi || ''}{ev.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
                 )}
               </div>
             );

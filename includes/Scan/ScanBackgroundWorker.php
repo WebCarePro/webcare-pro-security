@@ -95,7 +95,7 @@ final class ScanBackgroundWorker {
         // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
         // caused by WP's 'blocking' => false 10ms curl cancellation.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
-        wp_safe_remote_post($ajax_url, [
+        $resp = wp_safe_remote_post($ajax_url, [
             'timeout'             => $is_testing ? 1 : 2.5,
             'blocking'            => !$is_testing,
             // Strictly allow internal/loopback IP resolution for admin-ajax on Docker / localhost / private IP VPS
@@ -110,6 +110,27 @@ final class ScanBackgroundWorker {
                 'token'  => $token,
             ],
         ]);
+
+        if (!$is_testing && class_exists(ScanExecutionTrace::class)) {
+            if (is_wp_error($resp)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_http_error', 'Loopback POST failed: ' . $resp->get_error_message(), [
+                    'error_code' => $resp->get_error_code(),
+                ]);
+            } else {
+                $http_code = (int) wp_remote_retrieve_response_code($resp);
+                if ($http_code >= 400 || $http_code === 0) {
+                    $snippet = wp_strip_all_tags((string) wp_remote_retrieve_body($resp));
+                    ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback HTTP %d response from admin-ajax.php', $http_code), [
+                        'http_status' => $http_code,
+                        'preview'     => substr(trim((string) preg_replace('/\s+/', ' ', $snippet)), 0, 120),
+                    ]);
+                } else {
+                    ScanExecutionTrace::log($scan_id, 'loopback_dispatched', sprintf('Loopback POST accepted (HTTP %d)', $http_code), [
+                        'http_status' => $http_code,
+                    ]);
+                }
+            }
+        }
     }
 
     /**
@@ -129,6 +150,9 @@ final class ScanBackgroundWorker {
 
         // 5-minute replay/drift protection window
         if (abs($now - (int) $timestamp) > 300) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Expired loopback token (>300s drift).');
+            }
             wp_send_json_error(['message' => 'Expired loopback token.'], 403);
         }
 
@@ -136,23 +160,44 @@ final class ScanBackgroundWorker {
             ? \WebCareProScanner\Security\SecretVault::get_key()
             : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
         if ($salt === '') {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Secret vault unavailable during loopback check.');
+            }
             wp_send_json_error(['message' => 'Secret vault unavailable.'], 403);
         }
 
         $expected_sig = hash_hmac('sha256', "scan_tick|{$scan_id}|{$timestamp}|{$rand_nonce}", $salt);
         if (!hash_equals($expected_sig, $sig)) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Invalid loopback HMAC signature.');
+            }
             wp_send_json_error(['message' => 'Invalid loopback signature.'], 403);
         }
 
         // Prevent token replay attacks via AtomicNonceStore
         if (!class_exists(\WebCareProScanner\Security\AtomicNonceStore::class) || !\WebCareProScanner\Security\AtomicNonceStore::consume('scan_tick', $rand_nonce, 300)) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Replayed or rejected loopback nonce.');
+            }
             wp_send_json_error(['message' => 'Replayed or invalid loopback token.'], 403);
         }
 
         // Verify that target scan is still active and locked
         $locked_id = ScanLock::get_locked_scan_id();
         if ($locked_id === null || $locked_id !== $scan_id) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($scan_id, 'loopback_rejected', sprintf('Lock mismatch (locked_id=%s).', $locked_id === null ? 'none' : (string) $locked_id));
+            }
             wp_send_json_error(['message' => 'Target scan is no longer active or locked.'], 409);
+        }
+
+        $flush_mode = function_exists('litespeed_finish_request')
+            ? 'litespeed_finish_request'
+            : (function_exists('fastcgi_finish_request') ? 'fastcgi_finish_request' : 'sync');
+        if (class_exists(ScanExecutionTrace::class)) {
+            ScanExecutionTrace::log($scan_id, 'loopback_accepted', "Loopback worker accepted ({$flush_mode}).", [
+                'flush_mode' => $flush_mode,
+            ]);
         }
 
         // Detach the HTTP client immediately on LiteSpeed / PHP-FPM so caller returns in <100ms
@@ -346,6 +391,11 @@ final class ScanBackgroundWorker {
         // Check if browser actively polled recently
         $last_touch = (float) get_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
         if (!$bypass_idle_check && $last_touch > 0 && (microtime(true) - $last_touch) < self::BROWSER_IDLE_THRESHOLD_SECONDS) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($locked_id, 'bg_skipped_browser_active', 'Background tick deferred because browser polled within idle window.', [
+                    'touch_age_s' => round(microtime(true) - $last_touch, 2),
+                ]);
+            }
             // Browser tab is still active and driving batches; back off and check again in 10s
             self::schedule_continuation(10);
             return [
@@ -385,6 +435,11 @@ final class ScanBackgroundWorker {
             $batch_res = ScanController::process_batch($request);
             if (is_wp_error($batch_res)) {
                 $err_code = $batch_res->get_error_code();
+                if (class_exists(ScanExecutionTrace::class)) {
+                    ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch error: ' . $batch_res->get_error_message(), [
+                        'error_code' => $err_code,
+                    ]);
+                }
                 if ($err_code === 'scan_lock_conflict') {
                     // Browser or another worker holds batch lock; yield gracefully
                     self::schedule_continuation(5);

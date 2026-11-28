@@ -200,6 +200,24 @@ class ScanLock {
     }
 
     /**
+     * Inspect current per-batch lock holder metadata for diagnostics/forensics (never exposes raw secret tokens).
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function get_batch_lock_holder(): ?array {
+        $existing = get_option(self::BATCH_LOCK_OPTION);
+        if (!is_array($existing)) {
+            return null;
+        }
+        $hb = (int) ($existing['heartbeat_at'] ?? 0);
+        return [
+            'scan_id'     => (int) ($existing['scan_id'] ?? 0),
+            'age_seconds' => $hb > 0 ? max(0, time() - $hb) : null,
+            'ttl_seconds' => self::BATCH_LOCK_TTL_SECONDS,
+        ];
+    }
+
+    /**
      * Release per-batch execution lock after batch processing finishes.
      *
      * @param string|null $worker_token Optional worker token so expiring/slow workers cannot delete a newer lock.

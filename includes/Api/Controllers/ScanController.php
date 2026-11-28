@@ -498,9 +498,19 @@ final class ScanController extends AbstractApiController {
         set_transient("webcareproscan_scan_live_telemetry_{$scan_id}", $init_telemetry, DAY_IN_SECONDS);
 
         // Schedule background continuation worker so the scan continues autonomously if the user navigates away
+        $strategy = (string) \WebCareProScanner\System\SettingsManager::get('scan_execution_strategy', 'ajax_client');
+        if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+            \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'scan_started', sprintf('Queued %d files (%s, strategy=%s).', $total_files, $target, $strategy), [
+                'target'      => $target,
+                'strategy'    => $strategy,
+                'total_files' => $total_files,
+                'mem_limit'   => (string) (ini_get('memory_limit') ?: ''),
+                'max_exec_s'  => (int) ini_get('max_execution_time'),
+            ]);
+        }
         if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
             \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(5);
-            if (\WebCareProScanner\System\SettingsManager::get('scan_execution_strategy', 'ajax_client') !== 'ajax_client') {
+            if ($strategy !== 'ajax_client') {
                 \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
             }
         }
@@ -547,6 +557,17 @@ final class ScanController extends AbstractApiController {
         // Acquire per-batch lease mutex and verify active scan lease
         $batch_worker_token = null;
         if (!ScanLock::acquire_batch_lock($scan_id, $lease_token, $batch_worker_token)) {
+            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                $holder = ScanLock::get_batch_lock_holder();
+                $holder_desc = is_array($holder)
+                    ? sprintf('held by scan #%d (age %ds/%ds)', (int) ($holder['scan_id'] ?? 0), (int) ($holder['age_seconds'] ?? 0), (int) ($holder['ttl_seconds'] ?? 45))
+                    : 'scan lease verification failed';
+                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_lock_conflict', "409 scan_lock_conflict ({$holder_desc}).", [
+                    'from_browser' => $is_from_browser ? 1 : 0,
+                    'holder_scan'  => is_array($holder) ? (int) ($holder['scan_id'] ?? 0) : 0,
+                    'holder_age_s' => is_array($holder) ? ($holder['age_seconds'] ?? -1) : -1,
+                ]);
+            }
             return new \WP_Error(
                 'scan_lock_conflict',
                 __('Concurrent scan batch execution rejected or active scan lease not held.', 'webcare-pro-security'),
@@ -632,6 +653,17 @@ final class ScanController extends AbstractApiController {
                 }
 
                 ScanLock::release_batch_lock($batch_worker_token);
+
+                if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                    $last_err = error_get_last();
+                    $aborted_conn = function_exists('connection_aborted') ? (bool) connection_aborted() : false;
+                    $err_detail = !empty($last_err['message']) ? substr((string) $last_err['message'], 0, 140) : ($aborted_conn ? 'client connection aborted' : 'abnormal shutdown');
+                    \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_shutdown_recovery', "Shutdown recovery committed {$uncommitted_files} files ({$err_detail}).", [
+                        'from_browser'   => $is_from_browser ? 1 : 0,
+                        'conn_aborted'   => $aborted_conn ? 1 : 0,
+                        'skipped_file'   => $in_progress_filepath !== '' ? basename($in_progress_filepath) : '',
+                    ]);
+                }
 
                 if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
                     \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(3);
@@ -756,6 +788,13 @@ final class ScanController extends AbstractApiController {
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
                     $valid_scan = $wpdb->get_var($wpdb->prepare($scan_check_sql, $scan_id, $lease_token));
                     if (!$valid_scan) {
+                        if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                            $cur_status = (string) ($wpdb->get_var($wpdb->prepare("SELECT status FROM `{$table_scans}` WHERE id = %d", $scan_id)) ?? 'missing');
+                            \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_ownership_lost', "409 scan_ownership_lost during finding insert (db_status={$cur_status}).", [
+                                'from_browser' => $is_from_browser ? 1 : 0,
+                                'file'         => basename($filepath),
+                            ]);
+                        }
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_ownership_lost', __('Scan ownership lost or superseded. Aborting worker immediately.', 'webcare-pro-security'), ['status' => 409]);
                     }
@@ -2474,6 +2513,9 @@ final class ScanController extends AbstractApiController {
                     $orig_token = (string) ($row['generation_token'] ?? '');
 
                     if (get_transient("webcareproscan_scan_cancelled_{$cand_id}")) {
+                        if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                            \WebCareProScanner\Scan\ScanExecutionTrace::log($cand_id, 'cancelled_cleanup', 'get_active_scan transitioned running row to aborted (cancelled transient set).');
+                        }
                         $abort_cas = $wpdb->prepare(
                             // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
                             "UPDATE `{$table_scans}` SET status = 'aborted', completed_at = %s WHERE id = %d AND status = 'running'",
@@ -2482,6 +2524,11 @@ final class ScanController extends AbstractApiController {
                         );
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                         $wpdb->query($abort_cas);
+                        if (class_exists('\\WebCareProScanner\\Scan\\ScanInterruptionForensics')) {
+                            \WebCareProScanner\Scan\ScanInterruptionForensics::record($cand_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_CANCELLED_CLEANUP, [
+                                'trigger_source' => 'get_active_scan_cancelled_transient',
+                            ]);
+                        }
                         continue;
                     }
 
@@ -2675,14 +2722,23 @@ final class ScanController extends AbstractApiController {
         global $wpdb;
 
         $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $scan_id = (int) $request->get_param('scan_id');
-        if (!$scan_id) {
-            $scan_id = ScanLock::get_locked_scan_id();
-        }
+        $explicit_scan_id = (int) $request->get_param('scan_id');
+        $scan_id = $explicit_scan_id > 0 ? $explicit_scan_id : (int) (ScanLock::get_locked_scan_id() ?? 0);
+        $actor_context = class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
+            ? \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context($explicit_scan_id > 0 ? 'rest_abort_explicit' : 'rest_abort_active_lock')
+            : [];
 
         $now_exact = self::now_fractional_mysql();
 
         if ($scan_id) {
+            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'abort_requested', sprintf('Abort called by %s via %s.', (string) ($actor_context['user_login'] ?? 'unknown'), (string) ($actor_context['source'] ?? 'rest_api')), [
+                    'actor'          => (string) ($actor_context['user_login'] ?? 'unknown'),
+                    'request_method' => (string) ($actor_context['request_method'] ?? ''),
+                    'request_uri'    => (string) ($actor_context['request_uri'] ?? ''),
+                ]);
+            }
+
             // Retrieve generation_token for targeted release and cancellation marking
             $gen_sql = "SELECT generation_token FROM `{$table_scans}` WHERE id = %d";
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
@@ -2727,9 +2783,11 @@ final class ScanController extends AbstractApiController {
             $last_file = get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '';
             delete_transient("webcareproscan_scan_start_micro_{$scan_id}");
 
-            // Record manual abort forensic details
+            // Record manual abort forensic details including actor context & execution trace
             \WebCareProScanner\Scan\ScanInterruptionForensics::record($scan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_MANUAL_ABORT, [
-                'last_file' => $last_file,
+                'last_file'      => $last_file,
+                'abort_actor'    => $actor_context,
+                'trigger_source' => (string) ($actor_context['source'] ?? 'rest_api'),
             ]);
 
             // Update final status to aborted and record duration
@@ -2742,7 +2800,7 @@ final class ScanController extends AbstractApiController {
             \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
         }
 
-        // Also release any active scan lock and ensure any hanging scans are aborted
+        // Also release any active scan lock and ensure any orphan running scans receive abort dossiers
         if (ScanLock::is_locked() && !ScanLock::force_release()) {
             return new \WP_Error(
                 'abort_failed',
@@ -2750,12 +2808,30 @@ final class ScanController extends AbstractApiController {
                 ['status' => 500]
             );
         }
+        $orphan_ids_sql = "SELECT id FROM `{$table_scans}` WHERE status = 'running'";
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
+        $orphan_ids = $wpdb->get_col($orphan_ids_sql);
         $abort_sql = "UPDATE `{$table_scans}` SET status = 'aborted', completed_at = %s WHERE status = 'running'";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $wpdb->query(
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
             $wpdb->prepare($abort_sql, $now_exact)
         );
+        if (is_array($orphan_ids)) {
+            foreach ($orphan_ids as $orphan_id_raw) {
+                $orphan_id = (int) $orphan_id_raw;
+                if ($orphan_id <= 0 || $orphan_id === $scan_id) {
+                    continue;
+                }
+                if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                    \WebCareProScanner\Scan\ScanExecutionTrace::log($orphan_id, 'orphan_abort_sweep', 'Swept to aborted during /scan/abort.');
+                }
+                \WebCareProScanner\Scan\ScanInterruptionForensics::record($orphan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, [
+                    'abort_actor'    => $actor_context,
+                    'trigger_source' => 'rest_abort_sweep',
+                ]);
+            }
+        }
 
         return rest_ensure_response([
             'success' => true,
@@ -2777,6 +2853,10 @@ final class ScanController extends AbstractApiController {
         }
 
         if ($scan_id > 0 && ScanLock::get_locked_scan_id() === $scan_id) {
+            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context('browser_pagehide_handoff');
+                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'browser_handoff', sprintf('Browser tab closed/navigated away (%s); handing off to background worker.', (string) ($actor['user_login'] ?? 'unknown')));
+            }
             delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
             set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
             if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {

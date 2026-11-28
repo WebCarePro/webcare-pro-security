@@ -24,8 +24,26 @@ class ScanInterruptionForensics {
     const REASON_FATAL_ERROR        = 'fatal_error';
     const REASON_STALE_HEARTBEAT    = 'stale_heartbeat';
     const REASON_MANUAL_ABORT       = 'manual_abort';
+    const REASON_CANCELLED_CLEANUP  = 'cancelled_cleanup';
+    const REASON_ORPHAN_ABORT       = 'orphan_abort';
+    const REASON_LOOPBACK_BLOCKED   = 'loopback_blocked';
+    const REASON_LOCK_CONTENTION    = 'lock_contention';
+    const REASON_OWNERSHIP_LOST     = 'ownership_lost';
     const REASON_EXCEPTION_CAUGHT   = 'exception_caught';
     const REASON_UNKNOWN            = 'unknown';
+
+    /**
+     * Reason codes that represent an aborted transition rather than a watchdog interruption.
+     *
+     * @return string[]
+     */
+    private static function abort_reason_codes(): array {
+        return [
+            self::REASON_MANUAL_ABORT,
+            self::REASON_CANCELLED_CLEANUP,
+            self::REASON_ORPHAN_ABORT,
+        ];
+    }
 
     /**
      * Record a comprehensive interruption event for a scan.
@@ -102,6 +120,16 @@ class ScanInterruptionForensics {
             }
         }
 
+        $abort_actor = !empty($extra_context['abort_actor']) && is_array($extra_context['abort_actor'])
+            ? $extra_context['abort_actor']
+            : (class_exists(ScanExecutionTrace::class)
+                ? ScanExecutionTrace::capture_actor_context((string) ($extra_context['trigger_source'] ?? 'system'))
+                : null);
+
+        $trace_events = class_exists(ScanExecutionTrace::class)
+            ? ScanExecutionTrace::get($scan_id)
+            : [];
+
         // Derive Human-friendly diagnostics
         $reason_meta = self::get_reason_metadata($reason_code, [
             'elapsed_sec'   => $elapsed_sec,
@@ -112,6 +140,8 @@ class ScanInterruptionForensics {
             'last_file'     => $last_file,
             'php_error'     => $php_error,
             'exception'     => $extra_context['exception'] ?? null,
+            'abort_actor'   => $abort_actor,
+            'trace_events'  => $trace_events,
         ]);
 
         $payload = [
@@ -137,6 +167,8 @@ class ScanInterruptionForensics {
             'php_sapi'              => php_sapi_name(),
             'php_version'           => phpversion(),
             'server_os'             => php_uname('s') . ' ' . php_uname('r'),
+            'abort_actor'           => $abort_actor,
+            'execution_trace'       => $trace_events,
             'last_php_error'        => $php_error ?: null,
             'caught_exception'      => !empty($extra_context['exception']) ? [
                 'message' => $extra_context['exception']->getMessage(),
@@ -148,7 +180,7 @@ class ScanInterruptionForensics {
 
         // Perform atomic compare-and-set transition (WHERE status = 'running' and matching generation_token)
         // before persisting interruption forensics/notifications so concurrently completed scans are never overwritten.
-        if ($reason_code !== self::REASON_MANUAL_ABORT && $wpdb instanceof \wpdb) {
+        if (!in_array($reason_code, self::abort_reason_codes(), true) && $wpdb instanceof \wpdb) {
             $dur_int        = max(1, (int) round($elapsed_sec));
             $completed_time = \WebCareProScanner\Api\Controllers\ScanController::now_fractional_mysql();
             if ($expected_gen !== null && $expected_gen !== '') {
@@ -218,6 +250,9 @@ class ScanInterruptionForensics {
     public static function get(int $scan_id): ?array {
         $details = get_option(self::OPTION_PREFIX . $scan_id, null);
         if ($details && is_array($details)) {
+            if (empty($details['execution_trace']) && class_exists(ScanExecutionTrace::class)) {
+                $details['execution_trace'] = ScanExecutionTrace::get($scan_id);
+            }
             return $details;
         }
 
@@ -226,14 +261,48 @@ class ScanInterruptionForensics {
         $table_scans = $wpdb->prefix . 'webcareproscan_scans';
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
         $scan = $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE id = %d", $scan_id), ARRAY_A);
-        if (!$scan || $scan['status'] !== 'interrupted') {
+        if (!$scan || !in_array($scan['status'] ?? '', ['interrupted', 'aborted', 'failed'], true)) {
             return null;
         }
 
+        $status = (string) ($scan['status'] ?? 'interrupted');
         $last_file = get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '';
         $scanned = (int) ($scan['scanned_files'] ?? 0);
         $total = (int) ($scan['total_files'] ?? 0);
         $dur = (int) ($scan['duration'] ?? 0);
+        $trace_events = class_exists(ScanExecutionTrace::class) ? ScanExecutionTrace::get($scan_id) : [];
+
+        if ($status === 'aborted') {
+            $last_trace = !empty($trace_events) ? end($trace_events) : null;
+            $last_hint = is_array($last_trace)
+                ? sprintf(' Last trace event: [%1$s] %2$s (%3$s).', (string) ($last_trace['event'] ?? 'unknown'), (string) ($last_trace['detail'] ?? ''), (string) ($last_trace['ts'] ?? ''))
+                : '';
+
+            return [
+                'scan_id'               => $scan_id,
+                'interrupted_at'        => $scan['completed_at'] ?? $scan['created_at'],
+                'interrupted_at_human'  => !empty($scan['completed_at']) ? gmdate('F j, Y g:i:s A \U\T\C', strtotime($scan['completed_at'])) : 'Unknown',
+                'reason_code'           => self::REASON_ORPHAN_ABORT,
+                'title'                 => __('Scan Aborted (No Explicit Stop Dossier Stored)', 'webcare-pro-security'),
+                'severity'              => 'medium',
+                /* translators: 1: scan ID, 2: scanned files count, 3: total files count */
+                'summary'               => sprintf(__('Scan #%1$d ended in status "aborted" after inspecting %2$s of %3$s files without a manual UI dossier.', 'webcare-pro-security'), $scan_id, number_format($scanned), number_format($total)),
+                'technical_details'     => __('This commonly occurs when an orphaned running row was swept during a subsequent abort, WP-CLI test/automation cleanup, or a cancelled transient transition.', 'webcare-pro-security') . $last_hint,
+                'remediation'           => __('Inspect the Execution Timeline below to see every background handoff, loopback HTTP code, and caller leading up to cancellation.', 'webcare-pro-security'),
+                'last_active_file'      => $last_file,
+                'elapsed_seconds'       => $dur,
+                'scanned_files'         => $scanned,
+                'total_files'           => $total,
+                'progress_percent'      => $total > 0 ? round(($scanned / $total) * 100, 1) : 0,
+                'peak_memory_formatted' => 'N/A',
+                'memory_limit'          => ini_get('memory_limit') ?: '256M',
+                'max_execution_time'    => (int) ini_get('max_execution_time'),
+                'php_sapi'              => php_sapi_name(),
+                'php_version'           => phpversion(),
+                'server_os'             => php_uname('s') . ' ' . php_uname('r'),
+                'execution_trace'       => $trace_events,
+            ];
+        }
 
         return [
             'scan_id'               => $scan_id,
@@ -245,7 +314,7 @@ class ScanInterruptionForensics {
             /* translators: 1: scan ID, 2: scanned files count, 3: total files count, 4: percentage completed */
             'summary'               => sprintf(__('Scan #%1$d stopped prematurely after processing %2$s of %3$s files (%4$s%% completed).', 'webcare-pro-security'), $scan_id, number_format($scanned), number_format($total), $total > 0 ? round(($scanned / $total) * 100, 1) : 0),
             'technical_details'     => __('The scanner worker stopped receiving heartbeats. This commonly occurs if the browser window was closed, the WP-Cron execution thread was killed by the host web server, or a reverse proxy timed out the HTTP worker request.', 'webcare-pro-security'),
-            'remediation'           => __('Keep the scan tab active during manual audits, or run the scan via WP-CLI ("wp webcare scan start") for unlimited background execution.', 'webcare-pro-security'),
+            'remediation'           => __('Inspect the Execution Timeline below to verify whether loopback requests were blocked or timed out, or run via WP-CLI ("wp webcare scan start").', 'webcare-pro-security'),
             'last_active_file'      => $last_file,
             'elapsed_seconds'       => $dur,
             'scanned_files'         => $scanned,
@@ -257,6 +326,7 @@ class ScanInterruptionForensics {
             'php_sapi'              => php_sapi_name(),
             'php_version'           => phpversion(),
             'server_os'             => php_uname('s') . ' ' . php_uname('r'),
+            'execution_trace'       => $trace_events,
         ];
     }
 
@@ -265,6 +335,9 @@ class ScanInterruptionForensics {
      */
     public static function delete(int $scan_id): void {
         delete_option(self::OPTION_PREFIX . $scan_id);
+        if (class_exists(ScanExecutionTrace::class)) {
+            ScanExecutionTrace::delete($scan_id);
+        }
     }
 
     /**
@@ -307,13 +380,70 @@ class ScanInterruptionForensics {
                 ];
 
             case self::REASON_MANUAL_ABORT:
+                $actor_login = (string) ($ctx['abort_actor']['user_login'] ?? 'administrator');
+                $actor_src   = (string) ($ctx['abort_actor']['source'] ?? 'rest_api');
+                $actor_uri   = (string) ($ctx['abort_actor']['request_uri'] ?? '');
                 return [
                     'title'             => __('Scan Manually Aborted by Administrator', 'webcare-pro-security'),
                     'severity'          => 'medium',
-                    'summary'           => __('The active security audit was deliberately stopped by an authorized administrator.', 'webcare-pro-security'),
+                    /* translators: 1: user login, 2: request source */
+                    'summary'           => sprintf(__('The security audit was stopped by %1$s via %2$s.', 'webcare-pro-security'), $actor_login, $actor_src),
+                    /* translators: 1: elapsed seconds, 2: last file processed, 3: actor login, 4: request URI */
+                    'technical_details' => sprintf(__('Scan aborted after %1$.2fs elapsed (last file: "%2$s"). Actor: %3$s (%4$s).', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none', $actor_login, $actor_uri ?: $actor_src),
+                    'remediation'       => __('If you did not click Stop Scan, inspect the Execution Timeline below to see which session, CLI script, or API caller invoked /scan/abort.', 'webcare-pro-security'),
+                ];
+
+            case self::REASON_CANCELLED_CLEANUP:
+                return [
+                    'title'             => __('Scan Transitioned to Aborted (Cancelled Flag Active)', 'webcare-pro-security'),
+                    'severity'          => 'medium',
+                    'summary'           => __('The scan status watchdog found an active cancellation transient and finalized the scan as aborted.', 'webcare-pro-security'),
                     /* translators: 1: elapsed seconds, 2: last file processed */
-                    'technical_details' => sprintf(__('Scan was aborted after %1$.2fs elapsed with %2$s as the last processed file.', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
-                    'remediation'       => __('You can initiate a new scan anytime from the Dashboard or Scan Logs page.', 'webcare-pro-security'),
+                    'technical_details' => sprintf(__('Marked aborted during status reconciliation after %1$.2fs (last file: "%2$s").', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
+                    'remediation'       => __('Inspect the Execution Timeline below for the original cancellation caller and preceding background worker ticks.', 'webcare-pro-security'),
+                ];
+
+            case self::REASON_ORPHAN_ABORT:
+                $actor_login = (string) ($ctx['abort_actor']['user_login'] ?? 'system');
+                $actor_src   = (string) ($ctx['abort_actor']['source'] ?? 'abort_sweep');
+                return [
+                    'title'             => __('Orphaned Running Scan Swept to Aborted', 'webcare-pro-security'),
+                    'severity'          => 'high',
+                    /* translators: 1: actor login, 2: source */
+                    'summary'           => sprintf(__('Marked aborted when an abort sweep (%1$s via %2$s) cleared running scan rows.', 'webcare-pro-security'), $actor_login, $actor_src),
+                    /* translators: 1: elapsed seconds, 2: last file processed */
+                    'technical_details' => sprintf(__('Swept after %1$.2fs elapsed with "%2$s" as the last inspected file.', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
+                    'remediation'       => __('Review the Execution Timeline below to see whether the scan was swept by a new scan cleanup or manual abort request.', 'webcare-pro-security'),
+                ];
+
+            case self::REASON_LOOPBACK_BLOCKED:
+                return [
+                    'title'             => __('Background Loopback Request Blocked or Failed', 'webcare-pro-security'),
+                    'severity'          => 'high',
+                    'summary'           => __('The server could not deliver background continuation ticks to admin-ajax.php after the browser closed.', 'webcare-pro-security'),
+                    /* translators: 1: elapsed seconds, 2: last file processed */
+                    'technical_details' => sprintf(__('Loopback continuation failed after %1$.2fs elapsed near "%2$s". Check Execution Timeline for exact HTTP status or cURL error.', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
+                    'remediation'       => __('Allow server self-loopback POST requests to /wp-admin/admin-ajax.php (bypass Cloudflare Bot Fight Mode / WAF challenges for internal server IP or loopback header).', 'webcare-pro-security'),
+                ];
+
+            case self::REASON_LOCK_CONTENTION:
+                return [
+                    'title'             => __('Batch Mutex Lock Contention / Hung Worker', 'webcare-pro-security'),
+                    'severity'          => 'high',
+                    'summary'           => __('Workers repeatedly hit batch lock contention without advancing the file queue.', 'webcare-pro-security'),
+                    /* translators: 1: elapsed seconds, 2: last file processed */
+                    'technical_details' => sprintf(__('Contention observed after %1$.2fs elapsed near "%2$s". Check Execution Timeline for lock holder age and overlapping workers.', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
+                    'remediation'       => __('Wait for the 45s batch lease expiry or click Stop Scan before starting a fresh audit.', 'webcare-pro-security'),
+                ];
+
+            case self::REASON_OWNERSHIP_LOST:
+                return [
+                    'title'             => __('Scan Lease Ownership Lost / Schema Mismatch', 'webcare-pro-security'),
+                    'severity'          => 'critical',
+                    'summary'           => __('Batch execution stopped because the scan generation token did not match the database row.', 'webcare-pro-security'),
+                    /* translators: 1: elapsed seconds, 2: last file processed */
+                    'technical_details' => sprintf(__('Ownership validation failed after %1$.2fs elapsed near "%2$s".', 'webcare-pro-security'), $ctx['elapsed_sec'], $ctx['last_file'] ?: 'none'),
+                    'remediation'       => __('Ensure WebCare Pro database schema is current (Settings -> System Doctor) and start a fresh scan.', 'webcare-pro-security'),
                 ];
 
             case self::REASON_EXCEPTION_CAUGHT:

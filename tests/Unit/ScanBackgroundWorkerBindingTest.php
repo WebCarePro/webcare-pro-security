@@ -629,4 +629,143 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
 
         delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . 910);
     }
+
+    public function test_scan_execution_trace_and_abort_forensics_preserve_aborted_status_and_timeline(): void {
+        $scanId = 911;
+        $orphanId = 912;
+        $fallbackAbortedId = 913;
+        \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+        \WebCareProScanner\Scan\ScanExecutionTrace::delete($orphanId);
+        \WebCareProScanner\Scan\ScanExecutionTrace::delete($fallbackAbortedId);
+        delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $scanId);
+        delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $orphanId);
+        delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $fallbackAbortedId);
+
+        // 1. Flight recorder ring-buffer clamps cleanly to MAX_EVENTS (25)
+        for ($i = 1; $i <= 30; $i++) {
+            \WebCareProScanner\Scan\ScanExecutionTrace::log(
+                $scanId,
+                'tick_' . $i,
+                'Event #' . $i,
+                ['step' => $i, 'http_status' => 200]
+            );
+        }
+        $trace = \WebCareProScanner\Scan\ScanExecutionTrace::get($scanId);
+        $this->assertCount(\WebCareProScanner\Scan\ScanExecutionTrace::MAX_EVENTS, $trace);
+        $this->assertSame('tick_6', $trace[0]['event'] ?? '');
+        $this->assertSame('tick_30', $trace[count($trace) - 1]['event'] ?? '');
+
+        // 2. Actor context captures structured metadata without leaking raw IPs or secrets
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_SERVER['REQUEST_URI']    = '/wp-json/webcare-pro-security/v1/scan/abort';
+        $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context('rest_abort');
+        $this->assertSame('rest_abort', $actor['source'] ?? '');
+        $this->assertSame('POST', $actor['request_method'] ?? '');
+        $this->assertSame('/wp-json/webcare-pro-security/v1/scan/abort', $actor['request_uri'] ?? '');
+        $this->assertArrayNotHasKey('ip', $actor);
+
+        $staleUtc = gmdate('Y-m-d H:i:s', time() - 300);
+        $rows = [
+            $scanId => [
+                'id'               => $scanId,
+                'status'           => 'aborted',
+                'generation_token' => 'tok_911',
+                'scan_target'      => 'full',
+                'trigger_type'     => 'manual',
+                'total_files'      => 1000,
+                'scanned_files'    => 250,
+                'issues_found'     => 0,
+                'created_at'       => $staleUtc,
+                'created_at_gmt'   => $staleUtc,
+                'started_at'       => $staleUtc,
+                'duration'         => 18,
+            ],
+            $orphanId => [
+                'id'               => $orphanId,
+                'status'           => 'aborted',
+                'generation_token' => 'tok_912',
+                'scan_target'      => 'full',
+                'trigger_type'     => 'manual',
+                'total_files'      => 800,
+                'scanned_files'    => 100,
+                'issues_found'     => 0,
+                'created_at'       => $staleUtc,
+                'created_at_gmt'   => $staleUtc,
+                'started_at'       => $staleUtc,
+                'duration'         => 12,
+            ],
+            $fallbackAbortedId => [
+                'id'               => $fallbackAbortedId,
+                'status'           => 'aborted',
+                'generation_token' => 'tok_913',
+                'scan_target'      => 'plugins_themes',
+                'trigger_type'     => 'manual',
+                'total_files'      => 500,
+                'scanned_files'    => 10,
+                'issues_found'     => 0,
+                'created_at'       => $staleUtc,
+                'created_at_gmt'   => $staleUtc,
+                'started_at'       => $staleUtc,
+                'duration'         => 245,
+            ],
+        ];
+        $GLOBALS['wpdb'] = new class($rows) extends \wpdb {
+            public array $rows;
+            public function __construct(array $rows) {
+                $this->rows = $rows;
+                $this->mock_get_var_callback = static fn(string $q) => 1;
+            }
+            public function get_row(string $query, string $output = 'OBJECT') {
+                $this->queries[] = $query;
+                if (preg_match('/WHERE id = (\d+)/', $query, $m) && isset($this->rows[(int) $m[1]])) {
+                    return $this->rows[(int) $m[1]];
+                }
+                return null;
+            }
+            public function update(string $table, array $data, array $where, $format = null, $where_format = null) {
+                $id = (int) ($where['id'] ?? 0);
+                if ($id > 0 && isset($this->rows[$id])) {
+                    foreach ($data as $k => $v) {
+                        $this->rows[$id][$k] = $v;
+                    }
+                    return 1;
+                }
+                return 0;
+            }
+        };
+
+        // 3. Cancelled cleanup & orphan abort dossiers preserve 'aborted' DB status and embed actor + execution_trace
+        $cleanupDossier = \WebCareProScanner\Scan\ScanInterruptionForensics::record(
+            $scanId,
+            \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_CANCELLED_CLEANUP,
+            ['abort_actor' => $actor]
+        );
+        $this->assertSame('aborted', $GLOBALS['wpdb']->rows[$scanId]['status']);
+        $this->assertSame(\WebCareProScanner\Scan\ScanInterruptionForensics::REASON_CANCELLED_CLEANUP, $cleanupDossier['reason_code'] ?? '');
+        $this->assertSame('rest_abort', $cleanupDossier['abort_actor']['source'] ?? '');
+        $this->assertCount(\WebCareProScanner\Scan\ScanExecutionTrace::MAX_EVENTS, $cleanupDossier['execution_trace'] ?? []);
+
+        $orphanDossier = \WebCareProScanner\Scan\ScanInterruptionForensics::record(
+            $orphanId,
+            \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT,
+            ['abort_actor' => $actor]
+        );
+        $this->assertSame('aborted', $GLOBALS['wpdb']->rows[$orphanId]['status']);
+        $this->assertSame(\WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, $orphanDossier['reason_code'] ?? '');
+
+        // 4. Fallback retrieval in get() synthesizes an abort dossier + live execution_trace when option is absent
+        \WebCareProScanner\Scan\ScanExecutionTrace::log($fallbackAbortedId, 'loopback_http_error', 'HTTP 403 from Cloudflare', ['http_status' => 403]);
+        $fallbackDossier = \WebCareProScanner\Scan\ScanInterruptionForensics::get($fallbackAbortedId);
+        $this->assertIsArray($fallbackDossier);
+        $this->assertSame(\WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, $fallbackDossier['reason_code'] ?? '');
+        $this->assertCount(1, $fallbackDossier['execution_trace'] ?? []);
+        $this->assertSame('loopback_http_error', $fallbackDossier['execution_trace'][0]['event'] ?? '');
+
+        \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+        $this->assertSame([], \WebCareProScanner\Scan\ScanExecutionTrace::get($scanId));
+        \WebCareProScanner\Scan\ScanInterruptionForensics::delete($fallbackAbortedId);
+        $this->assertSame([], \WebCareProScanner\Scan\ScanExecutionTrace::get($fallbackAbortedId));
+        delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $scanId);
+        delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $orphanId);
+    }
 }
