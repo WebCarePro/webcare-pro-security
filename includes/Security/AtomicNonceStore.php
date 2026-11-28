@@ -173,6 +173,9 @@ final class AtomicNonceStore {
         }
         if ($db_state['status'] === 'valid') {
             $options_table = $db_state['table'];
+            if (property_exists($wpdb, 'last_error')) {
+                $wpdb->last_error = '';
+            }
             // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- $options_table is strictly validated as [A-Za-z0-9_]+ from $wpdb->options; lookup value is prepared.
             $val = $wpdb->get_var(
                 $wpdb->prepare(
@@ -181,6 +184,9 @@ final class AtomicNonceStore {
                 )
             );
             // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            if (property_exists($wpdb, 'last_error') && is_string($wpdb->last_error) && $wpdb->last_error !== '') {
+                return true;
+            }
             return ($val !== null && (int) $val >= $now);
         }
 

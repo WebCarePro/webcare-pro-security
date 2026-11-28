@@ -280,4 +280,53 @@ final class AtomicNonceStoreTest extends TestCase
             AtomicNonceStore::reset_prune_throttle();
         }
     }
+
+    public function testIsConsumedFailsClosedOnDatabaseQueryError(): void
+    {
+        $origWpdb = $GLOBALS['wpdb'] ?? null;
+        try {
+            $mockDb = new class extends \wpdb {
+                public string $options = 'wp_options';
+                public string $last_error = '';
+                public ?string $nextValue = null;
+                public string $nextError = '';
+                public function get_var(string $query = '')
+                {
+                    $this->queries[] = $query;
+                    $this->last_error = $this->nextError;
+                    return $this->nextValue;
+                }
+            };
+            $GLOBALS['wpdb'] = $mockDb;
+            $now = time();
+
+            // 1. Query succeeds with no matching row -> nonce is fresh (not consumed)
+            $mockDb->nextValue = null;
+            $mockDb->nextError = '';
+            $this->assertFalse(AtomicNonceStore::is_consumed('scan_tick', 'fresh_nonce'));
+
+            // 2. Query succeeds with unexpired matching row -> nonce is consumed
+            $mockDb->nextValue = (string) ($now + 120);
+            $mockDb->nextError = '';
+            $this->assertTrue(AtomicNonceStore::is_consumed('scan_tick', 'active_nonce'));
+
+            // 3. Query succeeds with expired row -> nonce is fresh/reclaimable
+            $mockDb->nextValue = (string) ($now - 5);
+            $mockDb->nextError = '';
+            $this->assertFalse(AtomicNonceStore::is_consumed('scan_tick', 'expired_nonce'));
+
+            // 4. Query returns null due to database error -> MUST fail closed (treated as consumed/unavailable)
+            $mockDb->nextValue = null;
+            $mockDb->nextError = 'Deadlock found when trying to get lock';
+            $this->assertTrue(AtomicNonceStore::is_consumed('scan_tick', 'db_error_nonce'));
+
+            // 5. Prior stale error is cleared before running the lookup; subsequent clean null succeeds
+            $mockDb->last_error = 'Stale previous error';
+            $mockDb->nextValue = null;
+            $mockDb->nextError = '';
+            $this->assertFalse(AtomicNonceStore::is_consumed('scan_tick', 'after_stale_error'));
+        } finally {
+            $GLOBALS['wpdb'] = $origWpdb;
+        }
+    }
 }

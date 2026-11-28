@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-28T23:27:23.690Z",
+  "generated_at": "2026-11-28T23:51:39.616Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -964,8 +964,8 @@
       "size": 4314
     },
     "includes/Security/AtomicNonceStore.php": {
-      "sha256": "f07979b7e01be0eec15860df254886e8479ffca38b30e1ff8600907f2cd46550",
-      "size": 14658
+      "sha256": "0ac74aaa8abbad6550dd2f68b4d527d6bfbb84adeacbad4e3519f4f488a961e0",
+      "size": 14927
     },
     "includes/Security/AttackSimulationEngine.php": {
       "sha256": "bdc238687cb7e231cb3d46424763b354f36312dd1ff91e2df03abbf743448093",
