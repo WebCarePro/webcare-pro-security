@@ -82,6 +82,12 @@ final class ScanController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/scan/handoff', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'handoff_to_background'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/scan/history', [
             'methods'             => ['GET', 'DELETE'],
             'callback'            => [self::class, 'handle_scan_history_route'],
@@ -417,6 +423,35 @@ final class ScanController extends AbstractApiController {
             'started_at'       => $now_exact,
         ]);
         $scan_id = (int) $wpdb->insert_id;
+        if ($scan_id <= 0) {
+            return new \WP_Error(
+                'scan_db_insert_failed',
+                __('Could not create scan record in database. Ensure plugin database tables are up to date.', 'webcare-pro-security'),
+                ['status' => 500]
+            );
+        }
+
+        // Verify generation_token persisted cleanly (auto-repair schema via Migration::install() once if upgraded in place)
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $stored_gen = $wpdb->get_var($wpdb->prepare("SELECT generation_token FROM `{$table_scans}` WHERE id = %d", $scan_id));
+        if (!is_string($stored_gen) || !hash_equals($stored_gen, $generation_token)) {
+            if (class_exists('\\WebCareProScanner\\Database\\Migration')) {
+                \WebCareProScanner\Database\Migration::install();
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->update($table_scans, ['generation_token' => $generation_token], ['id' => $scan_id]);
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $stored_gen = $wpdb->get_var($wpdb->prepare("SELECT generation_token FROM `{$table_scans}` WHERE id = %d", $scan_id));
+            }
+            if (!is_string($stored_gen) || !hash_equals($stored_gen, $generation_token)) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->delete($table_scans, ['id' => $scan_id]);
+                return new \WP_Error(
+                    'scan_generation_token_failed',
+                    __('Failed to persist scan generation token in database.', 'webcare-pro-security'),
+                    ['status' => 500]
+                );
+            }
+        }
 
         // Acquire lock using generation_token as cryptographic lease token
         if (!ScanLock::acquire($scan_id, $generation_token)) {
@@ -747,9 +782,9 @@ final class ScanController extends AbstractApiController {
                     ]);
                 }
 
-                // Checkpoint queue cursor and progress every 10 files so live status stays current
+                // Checkpoint queue cursor and progress immediately on file #1 and every 5 files so live status stays current
                 // and mid-batch timeouts/crashes never roll progress back to 0.
-                if (($processed_count - $checkpointed_count) >= 10) {
+                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 5) {
                     if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting progress update.', 'webcare-pro-security'), ['status' => 409]);
@@ -2725,6 +2760,34 @@ final class ScanController extends AbstractApiController {
         return rest_ensure_response([
             'success' => true,
             'message' => 'Scan successfully aborted and lock released.',
+        ]);
+    }
+
+    /**
+     * Hand off an active manual scan immediately to the autonomous background worker
+     * when the browser tab closes or navigates away.
+     *
+     * @param \WP_REST_Request $request
+     * @return \WP_REST_Response
+     */
+    public static function handoff_to_background(\WP_REST_Request $request) {
+        $scan_id = (int) $request->get_param('scan_id');
+        if ($scan_id <= 0) {
+            $scan_id = (int) (ScanLock::get_locked_scan_id() ?? 0);
+        }
+
+        if ($scan_id > 0 && ScanLock::get_locked_scan_id() === $scan_id) {
+            delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
+            set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
+            if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(1);
+                \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
+            }
+        }
+
+        return rest_ensure_response([
+            'success' => true,
+            'scan_id' => $scan_id,
         ]);
     }
 

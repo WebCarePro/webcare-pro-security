@@ -2966,6 +2966,31 @@ Source Code,${escapeCsv(code)}
     };
     document.addEventListener('visibilitychange', handleVisibilityResume);
 
+    // Hand off active scan immediately to server-side background worker when user closes/leaves browser tab
+    const handlePageHideHandoff = () => {
+      const activeId = activeScanIdRef.current;
+      if (!activeId) return;
+      try {
+        const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
+        const nonce = (window as any).webcareScannerSettings?.nonce || '';
+        const cleanRoot = String(root).replace(/\/$/, '');
+        const url = `${cleanRoot}/scan/handoff`;
+        if (typeof fetch === 'function') {
+          fetch(url, {
+            method: 'POST',
+            keepalive: true,
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              ...(nonce ? { 'X-WP-Nonce': nonce } : {}),
+            },
+            body: JSON.stringify({ scan_id: activeId }),
+          }).catch(() => {});
+        }
+      } catch (_) {}
+    };
+    window.addEventListener('pagehide', handlePageHideHandoff);
+
     const activeScanChecker = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       if (!isResumingRef.current) {
@@ -2975,6 +3000,7 @@ Source Code,${escapeCsv(code)}
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityResume);
+      window.removeEventListener('pagehide', handlePageHideHandoff);
       clearInterval(activeScanChecker);
     };
   }, []);
@@ -3041,15 +3067,14 @@ Source Code,${escapeCsv(code)}
   };
 
   const isResumingRef = useRef<boolean>(false);
+  const activeScanIdRef = useRef<number | null>(null);
 
   const isScanLockConflict = (err: any): boolean => {
     const code = err?.code || err?.data?.code || '';
-    const status = Number(err?.data?.status ?? err?.status ?? 0);
     const msg = String(err?.message || err?.data?.message || '');
     return (
       code === 'scan_lock_conflict' ||
-      status === 409 ||
-      /scan_lock_conflict|Concurrent scan batch execution rejected|lease verification failed/i.test(msg)
+      /scan_lock_conflict|Concurrent scan batch execution rejected|active scan lease not held/i.test(msg)
     );
   };
 
@@ -3067,6 +3092,7 @@ Source Code,${escapeCsv(code)}
     const scanStartTime = initialElapsed > 0 ? (Date.now() - (initialElapsed * 1000)) : Date.now();
     scanStartTimeRef.current = scanStartTime;
     setScanElapsed(initialElapsed > 0 ? initialElapsed : 0);
+    activeScanIdRef.current = scanId;
     let activeLeaseToken = leaseToken || '';
     let finishedByWorker = false;
     try {
@@ -3349,6 +3375,7 @@ Source Code,${escapeCsv(code)}
       setScanning(false);
       setDbProgress(null);
       scanStartTimeRef.current = null;
+      activeScanIdRef.current = null;
       isResumingRef.current = false;
     }
   };
@@ -3362,6 +3389,7 @@ Source Code,${escapeCsv(code)}
     leaseToken?: string
   ) => {
     let progressTimer: any = null;
+    activeScanIdRef.current = scanId;
     try {
       setTargetedScanning(targetType);
       setTargetedResult(null);
@@ -3523,6 +3551,7 @@ Source Code,${escapeCsv(code)}
     } finally {
       if (progressTimer) clearInterval(progressTimer);
       setTargetedScanning(null);
+      activeScanIdRef.current = null;
       isResumingRef.current = false;
     }
   };

@@ -115,7 +115,7 @@ class ChecksumProvider {
         $url = "https://downloads.wordpress.org/plugin-checksums/{$plugin_slug}/{$version}.json";
         
         $response = wp_remote_get($url, [
-            'timeout'   => 8,
+            'timeout'   => 4,
             'sslverify' => true,
         ]);
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
@@ -186,13 +186,13 @@ class ChecksumProvider {
 
         // 1. Fetch exact theme version zip from WordPress.org to extract pristine release manifest
         $url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
-        $response = wp_remote_head($url, ['timeout' => 8, 'sslverify' => true]);
+        $response = wp_remote_head($url, ['timeout' => 4, 'sslverify' => true]);
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             if (class_exists('\ZipArchive')) {
                 if (!function_exists('download_url')) {
                     require_once ABSPATH . 'wp-admin/includes/file.php';
                 }
-                $tmp_file = download_url($url, 25);
+                $tmp_file = download_url($url, 10);
                 if (!is_wp_error($tmp_file)) {
                     $zip = new \ZipArchive();
                     if ($zip->open($tmp_file) === true) {

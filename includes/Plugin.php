@@ -196,6 +196,13 @@ class Plugin {
 
         // 4. Admin, Cron & WP-CLI Heavy Subsystems (Never booted on public storefront GET/POST)
         if ($is_admin || $is_cron || $is_cli) {
+            if ($is_admin && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+                add_action('admin_init', static function (): void {
+                    if (defined('WEBCAREPROSCAN_VERSION') && get_option('webcareproscan_db_version', '') !== WEBCAREPROSCAN_VERSION) {
+                        \WebCareProScanner\Database\Migration::install();
+                    }
+                }, 5);
+            }
             self::ensure_uploads_storage_protected();
             \WebCareProScanner\Scan\ScanVaultManager::register();
             AdminMenu::register();

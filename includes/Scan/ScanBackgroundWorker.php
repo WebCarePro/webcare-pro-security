@@ -91,13 +91,20 @@ final class ScanBackgroundWorker {
         }
 
         $ajax_url = admin_url('admin-ajax.php');
+        // Use a brief blocking POST (2.5s) on live servers because handle_loopback_tick() detaches
+        // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
+        // caused by WP's 'blocking' => false 10ms curl cancellation.
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
         wp_safe_remote_post($ajax_url, [
-            'timeout'             => 3,
-            'blocking'            => false,
+            'timeout'             => $is_testing ? 1 : 2.5,
+            'blocking'            => !$is_testing,
             // Strictly allow internal/loopback IP resolution for admin-ajax on Docker / localhost / private IP VPS
             'reject_unsafe_urls'  => false,
             // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
             'sslverify'           => apply_filters('https_local_ssl_verify', false),
+            'headers'             => [
+                'X-WebCare-Loopback' => '1',
+            ],
             'body'                => [
                 'action' => self::AJAX_ACTION,
                 'token'  => $token,
@@ -148,7 +155,48 @@ final class ScanBackgroundWorker {
             wp_send_json_error(['message' => 'Target scan is no longer active or locked.'], 409);
         }
 
-        // Advance scan by running background step
+        // Detach the HTTP client immediately on LiteSpeed / PHP-FPM so caller returns in <100ms
+        // while the scan slice runs reliably in the background with ignore_user_abort(true).
+        if (function_exists('ignore_user_abort')) {
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+            @ignore_user_abort(true);
+        }
+        $can_finish_early = function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request');
+        if ($can_finish_early && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+            $ack_body = wp_json_encode([
+                'success' => true,
+                'data'    => [
+                    'accepted' => true,
+                    'scan_id'  => $scan_id,
+                ],
+            ]);
+            if (!headers_sent()) {
+                status_header(200);
+                header('Content-Type: application/json; charset=utf-8');
+                header('Connection: close');
+                if (is_string($ack_body)) {
+                    header('Content-Length: ' . strlen($ack_body));
+                }
+            }
+            if (is_string($ack_body)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                echo $ack_body;
+            }
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            @flush();
+            if (function_exists('litespeed_finish_request')) {
+                @litespeed_finish_request();
+            } elseif (function_exists('fastcgi_finish_request')) {
+                @fastcgi_finish_request();
+            }
+
+            self::run_background_step(false, $scan_id);
+            exit;
+        }
+
+        // Advance scan by running background step synchronously when early finish is unavailable
         $result = self::run_background_step(false, $scan_id);
         wp_send_json_success($result);
     }
