@@ -768,4 +768,114 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
         delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $scanId);
         delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $orphanId);
     }
+
+    public function test_handoff_supersedes_recent_browser_touch_and_exempts_signed_bg_tick_waf(): void {
+        $scanId = 914;
+        $token = 'tok_914';
+        $origWpdb = $GLOBALS['wpdb'] ?? null;
+        $origSettings = get_option('webcareproscan_settings', null);
+        delete_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}");
+        delete_transient("webcareproscan_bg_handoff_at_{$scanId}");
+
+        try {
+            // Acquire active scan lock with a real lease token
+            ScanLock::force_release($scanId);
+            $this->assertTrue(ScanLock::acquire($scanId, $token));
+            $now = microtime(true);
+            set_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}", $now, 120);
+
+            $GLOBALS['wpdb'] = new class($scanId, $token) extends \wpdb {
+                public string $options = 'wp_options';
+                public string $users = 'wp_users';
+                public string $usermeta = 'wp_usermeta';
+                public string $posts = 'wp_posts';
+                public string $postmeta = 'wp_postmeta';
+                public string $comments = 'wp_comments';
+                public array $row;
+                public function __construct(int $id, string $tok) {
+                    $this->row = [
+                        'id'               => $id,
+                        'status'           => 'running',
+                        'generation_token' => $tok,
+                        'scan_target'      => 'full',
+                        'total_files'      => 100,
+                        'scanned_files'    => 10,
+                    ];
+                    $this->mock_get_var_callback = static fn(string $q) => 1;
+                }
+                public function get_row(string $query, string $output = 'OBJECT') {
+                    return $this->row;
+                }
+            };
+
+            // 1. Without handoff, a fresh browser touch defers background worker cleanly
+            $deferred = ScanBackgroundWorker::run_background_step(false, $scanId);
+            $this->assertSame('skipped', $deferred['status'] ?? '');
+
+            // 2. Graceful handoff keeps browser touch intact; unload handoff records handoff_at and clears touch
+            $gracefulReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/handoff');
+            $gracefulReq->set_param('scan_id', $scanId);
+            $gracefulReq->set_param('graceful', true);
+            $gRes = \WebCareProScanner\Api\Controllers\ScanController::handoff_to_background($gracefulReq);
+            $gData = $gRes instanceof \WP_REST_Response ? $gRes->get_data() : (array) $gRes;
+            $this->assertTrue($gData['graceful'] ?? false);
+            $this->assertNotFalse(get_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}"));
+
+            $unloadReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/handoff');
+            $unloadReq->set_param('scan_id', $scanId);
+            $unloadReq->set_param('graceful', false);
+            $uRes = \WebCareProScanner\Api\Controllers\ScanController::handoff_to_background($unloadReq);
+            $uData = $uRes instanceof \WP_REST_Response ? $uRes->get_data() : (array) $uRes;
+            $this->assertFalse($uData['graceful'] ?? true);
+            $this->assertFalse(get_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}"));
+            $handoffTs = (float) get_transient("webcareproscan_bg_handoff_at_{$scanId}");
+            $this->assertGreaterThan(0.0, $handoffTs);
+
+            // Even if a stale closing browser batch wrote an older last_touch <= handoff_at, worker is NOT deferred
+            set_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}", $handoffTs - 0.5, 120);
+            $resAfterHandoff = ScanBackgroundWorker::run_background_step(false, $scanId);
+            $this->assertNotSame('Browser tab is actively driving scan batches.', $resAfterHandoff['summary'] ?? '');
+
+            // 3. AuthAndAjaxSurfaceEvaluator blocks hostile guest AJAX bursts while exempting signed webcare_scan_bg_tick
+            update_option('webcareproscan_settings', [
+                'waf_enabled'                  => true,
+                'waf_mode'                     => 'enabled',
+                'waf_limit_admin_ajax'         => true,
+                'waf_admin_ajax_limit_per_min' => 0,
+                'waf_guest_ajax_policy'        => 'block',
+            ]);
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+
+            $evaluator = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
+            $ctx = new \WebCareProScanner\Contracts\RequestContext();
+            $ctx->ip = '203.0.113.55';
+            $ctx->method = 'POST';
+            $ctx->uri = '/wp-admin/admin-ajax.php';
+            $ctx->cleanUri = '/wp-admin/admin-ajax.php';
+            $ctx->formParams = [
+                'action' => ScanBackgroundWorker::AJAX_ACTION,
+                'token'  => "{$scanId}:" . time() . ':nonce:1:sig',
+            ];
+            $ctx->headers = ['X-WebCare-Loopback' => '1'];
+            $ctx->userAgent = 'WordPress/7.0';
+
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+
+            // Verify non-loopback arbitrary guest action would still be rate-limited under limit=0
+            $otherCtx = clone $ctx;
+            $otherCtx->formParams = ['action' => 'arbitrary_probe_action'];
+            $this->assertNotNull($evaluator->evaluate_runtime_request($otherCtx));
+        } finally {
+            $GLOBALS['wpdb'] = $origWpdb;
+            if ($origSettings === null) {
+                delete_option('webcareproscan_settings');
+            } else {
+                update_option('webcareproscan_settings', $origSettings);
+            }
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+            ScanLock::force_release($scanId, $token);
+            delete_transient("webcareproscan_bg_handoff_at_{$scanId}");
+            delete_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}");
+        }
+    }
 }

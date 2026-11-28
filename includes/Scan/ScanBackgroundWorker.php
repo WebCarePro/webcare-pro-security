@@ -71,66 +71,90 @@ final class ScanBackgroundWorker {
      * Trigger immediate non-blocking loopback request to advance the background scan
      * without relying on incoming site visitors or WP-Cron's 60-second lock.
      *
-     * @param int $scan_id Target scan ID.
+     * @param int  $scan_id           Target scan ID.
+     * @param bool $bypass_idle_check Whether the loopback worker should bypass the 8s browser idle grace check.
+     * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
      */
-    public static function trigger_loopback_tick(int $scan_id): void {
-        $now = time();
-        $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
+    public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false): bool {
         $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
             ? \WebCareProScanner\Security\SecretVault::get_key()
             : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
-        if ($salt === '') {
-            return;
-        }
-
-        $signature = hash_hmac('sha256', "scan_tick|{$scan_id}|{$now}|{$random_nonce}", $salt);
-        $token = "{$scan_id}:{$now}:{$random_nonce}:{$signature}";
-
-        if (!function_exists('wp_safe_remote_post')) {
-            return;
+        if ($salt === '' || !function_exists('wp_safe_remote_post')) {
+            return false;
         }
 
         $ajax_url = admin_url('admin-ajax.php');
-        // Use a brief blocking POST (2.5s) on live servers because handle_loopback_tick() detaches
+        // Use a brief blocking POST (6.0s) on live servers because handle_loopback_tick() detaches
         // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
-        // caused by WP's 'blocking' => false 10ms curl cancellation.
+        // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
-        $resp = wp_safe_remote_post($ajax_url, [
-            'timeout'             => $is_testing ? 1 : 2.5,
-            'blocking'            => !$is_testing,
-            // Strictly allow internal/loopback IP resolution for admin-ajax on Docker / localhost / private IP VPS
-            'reject_unsafe_urls'  => false,
-            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-            'sslverify'           => apply_filters('https_local_ssl_verify', false),
-            'headers'             => [
-                'X-WebCare-Loopback' => '1',
-            ],
-            'body'                => [
-                'action' => self::AJAX_ACTION,
-                'token'  => $token,
-            ],
-        ]);
+        $bypass_flag = $bypass_idle_check ? '1' : '0';
+        $max_attempts = $is_testing ? 1 : 2;
+        $dispatched_ok = false;
 
-        if (!$is_testing && class_exists(ScanExecutionTrace::class)) {
+        for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
+            $now = time();
+            $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
+            $signature = hash_hmac('sha256', "scan_tick|{$scan_id}|{$now}|{$random_nonce}|{$bypass_flag}", $salt);
+            $token = "{$scan_id}:{$now}:{$random_nonce}:{$bypass_flag}:{$signature}";
+
+            $resp = wp_safe_remote_post($ajax_url, [
+                'timeout'             => $is_testing ? 1 : 6.0,
+                'blocking'            => !$is_testing,
+                // Strictly allow internal/loopback IP resolution for admin-ajax on Docker / localhost / private IP VPS
+                'reject_unsafe_urls'  => false,
+                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                'sslverify'           => apply_filters('https_local_ssl_verify', false),
+                'headers'             => [
+                    'X-WebCare-Loopback' => '1',
+                ],
+                'body'                => [
+                    'action' => self::AJAX_ACTION,
+                    'token'  => $token,
+                ],
+            ]);
+
+            if ($is_testing) {
+                return true;
+            }
+
             if (is_wp_error($resp)) {
-                ScanExecutionTrace::log($scan_id, 'loopback_http_error', 'Loopback POST failed: ' . $resp->get_error_message(), [
-                    'error_code' => $resp->get_error_code(),
-                ]);
+                if (class_exists(ScanExecutionTrace::class)) {
+                    ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback POST attempt %d failed: %s', $attempt, $resp->get_error_message()), [
+                        'attempt'    => $attempt,
+                        'error_code' => $resp->get_error_code(),
+                    ]);
+                }
             } else {
                 $http_code = (int) wp_remote_retrieve_response_code($resp);
                 if ($http_code >= 400 || $http_code === 0) {
-                    $snippet = wp_strip_all_tags((string) wp_remote_retrieve_body($resp));
-                    ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback HTTP %d response from admin-ajax.php', $http_code), [
-                        'http_status' => $http_code,
-                        'preview'     => substr(trim((string) preg_replace('/\s+/', ' ', $snippet)), 0, 120),
-                    ]);
+                    if (class_exists(ScanExecutionTrace::class)) {
+                        $snippet = wp_strip_all_tags((string) wp_remote_retrieve_body($resp));
+                        ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback HTTP %d response from admin-ajax.php (attempt %d)', $http_code, $attempt), [
+                            'attempt'     => $attempt,
+                            'http_status' => $http_code,
+                            'preview'     => substr(trim((string) preg_replace('/\s+/', ' ', $snippet)), 0, 120),
+                        ]);
+                    }
                 } else {
-                    ScanExecutionTrace::log($scan_id, 'loopback_dispatched', sprintf('Loopback POST accepted (HTTP %d)', $http_code), [
-                        'http_status' => $http_code,
-                    ]);
+                    if (class_exists(ScanExecutionTrace::class)) {
+                        ScanExecutionTrace::log($scan_id, 'loopback_dispatched', sprintf('Loopback POST accepted (HTTP %d)', $http_code), [
+                            'attempt'     => $attempt,
+                            'http_status' => $http_code,
+                            'bypass_idle' => $bypass_idle_check ? 1 : 0,
+                        ]);
+                    }
+                    $dispatched_ok = true;
+                    break;
                 }
             }
+
+            if ($attempt < $max_attempts) {
+                usleep(500000);
+            }
         }
+
+        return $dispatched_ok;
     }
 
     /**
@@ -139,13 +163,20 @@ final class ScanBackgroundWorker {
     public static function handle_loopback_tick(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $token = isset($_POST['token']) ? sanitize_text_field(wp_unslash($_POST['token'])) : '';
-        $parts = explode(':', $token, 4);
-        if (count($parts) !== 4) {
+        $parts = explode(':', $token, 5);
+        if (count($parts) === 5) {
+            [$scan_id_raw, $timestamp, $rand_nonce, $bypass_flag, $sig] = $parts;
+            $hmac_payload = "scan_tick|{$scan_id_raw}|{$timestamp}|{$rand_nonce}|{$bypass_flag}";
+        } elseif (count($parts) === 4) {
+            [$scan_id_raw, $timestamp, $rand_nonce, $sig] = $parts;
+            $bypass_flag = '0';
+            $hmac_payload = "scan_tick|{$scan_id_raw}|{$timestamp}|{$rand_nonce}";
+        } else {
             wp_send_json_error(['message' => 'Malformed loopback token.'], 403);
         }
 
-        [$scan_id_raw, $timestamp, $rand_nonce, $sig] = $parts;
         $scan_id = (int) $scan_id_raw;
+        $bypass_idle_check = ($bypass_flag === '1');
         $now = time();
 
         // 5-minute replay/drift protection window
@@ -166,7 +197,7 @@ final class ScanBackgroundWorker {
             wp_send_json_error(['message' => 'Secret vault unavailable.'], 403);
         }
 
-        $expected_sig = hash_hmac('sha256', "scan_tick|{$scan_id}|{$timestamp}|{$rand_nonce}", $salt);
+        $expected_sig = hash_hmac('sha256', $hmac_payload, $salt);
         if (!hash_equals($expected_sig, $sig)) {
             if (class_exists(ScanExecutionTrace::class)) {
                 ScanExecutionTrace::log($scan_id, 'loopback_rejected', 'Invalid loopback HMAC signature.');
@@ -196,7 +227,8 @@ final class ScanBackgroundWorker {
             : (function_exists('fastcgi_finish_request') ? 'fastcgi_finish_request' : 'sync');
         if (class_exists(ScanExecutionTrace::class)) {
             ScanExecutionTrace::log($scan_id, 'loopback_accepted', "Loopback worker accepted ({$flush_mode}).", [
-                'flush_mode' => $flush_mode,
+                'flush_mode'  => $flush_mode,
+                'bypass_idle' => $bypass_idle_check ? 1 : 0,
             ]);
         }
 
@@ -205,6 +237,9 @@ final class ScanBackgroundWorker {
         if (function_exists('ignore_user_abort')) {
             // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
             @ignore_user_abort(true);
+        }
+        if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
         }
         $can_finish_early = function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request');
         if ($can_finish_early && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
@@ -218,8 +253,11 @@ final class ScanBackgroundWorker {
             if (!headers_sent()) {
                 status_header(200);
                 header('Content-Type: application/json; charset=utf-8');
+                header('Cache-Control: no-store, no-cache, must-revalidate');
+                header('X-Accel-Buffering: no');
                 header('Connection: close');
-                if (is_string($ack_body)) {
+                $zlib_compressed = filter_var((string) ini_get('zlib.output_compression'), FILTER_VALIDATE_BOOLEAN);
+                if (is_string($ack_body) && !$zlib_compressed) {
                     header('Content-Length: ' . strlen($ack_body));
                 }
             }
@@ -237,12 +275,12 @@ final class ScanBackgroundWorker {
                 @fastcgi_finish_request();
             }
 
-            self::run_background_step(false, $scan_id);
+            self::run_background_step($bypass_idle_check, $scan_id);
             exit;
         }
 
         // Advance scan by running background step synchronously when early finish is unavailable
-        $result = self::run_background_step(false, $scan_id);
+        $result = self::run_background_step($bypass_idle_check, $scan_id);
         wp_send_json_success($result);
     }
 
@@ -271,16 +309,27 @@ final class ScanBackgroundWorker {
 
     /**
      * Dispatch non-blocking background continuation only after the current request & CronControlCenter lock finish.
+     *
+     * @param int  $scan_id           Target scan ID.
+     * @param bool $bypass_idle_check Whether the deferred loopback worker may bypass the 8s browser idle check.
      */
-    public static function dispatch_deferred_tick(int $scan_id): void {
+    public static function dispatch_deferred_tick(int $scan_id, bool $bypass_idle_check = false): void {
         if ($scan_id <= 0 || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
             return;
         }
-        register_shutdown_function(static function () use ($scan_id): void {
+        static $queued_bypass = [];
+        $already_registered = isset($queued_bypass[$scan_id]);
+        $queued_bypass[$scan_id] = !empty($queued_bypass[$scan_id]) || $bypass_idle_check;
+        if ($already_registered) {
+            return;
+        }
+        register_shutdown_function(static function () use ($scan_id, &$queued_bypass): void {
+            $use_bypass = !empty($queued_bypass[$scan_id]);
+            unset($queued_bypass[$scan_id]);
             if (ScanLock::get_locked_scan_id() !== $scan_id) {
                 return;
             }
-            self::trigger_loopback_tick($scan_id);
+            self::trigger_loopback_tick($scan_id, $use_bypass);
             if (function_exists('spawn_cron')) {
                 @spawn_cron();
             }
@@ -388,20 +437,42 @@ final class ScanBackgroundWorker {
             ];
         }
 
-        // Check if browser actively polled recently
+        // Check if browser actively polled recently (unless handoff occurred after last touch)
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
         $last_touch = (float) get_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
-        if (!$bypass_idle_check && $last_touch > 0 && (microtime(true) - $last_touch) < self::BROWSER_IDLE_THRESHOLD_SECONDS) {
-            if (class_exists(ScanExecutionTrace::class)) {
-                ScanExecutionTrace::log($locked_id, 'bg_skipped_browser_active', 'Background tick deferred because browser polled within idle window.', [
-                    'touch_age_s' => round(microtime(true) - $last_touch, 2),
-                ]);
+        $handoff_at = (float) get_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+        $handoff_supersedes_touch = ($handoff_at > 0.0 && $handoff_at >= $last_touch);
+
+        if (!$bypass_idle_check && !$handoff_supersedes_touch && $last_touch > 0.0) {
+            $touch_age = microtime(true) - $last_touch;
+            if ($touch_age < self::BROWSER_IDLE_THRESHOLD_SECONDS) {
+                $should_defer = true;
+                if (!$is_testing) {
+                    $wait_seconds = min(9, max(2, (int) ceil(self::BROWSER_IDLE_THRESHOLD_SECONDS - $touch_age) + 1));
+                    @sleep($wait_seconds);
+                    $recheck_touch = (float) get_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
+                    $recheck_handoff = (float) get_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                    if (($recheck_handoff > 0.0 && $recheck_handoff >= $recheck_touch) || $recheck_touch <= $last_touch) {
+                        // Browser went silent / closed during our grace wait; take over immediately!
+                        $should_defer = false;
+                    }
+                    $touch_age = microtime(true) - $recheck_touch;
+                }
+
+                if ($should_defer) {
+                    if (class_exists(ScanExecutionTrace::class)) {
+                        ScanExecutionTrace::log($locked_id, 'bg_skipped_browser_active', 'Background tick deferred because browser polled within idle window.', [
+                            'touch_age_s' => round(max(0.0, $touch_age), 2),
+                        ]);
+                    }
+                    // Browser tab is still active and driving batches; back off and check again in 10s
+                    self::schedule_continuation(10);
+                    return [
+                        'status'  => 'skipped',
+                        'summary' => __('Browser tab is actively driving scan batches.', 'webcare-pro-security'),
+                    ];
+                }
             }
-            // Browser tab is still active and driving batches; back off and check again in 10s
-            self::schedule_continuation(10);
-            return [
-                'status'  => 'skipped',
-                'summary' => __('Browser tab is actively driving scan batches.', 'webcare-pro-security'),
-            ];
         }
 
         // Memory, abort & execution safeguards
@@ -415,14 +486,24 @@ final class ScanBackgroundWorker {
         }
 
         $start_time = microtime(true);
+        $php_max_exec = (int) ini_get('max_execution_time');
+        $slice_budget = self::MAX_CRON_SLICE_SECONDS;
+        if ($php_max_exec > 0) {
+            $slice_budget = min($slice_budget, max(8.0, (float) ($php_max_exec - 12)));
+        }
+
         $total_processed_in_tick = 0;
         $configured_batch = (int) \WebCareProScanner\System\SettingsManager::get('scan_batch_size', 50);
         $batch_size = max(25, min(100, $configured_batch));
 
         $slices = 0;
         $max_slices = 25;
+        $conflict_waits = 0;
 
-        while ($slices < $max_slices && (microtime(true) - $start_time) < self::MAX_CRON_SLICE_SECONDS) {
+        while ($slices < $max_slices && (microtime(true) - $start_time) < $slice_budget) {
+            if ($slices > 0 && ($slice_budget - (microtime(true) - $start_time)) < 4.0) {
+                break;
+            }
             $slices++;
             set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
 
@@ -435,18 +516,35 @@ final class ScanBackgroundWorker {
             $batch_res = ScanController::process_batch($request);
             if (is_wp_error($batch_res)) {
                 $err_code = $batch_res->get_error_code();
-                if (class_exists(ScanExecutionTrace::class)) {
-                    ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch error: ' . $batch_res->get_error_message(), [
-                        'error_code' => $err_code,
-                    ]);
-                }
                 if ($err_code === 'scan_lock_conflict') {
-                    // Browser or another worker holds batch lock; yield gracefully
-                    self::schedule_continuation(5);
+                    // Closing browser's tail batch may still be finishing; wait briefly inside detached worker first
+                    if (!$is_testing && $conflict_waits < 3 && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
+                        $conflict_waits++;
+                        @sleep(2);
+                        continue;
+                    }
+                    $conflict_retries = (int) get_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+                    if (class_exists(ScanExecutionTrace::class)) {
+                        ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch yielded on lock conflict: ' . $batch_res->get_error_message(), [
+                            'error_code' => $err_code,
+                            'retries'    => $conflict_retries + 1,
+                        ]);
+                    }
+                    self::schedule_continuation(4);
+                    if (!$is_testing && $conflict_retries < 5 && ScanLock::get_locked_scan_id() === $locked_id) {
+                        set_transient("webcareproscan_bg_conflict_retries_{$locked_id}", $conflict_retries + 1, 180);
+                        @sleep(2);
+                        self::dispatch_deferred_tick($locked_id, true);
+                    }
                     return [
                         'status'  => 'yielded',
                         'summary' => __('Batch lock currently held by another worker.', 'webcare-pro-security'),
                     ];
+                }
+                if (class_exists(ScanExecutionTrace::class)) {
+                    ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch error: ' . $batch_res->get_error_message(), [
+                        'error_code' => $err_code,
+                    ]);
                 }
                 break;
             }
@@ -454,8 +552,13 @@ final class ScanBackgroundWorker {
             $data = $batch_res instanceof \WP_REST_Response ? $batch_res->get_data() : (array) $batch_res;
             $processed = (int) ($data['processed'] ?? 0);
             $total_processed_in_tick += $processed;
+            if ($processed > 0) {
+                delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+            }
 
             if (!empty($data['is_finished'])) {
+                delete_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
                 // Filesystem queue is complete! Trigger deep audit
                 $audit_request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/deep-audit');
                 $audit_request->set_param('scan_id', $locked_id);
@@ -494,7 +597,8 @@ final class ScanBackgroundWorker {
             self::schedule_continuation(10);
 
             // 2. Defer non-blocking loopback & spawn_cron until shutdown so CronControlCenter's transient mutex never skips our chained tick
-            self::dispatch_deferred_tick($locked_id);
+            $keep_bypass = $bypass_idle_check || ($handoff_at > 0.0 && $handoff_at >= (float) get_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}"));
+            self::dispatch_deferred_tick($locked_id, $keep_bypass);
         } else {
             self::unschedule_continuation();
         }

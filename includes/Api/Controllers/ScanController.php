@@ -674,9 +674,18 @@ final class ScanController extends AbstractApiController {
         }
 
         try {
-            // Record live touch timestamp strictly when request originated from active browser session
+            // Record live touch timestamp ONLY if request started after any explicit browser handoff;
+            // prevents an in-flight batch closing out during tab exit from overwriting handoff state.
+            $browser_started_after_handoff = false;
             if ($is_from_browser) {
-                set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
+                $handoff_at = (float) get_transient("webcareproscan_bg_handoff_at_{$scan_id}");
+                if ($handoff_at <= 0.0 || $batch_start > $handoff_at) {
+                    $browser_started_after_handoff = true;
+                    if ($handoff_at > 0.0) {
+                        delete_transient("webcareproscan_bg_handoff_at_{$scan_id}");
+                    }
+                    set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
+                }
             }
 
             // Record activity timestamp for stale-scan watchdog resilience across multi-hour background runs
@@ -855,7 +864,7 @@ final class ScanController extends AbstractApiController {
                     );
                     // phpcs:enable
                     set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
-                    if ($is_from_browser) {
+                    if ($is_from_browser && ($browser_started_after_handoff || (float) get_transient("webcareproscan_bg_handoff_at_{$scan_id}") < $batch_start)) {
                         set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
                     }
                     if (is_string($batch_worker_token)) {
@@ -1520,6 +1529,8 @@ final class ScanController extends AbstractApiController {
             delete_transient("webcareproscan_scan_last_activity_{$scan_id}");
             delete_transient("webcareproscan_bg_last_tick_{$scan_id}");
             delete_transient("webcareproscan_bg_advance_cooldown_{$scan_id}");
+            delete_transient("webcareproscan_bg_handoff_at_{$scan_id}");
+            delete_transient("webcareproscan_bg_conflict_retries_{$scan_id}");
 
             // Dispatch granular event notifications via NotificationDispatcher
             $is_scheduled_trigger = (($scan_row['trigger_type'] ?? '') === 'scheduled');
@@ -2765,6 +2776,8 @@ final class ScanController extends AbstractApiController {
             delete_transient("webcareproscan_scan_last_activity_{$scan_id}");
             delete_transient("webcareproscan_bg_last_tick_{$scan_id}");
             delete_transient("webcareproscan_bg_advance_cooldown_{$scan_id}");
+            delete_transient("webcareproscan_bg_handoff_at_{$scan_id}");
+            delete_transient("webcareproscan_bg_conflict_retries_{$scan_id}");
             if (!$aborted) {
                 return new \WP_Error(
                     'abort_failed',
@@ -2850,27 +2863,48 @@ final class ScanController extends AbstractApiController {
      * @return \WP_REST_Response
      */
     public static function handoff_to_background(\WP_REST_Request $request) {
-        $scan_id = (int) $request->get_param('scan_id');
+        $json = $request->get_json_params();
+        $scan_id = (int) ($request->get_param('scan_id') ?: ($json['scan_id'] ?? 0));
+        $graceful = !empty($request->get_param('graceful')) || !empty($json['graceful']);
         if ($scan_id <= 0) {
             $scan_id = (int) (ScanLock::get_locked_scan_id() ?? 0);
         }
 
         if ($scan_id > 0 && ScanLock::get_locked_scan_id() === $scan_id) {
             if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context('browser_pagehide_handoff');
-                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'browser_handoff', sprintf('Browser tab closed/navigated away (%s); handing off to background worker.', (string) ($actor['user_login'] ?? 'unknown')));
+                $source = $graceful ? 'browser_visibility_hidden' : 'browser_pagehide_handoff';
+                $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context($source);
+                $msg = $graceful
+                    ? sprintf('Browser tab hidden/minimized (%s); arming background standby worker.', (string) ($actor['user_login'] ?? 'unknown'))
+                    : sprintf('Browser tab closed/navigated away (%s); handing off immediately to background worker.', (string) ($actor['user_login'] ?? 'unknown'));
+                \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'browser_handoff', $msg, [
+                    'graceful' => $graceful ? 1 : 0,
+                ]);
             }
-            delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
+
             set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
-            if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
-                \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(1);
-                \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
+            if ($graceful) {
+                // Keep last_browser_touch intact so an active background-tab JS loop continues uninterrupted,
+                // while the detached worker verifies after 8s and takes over automatically if Chrome freezes the tab.
+                if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                    \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(8);
+                    \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id, false);
+                }
+            } else {
+                // Record explicit handoff timestamp so any stale in-flight browser batch cannot overwrite touch state.
+                set_transient("webcareproscan_bg_handoff_at_{$scan_id}", microtime(true), 300);
+                delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
+                if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                    \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(1);
+                    \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id, true);
+                }
             }
         }
 
         return rest_ensure_response([
-            'success' => true,
-            'scan_id' => $scan_id,
+            'success'  => true,
+            'scan_id'  => $scan_id,
+            'graceful' => $graceful,
         ]);
     }
 

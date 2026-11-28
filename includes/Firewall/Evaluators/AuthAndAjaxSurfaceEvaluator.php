@@ -164,7 +164,9 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $ajax_action = is_string($ajax_action_raw) ? sanitize_text_field(wp_unslash($ajax_action_raw)) : '';
 
         // Burst rate limiter for unauthenticated admin-ajax.php hits
-        if ($is_ajax && !$is_logged_in && !empty($settings['waf_limit_admin_ajax'])) {
+        $is_server_or_scan_loopback = FirewallEngine::is_server_origin_or_loopback($client_ip)
+            || ($ajax_action === 'webcare_scan_bg_tick' && is_string($ctx->formParams['token'] ?? null) && str_contains((string) $ctx->formParams['token'], ':'));
+        if ($is_ajax && !$is_logged_in && !$is_server_or_scan_loopback && !empty($settings['waf_limit_admin_ajax'])) {
             $is_woo_public = !empty($settings['waf_ecommerce_safe_mode']) && in_array($ajax_action, [
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_apply_coupon',
@@ -245,7 +247,10 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $endpoint_name = $is_ajax ? 'admin-ajax.php' : 'admin-post.php';
         $client_ip = $ctx->ip;
 
-        if (FirewallEngine::is_server_origin_or_loopback($client_ip)) {
+        if (
+            FirewallEngine::is_server_origin_or_loopback($client_ip)
+            || ($is_ajax && $action === 'webcare_scan_bg_tick' && is_string($ctx->formParams['token'] ?? null) && str_contains((string) $ctx->formParams['token'], ':'))
+        ) {
             return null;
         }
 

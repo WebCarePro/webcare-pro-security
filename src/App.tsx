@@ -2958,25 +2958,38 @@ Source Code,${escapeCsv(code)}
       })
       .catch((err) => console.warn('Could not load custom scan settings:', err));
 
-    // Immediately check on tab focus/reopen and periodically every 8 seconds if idle
-    const handleVisibilityResume = () => {
-      if (typeof document !== 'undefined' && !document.hidden && !isResumingRef.current) {
-        checkAndResumeActiveScan();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibilityResume);
-
-    // Hand off active scan immediately to server-side background worker when user closes/leaves browser tab
-    const handlePageHideHandoff = () => {
+    // Hand off active scan reliably to server-side background worker across tab close, window exit, or tab backgrounding
+    let lastUnloadHandoffMs = 0;
+    let lastHiddenHandoffMs = 0;
+    const sendBackgroundHandoff = (graceful: boolean) => {
       const activeId = activeScanIdRef.current;
       if (!activeId) return;
+      const nowMs = Date.now();
+      if (!graceful && nowMs - lastUnloadHandoffMs < 1500) return;
+      if (graceful && nowMs - lastHiddenHandoffMs < 15000) return;
+      if (graceful) {
+        lastHiddenHandoffMs = nowMs;
+      } else {
+        lastUnloadHandoffMs = nowMs;
+      }
+
       try {
         const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
         const nonce = (window as any).webcareScannerSettings?.nonce || '';
         const cleanRoot = String(root).replace(/\/$/, '');
-        const url = `${cleanRoot}/scan/handoff`;
+        const payload = JSON.stringify({ scan_id: activeId, graceful });
+
+        // Prefer navigator.sendBeacon on unload/pagehide so OS/Chrome window teardown delivers the handoff reliably
+        if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const beaconUrl = nonce
+            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
+            : `${cleanRoot}/scan/handoff`;
+          const sent = navigator.sendBeacon(beaconUrl, new Blob([payload], { type: 'application/json' }));
+          if (sent) return;
+        }
+
         if (typeof fetch === 'function') {
-          fetch(url, {
+          fetch(`${cleanRoot}/scan/handoff`, {
             method: 'POST',
             keepalive: true,
             credentials: 'same-origin',
@@ -2984,12 +2997,26 @@ Source Code,${escapeCsv(code)}
               'Content-Type': 'application/json',
               ...(nonce ? { 'X-WP-Nonce': nonce } : {}),
             },
-            body: JSON.stringify({ scan_id: activeId }),
+            body: payload,
           }).catch(() => {});
         }
       } catch (_) {}
     };
-    window.addEventListener('pagehide', handlePageHideHandoff);
+
+    // Immediately check on tab focus/reopen or arm background watcher when tab becomes hidden
+    const handleVisibilityResume = () => {
+      if (typeof document === 'undefined') return;
+      if (document.hidden) {
+        sendBackgroundHandoff(true);
+      } else if (!isResumingRef.current) {
+        checkAndResumeActiveScan();
+      }
+    };
+    const handleUnloadHandoff = () => sendBackgroundHandoff(false);
+
+    document.addEventListener('visibilitychange', handleVisibilityResume);
+    window.addEventListener('pagehide', handleUnloadHandoff);
+    window.addEventListener('beforeunload', handleUnloadHandoff);
 
     const activeScanChecker = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
@@ -3000,7 +3027,8 @@ Source Code,${escapeCsv(code)}
 
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityResume);
-      window.removeEventListener('pagehide', handlePageHideHandoff);
+      window.removeEventListener('pagehide', handleUnloadHandoff);
+      window.removeEventListener('beforeunload', handleUnloadHandoff);
       clearInterval(activeScanChecker);
     };
   }, []);
