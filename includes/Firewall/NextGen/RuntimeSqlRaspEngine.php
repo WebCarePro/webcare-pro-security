@@ -413,8 +413,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * Single-pass lexical SQL skeletonizer: strips string literals FIRST before unwrapping
      * conditional comments and stripping standard SQL comments. Prevents block-comment tokens
      * inside quotes from swallowing live SQL keywords between separate string literals.
+     *
+     * @param string $sql
+     * @param bool   $mask_string_literals When true (default), replaces quoted string literals with `''`.
      */
-    public static function normalize_sql_skeleton(string $sql): string {
+    public static function normalize_sql_skeleton(string $sql, bool $mask_string_literals = true): string {
         $len        = strlen($sql);
         $i          = 0;
         $out        = '';
@@ -424,12 +427,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $ch = $sql[$i];
 
             if ($ch === '\'' || $ch === '"') {
-                $quote = $ch;
+                $quote     = $ch;
+                $lit_start = $i;
                 $i++;
                 while ($i < $len) {
                     $c = $sql[$i];
                     if ($c === '\\') {
-                        $i += 2;
+                        $i = min($len, $i + 2);
                         continue;
                     }
                     if ($c === $quote) {
@@ -442,7 +446,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     }
                     $i++;
                 }
-                $out .= "''";
+                $out .= $mask_string_literals ? "''" : substr($sql, $lit_start, $i - $lit_start);
                 continue;
             }
 
@@ -550,7 +554,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // Single-pass lexical SQL skeletonizer: mask string literals FIRST before stripping comments
         // so `'/*' ... '*/'` cannot conceal UNION SELECT between two literals.
-        $skeleton = self::normalize_sql_skeleton($trimmed);
+        $skeleton    = self::normalize_sql_skeleton($trimmed, true);
+        $uncommented = self::normalize_sql_skeleton($trimmed, false);
 
         // 1. Cross-table UNION SELECT touching credential, options, or WooCommerce sensitive tables
         if (preg_match('/\bUNION\s+(?:(?:ALL|DISTINCT)\s+)?SELECT\b/i', $skeleton)
@@ -561,7 +566,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // 2. INFORMATION_SCHEMA metadata probing or time/file SQLi primitives in unquoted SQL skeleton
         if (preg_match('/\bINFORMATION_SCHEMA\.(?:TABLES|COLUMNS|SCHEMATA|USER_PRIVILEGES)\b/i', $skeleton)) {
-            if (self::is_legitimate_security_or_core_caller() || self::is_safe_single_table_existence_check($skeleton)) {
+            if (self::is_legitimate_security_or_core_caller() || self::is_safe_single_table_existence_check($skeleton, $uncommented)) {
                 return null;
             }
             return 'INFORMATION_SCHEMA_PROBE';
@@ -602,7 +607,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
         if (
             preg_match('/^\s*UPDATE\s+`?' . $options_tbl . '`?\s+SET\b/i', $skeleton)
-            && preg_match('/\b(?:siteurl|home|users_can_register|default_role|active_plugins|admin_email)\b/i', $trimmed)
+            && self::is_critical_options_table_mutation($uncommented)
         ) {
             return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
         }
@@ -632,37 +637,517 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
-     * Allow benign standalone single-table existence/engine checks against INFORMATION_SCHEMA.TABLES
-     * (e.g. `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '...'`),
-     * while blocking any UNION, subquery injection, wildcard schema enumeration, or column/privilege probing.
+     * Sensitive tables that must never be exposed via unauthenticated INFORMATION_SCHEMA queries
+     * (except verified security scanners / Core schema maintenance).
+     *
+     * @return string[]
      */
-    private static function is_safe_single_table_existence_check(string $skeleton): bool {
-        // Must strictly target INFORMATION_SCHEMA.TABLES (never COLUMNS, SCHEMATA, or USER_PRIVILEGES)
-        if (preg_match('/\bINFORMATION_SCHEMA\.(?:COLUMNS|SCHEMATA|USER_PRIVILEGES|SCHEMA_PRIVILEGES|TABLE_PRIVILEGES)\b/i', $skeleton)) {
+    private static function get_sensitive_rasp_table_names(): array {
+        global $wpdb;
+        $prefix = isset($wpdb->prefix) ? (string) $wpdb->prefix : 'wp_';
+
+        return array_values(array_unique(array_filter([
+            isset($wpdb->users) ? strtolower((string) $wpdb->users) : strtolower($prefix . 'users'),
+            isset($wpdb->usermeta) ? strtolower((string) $wpdb->usermeta) : strtolower($prefix . 'usermeta'),
+            isset($wpdb->options) ? strtolower((string) $wpdb->options) : strtolower($prefix . 'options'),
+            strtolower($prefix . 'wc_orders'),
+            strtolower($prefix . 'woocommerce_api_keys'),
+            'wp_users',
+            'wp_usermeta',
+            'wp_options',
+            'wp_wc_orders',
+            'wp_woocommerce_api_keys',
+        ])));
+    }
+
+    /**
+     * Normalize safe single-table / single-column existence AST variants against INFORMATION_SCHEMA.(TABLES|COLUMNS):
+     * strips optional `(SELECT DATABASE())` wrapper inside TABLE_SCHEMA equality and optional `SELECT EXISTS (...)` wrapper.
+     */
+    private static function normalize_metadata_probe_ast(string $skeleton): string {
+        $ast = (string) preg_replace(
+            '/\b(`?TABLE_SCHEMA`?\s*=\s*)\(\s*SELECT\s+DATABASE\s*\(\s*\)\s*\)/i',
+            '$1DATABASE()',
+            $skeleton
+        );
+        if (preg_match('/^\s*SELECT\s+EXISTS\s*\((.+)\)\s*(?:AS\s+`?[a-zA-Z0-9_]+`?)?\s*;?\s*$/is', $ast, $m)) {
+            $ast = trim($m[1]);
+        }
+        return $ast;
+    }
+
+    /**
+     * Unescape SQL literal content (handling doubled quotes and backslash escapes).
+     */
+    private static function unquote_sql_literal(string $quoted_literal): string {
+        if (strlen($quoted_literal) < 2) {
+            return $quoted_literal;
+        }
+        $quote = $quoted_literal[0];
+        if (($quote !== '\'' && $quote !== '"') || !str_ends_with($quoted_literal, $quote)) {
+            return $quoted_literal;
+        }
+        $inner = substr($quoted_literal, 1, -1);
+        $inner = str_replace([$quote . $quote, '\\' . $quote, '\\\\'], [$quote, $quote, '\\'], $inner);
+        return $inner;
+    }
+
+    /**
+     * Extract all quoted string literals from a comment-unwrapped SQL fragment.
+     *
+     * @return string[]
+     */
+    private static function extract_sql_string_literals(string $fragment): array {
+        $literals = [];
+        if (preg_match_all('/\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*"/', $fragment, $matches)) {
+            foreach ($matches[0] as $raw) {
+                $literals[] = self::unquote_sql_literal($raw);
+            }
+        }
+        return $literals;
+    }
+
+    /**
+     * Check whether any extracted literal in a comment-unwrapped SQL fragment names a sensitive Core/WC table.
+     */
+    private static function sql_references_sensitive_table_literal(string $uncommented_sql): bool {
+        if ($uncommented_sql === '') {
+            return false;
+        }
+        $sensitive = self::get_sensitive_rasp_table_names();
+        foreach (self::extract_sql_string_literals($uncommented_sql) as $lit) {
+            $normalized = strtolower(str_replace(['\\%', '\\_'], ['%', '_'], trim($lit)));
+            if ($normalized !== '' && in_array($normalized, $sensitive, true)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Split a comment-unwrapped SQL statement at the top-level `WHERE` keyword (outside quotes, backticks, and parens).
+     *
+     * @return array{0: string, 1: string, 2: bool} [before_where, after_where, has_where]
+     */
+    private static function split_top_level_sql_where(string $uncommented): array {
+        $len         = strlen($uncommented);
+        $i           = 0;
+        $paren_depth = 0;
+
+        while ($i < $len) {
+            $ch = $uncommented[$i];
+
+            if ($ch === '\'' || $ch === '"') {
+                $quote = $ch;
+                $i++;
+                while ($i < $len) {
+                    $c = $uncommented[$i];
+                    if ($c === '\\') {
+                        $i = min($len, $i + 2);
+                        continue;
+                    }
+                    if ($c === $quote) {
+                        if (($i + 1) < $len && $uncommented[$i + 1] === $quote) {
+                            $i += 2;
+                            continue;
+                        }
+                        $i++;
+                        break;
+                    }
+                    $i++;
+                }
+                continue;
+            }
+
+            if ($ch === '`') {
+                $i++;
+                while ($i < $len) {
+                    $c = $uncommented[$i];
+                    if ($c === '`') {
+                        if (($i + 1) < $len && $uncommented[$i + 1] === '`') {
+                            $i += 2;
+                            continue;
+                        }
+                        $i++;
+                        break;
+                    }
+                    $i++;
+                }
+                continue;
+            }
+
+            if ($ch === '(') {
+                $paren_depth++;
+                $i++;
+                continue;
+            }
+            if ($ch === ')') {
+                if ($paren_depth > 0) {
+                    $paren_depth--;
+                }
+                $i++;
+                continue;
+            }
+
+            if ($paren_depth === 0 && ($ch === 'w' || $ch === 'W') && ($i + 5) <= $len) {
+                $prev_ok = ($i === 0) || !preg_match('/[a-zA-Z0-9_]/', $uncommented[$i - 1]);
+                $next_ok = (($i + 5) === $len) || !preg_match('/[a-zA-Z0-9_]/', $uncommented[$i + 5]);
+                if ($prev_ok && $next_ok && strcasecmp(substr($uncommented, $i, 5), 'WHERE') === 0) {
+                    return [
+                        substr($uncommented, 0, $i),
+                        substr($uncommented, $i + 5),
+                        true,
+                    ];
+                }
+            }
+
+            $i++;
+        }
+
+        return [$uncommented, '', false];
+    }
+
+    /**
+     * Verify whether an `UPDATE {$wpdb->options} SET ...` query mutates a critical option
+     * (`siteurl`, `home`, `users_can_register`, `default_role`, `active_plugins`, `admin_email`, `*_user_roles`)
+     * or omits a strict `option_name` literal predicate, without false-positiving when serialized `option_value` payloads
+     * happen to mention words like `home` or `siteurl`.
+     */
+    private static function is_critical_options_table_mutation(string $uncommented): bool {
+        [$set_part, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
+        $critical_pattern = '/^(?:siteurl|home|users_can_register|default_role|active_plugins|admin_email|.+_user_roles)$/i';
+
+        // Unconditional mass UPDATE across wp_options (no WHERE clause) is always critical
+        if (!$has_where || trim($where_part) === '') {
+            return true;
+        }
+
+        // Reject attempts in SET to rename option_name directly into a critical option or use an expression
+        if (preg_match('/\b`?option_name`?\s*=\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*"|[^\s,;]+)/i', $set_part, $set_match)) {
+            $raw_assigned = trim($set_match[1]);
+            $is_quoted    = (str_starts_with($raw_assigned, '\'') || str_starts_with($raw_assigned, '"'));
+            if (!$is_quoted) {
+                return true;
+            }
+            $assigned_name = trim(self::unquote_sql_literal($raw_assigned));
+            if (preg_match($critical_pattern, $assigned_name) === 1) {
+                return true;
+            }
+        }
+
+        // Inspect WHERE clause structure (masking literals) for boolean/subquery/function bypasses or hex literals
+        $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+        if (
+            preg_match('/\b(?:OR|LIKE|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX)\b|!=|<>/i', $where_skeleton)
+            || preg_match('/\b0x[0-9a-f]{4,}\b/i', $where_part)
+        ) {
+            return true;
+        }
+
+        // Require at least one explicit literal binding on option_name (= '...' or IN ('...', ...))
+        // so `WHERE option_id = 1` or `WHERE 1 = 1` cannot overwrite `siteurl` / `home` blindly.
+        $has_option_name_eq = preg_match('/\b`?option_name`?\s*=\s*\'\'/i', $where_skeleton) === 1;
+        $has_option_name_in = preg_match('/\b`?option_name`?\s+IN\s*\(\s*\'\'(?:\s*,\s*\'\')*\s*\)/i', $where_skeleton) === 1;
+        if (!$has_option_name_eq && !$has_option_name_in) {
+            return true;
+        }
+
+        // Inspect all quoted literals in WHERE against critical option names
+        foreach (self::extract_sql_string_literals($where_part) as $lit) {
+            if (preg_match($critical_pattern, trim($lit)) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Allow benign standalone single-table/single-column existence checks against INFORMATION_SCHEMA.(TABLES|COLUMNS)
+     * (e.g. `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '...'`),
+     * while blocking any UNION, subquery injection, wildcard schema enumeration, or column enumeration.
+     */
+    private static function is_safe_single_table_existence_check(string $skeleton, string $uncommented_sql = ''): bool {
+        // Must never target privilege or global schema enumeration views
+        if (preg_match('/\bINFORMATION_SCHEMA\.(?:SCHEMATA|USER_PRIVILEGES|SCHEMA_PRIVILEGES|TABLE_PRIVILEGES)\b/i', $skeleton)) {
             return false;
         }
 
-        // Reject UNION, stacked statements, subqueries, JOINs, string-aggregation, or timing/error primitives
-        if (preg_match('/\b(?:UNION|JOIN|GROUP_CONCAT|CONCAT|CONCAT_WS|CHAR|HEX|UNHEX|SLEEP|BENCHMARK|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO)\b|;/i', $skeleton)) {
+        // Reject UNION, stacked statements, JOINs, string-aggregation, or timing/error primitives
+        if (preg_match('/\b(?:UNION|JOIN|GROUP_CONCAT|CONCAT|CONCAT_WS|CHAR|HEX|UNHEX|SLEEP|BENCHMARK|PG_SLEEP|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO)\b|;/i', $skeleton)) {
             return false;
         }
 
-        // Reject subqueries (any secondary SELECT keyword)
-        if (preg_match_all('/\bSELECT\b/i', $skeleton) !== 1) {
+        // Reject OR/REGEX/inequality probes
+        if (preg_match('/\b(?:OR|REGEXP|RLIKE)\b|!=|<>/i', $skeleton)) {
             return false;
         }
 
-        // Primary FROM source must be INFORMATION_SCHEMA.TABLES and must bind an exact literal TABLE_NAME = ''
-        if (!preg_match('/^\s*SELECT\s+[a-zA-Z0-9_.*(),\s`]+\s+FROM\s+`?INFORMATION_SCHEMA`?\s*\.\s*`?TABLES`?\s+WHERE\b/i', $skeleton)) {
+        $ast_skeleton = self::normalize_metadata_probe_ast($skeleton);
+
+        // Reject arbitrary subqueries (any secondary SELECT outside allowed EXISTS / (SELECT DATABASE()) wrappers)
+        if (preg_match_all('/\bSELECT\b/i', $ast_skeleton) !== 1) {
             return false;
         }
 
-        // Require exact literal equality on TABLE_NAME (masked to '' by normalize_sql_skeleton) without OR/LIKE wildcards
-        if (preg_match('/\b(?:OR|LIKE|REGEXP|RLIKE)\b|!=|<>/i', $skeleton)) {
+        // Primary FROM source must be INFORMATION_SCHEMA.TABLES or INFORMATION_SCHEMA.COLUMNS
+        if (!preg_match('/^\s*SELECT\s+[a-zA-Z0-9_.*(),\s`\']+\s+FROM\s+`?INFORMATION_SCHEMA`?\s*\.\s*`?(TABLES|COLUMNS)`?(?:\s+(?:AS\s+)?`?[a-zA-Z0-9_]+`?)?\s+WHERE\b/i', $ast_skeleton, $from_match)) {
             return false;
         }
 
-        return preg_match('/\b`?TABLE_NAME`?\s*=\s*\'\'/i', $skeleton) === 1;
+        $meta_table = strtoupper($from_match[1]);
+
+        if ($meta_table === 'COLUMNS') {
+            // Standalone AST allowlist for COLUMNS strictly requires BOTH literal TABLE_NAME = '' AND COLUMN_NAME = ''
+            // (so wildcard column dumps like `SELECT column_name FROM information_schema.columns WHERE table_name = 'wp_users'` remain blocked),
+            // and never permits LIKE or sensitive core tables in standalone mode.
+            if (preg_match('/\bLIKE\b/i', $ast_skeleton)) {
+                return false;
+            }
+            if (self::sql_references_sensitive_table_literal($uncommented_sql)) {
+                return false;
+            }
+            return preg_match('/\b`?TABLE_NAME`?\s*=\s*\'\'/i', $ast_skeleton) === 1
+                && preg_match('/\b`?COLUMN_NAME`?\s*=\s*\'\'/i', $ast_skeleton) === 1;
+        }
+
+        // INFORMATION_SCHEMA.TABLES: allow exact equality `TABLE_NAME = ''`
+        if (!preg_match('/\bLIKE\b/i', $ast_skeleton)) {
+            return preg_match('/\b`?TABLE_NAME`?\s*=\s*\'\'/i', $ast_skeleton) === 1;
+        }
+
+        // If `LIKE` is present, permit ONLY a single `TABLE_NAME LIKE '...'` whose pattern has ZERO unescaped `%` wildcards
+        if ($uncommented_sql === '' || preg_match_all('/\bLIKE\b/i', $ast_skeleton) !== 1) {
+            return false;
+        }
+        if (preg_match('/\b`?TABLE_NAME`?\s+LIKE\s+(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*")/i', $uncommented_sql, $like_match) !== 1) {
+            return false;
+        }
+        $like_inner      = self::unquote_sql_literal($like_match[1]);
+        $without_escaped = str_replace(['\\\\%', '\\%'], ['', ''], $like_inner);
+        return !str_contains($without_escaped, '%');
+    }
+
+    /**
+     * Runtime verification for legitimate WordPress Core / installed Plugin / Theme schema metadata queries
+     * against INFORMATION_SCHEMA.(TABLES|COLUMNS) (e.g. AffiliateWP DB trait schema/column introspection).
+     *
+     * Enforces 5 invariants:
+     * 1) No comment-splitting on `INFORMATION_SCHEMA.(TABLES|COLUMNS)` in raw SQL.
+     * 2) AST-pure standalone SELECT with zero UNION/JOIN/subquery/CONCAT/GROUP_CONCAT/timing/file primitives.
+     * 3) Explicit `TABLE_SCHEMA` or `TABLE_NAME` WHERE boundary and NO sensitive credential/options/order tables.
+     * 4) `realpath()`-verified originator inside WP Core, installed plugins, mu-plugins, or themes (never eval/uploads/symlinks).
+     * 5) Zero HTTP request-input taint correlation (no `information_schema`, SQLi markers, or queried table/column in inputs).
+     *
+     * @param string     $sql
+     * @param array|null $backtrace_frames Optional override for deterministic unit testing.
+     * @param array|null $request_inputs   Optional guest parameter map override (`['get' => ..., 'post' => ..., 'raw' => ...]`).
+     */
+    public static function is_verified_runtime_schema_metadata_query(string $sql, ?array $backtrace_frames = null, ?array $request_inputs = null): bool {
+        $trimmed = trim($sql);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        // 1. Raw SQL must reference INFORMATION_SCHEMA.TABLES or .COLUMNS without comment-splitting obfuscation
+        if (preg_match('/\bINFORMATION_SCHEMA\s*\.\s*(?:TABLES|COLUMNS)\b/i', $trimmed) !== 1) {
+            return false;
+        }
+
+        $skeleton    = self::normalize_sql_skeleton($trimmed, true);
+        $uncommented = self::normalize_sql_skeleton($trimmed, false);
+
+        // Reject privilege/schema dumps or injection/extraction primitives
+        if (preg_match('/\bINFORMATION_SCHEMA\.(?:SCHEMATA|USER_PRIVILEGES|SCHEMA_PRIVILEGES|TABLE_PRIVILEGES)\b/i', $skeleton)) {
+            return false;
+        }
+        if (preg_match('/\b(?:UNION|JOIN|GROUP_CONCAT|CONCAT|CONCAT_WS|CHAR|HEX|UNHEX|SLEEP|BENCHMARK|PG_SLEEP|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO|OR|REGEXP|RLIKE)\b|;|!=|<>/i', $skeleton)) {
+            return false;
+        }
+
+        $ast_skeleton = self::normalize_metadata_probe_ast($skeleton);
+        if (preg_match_all('/\bSELECT\b/i', $ast_skeleton) !== 1) {
+            return false;
+        }
+        if (preg_match('/^\s*SELECT\s+[a-zA-Z0-9_.*(),\s`\']+\s+FROM\s+`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS)`?(?:\s+(?:AS\s+)?`?[a-zA-Z0-9_]+`?)?\s+WHERE\b/i', $ast_skeleton) !== 1) {
+            return false;
+        }
+
+        // 2. Must bind TABLE_SCHEMA or TABLE_NAME and must NEVER target sensitive core/commerce credential tables
+        [, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
+        if (!$has_where || trim($where_part) === '') {
+            return false;
+        }
+        $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+        if (
+            preg_match('/\b`?TABLE_SCHEMA`?\s*=/i', $where_skeleton) !== 1
+            && preg_match('/\b`?TABLE_NAME`?\s*(?:=|LIKE)\s*\'\'/i', $where_skeleton) !== 1
+        ) {
+            return false;
+        }
+        if (self::sql_references_sensitive_table_literal($uncommented)) {
+            return false;
+        }
+
+        // 3. Verify genuine installed WordPress Core / Plugin / MU-Plugin / Theme PHP caller via realpath()
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance verification for runtime schema introspection
+        $frames       = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
+        $origin_frame = null;
+        foreach ($frames as $frame) {
+            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
+            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+                continue;
+            }
+            $origin_frame = $frame;
+            break;
+        }
+        if (!$origin_frame || empty($origin_frame['file'])) {
+            return false;
+        }
+
+        $origin_raw  = (string) $origin_frame['file'];
+        $origin_norm = wp_normalize_path($origin_raw);
+        if (
+            str_contains($origin_norm, "eval()'d code")
+            || str_contains($origin_norm, '/wp-content/uploads/')
+            || str_ends_with($origin_norm, '/wp-admin/admin-ajax.php')
+            || str_ends_with($origin_norm, '/wp-admin/admin-post.php')
+            || str_ends_with($origin_norm, '/xmlrpc.php')
+            || str_ends_with($origin_norm, '/wp-cron.php')
+        ) {
+            return false;
+        }
+
+        $origin_real = realpath($origin_raw);
+        if ($origin_real === false) {
+            return false;
+        }
+        $resolved_origin = wp_normalize_path($origin_real);
+        if (!str_ends_with(strtolower($resolved_origin), '.php') || str_contains($resolved_origin, '/wp-content/uploads/')) {
+            return false;
+        }
+
+        $candidate_roots = [];
+        if (defined('WP_PLUGIN_DIR') && WP_PLUGIN_DIR !== '') {
+            $candidate_roots[] = (string) WP_PLUGIN_DIR;
+        }
+        if (defined('WPMU_PLUGIN_DIR') && WPMU_PLUGIN_DIR !== '') {
+            $candidate_roots[] = (string) WPMU_PLUGIN_DIR;
+        }
+        if (defined('WP_CONTENT_DIR') && WP_CONTENT_DIR !== '') {
+            $candidate_roots[] = rtrim((string) WP_CONTENT_DIR, '/\\') . '/themes';
+        }
+        if (defined('ABSPATH') && ABSPATH !== '') {
+            $wpinc = defined('WPINC') ? (string) WPINC : 'wp-includes';
+            $candidate_roots[] = rtrim((string) ABSPATH, '/\\') . '/' . $wpinc;
+            $candidate_roots[] = rtrim((string) ABSPATH, '/\\') . '/wp-admin';
+        }
+
+        $caller_verified = false;
+        foreach ($candidate_roots as $root) {
+            $root_real = realpath($root);
+            if ($root_real === false) {
+                continue;
+            }
+            $root_dir = rtrim(wp_normalize_path($root_real), '/') . '/';
+            if (str_starts_with($resolved_origin, $root_dir)) {
+                $caller_verified = true;
+                break;
+            }
+        }
+        if (!$caller_verified) {
+            return false;
+        }
+
+        // 4. Request taint correlation: inspect guest inputs for schema/SQLi markers or injected table/column names
+        $param_values = [];
+        $raw_surfaces = [];
+
+        if ($request_inputs !== null) {
+            self::flatten_taint_strings($request_inputs['params'] ?? $request_inputs, $param_values);
+            self::flatten_taint_strings($request_inputs['surfaces'] ?? [], $raw_surfaces);
+        } else {
+            // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Read-only taint correlation across raw guest request inputs
+            self::flatten_taint_strings($_GET ?? [], $param_values);
+            self::flatten_taint_strings($_POST ?? [], $param_values);
+            self::flatten_taint_strings($_COOKIE ?? [], $param_values);
+            foreach (['REQUEST_URI', 'QUERY_STRING', 'PATH_INFO', 'HTTP_USER_AGENT', 'HTTP_REFERER'] as $srv_key) {
+                if (isset($_SERVER[$srv_key]) && is_string($_SERVER[$srv_key]) && $_SERVER[$srv_key] !== '') {
+                    $raw_surfaces[] = (string) wp_unslash($_SERVER[$srv_key]);
+                }
+            }
+            // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        }
+
+        $where_identifiers = [];
+        if (preg_match_all('/\b`?(?:TABLE_NAME|COLUMN_NAME)`?\s*(?:=|LIKE)\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*")/i', $where_part, $id_matches)) {
+            foreach ($id_matches[1] as $raw_lit) {
+                $val = strtolower(trim(str_replace(['\\\\%', '\\%', '\\_'], ['', '', '_'], self::unquote_sql_literal($raw_lit))));
+                if (strlen($val) >= 3) {
+                    $where_identifiers[] = $val;
+                }
+            }
+        }
+
+        foreach (array_merge($param_values, $raw_surfaces) as $raw_in) {
+            $decoded = $raw_in;
+            for ($pass = 0; $pass < 2; $pass++) {
+                $next = rawurldecode($decoded);
+                if ($next === $decoded) {
+                    break;
+                }
+                $decoded = $next;
+            }
+            $cleaned = (string) preg_replace('/\/\*[\s\S]*?\*\//', '', $decoded);
+            if (
+                stripos($cleaned, 'information_schema') !== false
+                || preg_match('/\b(?:union\s+(?:all\s+|distinct\s+)?select|extractvalue|updatexml|benchmark|pg_sleep|into\s+(?:out|dump)file|load_file)\b|\bsleep\s*\(/i', $cleaned) === 1
+            ) {
+                return false;
+            }
+        }
+
+        if (!empty($where_identifiers)) {
+            foreach ($param_values as $param_val) {
+                $norm_param = strtolower(trim(str_replace(['\\\\%', '\\%', '\\_'], ['', '', '_'], rawurldecode($param_val))));
+                if ($norm_param === '') {
+                    continue;
+                }
+                foreach ($where_identifiers as $sql_id) {
+                    if ($norm_param === $sql_id || (str_contains($norm_param, $sql_id) && preg_match('/[\'"()=;]/', $param_val) === 1)) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Collect bounded scalar strings from nested arrays for request-taint inspection.
+     *
+     * @param mixed    $input
+     * @param string[] $out
+     */
+    private static function flatten_taint_strings(mixed $input, array &$out, int $depth = 0): void {
+        if ($depth > 4 || count($out) >= 256) {
+            return;
+        }
+        if (is_string($input)) {
+            if ($input !== '' && strlen($input) <= 4096) {
+                $out[] = $input;
+            }
+            return;
+        }
+        if (is_array($input)) {
+            foreach ($input as $v) {
+                self::flatten_taint_strings($v, $out, $depth + 1);
+                if (count($out) >= 256) {
+                    return;
+                }
+            }
+        }
     }
 
     /**
@@ -1391,6 +1876,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
             $anomaly = self::detect_sql_anomaly($query);
             if ($anomaly === null) {
+                return $query;
+            }
+
+            if (
+                $anomaly === 'INFORMATION_SCHEMA_PROBE'
+                && self::is_verified_runtime_schema_metadata_query($query)
+            ) {
                 return $query;
             }
 

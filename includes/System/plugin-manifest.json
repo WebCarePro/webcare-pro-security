@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-29T13:10:52.632Z",
+  "generated_at": "2026-11-29T13:26:19.933Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -520,8 +520,8 @@
       "size": 101214
     },
     "includes/Firewall/CAF/CloudflareSlotOptimizer.php": {
-      "sha256": "211a3a5393f52af9ec2e47dda1c3edeebc9ed876dcdfa7d0469f5543511c1ac4",
-      "size": 35644
+      "sha256": "a444bd89bac7c51e9f4a20ead437790b660fbfa91275a441c7a9fd9046234d09",
+      "size": 35720
     },
     "includes/Firewall/CAF/ConflictAvoidanceEngine.php": {
       "sha256": "ef0c3adb3cb5a4938a142b9bbde17d7387fa94767994790ee2180935e0b0eb92",
@@ -724,8 +724,8 @@
       "size": 21068
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "43b31ab0c091b97e92add429ba00178c19964c861f29059eb669f26908690051",
-      "size": 68804
+      "sha256": "fa8ea6b8ee8b36d859e9cfb7aa7c7cfa941dcd3fcd9aa17069bddd0fc56cc31a",
+      "size": 90607
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "6fb903f1e5f4f42372718156306b49c49f52eef97d3826a09d95e17c5bd70da6",

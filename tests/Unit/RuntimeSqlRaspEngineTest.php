@@ -259,4 +259,110 @@ class RuntimeSqlRaspEngineTest extends TestCase {
             ['file' => '/tmp/evil/plugins/wordfence/lib/wfUpdateCheck.php'],
         ]));
     }
+
+    public function testSafeMetadataExistenceVariantsAllowSafeChecksWhileBlockingProbes(): void {
+        $existsCheck = "SELECT EXISTS (SELECT 1 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 's3xDB_affiliate_wp_affiliates')";
+        $this->assertNull(RuntimeSqlRaspEngine::detect_sql_anomaly($existsCheck));
+
+        $subqueryDbCheck = "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = (SELECT DATABASE()) AND table_name = 's3xDB_affiliate_wp_referrals'";
+        $this->assertNull(RuntimeSqlRaspEngine::detect_sql_anomaly($subqueryDbCheck));
+
+        $escapedLikeCheck = "SELECT TABLE_NAME FROM information_schema.tables AS t WHERE t.table_schema = 'stealthformen_db' AND t.table_name LIKE 's3xDB\\_affiliate\\_wp\\_visits' LIMIT 1";
+        $this->assertNull(RuntimeSqlRaspEngine::detect_sql_anomaly($escapedLikeCheck));
+
+        $singleColCheck = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 's3xDB_affiliate_wp_affiliates' AND COLUMN_NAME = 'status'";
+        $this->assertNull(RuntimeSqlRaspEngine::detect_sql_anomaly($singleColCheck));
+
+        // Wildcard LIKE enumeration must still be blocked by static AST inspection
+        $wildcardLikeProbe = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE 's3xDB_%'";
+        $this->assertSame('INFORMATION_SCHEMA_PROBE', RuntimeSqlRaspEngine::detect_sql_anomaly($wildcardLikeProbe));
+
+        // Sensitive core table column probe must still be blocked even with COLUMN_NAME specified
+        $sensitiveColProbe = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wp_users' AND COLUMN_NAME = 'user_pass'";
+        $this->assertSame('INFORMATION_SCHEMA_PROBE', RuntimeSqlRaspEngine::detect_sql_anomaly($sensitiveColProbe));
+    }
+
+    public function testVerifiedRuntimeSchemaMetadataQueryAllowsInstalledPluginAndBlocksTaint(): void {
+        $pluginRoot  = rtrim(str_replace('\\', '/', (string) WP_PLUGIN_DIR), '/');
+        $affwpTrait  = $this->createTempFile($pluginRoot . '/affiliate-wp/includes/utils/traits/trait-db.php');
+        $affwpQuery  = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = 'stealthformen_db' AND TABLE_NAME = 's3xDB_affiliate_wp_affiliates'";
+        $tableDump   = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()";
+        $cleanInputs = [
+            'params'   => ['wc-ajax' => 'ppc-sdk-v6-client-token', 'srsltid' => 'AY6E963W0uBCD6'],
+            'surfaces' => ['/?wc-ajax=ppc-sdk-v6-client-token', 'https://stealthformen.com/cart/'],
+        ];
+
+        $this->assertTrue(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($affwpQuery, [['file' => $affwpTrait]], $cleanInputs),
+            'Hardcoded schema check from verified installed plugin with untainted guest inputs must be allowed.'
+        );
+        $this->assertTrue(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($tableDump, [['file' => $affwpTrait]], $cleanInputs)
+        );
+
+        // Request-tainted table name or schema marker must be rejected
+        $taintedTable = ['params' => ['tbl' => 's3xDB_affiliate_wp_affiliates'], 'surfaces' => ['/?tbl=s3xDB_affiliate_wp_affiliates']];
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($affwpQuery, [['file' => $affwpTrait]], $taintedTable)
+        );
+
+        $taintedSchema = ['params' => ['q' => "1' UNION SELECT table_name FROM information_schema.tables"], 'surfaces' => []];
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($affwpQuery, [['file' => $affwpTrait]], $taintedSchema)
+        );
+
+        // Sensitive core table query must fail closed even from an installed plugin frame
+        $sensitiveCore = "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'wp_users'";
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($sensitiveCore, [['file' => $affwpTrait]], $cleanInputs)
+        );
+
+        // Comment-obfuscated keyword splitting or UNION injection must always be rejected
+        $commentSplit = "SELECT COLUMN_NAME FROM INFOR/**/MATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = 'db' AND TABLE_NAME = 's3xDB_affiliate_wp_affiliates'";
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($commentSplit, [['file' => $affwpTrait]], $cleanInputs)
+        );
+
+        // Eval, generic admin-ajax frame, or uploads path must be rejected
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($affwpQuery, [['file' => $affwpTrait . "(12) : eval()'d code"]], $cleanInputs)
+        );
+        $outsideRoot = sys_get_temp_dir() . '/webcare-evil-plugin-' . bin2hex(random_bytes(3));
+        $symlinkPath = $pluginRoot . '/webcare-symlink-escape';
+        if ($this->createDirectorySymlink($outsideRoot, $symlinkPath)) {
+            $escapedFile = $this->createTempFile($outsideRoot . '/db.php');
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($affwpQuery, [['file' => $symlinkPath . '/db.php']], $cleanInputs)
+            );
+            unset($escapedFile);
+        }
+    }
+
+    public function testCriticalOptionsMutationInspectsTargetInsteadOfSerializedValues(): void {
+        // Benign update_option('cron' / transient) whose serialized value contains "home" / "siteurl" / "active_plugins"
+        $benignOptionUpdate = "UPDATE `wp_options` SET `option_value` = 'a:3:{s:4:\"home\";s:26:\"https://stealthformen.com/\";s:7:\"siteurl\";s:26:\"https://stealthformen.com/\";s:14:\"active_plugins\";a:0:{}}', `autoload` = 'off' WHERE `option_name` = '_transient_wc_nav_cache'";
+        $this->assertNull(
+            RuntimeSqlRaspEngine::detect_sql_anomaly($benignOptionUpdate),
+            'Benign wp_options update with "home"/"siteurl" inside option_value must not trigger UNAUTH_CRITICAL_OPTION_SQL_MUTATION.'
+        );
+
+        $benignAutoloadBatch = "UPDATE `wp_options` SET `autoload` = 'off' WHERE `option_name` IN ('_transient_a', 'theme_mods_stealth')";
+        $this->assertNull(RuntimeSqlRaspEngine::detect_sql_anomaly($benignAutoloadBatch));
+
+        // Actual critical option mutations must remain blocked
+        $siteurlAttack = "UPDATE `wp_options` SET `option_value` = 'https://evil.example' WHERE `option_name` = 'siteurl'";
+        $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($siteurlAttack));
+
+        $regAttack = "UPDATE wp_options SET option_value = '1' WHERE /*!50000 option_name = 'users_can_register' */";
+        $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($regAttack));
+
+        $idAttack = "UPDATE wp_options SET option_value = 'https://evil.example' WHERE option_id = 1";
+        $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($idAttack));
+
+        $concatAttack = "UPDATE wp_options SET option_value = 'https://evil.example' WHERE option_name = CONCAT('ho', 'me')";
+        $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($concatAttack));
+
+        $setRenameAttack = "UPDATE wp_options SET option_name = 'active_plugins', option_value = 'a:0:{}' WHERE option_name = 'cron'";
+        $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($setRenameAttack));
+    }
 }

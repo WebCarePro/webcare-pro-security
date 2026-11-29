@@ -677,11 +677,11 @@ class CloudflareSlotOptimizer {
             : class_exists('WooCommerce');
 
         $login_paths = $has_woo
-            ? '{"/wp-login.php" "/wp-register.php" "/my-account"}'
+            ? '{"/wp-login.php" "/wp-register.php" "/my-account" "/my-account/"}'
             : '{"/wp-login.php" "/wp-register.php"}';
 
         $clauses = [
-            '((http.request.uri.path in ' . $login_paths . ') and (cf.client.bot or cf.threat_score gt 15 or not http.request.version in {"HTTP/2" "HTTP/3"}))',
+            '((http.request.uri.path in ' . $login_paths . ') and (cf.client.bot or cf.threat_score gt 15 or not http.request.version in {"HTTP/2" "HTTP/3"} or (http.request.method eq "POST" and http.user_agent eq "")))',
             '((http.request.uri.path eq "/wp-comments-post.php") and http.request.method eq "POST" and (http.referer eq "" or http.request.version eq "HTTP/1.0" or cf.client.bot))',
             '(lower(http.user_agent) contains "sqlmap" or lower(http.user_agent) contains "wpscan" or lower(http.user_agent) contains "nuclei" or lower(http.user_agent) contains "nikto" or lower(http.user_agent) contains "masscan" or lower(http.user_agent) contains "python-requests")',
         ];
