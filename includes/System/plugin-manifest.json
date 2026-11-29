@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-29T13:26:19.933Z",
+  "generated_at": "2026-11-29T13:54:45.667Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -504,8 +504,8 @@
       "size": 25393
     },
     "includes/Firewall/AdaptiveRateLimiter.php": {
-      "sha256": "7da7ac4a39cf29e62bf592f36761f60d17061ea0b473213bf2bbaa52966fa28e",
-      "size": 39822
+      "sha256": "bffc47cc78f594309c2bbc60354ecb6b28db55e41489623fbf59ad63955493c3",
+      "size": 40746
     },
     "includes/Firewall/BotReconDefense.php": {
       "sha256": "4ec6c2a0f46b5b0117d68ad1ae9e94038611c37e7856ae19ed863c335ad2f2ca",
@@ -672,8 +672,8 @@
       "size": 15196
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "d61beadb2c1697728d233a36fa87a58e613c66f38f1aa5467339c449bd939bea",
-      "size": 42497
+      "sha256": "13b115061fb5d5828c004ba1f7d5edee6668dc69598e28d2ba0c0a41bb2d8177",
+      "size": 44957
     },
     "includes/Firewall/FirewallEngine.php": {
       "sha256": "ea4ced5921be59584ebfc527fbcc05d0722f7c6ec8b9fa7133bc29a4c2b5e413",
@@ -1108,8 +1108,8 @@
       "size": 25975
     },
     "includes/System/TelemetrySnapshot.php": {
-      "sha256": "463c7cf834bdae065703838585c1df97471ebb6f98156b4888cc3fa64fcbfbb5",
-      "size": 11360
+      "sha256": "367e959b5298ff9fe8f2f196d86f8a7ad9499d32b52b5cd4b91cbf91873935e9",
+      "size": 11934
     },
     "includes/System/WebCareActivityLogger.php": {
       "sha256": "ddbdda5ff8056255cb856798e2472ce3842e1c5a897f1acc97bd29cfbafce525",

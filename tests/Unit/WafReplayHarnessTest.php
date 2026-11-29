@@ -270,6 +270,45 @@ class WafReplayHarnessTest extends TestCase {
         $this->assertStringNotContainsString('test-token-secret-12345', $snapshot_json);
     }
 
+    public function testGroup4TelemetrySnapshotSeparatesCustomEdgeWafRulesFromIpAccessRules(): void {
+        update_option(SettingsManager::OPTION_KEY, [
+            'cloudflare_enabled'        => true,
+            'cloudflare_api_token'      => 'test-token-secret-12345',
+            'cloudflare_zone_id'        => 'zone-abcdef-123456',
+            'cloudflare_auto_sync_bans' => true,
+        ]);
+
+        CloudflareService::$mock_request_handler = static function (string $endpoint): array {
+            if (str_contains($endpoint, 'rulesets/phases/http_request_firewall_custom/entrypoint')) {
+                return [
+                    'success' => true,
+                    'result'  => [
+                        'rules' => [
+                            ['id' => 'r1', 'enabled' => true, 'action' => 'block', 'description' => '[WebCare Pro Security] Rule 1'],
+                            ['id' => 'r2', 'enabled' => true, 'action' => 'block', 'description' => '[WebCare Pro Security] Rule 2'],
+                            ['id' => 'r3', 'enabled' => true, 'action' => 'managed_challenge', 'description' => '[WebCare Pro Security] Rule 3'],
+                            ['id' => 'r4', 'enabled' => false, 'action' => 'block', 'description' => '[WebCare Pro Security] Rule 4'],
+                        ],
+                    ],
+                ];
+            }
+            if (str_contains($endpoint, 'firewall/access_rules/rules')) {
+                return [
+                    'success'     => true,
+                    'result'      => [],
+                    'result_info' => ['total_count' => 1],
+                ];
+            }
+            return ['success' => true, 'result' => []];
+        };
+
+        $snapshot = TelemetrySnapshot::get_snapshot();
+        $edge = $snapshot['edge_network'];
+
+        $this->assertSame(3, $edge['cf_edge_rules_count']);
+        $this->assertSame(1, $edge['cf_ip_access_rules_count']);
+    }
+
     /**
      * Group 5: Crawler Identity — Verified crawlers recognized via OfficialCrawlerRegistry and static fallback.
      */

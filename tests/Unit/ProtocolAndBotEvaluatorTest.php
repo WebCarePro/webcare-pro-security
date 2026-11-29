@@ -285,4 +285,118 @@ final class ProtocolAndBotEvaluatorTest extends TestCase {
         $this->assertInstanceOf(WafVerdict::class, $verdict2);
         $this->assertSame('WAF-EMPTY-POST-UA-REFERER', $verdict2->ruleId);
     }
+
+    public function test_unauthenticated_account_portal_empty_ua_blocked_even_with_ecommerce_safe_mode(): void {
+        $evaluator = new ProtocolAndBotEvaluator();
+        $settings = SettingsManager::get_settings();
+        $settings['waf_enabled'] = true;
+        $settings['waf_mode'] = 'enabled';
+        $settings['waf_ecommerce_safe_mode'] = true;
+        $settings['waf_block_empty_post_ua_referer'] = true;
+        $settings['waf_block_empty_user_agent'] = true;
+        update_option('webcareproscan_settings', $settings);
+
+        $ref = new \ReflectionClass(\WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::class);
+        $prop = $ref->getProperty('runtime_ecosystems');
+        $prop->setAccessible(true);
+        $origEco = $prop->getValue(null);
+        $prop->setValue(null, ['commerce', 'woocommerce']);
+
+        try {
+            // 1. Unauthenticated POST /my-account/ with blank UA and Referer must be blocked
+            $postBlankCtx = new RequestContext(
+                ip: '2001:db8:50:27::1',
+                method: 'POST',
+                uri: '/my-account/',
+                userAgent: '',
+                server: ['HTTP_REFERER' => '']
+            );
+            $postVerdict = $evaluator->evaluate_runtime_request($postBlankCtx);
+            $this->assertInstanceOf(WafVerdict::class, $postVerdict);
+            $this->assertSame('WAF-EMPTY-POST-UA-REFERER', $postVerdict->ruleId);
+            $this->assertSame(403, $postVerdict->statusCode);
+
+            // 2. Unauthenticated POST /my-account/ with blank UA and spoofed Referer still blocked by Empty UA Shield
+            $postRefCtx = new RequestContext(
+                ip: '2001:db8:50:27::2',
+                method: 'POST',
+                uri: '/my-account/',
+                userAgent: '',
+                server: ['HTTP_REFERER' => 'https://example.org/my-account/']
+            );
+            $postRefCtx->referer = 'https://example.org/my-account/';
+            $postRefVerdict = $evaluator->evaluate_runtime_request($postRefCtx);
+            $this->assertInstanceOf(WafVerdict::class, $postRefVerdict);
+            $this->assertSame('WAF-EMPTY-USER-AGENT', $postRefVerdict->ruleId);
+            $this->assertSame(403, $postRefVerdict->statusCode);
+
+            // 3. Legitimate wc-ajax commerce endpoint still benefits from waf_ecommerce_safe_mode
+            $wcAjaxCtx = new RequestContext(
+                ip: '198.51.100.78',
+                method: 'POST',
+                uri: '/?wc-ajax=get_refreshed_fragments',
+                userAgent: '',
+                server: ['HTTP_REFERER' => '']
+            );
+            $this->assertNull($evaluator->evaluate_runtime_request($wcAjaxCtx));
+
+            // 4. Authenticated customer on /my-account/ keeps commerce exemption
+            \wp_set_current_user(2);
+            $authPostCtx = new RequestContext(
+                ip: '198.51.100.79',
+                method: 'POST',
+                uri: '/my-account/edit-address/billing/',
+                userAgent: '',
+                server: ['HTTP_REFERER' => '']
+            );
+            $this->assertNull($evaluator->evaluate_runtime_request($authPostCtx));
+        } finally {
+            \wp_set_current_user(0);
+            $prop->setValue(null, $origEco);
+        }
+    }
+
+    public function test_unauthenticated_account_portal_post_velocity_enters_auth_bucket_without_crashing(): void {
+        $evaluator = new ProtocolAndBotEvaluator();
+        $settings = SettingsManager::get_settings();
+        $settings['waf_enabled'] = true;
+        $settings['waf_mode'] = 'enabled';
+        $settings['waf_ai_challenge_stealth_agents'] = false;
+        $settings['waf_block_ai_scrapers'] = false;
+        update_option('webcareproscan_settings', $settings);
+
+        $origRl = get_option(\WebCareProScanner\Firewall\AdaptiveRateLimiter::OPTION_SETTINGS, null);
+        update_option(\WebCareProScanner\Firewall\AdaptiveRateLimiter::OPTION_SETTINGS, [
+            'enabled'     => true,
+            'limit_auth'  => 2,
+            'window_auth' => 300,
+        ]);
+
+        try {
+            $ctx = new RequestContext(
+                ip: '198.51.100.81',
+                method: 'POST',
+                uri: '/my-account/',
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/128.0.0.0 Safari/537.36',
+                formParams: ['username' => 'victim@example.org']
+            );
+
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+
+            $throttled = $evaluator->evaluate_runtime_request($ctx);
+            $this->assertInstanceOf(WafVerdict::class, $throttled);
+            $this->assertSame('rate_limit', $throttled->get_action_value());
+            $this->assertSame('WAF-RATE-LIMIT-THROTTLED', $throttled->ruleId);
+            $this->assertSame(429, $throttled->statusCode);
+            $this->assertSame(\WebCareProScanner\Firewall\AdaptiveRateLimiter::BUCKET_AUTH, $throttled->context['bucket'] ?? null);
+        } finally {
+            if ($origRl === null) {
+                delete_option(\WebCareProScanner\Firewall\AdaptiveRateLimiter::OPTION_SETTINGS);
+            } else {
+                update_option(\WebCareProScanner\Firewall\AdaptiveRateLimiter::OPTION_SETTINGS, $origRl);
+            }
+            $GLOBALS['wp_mock_transients'] = [];
+        }
+    }
 }

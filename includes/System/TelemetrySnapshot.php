@@ -71,7 +71,20 @@ class TelemetrySnapshot {
         $cf_zone_id           = (string) ($cf_settings['cloudflare_zone_id'] ?? get_option('webcareproscan_cf_zone_id', ''));
         $site_host            = wp_parse_url(home_url(), PHP_URL_HOST) ?: '';
         $zone_name            = class_exists(CloudflareService::class) ? CloudflareService::extract_root_domain($site_host) : $site_host;
-        $edge_rules_count     = ($is_cf_configured && !empty($cf_zone_id) && class_exists(CloudflareService::class)) ? CloudflareService::get_ip_rules_count($cf_zone_id) : 0;
+        $deployed_waf_rules   = ($is_cf_configured && !empty($cf_zone_id) && class_exists(CloudflareService::class))
+            ? CloudflareService::get_deployed_custom_rules($cf_zone_id)
+            : [];
+        $edge_rules_count     = 0;
+        if (is_array($deployed_waf_rules)) {
+            foreach ($deployed_waf_rules as $rule_info) {
+                if (!empty($rule_info['enabled'])) {
+                    $edge_rules_count++;
+                }
+            }
+        }
+        $ip_access_rules_cnt  = ($is_cf_configured && !empty($cf_zone_id) && class_exists(CloudflareService::class))
+            ? CloudflareService::get_ip_rules_count($cf_zone_id)
+            : 0;
         $active_edge_bans     = get_option('webcareproscan_cf_active_edge_bans', []);
         $active_edge_bans_cnt = is_array($active_edge_bans) ? count($active_edge_bans) : 0;
         $waf_settings         = get_option('webcareproscan_waf_settings', []);
@@ -135,6 +148,7 @@ class TelemetrySnapshot {
                 'cf_sync_enabled'           => $cf_auto_sync_bans,
                 'cf_auto_sync_bans_enabled' => $cf_auto_sync_bans,
                 'cf_edge_rules_count'       => $edge_rules_count,
+                'cf_ip_access_rules_count'  => $ip_access_rules_cnt,
                 'cf_active_edge_bans_count' => $active_edge_bans_cnt,
                 'local_active_blocks_count' => $local_blocks_cnt,
                 'cf_queue_pending_count'    => $queue_pending_cnt,

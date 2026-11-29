@@ -311,6 +311,17 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Match interactive customer login, registration, and password-recovery portal routes.
+     */
+    public static function is_account_portal_path(string $decoded_uri, string $action = ''): bool {
+        $clean_path = strtolower((string) (wp_parse_url($decoded_uri, PHP_URL_PATH) ?: $decoded_uri));
+        if (preg_match('#/(?:my-account|member-account|membership-account|membership-login|register-membership|user-profile|my-profile|client-portal|lost-password|forgot-password)(?:/|$)#i', $clean_path) === 1) {
+            return true;
+        }
+        return in_array(strtolower(trim($action)), ['lostpassword', 'retrievepassword', 'rp', 'resetpass', 'register'], true);
+    }
+
+    /**
      * Deterministically classify a request into an isolated rate-limit bucket.
      *
      * @param string $raw_uri Raw URI string.
@@ -328,7 +339,12 @@ class AdaptiveRateLimiter {
             str_contains($decoded_uri, 'wp-login.php') ||
             str_contains($decoded_uri, 'xmlrpc.php') ||
             str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
-            str_contains($decoded_uri, 'wc-ajax=login')
+            str_contains($decoded_uri, 'wc-ajax=login') ||
+            (
+                $method_upper === 'POST'
+                && self::is_account_portal_path($decoded_uri, $post_action)
+                && (!function_exists('is_user_logged_in') || !is_user_logged_in())
+            )
         ) {
             return self::BUCKET_AUTH;
         }

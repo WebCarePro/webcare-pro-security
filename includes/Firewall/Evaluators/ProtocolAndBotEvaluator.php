@@ -167,12 +167,16 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $limit = (int) ($rl_settings['limit_global'] ?? AdaptiveRateLimiter::LIMIT_GLOBAL);
                 $window = (int) ($rl_settings['window_global'] ?? AdaptiveRateLimiter::WINDOW_GLOBAL);
 
-                $decoded_uri = rawurldecode($request_uri);
+                $decoded_uri = AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri);
+                $is_unauth_account_post = ($method === 'POST')
+                    && !self::is_authenticated_visitor($ctx)
+                    && self::is_account_portal_request($ctx, $decoded_uri);
                 if (
                     str_contains($decoded_uri, 'wp-login.php') ||
                     str_contains($decoded_uri, 'xmlrpc.php') ||
                     str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
-                    str_contains($decoded_uri, 'wc-ajax=login')
+                    str_contains($decoded_uri, 'wc-ajax=login') ||
+                    $is_unauth_account_post
                 ) {
                     $bucket = AdaptiveRateLimiter::BUCKET_AUTH;
                     $limit = (int) ($rl_settings['limit_auth'] ?? AdaptiveRateLimiter::LIMIT_AUTH);
@@ -257,7 +261,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                     if (
                         $bucket === AdaptiveRateLimiter::BUCKET_AUTH
                         && $client_ip !== ''
-                        && !CommerceSessionGuard::has_active_customer_session()
+                        && !CommerceSessionGuard::has_active_shopper_session()
                         && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')
                     ) {
                         // Escalate persistent login/XML-RPC brute-force floods (>= 5 throttled bursts) to 24h local + CF Edge ban
@@ -416,7 +420,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         $is_webhook_exempt = $is_verified_webhook || ($is_webhook_candidate && $is_strict_webhook_route);
 
         if (!empty($settings['waf_block_empty_post_ua_referer']) && $is_post && !$is_options && !$is_webhook_exempt) {
-            $is_commerce_safe = !empty($settings['waf_ecommerce_safe_mode']) && CommerceSessionGuard::is_commerce_or_membership_request($request_uri);
+            $is_commerce_safe = self::is_commerce_empty_ua_exempt($ctx, $settings, $request_uri);
             $is_form_safe = !empty($settings['waf_forms_safe_mode']) && CommerceSessionGuard::is_form_submission_request($request_uri);
 
             if (!$is_commerce_safe && !$is_form_safe) {
@@ -450,7 +454,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                     $is_cli_or_cron = ((php_sapi_name() === 'cli' && !\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context())
                         || (defined('DOING_CRON') && DOING_CRON && $is_loopback));
                     $is_wc_api = isset($ctx->queryParams['wc-api']);
-                    $is_commerce_safe = !empty($settings['waf_ecommerce_safe_mode']) && CommerceSessionGuard::is_commerce_or_membership_request($request_uri);
+                    $is_commerce_safe = self::is_commerce_empty_ua_exempt($ctx, $settings, $request_uri);
                     $is_form_safe = !empty($settings['waf_forms_safe_mode']) && CommerceSessionGuard::is_form_submission_request($request_uri);
 
                     $empty_ua_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri));
@@ -812,5 +816,54 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
      */
     private static function is_known_payment_provider_ip_webhook_candidate(bool $is_stripe_ip, bool $is_paypal_ip): bool {
         return ($is_stripe_ip || $is_paypal_ip);
+    }
+
+    /**
+     * Determine whether waf_ecommerce_safe_mode may exempt an empty User-Agent request.
+     * Unauthenticated interactive account portals (e.g. WooCommerce /my-account/) must never inherit
+     * empty-UA exemptions because headless credential-stuffing bots target them directly.
+     */
+    private static function is_commerce_empty_ua_exempt(RequestContext $ctx, array $settings, string $request_uri): bool {
+        if (empty($settings['waf_ecommerce_safe_mode'])) {
+            return false;
+        }
+        if (!CommerceSessionGuard::is_commerce_or_membership_request($request_uri)) {
+            return false;
+        }
+        if (!self::is_authenticated_visitor($ctx) && self::is_account_portal_request($ctx, AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri))) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Check whether the incoming request belongs to an authenticated WordPress user,
+     * safe during early plugins_loaded execution before core initializes the current user.
+     */
+    private static function is_authenticated_visitor(RequestContext $ctx): bool {
+        if (function_exists('is_user_logged_in') && is_user_logged_in()) {
+            return true;
+        }
+        if (function_exists('wp_validate_auth_cookie')) {
+            foreach ($ctx->cookies as $cookie_name => $cookie_val) {
+                if (is_string($cookie_name) && is_string($cookie_val) && str_starts_with($cookie_name, 'wordpress_logged_in_') && $cookie_val !== '') {
+                    if ((int) wp_validate_auth_cookie($cookie_val, 'logged_in') > 0) {
+                        return true;
+                    }
+                }
+            }
+            if (!empty($_COOKIE) && (int) wp_validate_auth_cookie('', 'logged_in') > 0) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Match interactive customer login, registration, and password-recovery endpoints.
+     */
+    private static function is_account_portal_request(RequestContext $ctx, string $decoded_uri): bool {
+        $action = sanitize_text_field((string) ($ctx->queryParams['action'] ?? ($ctx->formParams['action'] ?? '')));
+        return AdaptiveRateLimiter::is_account_portal_path($decoded_uri, $action);
     }
 }
