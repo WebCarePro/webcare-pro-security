@@ -937,18 +937,22 @@ class HoneyTokenEngine {
                 }
             }
             // Direct query cleanup in case user API is unavailable during uninstall
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query($wpdb->prepare("DELETE FROM {$wpdb->users} WHERE user_login = %s", self::CANARY_ADMIN_USER));
+            if (isset($wpdb) && $wpdb instanceof \wpdb) {
+                $users_tbl   = !empty($wpdb->users) ? $wpdb->users : ($wpdb->prefix . 'users');
+                $options_tbl = !empty($wpdb->options) ? $wpdb->options : ($wpdb->prefix . 'options');
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE user_login = %s', $users_tbl, self::CANARY_ADMIN_USER));
 
-            // 2. Delete canary options
-            delete_option(self::OPTION_CANARY_DB_PLANTED);
-            delete_option('_webcareproscan_canary_admin_planted');
-            foreach (self::CANARY_HONEY_OPTIONS as $k) {
-                delete_option($k);
+                // 2. Delete canary options
+                delete_option(self::OPTION_CANARY_DB_PLANTED);
+                delete_option('_webcareproscan_canary_admin_planted');
+                foreach (self::CANARY_HONEY_OPTIONS as $k) {
+                    delete_option($k);
+                }
+                // Direct query purge for any canary options
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s OR option_name = %s', $options_tbl, '_webcareproscan_canary_%', 'webcareproscan_canary_db_planted'));
             }
-            // Direct query purge for any canary options
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query("DELETE FROM {$wpdb->options} WHERE option_name LIKE '_webcareproscan_canary_%' OR option_name = 'webcareproscan_canary_db_planted'");
         } finally {
             self::$internal_audit_bypass = false;
         }

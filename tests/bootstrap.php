@@ -1416,12 +1416,30 @@ if (!function_exists('remove_all_actions')) {
     }
 }
 
+if (!function_exists('current_filter')) {
+    function current_filter(): string {
+        $stack = $GLOBALS['wp_current_filter'] ?? [];
+        if (empty($stack) || !is_array($stack)) {
+            return '';
+        }
+        return (string) end($stack);
+    }
+}
+
 if (!function_exists('do_action')) {
     function do_action(string $hook_name, ...$args): void {
-        if (!empty($GLOBALS['wp_mock_actions'][$hook_name])) {
-            foreach ($GLOBALS['wp_mock_actions'][$hook_name] as $cb) {
-                $cb(...$args);
+        if (!isset($GLOBALS['wp_current_filter']) || !is_array($GLOBALS['wp_current_filter'])) {
+            $GLOBALS['wp_current_filter'] = [];
+        }
+        $GLOBALS['wp_current_filter'][] = $hook_name;
+        try {
+            if (!empty($GLOBALS['wp_mock_actions'][$hook_name])) {
+                foreach ($GLOBALS['wp_mock_actions'][$hook_name] as $cb) {
+                    $cb(...$args);
+                }
             }
+        } finally {
+            array_pop($GLOBALS['wp_current_filter']);
         }
     }
 }

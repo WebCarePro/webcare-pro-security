@@ -104,6 +104,9 @@ class MicroWafCompiler {
      * @return bool
      */
     public static function is_active_in_runtime(): bool {
+        if (defined('WEBCAREPRO_PRELOAD_WAF_STUB') && WEBCAREPRO_PRELOAD_WAF_STUB) {
+            return false;
+        }
         if (defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE) {
             return true;
         }
@@ -114,7 +117,56 @@ class MicroWafCompiler {
         }
 
         $target = self::get_compiled_file_path();
+        if (self::is_noop_stub($target)) {
+            return false;
+        }
         return (realpath($auto_prepend) === realpath($target) || str_contains($auto_prepend, self::COMPILED_FILE_NAME));
+    }
+
+    /**
+     * Determine whether the compiled Micro-WAF file has been replaced with the deactivation/uninstall pass-through stub.
+     */
+    public static function is_noop_stub(?string $file_path = null): bool {
+        $target = $file_path ?: self::get_compiled_file_path();
+        if (!file_exists($target) || !is_readable($target)) {
+            return false;
+        }
+        $head = (string) @file_get_contents($target, false, null, 0, 512);
+        return str_contains($head, 'WEBCARE_MICRO_WAF_NOOP_STUB');
+    }
+
+    /**
+     * Check whether micro-waf-compiled.php carries an active PHP auto_prepend_file cache grace window.
+     */
+    public static function has_active_prepend_grace(?string $file_path = null): bool {
+        $target = ($file_path !== null && $file_path !== '') ? $file_path : self::get_compiled_file_path();
+        if (!file_exists($target) || !is_readable($target)) {
+            return false;
+        }
+        $head = (string) @file_get_contents($target, false, null, 0, 512);
+        if (!str_contains($head, 'WEBCARE_MICRO_WAF_NOOP_STUB')) {
+            return false;
+        }
+        if (preg_match('/WEBCARE_PREPEND_GRACE_UNTIL:(\d+)/', $head, $m)) {
+            return (int) $m[1] > time();
+        }
+        return false;
+    }
+
+    /**
+     * Align directory/file ownership to www-data when running under privileged CLI.
+     */
+    private static function align_web_ownership(string $path): void {
+        if (!file_exists($path) || !function_exists('posix_getpwnam')) {
+            return;
+        }
+        $web_user = @posix_getpwnam('www-data');
+        if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
+            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chown, WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
+            @chown($path, (int) $web_user['uid']);
+            @chgrp($path, (int) $web_user['gid']);
+            // phpcs:enable
+        }
     }
 
     /**
@@ -299,6 +351,7 @@ class MicroWafCompiler {
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($dir, 0755);
+        self::align_web_ownership($dir);
 
         if (!is_dir($dir) || !wp_is_writable($dir)) {
             return [
@@ -316,17 +369,19 @@ class MicroWafCompiler {
         if (!file_exists($index_file)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($index_file, "<?php\n// Silence is golden.\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($index_file, 0600);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($index_file, 0644);
+        self::align_web_ownership($index_file);
 
         $htaccess_file = trailingslashit($dir) . '.htaccess';
         if (!file_exists($htaccess_file)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($htaccess_file, "# WebCare Pro - Restrict Direct HTTP Access\nOrder Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($htaccess_file, 0600);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($htaccess_file, 0644);
+        self::align_web_ownership($htaccess_file);
 
         $compiled_file = self::get_compiled_file_path();
         $fail2ban_log = self::get_fail2ban_log_path();
@@ -1556,7 +1611,76 @@ class MicroWafCompiler {
     }
 
     /**
-     * Uninstall the Preload Micro-WAF directive from .user.ini and .htaccess.
+     * Neutralize micro-waf-compiled.php into a zero-overhead pass-through stub.
+     *
+     * Prevents HTTP 500 Fatal Errors ("Failed opening required micro-waf-compiled.php") during the
+     * .user.ini cache window (user_ini.cache_ttl, default 300s) or when Nginx fastcgi_param PHP_VALUE
+     * / PHP-FPM php_admin_value[auto_prepend_file] continues referencing the compiled file path after
+     * deactivation or uninstallation.
+     */
+    public static function neutralize_compiled_file(string $chained_file = '', int $grace_until = 0): bool {
+        $compiled_file = self::get_compiled_file_path();
+        $storage_dir   = dirname($compiled_file);
+        if (!is_dir($storage_dir) && !wp_mkdir_p($storage_dir)) {
+            return false;
+        }
+
+        $stub = "<?php\n"
+            . "// WEBCARE_MICRO_WAF_NOOP_STUB\n";
+        if ($grace_until > 0) {
+            $stub .= "// WEBCARE_PREPEND_GRACE_UNTIL:{$grace_until}\n";
+        }
+        $stub .= "if (!defined('WEBCAREPRO_PRELOAD_WAF_STUB')) {\n"
+            . "    define('WEBCAREPRO_PRELOAD_WAF_STUB', true);\n"
+            . "}\n";
+
+        if ($chained_file !== '' && !str_contains($chained_file, self::COMPILED_FILE_NAME)) {
+            $real_chained   = realpath($chained_file);
+            $target_chained = ($real_chained !== false) ? $real_chained : $chained_file;
+            // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Deterministic chained prepend restoration without dynamic interpolation
+            $chained_export = var_export($target_chained, true);
+            $stub .= "if (file_exists({$chained_export})) {\n";
+            $stub .= "    @include_once {$chained_export};\n";
+            $stub .= "}\n";
+        }
+
+        $stub .= "return;\n";
+
+        try {
+            $suffix = bin2hex(random_bytes(8));
+        } catch (\Throwable $e) {
+            $suffix = str_replace('.', '', (string) microtime(true));
+        }
+        $temp_file = $compiled_file . '.tmp.' . $suffix;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        if (@file_put_contents($temp_file, $stub, LOCK_EX) === false) {
+            return false;
+        }
+
+        // phpcs:disable WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink
+        if (!@rename($temp_file, $compiled_file)) {
+            if (function_exists('wp_delete_file')) {
+                wp_delete_file($temp_file);
+            } else {
+                @unlink($temp_file);
+            }
+            return false;
+        }
+        // phpcs:enable
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($compiled_file, 0644);
+        self::align_web_ownership($compiled_file);
+        if (function_exists('opcache_invalidate')) {
+            opcache_invalidate($compiled_file, true);
+        }
+
+        return true;
+    }
+
+    /**
+     * Uninstall the Preload Micro-WAF directive from .user.ini and .htaccess
+     * and replace micro-waf-compiled.php with a harmless pass-through stub.
      *
      * @return array
      */
@@ -1566,42 +1690,118 @@ class MicroWafCompiler {
             trailingslashit($root_path) . '.user.ini',
             trailingslashit($root_path) . '.htaccess',
         ];
-
-        $begin_marker = '### BEGIN WEBCARE_MICRO_WAF';
-        $end_marker   = '### END WEBCARE_MICRO_WAF';
-        $modified_count = 0;
-        $chained_file = (string) get_option('webcareproscan_micro_waf_chained_file', '');
-        delete_option('webcareproscan_micro_waf_chained_file');
-
-        foreach ($files as $file) {
-            if (file_exists($file) && is_readable($file) && wp_is_writable($file)) {
-                $content = (string) @file_get_contents($file);
-                if (str_contains($content, $begin_marker)) {
-                    $cleaned_raw = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $content);
-                    $cleaned = is_string($cleaned_raw) ? $cleaned_raw : $content;
-                    // If an external chained prepend previously existed, restore its single directive
-                    if (!empty($chained_file) && !str_contains($cleaned, 'auto_prepend_file')) {
-                        if (str_ends_with($file, '.user.ini')) {
-                            $cleaned = trim($cleaned) . "\nauto_prepend_file = '{$chained_file}'\n";
-                        } else {
-                            $cleaned = trim($cleaned) . "\n<IfModule mod_php.c>\n    php_value auto_prepend_file '{$chained_file}'\n</IfModule>\n";
-                        }
-                    }
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                    @file_put_contents($file, trim($cleaned) . "\n", LOCK_EX);
-                    $modified_count++;
-                }
+        $custom_ini = ini_get('user_ini.filename');
+        if (is_string($custom_ini)) {
+            $custom_ini = trim($custom_ini);
+            if ($custom_ini !== '' && $custom_ini !== '.user.ini' && $custom_ini !== '.htaccess') {
+                $files[] = trailingslashit($root_path) . ltrim($custom_ini, '/\\');
             }
         }
 
-        AuditLogger::log('micro_waf_uninstalled', [
-            'modified_count' => $modified_count,
-        ]);
+        $begin_marker       = '### BEGIN WEBCARE_MICRO_WAF';
+        $end_marker         = '### END WEBCARE_MICRO_WAF';
+        $modified_count     = 0;
+        $had_file_directive = false;
+        $user_ini_cleaned   = false;
+        $was_runtime_active = self::is_active_in_runtime();
+        $compiled_file      = self::get_compiled_file_path();
+        $saved_status_opt   = get_option(self::OPTION_STATUS, []);
+        $runtime_observed   = is_array($saved_status_opt) && !empty($saved_status_opt['runtime_observed']);
+        $existing_grace     = 0;
+        if (file_exists($compiled_file) && is_readable($compiled_file)) {
+            $head = (string) @file_get_contents($compiled_file, false, null, 0, 512);
+            if (preg_match('/WEBCARE_PREPEND_GRACE_UNTIL:(\d+)/', $head, $grace_match)) {
+                $existing_grace = (int) $grace_match[1];
+            }
+        }
+        $chained_file       = (string) get_option('webcareproscan_micro_waf_chained_file', '');
+        delete_option('webcareproscan_micro_waf_chained_file');
+
+        foreach (array_values(array_unique($files)) as $file) {
+            if (!file_exists($file) || !is_readable($file)) {
+                continue;
+            }
+            $content = (string) @file_get_contents($file);
+            if (!str_contains($content, $begin_marker)) {
+                continue;
+            }
+
+            $had_file_directive = true;
+            $is_ini_file = str_ends_with(strtolower($file), '.ini');
+            if ($is_ini_file) {
+                $user_ini_cleaned = true;
+            }
+
+            // If .htaccess was hardened read-only (0444), temporarily unlock so cleanup never silently fails
+            if (!wp_is_writable($file)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($file, 0644);
+            }
+            if (!wp_is_writable($file)) {
+                continue;
+            }
+
+            $cleaned_raw = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $content);
+            $cleaned     = is_string($cleaned_raw) ? $cleaned_raw : $content;
+
+            // If an external chained prepend previously existed, restore its single directive
+            if (!empty($chained_file) && !str_contains($cleaned, 'auto_prepend_file')) {
+                if ($is_ini_file) {
+                    $cleaned = trim($cleaned) . "\nauto_prepend_file = '{$chained_file}'\n";
+                } else {
+                    $cleaned = trim($cleaned) . "\n<IfModule mod_php.c>\n    php_value auto_prepend_file '{$chained_file}'\n</IfModule>\n";
+                }
+            }
+
+            $trimmed_after = trim($cleaned);
+            if ($is_ini_file && $trimmed_after === '') {
+                // Remove empty WebCare-only .user.ini instead of leaving a 1-byte newline file
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($file);
+                }
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                @file_put_contents($file, ($trimmed_after !== '' ? $trimmed_after . "\n" : ''), LOCK_EX);
+            }
+            $modified_count++;
+        }
+
+        // Replace micro-waf-compiled.php with a safe pass-through stub whenever preload was active, configured, or compiled
+        // so active user_ini.cache_ttl windows or Nginx fastcgi_param / PHP-FPM directives never fatal with HTTP 500.
+        $cache_ttl_raw = (int) ini_get('user_ini.cache_ttl');
+        $cache_ttl_sec = $cache_ttl_raw > 0 ? max(300, $cache_ttl_raw) : 300;
+        $grace_until   = $existing_grace > time() ? $existing_grace : 0;
+        if ($was_runtime_active || $had_file_directive || $runtime_observed) {
+            $grace_until = max($grace_until, time() + $cache_ttl_sec + 60);
+        }
+
+        if ($was_runtime_active || $had_file_directive || $runtime_observed || file_exists($compiled_file)) {
+            self::neutralize_compiled_file($chained_file, $grace_until);
+        }
+
+        if (!defined('WP_UNINSTALL_PLUGIN')) {
+            try {
+                AuditLogger::log('micro_waf_uninstalled', [
+                    'modified_count' => $modified_count,
+                    'stub_written'   => file_exists($compiled_file),
+                ]);
+            } catch (\Throwable $e) {
+                // Non-fatal during deactivation/uninstall
+            }
+        }
 
         return [
-            'success' => true,
-            'message' => __('WebCare Preload Micro-WAF uninstalled successfully.', 'webcare-pro-security'),
-            'status'  => self::get_status(),
+            'success'              => true,
+            'was_configured'       => ($was_runtime_active || $had_file_directive || $runtime_observed),
+            'runtime_still_active' => $was_runtime_active || str_contains((string) ini_get('auto_prepend_file'), self::COMPILED_FILE_NAME),
+            'user_ini_cleaned'     => $user_ini_cleaned,
+            'has_prepend_grace'    => $grace_until > time(),
+            'compiled_file'        => $compiled_file,
+            'message'              => __('WebCare Preload Micro-WAF uninstalled successfully.', 'webcare-pro-security'),
+            'status'               => self::get_status(),
         ];
     }
 
@@ -1612,12 +1812,16 @@ class MicroWafCompiler {
      */
     public static function get_status(): array {
         $compiled_file = self::get_compiled_file_path();
-        $is_compiled   = file_exists($compiled_file);
+        $is_compiled   = file_exists($compiled_file) && !self::is_noop_stub($compiled_file);
         $is_active     = self::is_active_in_runtime();
         $is_installed  = self::is_directive_installed();
         $target_info   = self::detect_server_target();
 
         $saved_status  = get_option(self::OPTION_STATUS, []);
+        if ($is_active && is_array($saved_status) && empty($saved_status['runtime_observed']) && function_exists('update_option')) {
+            $saved_status['runtime_observed'] = true;
+            update_option(self::OPTION_STATUS, $saved_status, false);
+        }
         $bypass_token  = get_option('webcareproscan_micro_waf_bypass_token', '');
         $signed_bypass = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::generate_waf_bypass_token()

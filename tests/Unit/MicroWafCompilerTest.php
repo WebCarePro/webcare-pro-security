@@ -196,4 +196,178 @@ class MicroWafCompilerTest extends TestCase {
             }
         }
     }
+
+    public function testUninstallPreloadAndFullUninstallPreventAutoPrepend500AndPurgeAllVaultDirs(): void {
+        $origServerSoftware = $_SERVER['SERVER_SOFTWARE'] ?? null;
+        $origWpdb           = $GLOBALS['wpdb'] ?? null;
+        $userIniPath        = ABSPATH . '.user.ini';
+        $htaccessPath       = ABSPATH . '.htaccess';
+        $uploadsInfo        = wp_upload_dir();
+        $uploadsBase        = untrailingslashit((string) $uploadsInfo['basedir']);
+        $compiledFile       = MicroWafCompiler::get_compiled_file_path();
+        $wafDir             = dirname($compiledFile);
+
+        $mockWpdb = new \wpdb();
+        $mockWpdb->users    = 'wp_users';
+        $mockWpdb->usermeta = 'wp_usermeta';
+        $mockWpdb->options  = 'wp_options';
+        $mockWpdb->sitemeta = 'wp_sitemeta';
+        $mockWpdb->blogs    = 'wp_blogs';
+        $GLOBALS['wpdb']    = $mockWpdb;
+
+        try {
+            $_SERVER['SERVER_SOFTWARE'] = 'nginx/1.30.8';
+            $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+                'waf_enabled'               => true,
+                'delete_data_on_uninstall'  => true,
+                'uninstall_drop_tables'     => true,
+                'uninstall_delete_options'  => true,
+                'uninstall_delete_crons'    => true,
+                'uninstall_delete_uploads'  => true,
+            ];
+
+            MicroWafCompiler::compile();
+            $this->assertFileExists($compiledFile);
+
+            // Simulate .user.ini preload + read-only 0444 locked .htaccess containing both Micro-WAF and Server Security blocks
+            file_put_contents($userIniPath, "\n### BEGIN WEBCARE_MICRO_WAF\nauto_prepend_file = \"{$compiledFile}\"\n### END WEBCARE_MICRO_WAF\n");
+            file_put_contents($htaccessPath, "# BEGIN WordPress\n# END WordPress\n\n### BEGIN WEBCARE_MICRO_WAF\n<IfModule mod_php8.c>\n    php_value auto_prepend_file \"{$compiledFile}\"\n</IfModule>\n### END WEBCARE_MICRO_WAF\n\n# BEGIN WEBCARE_SECURITY_SERVER_RULES\n<Files wp-config.php>\n    Require all denied\n</Files>\n# END WEBCARE_SECURITY_SERVER_RULES\n");
+            @chmod($htaccessPath, 0444);
+
+            // Seed auxiliary upload directories and WAF vault logs that uninstaller must purge
+            foreach (['webcare-pro-security', 'webcare-vault', 'webcare-pro-quarantine', 'webcare-quarantine'] as $sub) {
+                wp_mkdir_p($uploadsBase . '/' . $sub);
+                file_put_contents($uploadsBase . '/' . $sub . '/sample.dat', 'test');
+            }
+            wp_mkdir_p($wafDir . '/vault/logs');
+            file_put_contents($wafDir . '/vault/logs/2026-11-29-waf-logs.json', '{}');
+
+            if (!defined('WP_UNINSTALL_PLUGIN')) {
+                define('WP_UNINSTALL_PLUGIN', 'webcare-pro-security/webcare-pro-security.php');
+            }
+            require dirname(__DIR__, 2) . '/uninstall.php';
+
+            // 1. Both .user.ini and locked 0444 .htaccess must be cleanly stripped
+            $this->assertFileDoesNotExist($userIniPath);
+            $htaccessAfter = (string) file_get_contents($htaccessPath);
+            $this->assertStringContainsString('# BEGIN WordPress', $htaccessAfter);
+            $this->assertStringNotContainsString('WEBCARE_MICRO_WAF', $htaccessAfter);
+            $this->assertStringNotContainsString('WEBCARE_SECURITY_SERVER_RULES', $htaccessAfter);
+
+            // 2. All uploads plugin directories must be completely purged
+            foreach (['webcare-pro-security', 'webcare-vault', 'webcare-pro-quarantine', 'webcare-quarantine'] as $sub) {
+                $this->assertDirectoryDoesNotExist($uploadsBase . '/' . $sub);
+            }
+            $this->assertDirectoryDoesNotExist($wafDir . '/vault');
+
+            // 3. micro-waf-compiled.php must remain ONLY as harmless pass-through stub so cached .user.ini TTL or Nginx fastcgi_param never 500s
+            $this->assertFileExists($compiledFile);
+            $this->assertTrue(MicroWafCompiler::is_noop_stub($compiledFile));
+            $this->assertFalse(MicroWafCompiler::get_status()['is_compiled']);
+            $stubInclude = (static function (string $file) {
+                return require $file;
+            })($compiledFile);
+            $this->assertNotFalse($stubInclude);
+
+            // 4. Subsequent re-compile restores full compiled firewall (clearing stub marker)
+            $GLOBALS['wp_mock_options']['webcareproscan_settings']['waf_enabled'] = true;
+            $recompiled = MicroWafCompiler::compile();
+            $this->assertTrue($recompiled['success'] ?? false);
+            $this->assertFalse(MicroWafCompiler::is_noop_stub($compiledFile));
+            $this->assertTrue(MicroWafCompiler::get_status()['is_compiled']);
+        } finally {
+            $GLOBALS['wpdb'] = $origWpdb;
+            if (file_exists($userIniPath)) {
+                @chmod($userIniPath, 0644);
+                @unlink($userIniPath);
+            }
+            if (file_exists($htaccessPath)) {
+                @chmod($htaccessPath, 0644);
+                @unlink($htaccessPath);
+            }
+            if ($origServerSoftware === null) {
+                unset($_SERVER['SERVER_SOFTWARE']);
+            } else {
+                $_SERVER['SERVER_SOFTWARE'] = $origServerSoftware;
+            }
+        }
+    }
+
+    public function testSelfDeactivationDoesNotRecompileStubAndPreservesTtlGraceThroughDelayedUninstall(): void {
+        $origActions  = $GLOBALS['wp_mock_actions'] ?? [];
+        $origWpdb     = $GLOBALS['wpdb'] ?? null;
+        $userIniPath  = ABSPATH . '.user.ini';
+        $compiledFile = MicroWafCompiler::get_compiled_file_path();
+        $wafDir       = dirname($compiledFile);
+        $manifestPath = \WebCareProScanner\Core\CompiledStackManifest::get_manifest_path();
+
+        $mockWpdb = new \wpdb();
+        $mockWpdb->users    = 'wp_users';
+        $mockWpdb->usermeta = 'wp_usermeta';
+        $mockWpdb->options  = 'wp_options';
+        $mockWpdb->sitemeta = 'wp_sitemeta';
+        $mockWpdb->blogs    = 'wp_blogs';
+        $GLOBALS['wpdb']    = $mockWpdb;
+
+        try {
+            $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+                'waf_enabled'              => true,
+                'waf_mode'                 => 'monitor',
+                'delete_data_on_uninstall' => true,
+            ];
+
+            // 1. Arm Preload Micro-WAF with .user.ini and compiled stack manifest
+            MicroWafCompiler::compile();
+            \WebCareProScanner\Core\CompiledStackManifest::compile();
+            file_put_contents($userIniPath, "### BEGIN WEBCARE_MICRO_WAF\nauto_prepend_file = \"{$compiledFile}\"\n### END WEBCARE_MICRO_WAF\n");
+            $this->assertFileExists($manifestPath);
+            $this->assertFalse(MicroWafCompiler::is_noop_stub($compiledFile));
+
+            // 2. Simulate plugin deactivation: uninstall_preload neutralizes file + stamps TTL grace
+            $deactivateResult = MicroWafCompiler::uninstall_preload();
+            $this->assertTrue($deactivateResult['has_prepend_grace'] ?? false);
+            $this->assertFileDoesNotExist($userIniPath);
+            $this->assertTrue(MicroWafCompiler::is_noop_stub($compiledFile));
+            $this->assertTrue(MicroWafCompiler::has_active_prepend_grace($compiledFile));
+
+            // 3. Fire deactivated_plugin & deleted_plugin for self-plugin AND save settings: stub must stay untouched
+            $GLOBALS['wp_mock_actions'] = [];
+            \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::register_lifecycle_hooks();
+            \WebCareProScanner\Core\CompiledStackManifest::register_lifecycle_hooks();
+            \WebCareProScanner\Firewall\HtaccessShield::init();
+
+            @unlink($manifestPath);
+            do_action('deactivated_plugin', 'webcare-pro-security/webcare-pro-security.php', false);
+            $this->assertTrue(MicroWafCompiler::is_noop_stub($compiledFile), 'Self-deactivation hook must not overwrite neutralized NOOP stub.');
+            $this->assertFileDoesNotExist($manifestPath, 'Self-deactivation must not recompile site-manifest.php.');
+
+            // Even if settings change after neutralization without re-arming, NOOP stub stays intact
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_mode' => 'block']);
+            $this->assertTrue(MicroWafCompiler::is_noop_stub($compiledFile), 'Settings save must not resurrect neutralized NOOP stub.');
+
+            // 4. Subsequent delayed uninstall.php (when .user.ini was already removed at deactivate) still retains NOOP stub during grace TTL
+            if (!defined('WP_UNINSTALL_PLUGIN')) {
+                define('WP_UNINSTALL_PLUGIN', 'webcare-pro-security/webcare-pro-security.php');
+            }
+            require dirname(__DIR__, 2) . '/uninstall.php';
+            $this->assertFileExists($compiledFile, 'Delayed uninstall within user_ini.cache_ttl must preserve NOOP stub.');
+            $this->assertTrue(MicroWafCompiler::is_noop_stub($compiledFile));
+
+            // Fire post-uninstall WordPress deleted_plugin hook for self-plugin: must NOT recreate site-manifest.php or webcare-waf files
+            do_action('deleted_plugin', 'webcare-pro-security/webcare-pro-security.php', true);
+            $this->assertFileDoesNotExist($manifestPath, 'Self-deletion hook must not recreate site-manifest.php after uninstall purge.');
+
+            // 5. Conversely, when grace has expired and server runtime is NOT prepending, uninstall removes entire webcare-waf directory
+            file_put_contents($compiledFile, "<?php\n// WEBCARE_MICRO_WAF_NOOP_STUB\n// WEBCARE_PREPEND_GRACE_UNTIL:1\nreturn;\n");
+            $GLOBALS['wp_mock_options']['webcareproscan_settings'] = ['delete_data_on_uninstall' => true];
+            require dirname(__DIR__, 2) . '/uninstall.php';
+            $this->assertDirectoryDoesNotExist($wafDir, 'Expired grace with no active auto_prepend_file must purge webcare-waf cleanly.');
+        } finally {
+            $GLOBALS['wp_mock_actions'] = $origActions;
+            $GLOBALS['wpdb']            = $origWpdb;
+            if (file_exists($userIniPath)) {
+                @unlink($userIniPath);
+            }
+        }
+    }
 }

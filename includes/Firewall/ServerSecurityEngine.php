@@ -864,6 +864,11 @@ class ServerSecurityEngine {
         $pattern = '/# BEGIN ' . preg_quote($marker, '/') . '.*?# END ' . preg_quote($marker, '/') . '\s*/s';
 
         if (preg_match($pattern, $current)) {
+            if (!wp_is_writable($htaccess_path)) {
+                // Unlock read-only 0444 lock during deactivation/uninstallation so server rules never remain orphaned
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($htaccess_path, 0644);
+            }
             $updated = preg_replace($pattern, '', $current);
             // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($htaccess_path, $updated);

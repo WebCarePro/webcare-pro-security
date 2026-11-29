@@ -330,7 +330,12 @@ final class BlocklistRepository {
             SettingsManager::$suppress_firewall_ruleset_log = true;
             SettingsManager::save_settings($settings);
             SettingsManager::$suppress_firewall_ruleset_log = false;
-            if (class_exists(__NAMESPACE__ . '\MicroWafCompiler')) {
+            if (
+                class_exists(MicroWafCompiler::class)
+                && (MicroWafCompiler::is_directive_installed()
+                    || MicroWafCompiler::is_active_in_runtime()
+                    || (file_exists(MicroWafCompiler::get_compiled_file_path()) && !MicroWafCompiler::is_noop_stub()))
+            ) {
                 MicroWafCompiler::compile_script();
             }
 
@@ -430,7 +435,12 @@ final class BlocklistRepository {
         update_option(FirewallEngine::OPTION_BLOCKED_IPS_META, [], false);
 
         // 8. Recompile Micro-WAF script so preload drops all bans immediately
-        if (class_exists(__NAMESPACE__ . '\MicroWafCompiler')) {
+        if (
+            class_exists(MicroWafCompiler::class)
+            && (MicroWafCompiler::is_directive_installed()
+                || MicroWafCompiler::is_active_in_runtime()
+                || (file_exists(MicroWafCompiler::get_compiled_file_path()) && !MicroWafCompiler::is_noop_stub()))
+        ) {
             MicroWafCompiler::compile_script();
         }
 

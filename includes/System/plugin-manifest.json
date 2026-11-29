@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-29T14:24:56.656Z",
+  "generated_at": "2026-11-29T14:57:11.156Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -388,8 +388,8 @@
       "size": 6855
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "24de17b9bc8e09341a003cf1888ecd7b35484355a2301adedcd6d67de8926fe0",
-      "size": 28026
+      "sha256": "0a851803cf5bd26c799186778e81d589b971fcc9209764fc74e5d0461c8d6030",
+      "size": 29979
     },
     "includes/Core/ModuleRegistry.php": {
       "sha256": "0ecddd5325ff7b92d552f29054ef2d549181a8cfa00f175864e1c7494a5ff828",
@@ -512,8 +512,8 @@
       "size": 57596
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "a807184736e926012c46019944f7c3cc3bb73895e4ef2abeecb47deff737e381",
-      "size": 32894
+      "sha256": "4b2c30b47e6b94d6a63c14fc99590ca790cb905648dc7ab81bbc204b4763ec6b",
+      "size": 33716
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "d88f0b8b8cd7c666f468710b8b9cd02098598e8bb5a8d71b4f1a8e864e022561",
@@ -572,8 +572,8 @@
       "size": 30549
     },
     "includes/Firewall/Core/BlocklistRepository.php": {
-      "sha256": "e6529ff8474e1d4426b3953c1693a18548a1b43cc2aa4e93912448215478ae2d",
-      "size": 34480
+      "sha256": "52ee1b9b7300f31f839eb36310b28802ca22dda1fc17d7d916190458d27fbff9",
+      "size": 34988
     },
     "includes/Firewall/Core/ClientIpResolver.php": {
       "sha256": "5013edd57c5538c0bd1bba68094d89d9595a6ec52257d69c9e1b733bdd6987a3",
@@ -692,12 +692,12 @@
       "size": 14778
     },
     "includes/Firewall/HoneyTokenEngine.php": {
-      "sha256": "e64e5844a215c265d59fd91f44df590383db35bc79c14f130f526b5941c94591",
-      "size": 45534
+      "sha256": "76aee434e580672ac86f0ab674809e9a3e33ff500695e460d15e6d8560548205",
+      "size": 45872
     },
     "includes/Firewall/HtaccessShield.php": {
-      "sha256": "2a17fa32182928c335006e5e7eb64ec6aa732a54bf465aec8ccb360edc58a94c",
-      "size": 30913
+      "sha256": "128ab584c3c52e6e27978e076c55ba77739f1d07fca53a3b7d0165a316623ac3",
+      "size": 31463
     },
     "includes/Firewall/HtaccessVaultManager.php": {
       "sha256": "23ed15d306beafaa7a1f095f587bfa1c5b1980b4586bb5c63d7fa69083bee898",
@@ -708,8 +708,8 @@
       "size": 15973
     },
     "includes/Firewall/MicroWafCompiler.php": {
-      "sha256": "302638a21ca9eed27c84852c8a960f98690cb129fe64f63404b9f35d86f768a2",
-      "size": 123874
+      "sha256": "ae050519642139c3362faaea25fadb177a7151d3692f1aa889bf0e4fe230b433",
+      "size": 133192
     },
     "includes/Firewall/NextGen/CheckoutSkimmerSentinel.php": {
       "sha256": "452eab2134888a51f5e9d0473cf90ba0ff4650055e3d46256efdf4f8b5e42a69",
@@ -756,8 +756,8 @@
       "size": 66211
     },
     "includes/Firewall/ServerSecurityEngine.php": {
-      "sha256": "05ae05673df628106881af15669bc7d7482b3c8f81fa51eccb2d66c3e20c8298",
-      "size": 40791
+      "sha256": "43cb53b8f18ea2a3ca2c383879ae8d2a4bb6bfcd6fe05b0d7f2e425b63c09d44",
+      "size": 41116
     },
     "includes/Firewall/ThreatIntelNetwork.php": {
       "sha256": "39e6839074eb08d550d8ef330d3c9d9aa5a43b6bc8caa4b593ed8d39468125f2",
@@ -1100,8 +1100,8 @@
       "size": 24882
     },
     "includes/System/SettingsManager.php": {
-      "sha256": "b561c5e279d5cf9c13e20d3bf32ffdee1a570688e739192436effe39eef6c74b",
-      "size": 215242
+      "sha256": "c4dab0bcc876e02fa8e48b867831412f819c1cf2a9cb452ed046630d76eca831",
+      "size": 215521
     },
     "includes/System/SystemDoctor.php": {
       "sha256": "7de5656ecd91de6d962308b6efd3195f32074ea0f37098a9c4294f42f39f9316",
@@ -1164,8 +1164,8 @@
       "size": 16013
     },
     "uninstall.php": {
-      "sha256": "fd42b361f3b96d0428e21c4b7fde8db4f2a410cb348cf76e31c6032df212bffe",
-      "size": 16506
+      "sha256": "532cd213f2945a3276705afa7c5e452b1458a55ae450af4ef00c43ec1b71bbc6",
+      "size": 22331
     },
     "webcare-pro-security.php": {
       "sha256": "866e90a8b0e8138d6ba196d53c03a535857c1ed14f893795787d9232c766e419",

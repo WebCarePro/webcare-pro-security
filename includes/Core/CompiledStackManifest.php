@@ -88,11 +88,21 @@ final class CompiledStackManifest {
             wp_mkdir_p($storage_dir);
             // Protect directory
             // phpcs:disable PluginCheck.CodeAnalysis.WriteFile.PluginDirectoryWrite, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @file_put_contents(trailingslashit($storage_dir) . 'index.php', "<?php\n// Silence is golden.\n");
-            @chmod(trailingslashit($storage_dir) . 'index.php', 0600);
-            @file_put_contents(trailingslashit($storage_dir) . '.htaccess', "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
-            @chmod(trailingslashit($storage_dir) . '.htaccess', 0600);
+            @chmod($storage_dir, 0755);
+            self::align_web_ownership($storage_dir);
+            $index_file = trailingslashit($storage_dir) . 'index.php';
+            @file_put_contents($index_file, "<?php\n// Silence is golden.\n");
+            @chmod($index_file, 0644);
+            self::align_web_ownership($index_file);
+            $htaccess_file = trailingslashit($storage_dir) . '.htaccess';
+            @file_put_contents($htaccess_file, "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
+            @chmod($htaccess_file, 0644);
+            self::align_web_ownership($htaccess_file);
             // phpcs:enable
+        } else {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($storage_dir, 0755);
+            self::align_web_ownership($storage_dir);
         }
 
         $active_plugins = (array) get_option('active_plugins', []);
@@ -346,15 +356,7 @@ final class CompiledStackManifest {
         }
 
         @chmod($target_file, 0644);
-        if (function_exists('posix_getpwnam')) {
-            $web_user = @posix_getpwnam('www-data');
-            if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chown
-                @chown($target_file, (int) $web_user['uid']);
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
-                @chgrp($target_file, (int) $web_user['gid']);
-            }
-        }
+        self::align_web_ownership($target_file);
         // phpcs:enable
 
         // Store HMAC signature with fail-closed key derivation
@@ -379,7 +381,10 @@ final class CompiledStackManifest {
             }
         }
 
-        // Verification check: ensure generated file can be loaded safely
+        // Verification check: invalidate OPcache before loading updated manifest
+        if (function_exists('opcache_invalidate')) {
+            opcache_invalidate($target_file, true);
+        }
         $test_load = @include $target_file;
         if (!is_array($test_load) || empty($test_load['archetype'])) {
             return [
@@ -387,10 +392,6 @@ final class CompiledStackManifest {
                 'path'    => $target_file,
                 'message' => 'Compiled manifest self-verification test read failed.',
             ];
-        }
-
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($target_file, true);
         }
 
         return [
@@ -563,6 +564,9 @@ final class CompiledStackManifest {
                 self::$recompiled_this_request = true;
                 $compile_res = self::compile();
                 if (!empty($compile_res['success'])) {
+                    if (function_exists('opcache_invalidate')) {
+                        opcache_invalidate($path, true);
+                    }
                     $fresh_data = @include $path;
                     if (is_array($fresh_data)) {
                         $result = $fresh_data;
@@ -576,14 +580,60 @@ final class CompiledStackManifest {
     }
 
     /**
+     * Align directory/artifact ownership to www-data when running under privileged CLI.
+     */
+    private static function align_web_ownership(string $path): void {
+        if (!file_exists($path) || !function_exists('posix_getpwnam')) {
+            return;
+        }
+        $web_user = @posix_getpwnam('www-data');
+        if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
+            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chown, WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
+            @chown($path, (int) $web_user['uid']);
+            @chgrp($path, (int) $web_user['gid']);
+            // phpcs:enable
+        }
+    }
+
+    /**
+     * Check whether a plugin basename refers to WebCare Pro Security itself.
+     */
+    private static function is_self_plugin(string $plugin_file): bool {
+        if ($plugin_file === '') {
+            return false;
+        }
+        if (defined('WEBCAREPROSCAN_FILE') && function_exists('plugin_basename')) {
+            return $plugin_file === plugin_basename(WEBCAREPROSCAN_FILE);
+        }
+        return $plugin_file === 'webcare-pro-security/webcare-pro-security.php'
+            || str_ends_with($plugin_file, '/webcare-pro-security.php');
+    }
+
+    /**
+     * Recompile manifest on plugin lifecycle transitions except self-deactivation/deletion.
+     */
+    public static function handle_plugin_lifecycle(mixed $plugin_file = ''): void {
+        $hook = function_exists('current_filter') ? (string) current_filter() : '';
+        if (
+            in_array($hook, ['deactivated_plugin', 'deleted_plugin'], true)
+            && is_string($plugin_file)
+            && self::is_self_plugin($plugin_file)
+        ) {
+            return;
+        }
+
+        self::compile();
+    }
+
+    /**
      * Register lifecycle hooks to trigger re-compilation strictly on plugin/theme modifications.
      */
     public static function register_lifecycle_hooks(): void {
-        add_action('activated_plugin', [__CLASS__, 'compile']);
-        add_action('deactivated_plugin', [__CLASS__, 'compile']);
+        add_action('activated_plugin', [__CLASS__, 'handle_plugin_lifecycle']);
+        add_action('deactivated_plugin', [__CLASS__, 'handle_plugin_lifecycle']);
         add_action('switch_theme', [__CLASS__, 'compile']);
         add_action('upgrader_process_complete', [__CLASS__, 'compile']);
-        add_action('deleted_plugin', [__CLASS__, 'compile']);
+        add_action('deleted_plugin', [__CLASS__, 'handle_plugin_lifecycle']);
         add_action('delete_theme', [__CLASS__, 'compile']);
     }
 }

@@ -2789,7 +2789,10 @@ class SettingsManager {
             if (
                 !empty(array_intersect(array_keys($diff), $preload_sync_keys))
                 && class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-                && file_exists(\WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path())
+                && (\WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed()
+                    || \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime()
+                    || (file_exists(\WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path())
+                        && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub()))
             ) {
                 \WebCareProScanner\Firewall\MicroWafCompiler::compile();
             }

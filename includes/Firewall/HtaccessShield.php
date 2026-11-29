@@ -100,7 +100,7 @@ final class HtaccessShield {
         add_filter('got_url_rewrite', $rewrite_filter);
 
         // 5. Auto-heal missing root .htaccess on admin requests to prevent broken REST API routes
-        if (is_admin()) {
+        if (function_exists('is_admin') && is_admin()) {
             add_action('admin_init', ['\\WebCareProScanner\\Firewall\\HtaccessVaultManager', 'ensure_clean_htaccess_exists'], 1);
         }
     }
@@ -143,7 +143,15 @@ final class HtaccessShield {
      *
      * @return void
      */
-    public static function handle_plugin_change(): void {
+    public static function handle_plugin_change(mixed $first_arg = null): void {
+        if (function_exists('current_filter') && current_filter() === 'deactivated_plugin' && is_string($first_arg)) {
+            $self_basename = (defined('WEBCAREPROSCAN_FILE') && function_exists('plugin_basename'))
+                ? plugin_basename(WEBCAREPROSCAN_FILE)
+                : 'webcare-pro-security/webcare-pro-security.php';
+            if ($first_arg === $self_basename || str_ends_with($first_arg, '/webcare-pro-security.php')) {
+                return;
+            }
+        }
         self::mark_legitimate_flush_window(300);
     }
 

@@ -751,12 +751,28 @@ final class AdaptiveFirewallAdvisor {
 	 * Register lifecycle hooks for automatic stack re-profiling, WAF compilation, and Cloudflare Edge synchronization.
 	 */
 	public static function register_lifecycle_hooks(): void {
-		$handler = static function () {
+		$handler = static function ( mixed $first_arg = null ) {
+			$hook = function_exists( 'current_filter' ) ? (string) current_filter() : '';
+			if ( $hook === 'deactivated_plugin' && is_string( $first_arg ) ) {
+				$self_basename = ( defined( 'WEBCAREPROSCAN_FILE' ) && function_exists( 'plugin_basename' ) )
+					? plugin_basename( WEBCAREPROSCAN_FILE )
+					: 'webcare-pro-security/webcare-pro-security.php';
+				if ( $first_arg === $self_basename || str_ends_with( $first_arg, '/webcare-pro-security.php' ) ) {
+					return;
+				}
+			}
+
 			try {
 				$advisor = new self();
 				$advisor->capture_stack_snapshot();
 				if ( class_exists( MicroWafCompiler::class ) ) {
-					MicroWafCompiler::compile_script();
+					$compiled_path = MicroWafCompiler::get_compiled_file_path();
+					$should_compile = MicroWafCompiler::is_directive_installed()
+						|| MicroWafCompiler::is_active_in_runtime()
+						|| ( file_exists( $compiled_path ) && ! MicroWafCompiler::is_noop_stub( $compiled_path ) );
+					if ( $should_compile ) {
+						MicroWafCompiler::compile_script();
+					}
 				}
 				self::schedule_edge_auto_sync();
 			} catch ( \Throwable $e ) {
