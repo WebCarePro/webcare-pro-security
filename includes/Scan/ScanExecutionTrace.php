@@ -114,8 +114,15 @@ final class ScanExecutionTrace {
         $req_uri = isset($_SERVER['REQUEST_URI'])
             ? sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI']))
             : '';
-        if ($req_uri !== '' && strlen($req_uri) > 160) {
-            $req_uri = substr($req_uri, 0, 160);
+        if ($req_uri !== '') {
+            // Strip query string parameters so nonces (_wpnonce), tokens, or secrets in URLs never persist into traces.
+            $q_pos = strpos($req_uri, '?');
+            if ($q_pos !== false) {
+                $req_uri = substr($req_uri, 0, $q_pos);
+            }
+            if (strlen($req_uri) > 160) {
+                $req_uri = substr($req_uri, 0, 160);
+            }
         }
 
         $ua = isset($_SERVER['HTTP_USER_AGENT'])

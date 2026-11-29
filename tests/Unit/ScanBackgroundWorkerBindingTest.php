@@ -655,13 +655,14 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
         $this->assertSame('tick_6', $trace[0]['event'] ?? '');
         $this->assertSame('tick_30', $trace[count($trace) - 1]['event'] ?? '');
 
-        // 2. Actor context captures structured metadata without leaking raw IPs or secrets
+        // 2. Actor context captures structured metadata without leaking raw IPs or query secrets/nonces
         $_SERVER['REQUEST_METHOD'] = 'POST';
-        $_SERVER['REQUEST_URI']    = '/wp-json/webcare-pro-security/v1/scan/abort';
+        $_SERVER['REQUEST_URI']    = '/wp-json/webcare-pro-security/v1/scan/abort?_wpnonce=secret123&token=tok';
         $actor = \WebCareProScanner\Scan\ScanExecutionTrace::capture_actor_context('rest_abort');
         $this->assertSame('rest_abort', $actor['source'] ?? '');
         $this->assertSame('POST', $actor['request_method'] ?? '');
         $this->assertSame('/wp-json/webcare-pro-security/v1/scan/abort', $actor['request_uri'] ?? '');
+        $this->assertStringNotContainsString('secret123', (string) ($actor['request_uri'] ?? ''));
         $this->assertArrayNotHasKey('ip', $actor);
 
         $staleUtc = gmdate('Y-m-d H:i:s', time() - 300);
@@ -946,13 +947,17 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
         try {
             $ajaxUrl = admin_url('admin-ajax.php');
             $ajaxHost = strtolower((string) (wp_parse_url($ajaxUrl, PHP_URL_HOST) ?? 'localhost'));
+            $ajaxPort = (int) (wp_parse_url($ajaxUrl, PHP_URL_PORT) ?: 0);
             $observed = [];
 
-            $GLOBALS['wp_mock_http_callback'] = static function (string $url, array $args) use ($ajaxUrl, $ajaxHost, &$observed): array {
+            $GLOBALS['wp_mock_http_callback'] = static function (string $url, array $args) use ($ajaxUrl, $ajaxHost, $ajaxPort, &$observed): array {
                 $observed['url'] = $url;
+                $observed['redirection'] = $args['redirection'] ?? null;
                 $observed['self_external'] = apply_filters('http_request_host_is_external', false, $ajaxHost, $ajaxUrl);
                 $observed['other_external'] = apply_filters('http_request_host_is_external', false, 'evil.example.com', 'https://evil.example.com/wp-admin/admin-ajax.php');
                 $observed['other_url_same_host'] = apply_filters('http_request_host_is_external', false, $ajaxHost, 'https://' . $ajaxHost . '/wp-login.php');
+                $observed['ports_self'] = apply_filters('http_allowed_safe_ports', [80, 443, 8080], $ajaxHost, $ajaxUrl);
+                $observed['ports_other'] = apply_filters('http_allowed_safe_ports', [80, 443, 8080], 'evil.example.com', 'https://evil.example.com:8282/wp-admin/admin-ajax.php');
                 return [
                     'response' => ['code' => 200, 'message' => 'OK'],
                     'body'     => '{}',
@@ -962,9 +967,14 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             $ok = ScanBackgroundWorker::trigger_loopback_tick($scanId, true);
             $this->assertTrue($ok);
             $this->assertSame($ajaxUrl, $observed['url'] ?? '');
+            $this->assertSame(0, $observed['redirection'] ?? -1, 'Loopback dispatch must forbid HTTP redirects.');
             $this->assertTrue($observed['self_external'] ?? false, 'Own exact admin-ajax.php loopback URL must be allowed even under split-DNS.');
             $this->assertFalse($observed['other_external'] ?? true, 'Unrelated external hosts must NEVER be exempted.');
             $this->assertFalse($observed['other_url_same_host'] ?? true, 'Other paths even on same host must NEVER be exempted by loopback filter.');
+            if ($ajaxPort > 0) {
+                $this->assertContains($ajaxPort, $observed['ports_self'] ?? []);
+                $this->assertNotContains($ajaxPort, $observed['ports_other'] ?? []);
+            }
             // Filters must be cleanly unhooked after trigger_loopback_tick returns
             $this->assertFalse(apply_filters('http_request_host_is_external', false, $ajaxHost, $ajaxUrl));
 

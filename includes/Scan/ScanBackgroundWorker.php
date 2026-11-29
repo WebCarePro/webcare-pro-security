@@ -187,8 +187,8 @@ final class ScanBackgroundWorker {
         $allow_self_host = static function (bool $external, string $host, string $url) use ($target_host, $ajax_url): bool {
             return $external || ($target_host !== '' && strtolower($host) === $target_host && $url === $ajax_url);
         };
-        $allow_self_port = static function (array $ports) use ($target_port): array {
-            if ($target_port > 0 && !in_array($target_port, $ports, true)) {
+        $allow_self_port = static function (array $ports, string $host = '', string $url = '') use ($target_port, $target_host, $ajax_url): array {
+            if ($target_port > 0 && $target_host !== '' && strtolower($host) === $target_host && $url === $ajax_url && !in_array($target_port, $ports, true)) {
                 $ports[] = $target_port;
             }
             return $ports;
@@ -203,13 +203,14 @@ final class ScanBackgroundWorker {
             if (function_exists('add_filter')) {
                 add_filter('http_request_host_is_external', $allow_self_host, 99, 3);
                 if ($target_port > 0) {
-                    add_filter('http_allowed_safe_ports', $allow_self_port, 99);
+                    add_filter('http_allowed_safe_ports', $allow_self_port, 99, 3);
                 }
             }
             try {
                 $resp = wp_safe_remote_post($ajax_url, [
                     'timeout'             => $is_testing ? 1 : 6.0,
                     'blocking'            => !$is_testing,
+                    'redirection'         => 0,
                     // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
                     'sslverify'           => apply_filters('https_local_ssl_verify', false),
                     'headers'             => [
@@ -435,16 +436,24 @@ final class ScanBackgroundWorker {
                 }
             }
 
+            $dispatch_started = microtime(true);
             $dispatched = self::trigger_loopback_tick($scan_id, $use_bypass);
             if (function_exists('spawn_cron')) {
                 @spawn_cron();
             }
 
             if (!$dispatched && $allow_fallback && ScanLock::get_locked_scan_id() === $scan_id && (function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request'))) {
-                if (class_exists(ScanExecutionTrace::class)) {
-                    ScanExecutionTrace::log($scan_id, 'loopback_inline_fallback', 'Loopback HTTP failed/blocked during handoff; running detached inline slice fallback.');
+                // Skip inline fallback if a worker already started/ticked after our dispatch attempt began
+                $holder = ScanLock::get_batch_lock_holder();
+                $recent_bg_tick = (float) get_transient("webcareproscan_bg_last_tick_{$scan_id}");
+                $worker_already_running = (is_array($holder) && (int) ($holder['scan_id'] ?? 0) === $scan_id)
+                    || ($recent_bg_tick >= $dispatch_started);
+                if (!$worker_already_running) {
+                    if (class_exists(ScanExecutionTrace::class)) {
+                        ScanExecutionTrace::log($scan_id, 'loopback_inline_fallback', 'Loopback HTTP failed/blocked during handoff; running detached inline slice fallback.');
+                    }
+                    self::run_background_step(true, $scan_id);
                 }
-                self::run_background_step(true, $scan_id);
             }
         });
     }
