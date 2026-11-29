@@ -250,7 +250,7 @@ if ($webcareproscan_delete_data) {
 
         $webcareproscan_blogs_table = !empty($wpdb->blogs) ? $wpdb->blogs : ($wpdb->base_prefix . 'blogs');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $webcareproscan_blogs = $wpdb->get_col("SELECT blog_id FROM `{$webcareproscan_blogs_table}`");
+        $webcareproscan_blogs = $wpdb->get_col($wpdb->prepare('SELECT blog_id FROM %i', $webcareproscan_blogs_table));
         if (!empty($webcareproscan_blogs)) {
             $webcareproscan_current_blog_id = (int) get_current_blog_id();
             foreach ($webcareproscan_blogs as $webcareproscan_b_id) {
