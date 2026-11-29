@@ -1,4 +1,8 @@
-﻿v:0.0.1 - 2026-11-29
+﻿v:0.0.1 - 2026-11-30
+- Fixed Doctor `Client IP & Reverse-Proxy Attribution` Staying `WARN` on Servers Using Nginx `ngx_http_realip_module` / `mod_cloudflare` (`SystemDoctor.php`):
+  * Updated `SystemDoctor::run_diagnostics()` (`proxy_ip_integrity`) to recognize web-server real-IP restoration when `REMOTE_ADDR` already equals normalized `HTTP_CF_CONNECTING_IP` (with valid Origin Secret verification when configured), allowing 1-click `"Enable Cloudflare Proxy Trust"` (`enable_cloudflare_proxy_trust`) to resolve the check cleanly to `PASS` instead of misclassifying the restored visitor IP as a non-Cloudflare proxy spoofing failure, while surfacing clear Origin Secret mismatch guidance separately.
+
+v:0.0.1 - 2026-11-29
 - Added Per-Item 1-Click Fix & Individual Re-check Controls Across Plugin Conflict Checker & System Doctor (`PluginConflictChecker.php`, `SystemDoctor.php`, `SystemController.php`, `WafVaultManager.php`, `PluginConflictCheckerCard.tsx`, `DoctorRescueCenter.tsx`):
   * Added per-card 1-click fix actions (`fix_action`, `fix_label`) and individual `Re-check` buttons across both **Plugin Compatibility & Conflict Check** (including 1-click `"Enable Cloudflare Proxy Trust"` and `"Use Standalone 2FA Only"`) and **Core Infrastructure Health Checks** (`fix_vault_permissions`, `fix_log_guards`, `recompile_manifest`, `reset_custom_rules_degraded`, `trigger_cron_recovery`, `enable_cloudflare_proxy_trust`, and confirmed `convert_options_innodb`, plus 1-click `"Copy Server Deny Rule"` and `"Open Setting"` helpers for Nginx/Caddy server rules) backed by `POST /system/conflict-check/fix`, `POST /system/doctor/fix`, and `POST /system/doctor/check`.
   * Fixed `WafVaultManager` (`stats-summary.json` and `logs/daily-index.json`) missing explicit `0600` file permission hardening and `logs/` `0750` directory chmod on creation/updates so `WAF Vault Storage & Permissions Isolation` remains clean after telemetry writes.

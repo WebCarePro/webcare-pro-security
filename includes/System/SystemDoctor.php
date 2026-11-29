@@ -540,16 +540,57 @@ final class SystemDoctor {
             : [];
         $cf_trusted = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
             && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
-        $cf_settings   = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
-        $cf_trust_mode = (string) ($cf_settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
-        $proxy_misconfig = false;
-        $proxy_can_enable_cf_trust = false;
-        $proxy_msg       = __('Client IP resolution is properly isolated against untrusted forwarding headers.', 'webcare-pro-security');
-        $proxy_current   = $remote_addr !== '' ? $remote_addr : __('Unknown', 'webcare-pro-security');
+        $cf_settings      = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
+        $cf_trust_mode    = (string) ($cf_settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
+        $cf_origin_secret = (string) ($cf_settings['waf_cloudflare_origin_secret'] ?? '');
 
-        if (($remote_addr === '127.0.0.1' || $remote_addr === '::1') && ($has_xff_header || $has_cf_header) && empty($trusted_proxies) && !$cf_trusted) {
+        $cf_connecting_ip   = $has_cf_header ? trim(sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_CONNECTING_IP']))) : '';
+        $cf_connecting_norm = stripos($cf_connecting_ip, '::ffff:') === 0 ? substr($cf_connecting_ip, 7) : $cf_connecting_ip;
+        $remote_norm        = stripos($remote_addr, '::ffff:') === 0 ? substr($remote_addr, 7) : $remote_addr;
+        $is_loopback_peer   = ($remote_norm === '127.0.0.1' || $remote_norm === '::1');
+        // Web servers using Nginx ngx_http_realip_module / mod_cloudflare rewrite REMOTE_ADDR to match CF-Connecting-IP before PHP boots
+        $server_restored_cf_ip = $has_cf_header
+            && $cf_connecting_norm !== ''
+            && $remote_norm !== ''
+            && !$is_loopback_peer
+            && $cf_connecting_norm === $remote_norm;
+
+        $origin_secret_mismatch = false;
+        if ($cf_origin_secret !== '' && $has_cf_header && !$cf_trusted) {
+            $incoming_secret = '';
+            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
+                if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
+                    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes compared via hash_equals()
+                    $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
+                    if ($candidate_secret !== '') {
+                        $incoming_secret = $candidate_secret;
+                        break;
+                    }
+                }
+            }
+            $origin_secret_mismatch = ($incoming_secret === '' || !hash_equals($cf_origin_secret, $incoming_secret));
+        }
+
+        $proxy_misconfig           = false;
+        $proxy_can_enable_cf_trust = false;
+        $proxy_msg                 = __('Client IP resolution is properly isolated against untrusted forwarding headers.', 'webcare-pro-security');
+        $proxy_current             = $remote_addr !== '' ? $remote_addr : __('Unknown', 'webcare-pro-security');
+
+        if ($is_loopback_peer && ($has_xff_header || $has_cf_header) && empty($trusted_proxies) && !$cf_trusted) {
             $proxy_misconfig = true;
             $proxy_msg = __('Server peer IP is loopback (127.0.0.1/::1) with proxy forwarding headers present, but no trusted proxy CIDR or Cloudflare secret is configured. Configure Trusted Proxies so visitors are not rate-limited together.', 'webcare-pro-security');
+        } elseif ($origin_secret_mismatch) {
+            $proxy_misconfig = true;
+            $proxy_msg = __('Cloudflare Origin Secret is configured, but the incoming X-Origin-Secret / CF-Origin-Secret header is missing or mismatched. Verify your Cloudflare Transform Rule or Origin Secret setting.', 'webcare-pro-security');
+        } elseif ($server_restored_cf_ip) {
+            if ($cf_trust_mode === 'disabled') {
+                $proxy_misconfig           = true;
+                $proxy_can_enable_cf_trust = true;
+                $proxy_msg = __('Server real-IP restoration (Nginx/mod_cloudflare) matches CF-Connecting-IP while Cloudflare Proxy Trust Mode is disabled. Enable Proxy Trust to harmonize Cloudflare proxy detection.', 'webcare-pro-security');
+            } else {
+                $proxy_current = sprintf('%s (Server Real-IP + Cloudflare Trust)', $remote_norm);
+                $proxy_msg     = __('Client IP resolution verified: server real-IP restoration matches CF-Connecting-IP with Cloudflare Proxy Trust enabled.', 'webcare-pro-security');
+            }
         } elseif ($has_cf_header && !$cf_trusted) {
             $proxy_misconfig = true;
             $proxy_msg = __('CF-Connecting-IP header is arriving from a non-Cloudflare origin IP or unverified origin secret. Configure Cloudflare Origin Secret or Trusted Proxies to preserve real client IP detection.', 'webcare-pro-security');

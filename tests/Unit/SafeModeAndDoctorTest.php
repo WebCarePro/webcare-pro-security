@@ -233,6 +233,32 @@ class SafeModeAndDoctorTest extends TestCase {
             $this->assertTrue($proxyFix['success'] ?? false);
             $proxyAfter = SystemDoctor::run_single_check('proxy_ip_integrity');
             $this->assertSame('pass', $proxyAfter['check']['status'] ?? null);
+
+            // 5. Server-level real_ip restoration (Nginx real_ip_header CF-Connecting-IP: REMOTE_ADDR === CF-Connecting-IP)
+            $_SERVER['HTTP_CF_CONNECTING_IP'] = '198.51.100.77';
+            $_SERVER['REMOTE_ADDR']           = '198.51.100.77';
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_cloudflare_proxy_trust_mode' => 'disabled']);
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            $realIpDisabled = SystemDoctor::run_single_check('proxy_ip_integrity');
+            $this->assertSame('warn', $realIpDisabled['check']['status'] ?? null);
+            $this->assertSame('enable_cloudflare_proxy_trust', $realIpDisabled['check']['fix_action'] ?? null);
+
+            $realIpFix = SystemDoctor::apply_fix('enable_cloudflare_proxy_trust');
+            $this->assertTrue($realIpFix['success'] ?? false);
+            $realIpEnabled = SystemDoctor::run_single_check('proxy_ip_integrity');
+            $this->assertSame('pass', $realIpEnabled['check']['status'] ?? null);
+            $this->assertStringContainsString('Server Real-IP + Cloudflare Trust', $realIpEnabled['check']['current'] ?? '');
+
+            // 6. Configured Origin Secret missing header still warns cleanly (without misleading 1-click button)
+            \WebCareProScanner\System\SettingsManager::save_settings([
+                'waf_cloudflare_proxy_trust_mode' => 'enabled',
+                'waf_cloudflare_origin_secret'    => 'expected-secret-token',
+            ]);
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            $secretMismatch = SystemDoctor::run_single_check('proxy_ip_integrity');
+            $this->assertSame('warn', $secretMismatch['check']['status'] ?? null);
+            $this->assertSame('', $secretMismatch['check']['fix_action'] ?? '');
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_cloudflare_origin_secret' => '']);
         } finally {
             if ($origCf === null) {
                 unset($_SERVER['HTTP_CF_CONNECTING_IP']);
