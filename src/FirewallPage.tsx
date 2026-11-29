@@ -2616,6 +2616,44 @@ export const FirewallPage = ({
     }
   };
 
+  const handleSaveRuleGroup = async (updates: Record<string, any>, groupKey: string, label: string) => {
+    try {
+      setSavingSingleRuleKey(groupKey);
+      const res = await apiRequest({
+        path: '/firewall/save-rule',
+        method: 'POST',
+        data: { rules: updates }
+      });
+
+      if (res && res.success) {
+        if (res.settings) {
+          setWafSettings(prev => ({ ...prev, ...updates, waf_contact_support_url: res.settings.waf_contact_support_url ?? updates.waf_contact_support_url ?? prev.waf_contact_support_url }));
+        }
+        const savedFlags: Record<string, boolean> = {};
+        Object.keys(updates).forEach((k) => {
+          savedFlags[k] = true;
+        });
+        setSavedSingleRuleSuccess(prev => ({ ...prev, ...savedFlags }));
+        showFirewallNotice('success', `${label} saved successfully.`);
+        setTimeout(() => {
+          setSavedSingleRuleSuccess(prev => {
+            const next = { ...prev };
+            Object.keys(updates).forEach((k) => {
+              delete next[k];
+            });
+            return next;
+          });
+        }, 3000);
+      } else {
+        showFirewallNotice('error', res?.message || `Failed to save ${label}.`);
+      }
+    } catch (err: any) {
+      showFirewallNotice('error', `Error saving ${label}: ` + (err?.message || 'Network error'));
+    } finally {
+      setSavingSingleRuleKey(null);
+    }
+  };
+
   const handleWhitelistCurrentIp = async () => {
     const clientIp = status?.client_ip?.trim();
     if (!clientIp) {
@@ -8419,10 +8457,10 @@ export const FirewallPage = ({
                 <button
                   type="button"
                   className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_enable_progressive_warnings'] || savedSingleRuleSuccess['waf_contact_support_url'] ? 'is-saved' : ''}`}
-                  onClick={() => {
-                    handleSaveSingleRule('waf_enable_progressive_warnings', wafSettings.waf_enable_progressive_warnings);
-                    handleSaveSingleRule('waf_contact_support_url', wafSettings.waf_contact_support_url);
-                  }}
+                  onClick={() => handleSaveRuleGroup({
+                    waf_enable_progressive_warnings: wafSettings.waf_enable_progressive_warnings,
+                    waf_contact_support_url: wafSettings.waf_contact_support_url,
+                  }, 'waf_enable_progressive_warnings', 'Progressive Enforcement & Support URL')}
                   disabled={savingSingleRuleKey === 'waf_enable_progressive_warnings' || savingSingleRuleKey === 'waf_contact_support_url'}
                 >
                   {savingSingleRuleKey === 'waf_enable_progressive_warnings' || savingSingleRuleKey === 'waf_contact_support_url' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_enable_progressive_warnings'] ? <Check size={11} /> : <Save size={11} />)}

@@ -1170,4 +1170,58 @@ final class CustomerTrustAndAtomicLimitsTest extends TestCase {
             }
         }
     }
+
+    public function test_save_single_firewall_rule_supports_single_key_rule_key_and_atomic_batch_rules(): void {
+        // 1. Empty payload must return 400 invalid_key
+        $emptyReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/firewall/save-rule');
+        $emptyReq->set_header('content-type', 'application/json');
+        $emptyReq->set_body((string) wp_json_encode([]));
+        $emptyRes = \WebCareProScanner\Api\Controllers\FirewallController::save_single_firewall_rule($emptyReq);
+        $this->assertInstanceOf(\WP_Error::class, $emptyRes);
+        $this->assertSame('invalid_key', $emptyRes->get_error_code());
+
+        // 2. Standard { key, value } payload succeeds
+        $singleReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/firewall/save-rule');
+        $singleReq->set_header('content-type', 'application/json');
+        $singleReq->set_body((string) wp_json_encode([
+            'key'   => 'waf_whitelisted_urls',
+            'value' => "/custom-webhook/\n/api/callback/",
+        ]));
+        $singleRes = \WebCareProScanner\Api\Controllers\FirewallController::save_single_firewall_rule($singleReq);
+        $singleData = ($singleRes instanceof \WP_REST_Response) ? $singleRes->get_data() : $singleRes;
+        $this->assertIsArray($singleData);
+        $this->assertTrue($singleData['success'] ?? false);
+        $this->assertSame('waf_whitelisted_urls', $singleData['key']);
+        $this->assertSame("/custom-webhook/\n/api/callback/", $singleData['settings']['waf_whitelisted_urls'] ?? null);
+
+        // 3. Legacy { rule_key, value } payload also succeeds without error
+        $compatReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/firewall/save-rule');
+        $compatReq->set_header('content-type', 'application/json');
+        $compatReq->set_body((string) wp_json_encode([
+            'rule_key' => 'waf_enable_progressive_warnings',
+            'value'    => false,
+        ]));
+        $compatRes = \WebCareProScanner\Api\Controllers\FirewallController::save_single_firewall_rule($compatReq);
+        $compatData = ($compatRes instanceof \WP_REST_Response) ? $compatRes->get_data() : $compatRes;
+        $this->assertIsArray($compatData);
+        $this->assertTrue($compatData['success'] ?? false);
+        $this->assertFalse($compatData['settings']['waf_enable_progressive_warnings'] ?? true);
+
+        // 4. Atomic batch { rules: { ... } } persists Progressive Enforcement + Support URL in one transaction
+        $batchReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/firewall/save-rule');
+        $batchReq->set_header('content-type', 'application/json');
+        $batchReq->set_body((string) wp_json_encode([
+            'rules' => [
+                'waf_enable_progressive_warnings' => true,
+                'waf_contact_support_url'         => 'https://example.com/contact',
+            ],
+        ]));
+        $batchRes = \WebCareProScanner\Api\Controllers\FirewallController::save_single_firewall_rule($batchReq);
+        $batchData = ($batchRes instanceof \WP_REST_Response) ? $batchRes->get_data() : $batchRes;
+        $this->assertIsArray($batchData);
+        $this->assertTrue($batchData['success'] ?? false);
+        $this->assertSame(['waf_enable_progressive_warnings', 'waf_contact_support_url'], $batchData['saved_keys']);
+        $this->assertTrue($batchData['settings']['waf_enable_progressive_warnings'] ?? false);
+        $this->assertSame('https://example.com/contact', $batchData['settings']['waf_contact_support_url'] ?? null);
+    }
 }

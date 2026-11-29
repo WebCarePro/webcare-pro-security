@@ -151,6 +151,17 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
     });
   };
 
+  const extractPanelWafSettings = (s: any) => ({
+    waf_whitelisted_urls: s?.waf_whitelisted_urls || '',
+    waf_whitelist_require_admin: s?.waf_whitelist_require_admin ?? true,
+    waf_whitelist_log_telemetry: s?.waf_whitelist_log_telemetry ?? true,
+    waf_enable_progressive_warnings: s?.waf_enable_progressive_warnings ?? true,
+    waf_contact_support_url: s?.waf_contact_support_url || '',
+    waf_targeted_allowlist_rules: typeof s?.waf_targeted_allowlist_rules === 'string'
+      ? s.waf_targeted_allowlist_rules
+      : JSON.stringify(s?.waf_targeted_allowlist_rules || []),
+  });
+
   // Local WAF Settings for Allowlisted URLs, Progressive warnings, Targeted rules, etc.
   const [wafSettings, setWafSettings] = useState<{
     waf_whitelisted_urls: string;
@@ -159,17 +170,28 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
     waf_enable_progressive_warnings: boolean;
     waf_contact_support_url: string;
     waf_targeted_allowlist_rules: string;
-  }>({
-    waf_whitelisted_urls: initialWafSettings?.waf_whitelisted_urls || '',
-    waf_whitelist_require_admin: initialWafSettings?.waf_whitelist_require_admin ?? true,
-    waf_whitelist_log_telemetry: initialWafSettings?.waf_whitelist_log_telemetry ?? true,
-    waf_enable_progressive_warnings: initialWafSettings?.waf_enable_progressive_warnings ?? true,
-    waf_contact_support_url: initialWafSettings?.waf_contact_support_url || '',
-    waf_targeted_allowlist_rules: initialWafSettings?.waf_targeted_allowlist_rules || '[]',
-  });
+  }>(() => extractPanelWafSettings(initialWafSettings));
 
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [savedSuccessKey, setSavedSuccessKey] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (initialWafSettings) {
+      setWafSettings(extractPanelWafSettings(initialWafSettings));
+    }
+  }, [initialWafSettings]);
+
+  const fetchPanelSettings = async () => {
+    try {
+      const res = await apiRequest({ path: '/settings', method: 'GET' });
+      const loaded = res?.settings || res;
+      if (loaded && typeof loaded === 'object') {
+        setWafSettings(extractPanelWafSettings(loaded));
+      }
+    } catch {
+      // Non-fatal: defaults remain usable
+    }
+  };
 
   const handleSaveSingleRule = async (key: string, explicitValue?: any) => {
     try {
@@ -178,9 +200,12 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
       const res = await apiRequest({
         path: '/firewall/save-rule',
         method: 'POST',
-        data: { rule_key: key, value: val }
+        data: { key, value: val }
       });
       if (res && res.success) {
+        if (res.settings) {
+          setWafSettings(extractPanelWafSettings(res.settings));
+        }
         setSavedSuccessKey(prev => ({ ...prev, [key]: true }));
         setTimeout(() => setSavedSuccessKey(prev => ({ ...prev, [key]: false })), 3000);
         showNotice('success', `Saved: ${key.replace(/^waf_/, '').replace(/_/g, ' ')}`);
@@ -189,6 +214,43 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
       }
     } catch (e: any) {
       showNotice('error', e?.message || `Error saving ${key}`);
+    } finally {
+      setSavingKey(null);
+    }
+  };
+
+  const handleSaveRuleGroup = async (updates: Record<string, any>, groupKey: string, label: string) => {
+    try {
+      setSavingKey(groupKey);
+      const res = await apiRequest({
+        path: '/firewall/save-rule',
+        method: 'POST',
+        data: { rules: updates }
+      });
+      if (res && res.success) {
+        if (res.settings) {
+          setWafSettings(extractPanelWafSettings(res.settings));
+        }
+        const savedFlags: Record<string, boolean> = {};
+        Object.keys(updates).forEach((k) => {
+          savedFlags[k] = true;
+        });
+        setSavedSuccessKey(prev => ({ ...prev, ...savedFlags }));
+        setTimeout(() => {
+          setSavedSuccessKey(prev => {
+            const next = { ...prev };
+            Object.keys(updates).forEach((k) => {
+              delete next[k];
+            });
+            return next;
+          });
+        }, 3000);
+        showNotice('success', `Saved: ${label}`);
+      } else {
+        showNotice('error', res?.message || `Failed to save ${label}`);
+      }
+    } catch (e: any) {
+      showNotice('error', e?.message || `Error saving ${label}`);
     } finally {
       setSavingKey(null);
     }
@@ -701,6 +763,9 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
   useEffect(() => {
     fetchBlocklistData();
     fetchWhitelistData();
+    if (!initialWafSettings) {
+      fetchPanelSettings();
+    }
   }, []);
 
   // Filtered blocked IPs
@@ -1464,10 +1529,10 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
           <button
             type="button"
             className={`webcare-btn webcare-firewall-rule-save-btn ${savedSuccessKey['waf_enable_progressive_warnings'] || savedSuccessKey['waf_contact_support_url'] ? 'is-saved' : ''}`}
-            onClick={() => {
-              handleSaveSingleRule('waf_enable_progressive_warnings', wafSettings.waf_enable_progressive_warnings);
-              handleSaveSingleRule('waf_contact_support_url', wafSettings.waf_contact_support_url);
-            }}
+            onClick={() => handleSaveRuleGroup({
+              waf_enable_progressive_warnings: wafSettings.waf_enable_progressive_warnings,
+              waf_contact_support_url: wafSettings.waf_contact_support_url,
+            }, 'waf_enable_progressive_warnings', 'Progressive Enforcement & Support URL')}
             disabled={savingKey === 'waf_enable_progressive_warnings' || savingKey === 'waf_contact_support_url'}
           >
             {savingKey === 'waf_enable_progressive_warnings' || savingKey === 'waf_contact_support_url' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSuccessKey['waf_enable_progressive_warnings'] ? <Check size={11} /> : <Save size={11} />)}

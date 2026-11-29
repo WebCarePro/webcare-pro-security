@@ -1467,45 +1467,86 @@ final class FirewallController extends AbstractApiController {
     }
 
     /**
-     * Save an individual firewall rule or setting immediately
+     * Save an individual firewall rule (or an atomic batch of related rule settings) immediately.
      */
     public static function save_single_firewall_rule(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $key = sanitize_key($params['key'] ?? '');
-        if (empty($key)) {
-            return new \WP_Error('invalid_key', 'Setting key is required.', ['status' => 400]);
+        $params = $request->get_json_params();
+        if (!is_array($params) || empty($params)) {
+            $params = $request->get_params();
+        }
+        $params = is_array($params) ? $params : [];
+
+        $batch_rules = [];
+        if (!empty($params['rules']) && is_array($params['rules'])) {
+            foreach ($params['rules'] as $raw_k => $raw_v) {
+                $clean_k = sanitize_key((string) $raw_k);
+                if ($clean_k !== '') {
+                    $batch_rules[$clean_k] = $raw_v;
+                }
+            }
         }
 
-        $val = $params['value'] ?? null;
-        if ($key === 'waf_affiliate_shield_enabled' && class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')) {
+        if (empty($batch_rules)) {
+            $key = sanitize_key((string) ($params['key'] ?? ($params['rule_key'] ?? '')));
+            if ($key === '') {
+                return new \WP_Error(
+                    'invalid_key',
+                    __('Setting key is required.', 'webcare-pro-security'),
+                    ['status' => 400]
+                );
+            }
+            $batch_rules[$key] = $params['value'] ?? null;
+        }
+
+        if (
+            array_key_exists('waf_affiliate_shield_enabled', $batch_rules)
+            && class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')
+        ) {
             $aff_active = !empty(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem()['is_active']);
+            $aff_val    = $batch_rules['waf_affiliate_shield_enabled'];
             if ($aff_active) {
-                if (empty($val)) {
+                if (empty($aff_val)) {
                     update_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED, true, false);
                 } else {
                     delete_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED);
                 }
             } else {
                 // Zero-waste policy: cannot arm Rule #43 on a site with no active affiliate plugin or theme
-                $val = false;
+                $batch_rules['waf_affiliate_shield_enabled'] = false;
             }
         }
 
-        $saved = \WebCareProScanner\System\SettingsManager::save_settings([$key => $val]);
+        $saved = \WebCareProScanner\System\SettingsManager::save_settings($batch_rules);
         if ($saved === false || !is_array($saved)) {
-            return new \WP_Error(
-                'firewall_rule_save_failed',
-                __('Failed to save firewall rule or persist webhook secret in SecretVault.', 'webcare-pro-security'),
-                ['status' => 500]
-            );
+            $save_err = \WebCareProScanner\System\SettingsManager::get_last_save_error();
+            $err_msg  = !empty($save_err['message'])
+                ? (string) $save_err['message']
+                : __('Failed to save firewall rule or persist webhook secret in SecretVault.', 'webcare-pro-security');
+            return new \WP_Error('firewall_rule_save_failed', $err_msg, ['status' => 500]);
         }
+
+        $primary_key = (string) array_key_first($batch_rules);
+        $primary_val = $batch_rules[$primary_key];
         $ui_settings = \WebCareProScanner\System\SettingsManager::get_settings_for_ui($saved);
+        $saved_keys  = array_keys($batch_rules);
+
         return rest_ensure_response([
-            'success'  => true,
-            'message'  => sprintf('Rule "%s" successfully saved.', $key),
-            'key'      => $key,
-            'value'    => $ui_settings[$key] ?? (in_array($key, \WebCareProScanner\System\SettingsManager::SECRET_KEYS, true) ? (!empty($val) ? '••••••••' : '') : $val),
-            'settings' => $ui_settings,
+            'success'    => true,
+            'message'    => count($saved_keys) > 1
+                ? sprintf(
+                    /* translators: %d: number of updated firewall settings */
+                    __('%d firewall settings saved successfully.', 'webcare-pro-security'),
+                    count($saved_keys)
+                )
+                : sprintf(
+                    /* translators: %s: setting key name */
+                    __('Rule "%s" successfully saved.', 'webcare-pro-security'),
+                    $primary_key
+                ),
+            'key'        => $primary_key,
+            'saved_keys' => $saved_keys,
+            'value'      => $ui_settings[$primary_key] ?? (in_array($primary_key, \WebCareProScanner\System\SettingsManager::SECRET_KEYS, true) ? (!empty($primary_val) ? '••••••••' : '') : $primary_val),
+            'settings'   => $ui_settings,
         ]);
     }
 
