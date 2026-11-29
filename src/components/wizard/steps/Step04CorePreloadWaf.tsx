@@ -10,7 +10,10 @@ import {
   FileCode,
   Lock,
   Terminal,
-  Activity
+  Activity,
+  Copy,
+  Check,
+  Server
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
 import { apiRequest } from '../../../utils/api';
@@ -40,6 +43,7 @@ interface Step04Props {
     waf_geo_block_mode: string;
   };
   setWafAdvanced: React.Dispatch<React.SetStateAction<any>>;
+  onRefreshStatus?: () => Promise<void>;
 }
 
 export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
@@ -48,41 +52,169 @@ export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
   setFirewallToggles,
   wafAdvanced,
   setWafAdvanced,
+  onRefreshStatus,
 }) => {
   const [installingPreload, setInstallingPreload] = useState(false);
-  const [preloadResult, setPreloadResult] = useState<{ success: boolean; message: string } | null>(null);
+  const [livePreload, setLivePreload] = useState<any | null>(null);
+  const [preloadResult, setPreloadResult] = useState<{
+    success: boolean;
+    message: string;
+    manual_required?: boolean;
+    nginx_fastcgi_snippet?: string;
+    php_fpm_pool_snippet?: string;
+    nginx_security_snippet?: string;
+  } | null>(null);
+  const [showNginxGuide, setShowNginxGuide] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState<string | null>(null);
 
-  const preloadInfo = status?.preload_waf || {};
-  const isPreloadActive = preloadInfo.is_active || preloadInfo.is_compiled;
+  const basePreloadInfo = status?.preload_waf || {};
+  const preloadInfo = livePreload
+    ? {
+        ...basePreloadInfo,
+        ...livePreload,
+        is_active: Boolean(livePreload.is_active),
+        is_installed: Boolean(livePreload.installed ?? livePreload.is_installed),
+        is_compiled: Boolean(livePreload.compiled_exists ?? livePreload.is_compiled),
+        target_info: livePreload.target_info || basePreloadInfo.target_info,
+      }
+    : basePreloadInfo;
+
+  const targetInfo = preloadInfo.target_info || {};
+  const serverSoftwareStr = String(
+    targetInfo.server_software || status?.server_info?.server?.software || ''
+  ).toLowerCase();
+  const isNginx = Boolean(targetInfo.is_nginx || serverSoftwareStr.includes('nginx'));
+  const isUserIniEnabled = targetInfo.user_ini_enabled !== undefined ? Boolean(targetInfo.user_ini_enabled) : true;
+  const isTargetWritable = targetInfo.is_writable !== undefined ? Boolean(targetInfo.is_writable) : true;
+
+  const isRuntimeActive = Boolean(preloadInfo.is_active);
+  const isDirectiveInstalled = Boolean(preloadInfo.is_installed);
+  const isCompiled = Boolean(preloadInfo.is_compiled);
+
+  const compiledFilePath =
+    preloadInfo.compiled_file ||
+    targetInfo.compiled_file ||
+    '/path/to/wp-content/webcare-waf/micro-waf-compiled.php';
+
+  const nginxFastcgiSnippet =
+    preloadResult?.nginx_fastcgi_snippet ||
+    targetInfo.nginx_fastcgi_snippet ||
+    `# Add inside your Nginx PHP handler block (location ~ \\.php$ { ... }):\nfastcgi_param PHP_VALUE "auto_prepend_file=${compiledFilePath}";`;
+
+  const phpFpmPoolSnippet =
+    preloadResult?.php_fpm_pool_snippet ||
+    targetInfo.php_fpm_pool_snippet ||
+    `; Or add inside your PHP-FPM pool config (/etc/php/8.3/fpm/pool.d/www.conf):\nphp_admin_value[auto_prepend_file] = "${compiledFilePath}"`;
+
+  const nginxSecuritySnippet =
+    preloadResult?.nginx_security_snippet ||
+    targetInfo.nginx_security_snippet ||
+    `# Block public HTTP access to .user.ini and WebCare Micro-WAF vault artifacts:\nlocation ~* /(?:\\.user\\.ini|\\.htaccess|wp-content/webcare-waf/) {\n    deny all;\n    return 403;\n}`;
+
+  const handleCopySnippet = async (text: string, key: string) => {
+    try {
+      if (!navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(text);
+      setCopiedSnippet(key);
+      setTimeout(() => setCopiedSnippet(null), 2000);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
 
   const handleInstallPreload = async () => {
     setInstallingPreload(true);
     setPreloadResult(null);
+    const endpoint = isRuntimeActive ? '/firewall/micro-waf/compile' : '/firewall/micro-waf/install';
     try {
       const res = await apiRequest({
-        path: '/firewall/micro-waf/install',
-        method: 'POST'
+        path: endpoint,
+        method: 'POST',
+        data: {}
       });
+      if (res?.status) {
+        setLivePreload(res.status);
+      }
       if (res && res.success) {
         setPreloadResult({
           success: true,
-          message: res.message || 'Pre-Boot Micro-WAF compiled and wired into server config successfully!'
+          message: res.message || (isRuntimeActive
+            ? 'Pre-Boot Micro-WAF rules recompiled cleanly!'
+            : 'Pre-Boot Micro-WAF compiled and wired into server config successfully!'),
+          nginx_fastcgi_snippet: res.nginx_fastcgi_snippet,
+          php_fpm_pool_snippet: res.php_fpm_pool_snippet,
+          nginx_security_snippet: res.nginx_security_snippet,
         });
+        if (res.nginx_guard_required) {
+          setShowNginxGuide(true);
+        }
+        if (onRefreshStatus) {
+          onRefreshStatus().catch(() => {});
+        }
       } else {
         setPreloadResult({
           success: false,
-          message: res?.message || 'Could not auto-write .user.ini. Host permissions may require manual configuration.'
+          manual_required: Boolean(res?.manual_required),
+          message: res?.message || (isNginx
+            ? 'Micro-WAF compiled, but Nginx requires .user.ini permissions or fastcgi_param PHP_VALUE configuration.'
+            : 'Could not auto-write .user.ini. Host permissions may require manual configuration.'),
+          nginx_fastcgi_snippet: res?.nginx_fastcgi_snippet,
+          php_fpm_pool_snippet: res?.php_fpm_pool_snippet,
+          nginx_security_snippet: res?.nginx_security_snippet,
         });
+        if (res?.manual_required || isNginx) {
+          setShowNginxGuide(true);
+        }
       }
     } catch (e: any) {
+      const errMsg =
+        e?.message ||
+        e?.data?.message ||
+        e?.statusText ||
+        'Failed to trigger Micro-WAF installation.';
       setPreloadResult({
         success: false,
-        message: e?.message || 'Failed to trigger Micro-WAF installation.'
+        message: errMsg
       });
+      if (isNginx) {
+        setShowNginxGuide(true);
+      }
     } finally {
       setInstallingPreload(false);
     }
   };
+
+  const statusBadge = isRuntimeActive
+    ? {
+        label: '0ms ACTIVE IN RUNTIME',
+        color: '#059669',
+        bg: 'rgba(16, 185, 129, 0.12)',
+      }
+    : isDirectiveInstalled
+    ? {
+        label: isNginx ? 'WIRED IN .user.ini (RELOAD PENDING)' : 'PRELOAD DIRECTIVE INSTALLED',
+        color: '#4f46e5',
+        bg: 'rgba(79, 70, 229, 0.12)',
+      }
+    : isCompiled
+    ? {
+        label: 'COMPILED (PRELOAD INACTIVE)',
+        color: '#d97706',
+        bg: 'rgba(217, 119, 6, 0.12)',
+      }
+    : {
+        label: 'READY TO COMPILE',
+        color: '#d97706',
+        bg: 'rgba(217, 119, 6, 0.12)',
+      };
+
+  const primaryButtonLabel = isRuntimeActive
+    ? 'Re-Compile Micro-WAF'
+    : isNginx && (!isUserIniEnabled || !isTargetWritable)
+    ? 'Compile Binary & Show Nginx Config'
+    : isDirectiveInstalled
+    ? 'Re-Compile & Verify Preload'
+    : 'Compile & Install Micro-WAF';
 
   const coreToggles = [
     {
@@ -129,53 +261,171 @@ export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
       {/* Preload Micro-WAF Status & Action Card */}
       <div style={{ padding: '20px', borderRadius: '12px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
         <div style={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '16px', flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px' }}>
-            <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: isPreloadActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(79, 70, 229, 0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: isPreloadActive ? '#059669' : 'var(--webcare-primary, #4f46e5)', flexShrink: 0 }}>
+          <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', flex: '1 1 320px' }}>
+            <div style={{ width: '42px', height: '42px', borderRadius: '10px', background: isRuntimeActive ? 'rgba(16, 185, 129, 0.12)' : 'rgba(79, 70, 229, 0.12)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: isRuntimeActive ? '#059669' : 'var(--webcare-primary, #4f46e5)', flexShrink: 0 }}>
               <Zap size={22} />
             </div>
             <div>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
                 <span style={{ fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
                   Pre-Boot Micro-WAF (<code>auto_prepend_file</code>)
                 </span>
-                <span style={{ fontSize: '11px', fontWeight: 700, color: isPreloadActive ? '#059669' : '#d97706', background: isPreloadActive ? 'rgba(16, 185, 129, 0.1)' : 'rgba(217, 119, 6, 0.1)', padding: '2px 8px', borderRadius: '10px' }}>
-                  {isPreloadActive ? '0ms ACTIVE & COMPILED' : 'READY TO COMPILE'}
+                <span style={{ fontSize: '11px', fontWeight: 700, color: statusBadge.color, background: statusBadge.bg, padding: '2px 8px', borderRadius: '10px' }}>
+                  {statusBadge.label}
                 </span>
+                {isNginx && (
+                  <span style={{ fontSize: '11px', fontWeight: 700, color: '#0284c7', background: 'rgba(2, 132, 199, 0.1)', padding: '2px 8px', borderRadius: '10px', display: 'inline-flex', alignItems: 'center', gap: '4px' }}>
+                    <Server size={11} /> Nginx + PHP-FPM
+                  </span>
+                )}
               </div>
               <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '4px', lineHeight: 1.5 }}>
-                Compiles a standalone, zero-dependency PHP firewall into your web server's <code>.user.ini</code> or <code>.htaccess</code>. Blocks malicious payloads with <strong>0ms database overhead</strong>.
+                {isNginx
+                  ? (
+                    <>
+                      Compiles a standalone, zero-dependency PHP firewall activated via Nginx <code>fastcgi_param PHP_VALUE</code>, PHP-FPM pool config, or <code>.user.ini</code>. Blocks malicious payloads with <strong>0ms database overhead</strong>.
+                    </>
+                  )
+                  : (
+                    <>
+                      Compiles a standalone, zero-dependency PHP firewall into your web server&#39;s <code>.user.ini</code> or <code>.htaccess</code>. Blocks malicious payloads with <strong>0ms database overhead</strong>.
+                    </>
+                  )}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={handleInstallPreload}
-            disabled={installingPreload}
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '6px',
-              padding: '10px 16px',
-              borderRadius: '8px',
-              fontSize: '13px',
-              fontWeight: 700,
-              cursor: 'pointer',
-              background: 'var(--webcare-primary, #4f46e5)',
-              color: '#ffffff',
-              border: 'none',
-              opacity: installingPreload ? 0.7 : 1
-            }}
-          >
-            {installingPreload ? <Loader2 size={15} className="webcare-spin" /> : <Zap size={15} />}
-            {isPreloadActive ? 'Re-Compile Micro-WAF' : 'Compile & Install Micro-WAF'}
-          </button>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            {isNginx && (
+              <button
+                type="button"
+                onClick={() => setShowNginxGuide((prev) => !prev)}
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  padding: '9px 12px',
+                  borderRadius: '8px',
+                  fontSize: '12px',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  background: 'var(--webcare-bg-panel, #ffffff)',
+                  color: 'var(--webcare-text-title, #0f172a)',
+                  border: '1px solid var(--webcare-border, #cbd5e1)',
+                }}
+              >
+                <Terminal size={14} />
+                {showNginxGuide ? 'Hide Nginx Config' : 'Nginx Config'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              onClick={handleInstallPreload}
+              disabled={installingPreload}
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: '6px',
+                padding: '10px 16px',
+                borderRadius: '8px',
+                fontSize: '13px',
+                fontWeight: 700,
+                cursor: 'pointer',
+                background: 'var(--webcare-primary, #4f46e5)',
+                color: '#ffffff',
+                border: 'none',
+                opacity: installingPreload ? 0.7 : 1
+              }}
+            >
+              {installingPreload ? <Loader2 size={15} className="webcare-spin" /> : <Zap size={15} />}
+              {primaryButtonLabel}
+            </button>
+          </div>
         </div>
 
         {preloadResult && (
-          <div style={{ marginTop: '14px', padding: '10px 14px', borderRadius: '8px', background: preloadResult.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${preloadResult.success ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`, display: 'flex', alignItems: 'center', gap: '8px', fontSize: '12px', color: preloadResult.success ? '#059669' : '#dc2626' }}>
-            {preloadResult.success ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
-            {preloadResult.message}
+          <div style={{ marginTop: '14px', padding: '10px 14px', borderRadius: '8px', background: preloadResult.success ? 'rgba(16, 185, 129, 0.1)' : 'rgba(239, 68, 68, 0.1)', border: `1px solid ${preloadResult.success ? 'rgba(16, 185, 129, 0.3)' : 'rgba(239, 68, 68, 0.3)'}`, display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12px', color: preloadResult.success ? '#059669' : '#dc2626' }}>
+            {preloadResult.success ? <CheckCircle2 size={16} style={{ flexShrink: 0, marginTop: '1px' }} /> : <AlertCircle size={16} style={{ flexShrink: 0, marginTop: '1px' }} />}
+            <span>{preloadResult.message}</span>
+          </div>
+        )}
+
+        {isNginx && (showNginxGuide || preloadResult?.manual_required) && (
+          <div style={{ marginTop: '16px', padding: '16px', borderRadius: '10px', background: 'var(--webcare-bg-panel, #ffffff)', border: '1px solid var(--webcare-border, #e2e8f0)', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '8px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Server size={15} color="#0284c7" />
+                <strong style={{ fontSize: '13px', color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Nginx + PHP-FPM Preload Configuration
+                </strong>
+              </div>
+              <span style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)' }}>
+                <code>.user.ini</code>: {isUserIniEnabled ? (isTargetWritable ? 'Enabled & Writable' : 'Read-Only') : 'Disabled'}
+                {isUserIniEnabled ? ` • Cache TTL: ${targetInfo.user_ini_cache_ttl || 300}s` : ''}
+              </span>
+            </div>
+
+            <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', lineHeight: 1.5 }}>
+              Nginx ignores <code>.htaccess</code>. For immediate zero-wait activation (or when webroot <code>.user.ini</code> is disabled/read-only), add one of the directives below and run <code>nginx -t &amp;&amp; systemctl reload nginx</code>:
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  1. Nginx PHP Handler Block (<code>fastcgi_param</code>)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopySnippet(nginxFastcgiSnippet, 'fastcgi')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600, color: copiedSnippet === 'fastcgi' ? '#059669' : 'var(--webcare-primary, #4f46e5)', background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  {copiedSnippet === 'fastcgi' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedSnippet === 'fastcgi' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--webcare-bg-deep, #090d16)', color: '#38bdf8', fontSize: '11px', fontFamily: 'monospace', overflowX: 'auto', margin: 0 }}>
+                {nginxFastcgiSnippet}
+              </pre>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  2. Alternative: PHP-FPM Pool Config (<code>php_admin_value</code>)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopySnippet(phpFpmPoolSnippet, 'fpm')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600, color: copiedSnippet === 'fpm' ? '#059669' : 'var(--webcare-primary, #4f46e5)', background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  {copiedSnippet === 'fpm' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedSnippet === 'fpm' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--webcare-bg-deep, #090d16)', color: '#a5b4fc', fontSize: '11px', fontFamily: 'monospace', overflowX: 'auto', margin: 0 }}>
+                {phpFpmPoolSnippet}
+              </pre>
+            </div>
+
+            <div>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '4px' }}>
+                <span style={{ fontSize: '11.5px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  3. Required Nginx Guard (Deny HTTP Access to <code>.user.ini</code> &amp; <code>webcare-waf/</code>)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => handleCopySnippet(nginxSecuritySnippet, 'guard')}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '11px', fontWeight: 600, color: copiedSnippet === 'guard' ? '#059669' : 'var(--webcare-primary, #4f46e5)', background: 'none', border: 'none', cursor: 'pointer' }}
+                >
+                  {copiedSnippet === 'guard' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedSnippet === 'guard' ? 'Copied' : 'Copy'}
+                </button>
+              </div>
+              <pre style={{ padding: '10px 12px', borderRadius: '8px', background: 'var(--webcare-bg-deep, #090d16)', color: '#34d399', fontSize: '11px', fontFamily: 'monospace', overflowX: 'auto', margin: 0 }}>
+                {nginxSecuritySnippet}
+              </pre>
+            </div>
           </div>
         )}
       </div>

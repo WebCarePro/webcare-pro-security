@@ -128,16 +128,19 @@ class MicroWafCompiler {
         }
 
         $root_path = ABSPATH;
-        $files = [
+        $user_ini_raw = ini_get('user_ini.filename');
+        $user_ini_filename = is_string($user_ini_raw) ? trim($user_ini_raw) : '';
+        $ini_candidates = array_values(array_unique(array_filter([
             trailingslashit($root_path) . '.user.ini',
+            $user_ini_filename !== '' ? trailingslashit($root_path) . $user_ini_filename : '',
             trailingslashit($root_path) . '.htaccess',
-        ];
+        ])));
 
         $begin_marker = '### BEGIN WEBCARE_MICRO_WAF';
-        foreach ($files as $f) {
-            if (file_exists($f)) {
+        foreach ($ini_candidates as $f) {
+            if (file_exists($f) && is_readable($f)) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local directive inspection.
-                $content = (string) file_get_contents($f);
+                $content = (string) @file_get_contents($f);
                 if (str_contains($content, $begin_marker) && str_contains($content, self::COMPILED_FILE_NAME)) {
                     return true;
                 }
@@ -148,39 +151,100 @@ class MicroWafCompiler {
     }
 
     /**
+     * Build copy-ready Nginx fastcgi_param, PHP-FPM pool, and HTTP protection snippets.
+     *
+     * @param string $compiled_file Absolute path to compiled micro-waf PHP file.
+     * @return array<string, string>
+     */
+    public static function build_nginx_snippets(string $compiled_file): array {
+        $norm_file = str_replace('\\', '/', $compiled_file);
+        $quoted_value = str_replace(['\\', '"'], ['\\\\', '\\"'], $norm_file);
+
+        $fastcgi_snippet = "# Add inside your Nginx PHP handler block (location ~ \\.php\$ { ... }):\n"
+            . "fastcgi_param PHP_VALUE \"auto_prepend_file={$quoted_value}\";";
+
+        $pool_snippet = "; Or add inside your PHP-FPM pool config (e.g. /etc/php/" . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . "/fpm/pool.d/www.conf):\n"
+            . "php_admin_value[auto_prepend_file] = \"{$quoted_value}\"";
+
+        $security_snippet = "# Block direct web access to .user.ini and WebCare Micro-WAF vault artifacts (Nginx ignores .htaccess):\n"
+            . "location ~* /(?:\\.user\\.ini|\\.htaccess|wp-content/webcare-waf/) {\n"
+            . "    deny all;\n"
+            . "    return 403;\n"
+            . "}";
+
+        return [
+            'nginx_fastcgi_snippet'  => $fastcgi_snippet,
+            'php_fpm_pool_snippet'   => $pool_snippet,
+            'nginx_security_snippet' => $security_snippet,
+        ];
+    }
+
+    /**
      * Detect web server environment configuration target.
      *
      * @return array
      */
     public static function detect_server_target(): array {
         $sapi = strtolower(PHP_SAPI);
-        $server_software = isset($_SERVER['SERVER_SOFTWARE']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['SERVER_SOFTWARE']))) : '';
+        $server_software = isset($_SERVER['SERVER_SOFTWARE']) ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE']))) : '';
 
-        $target = 'user_ini';
-        $filename = '.user.ini';
-        $reason = 'PHP-FPM / FastCGI / CGI environment';
+        $is_nginx        = str_contains($server_software, 'nginx');
+        $is_caddy        = str_contains($server_software, 'caddy');
+        $is_iis          = str_contains($server_software, 'microsoft-iis');
+        $is_litespeed    = str_contains($server_software, 'litespeed') || !empty($_SERVER['LITESPEED_SERVER_SOFTWARE']);
+        $is_apache       = str_contains($server_software, 'apache');
+        $server_type     = $is_nginx ? 'nginx' : ($is_caddy ? 'caddy' : ($is_litespeed ? 'litespeed' : ($is_apache ? 'apache' : ($is_iis ? 'iis' : 'fastcgi'))));
 
-        if (str_contains($server_software, 'apache') || str_contains($server_software, 'litespeed')) {
+        $user_ini_raw      = ini_get('user_ini.filename');
+        $user_ini_filename = is_string($user_ini_raw) ? trim($user_ini_raw) : '';
+        $user_ini_enabled  = ($user_ini_filename !== '');
+        $user_ini_ttl_raw  = (int) ini_get('user_ini.cache_ttl');
+        $user_ini_ttl      = $user_ini_ttl_raw > 0 ? $user_ini_ttl_raw : 300;
+
+        $target   = 'user_ini';
+        $filename = $user_ini_enabled ? $user_ini_filename : '.user.ini';
+        if ($is_nginx) {
+            $reason = $user_ini_enabled
+                ? 'Nginx + PHP-FPM (.user.ini / fastcgi_param PHP_VALUE)'
+                : 'Nginx + PHP-FPM (user_ini.filename disabled — use fastcgi_param or pool config)';
+        } elseif ($is_caddy) {
+            $reason = 'Caddy + PHP-FPM (.user.ini / PHP-FPM pool config)';
+        } else {
+            $reason = 'PHP-FPM / FastCGI / CGI environment';
+        }
+
+        if ($is_apache || $is_litespeed) {
             if ($sapi === 'apache2handler' || $sapi === 'litespeed') {
-                $target = 'htaccess';
+                $target   = 'htaccess';
                 $filename = '.htaccess';
-                $reason = 'Apache or LiteSpeed with direct module execution';
+                $reason   = 'Apache or LiteSpeed with direct module execution';
             }
         }
 
-        $root_path = ABSPATH;
-        $target_file = trailingslashit($root_path) . $filename;
-        $is_writable = wp_is_writable($root_path) || (file_exists($target_file) && wp_is_writable($target_file));
+        $root_path     = ABSPATH;
+        $target_file   = trailingslashit($root_path) . $filename;
+        $file_writable = file_exists($target_file) ? wp_is_writable($target_file) : wp_is_writable($root_path);
+        $is_writable   = ($target === 'htaccess') ? $file_writable : ($user_ini_enabled && $file_writable);
 
-        return [
-            'sapi'            => $sapi,
-            'server_software' => $server_software,
-            'target'          => $target,
-            'filename'        => $filename,
-            'target_file'     => $target_file,
-            'is_writable'     => $is_writable,
-            'reason'          => $reason,
-        ];
+        $compiled_file = self::get_compiled_file_path();
+        $nginx_snippets = self::build_nginx_snippets($compiled_file);
+
+        return array_merge([
+            'sapi'               => $sapi,
+            'server_software'    => $server_software,
+            'server_type'        => $server_type,
+            'is_nginx'           => $is_nginx,
+            'is_caddy'           => $is_caddy,
+            'target'             => $target,
+            'filename'           => $filename,
+            'target_file'        => $target_file,
+            'file_writable'      => $file_writable,
+            'is_writable'        => $is_writable,
+            'user_ini_enabled'   => $user_ini_enabled,
+            'user_ini_filename'  => $user_ini_filename,
+            'user_ini_cache_ttl' => $user_ini_ttl,
+            'reason'             => $reason,
+        ], $nginx_snippets);
     }
 
     /**
@@ -235,6 +299,17 @@ class MicroWafCompiler {
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($dir, 0755);
+
+        if (!is_dir($dir) || !wp_is_writable($dir)) {
+            return [
+                'success' => false,
+                'message' => sprintf(
+                    /* translators: %s: storage directory path */
+                    __('Micro-WAF storage directory (%s) is not writable by PHP.', 'webcare-pro-security'),
+                    $dir
+                ),
+            ];
+        }
 
         // Place silent index.php and hardened .htaccess on every compilation run to prevent direct HTTP execution
         $index_file = trailingslashit($dir) . 'index.php';
@@ -382,7 +457,8 @@ class MicroWafCompiler {
 
         // Write compiled file atomically
         $temp_file = $compiled_file . '.tmp.' . bin2hex(random_bytes(8));
-        $written = file_put_contents($temp_file, $code);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        $written = @file_put_contents($temp_file, $code, LOCK_EX);
         if ($written === false) {
             return [
                 'success' => false,
@@ -392,7 +468,7 @@ class MicroWafCompiler {
 
         // Rename atomically
         // phpcs:disable WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink
-        if (!rename($temp_file, $compiled_file)) {
+        if (!@rename($temp_file, $compiled_file)) {
             if (function_exists('wp_delete_file')) {
                 wp_delete_file($temp_file);
             } else {
@@ -1260,32 +1336,116 @@ class MicroWafCompiler {
      * @return array
      */
     public static function install_preload(): array {
-        $target_info = self::detect_server_target();
-        $target_file = $target_info['target_file'];
+        $target_info   = self::detect_server_target();
+        $target_file   = $target_info['target_file'];
         $compiled_file = self::get_compiled_file_path();
 
         $begin_marker = '### BEGIN WEBCARE_MICRO_WAF';
         $end_marker   = '### END WEBCARE_MICRO_WAF';
 
-        $existing_content = file_exists($target_file) ? (string) file_get_contents($target_file) : '';
+        $existing_content = (file_exists($target_file) && is_readable($target_file))
+            ? (string) @file_get_contents($target_file)
+            : '';
 
         // Strip previous WebCare block if present
-        $clean_content = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $existing_content);
+        $replaced = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $existing_content);
+        $clean_content = is_string($replaced) ? $replaced : $existing_content;
 
         // Detect if another security plugin or hosting environment already configured auto_prepend_file
         $chained_file = '';
         if (preg_match('/(?:auto_prepend_file\s*=\s*[\'"]?([^\r\n\'"]+)[\'"]?|php_value\s+auto_prepend_file\s+[\'"]?([^\r\n\'"]+)[\'"]?)/i', $clean_content, $m)) {
             $detected = trim(!empty($m[1]) ? $m[1] : ($m[2] ?? ''));
-            if (!empty($detected) && !str_contains($detected, self::COMPILED_FILE_NAME) && file_exists($detected)) {
+            if (!empty($detected) && !str_contains($detected, self::COMPILED_FILE_NAME) && @file_exists($detected)) {
                 $chained_file = $detected;
+                update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+            }
+        }
+        if ($chained_file === '') {
+            $runtime_prepend = trim((string) ini_get('auto_prepend_file'));
+            if ($runtime_prepend !== '' && !str_contains($runtime_prepend, self::COMPILED_FILE_NAME) && @file_exists($runtime_prepend)) {
+                $chained_file = $runtime_prepend;
                 update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
             }
         }
 
         // Compile first with chained script if detected
         $compile_res = self::compile($chained_file);
-        if (!$compile_res['success']) {
+        if (empty($compile_res['success'])) {
             return $compile_res;
+        }
+
+        $is_runtime_active = self::is_active_in_runtime();
+        $is_nginx          = !empty($target_info['is_nginx']);
+
+        // When Nginx fastcgi_param / PHP-FPM pool already enforces auto_prepend_file, do not fail if .user.ini is disabled or read-only
+        if ($is_runtime_active && $target_info['target'] === 'user_ini' && empty($target_info['is_writable'])) {
+            return [
+                'success'                => true,
+                'compiled'               => true,
+                'is_compiled'            => true,
+                'activated_via'          => $is_nginx ? 'nginx_php_fpm' : 'server_runtime',
+                'message'                => __('Preload Micro-WAF recompiled cleanly. Zero-latency auto_prepend_file protection is already active in your server PHP runtime.', 'webcare-pro-security'),
+                'compiled_file'          => $compiled_file,
+                'target_file'            => $target_file,
+                'is_active'              => true,
+                'is_installed'           => true,
+                'is_nginx'               => $is_nginx,
+                'nginx_guard_required'   => $is_nginx,
+                'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+                'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+                'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+                'status'                 => self::get_status(),
+            ];
+        }
+
+        if ($target_info['target'] === 'user_ini' && empty($target_info['user_ini_enabled'])) {
+            return [
+                'success'                => false,
+                'compiled'               => true,
+                'is_compiled'            => true,
+                'manual_required'        => true,
+                'reason_code'            => 'user_ini_disabled',
+                'server_type'            => $target_info['server_type'] ?? 'nginx',
+                'is_nginx'               => $is_nginx,
+                'compiled_file'          => $compiled_file,
+                'target_file'            => $target_file,
+                'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+                'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+                'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+                'message'                => $is_nginx
+                    ? __('Micro-WAF script compiled cleanly, but PHP user_ini.filename is disabled on this Nginx server. Add the fastcgi_param PHP_VALUE or PHP-FPM pool directive below to enable 0ms pre-boot protection.', 'webcare-pro-security')
+                    : __('Micro-WAF script compiled cleanly, but PHP user_ini.filename is disabled. Configure auto_prepend_file in your PHP handler or php.ini.', 'webcare-pro-security'),
+                'status'                 => self::get_status(),
+            ];
+        }
+
+        if (empty($target_info['file_writable'])) {
+            return [
+                'success'                => false,
+                'compiled'               => true,
+                'is_compiled'            => true,
+                'manual_required'        => true,
+                'reason_code'            => 'target_not_writable',
+                'server_type'            => $target_info['server_type'] ?? 'nginx',
+                'is_nginx'               => $is_nginx,
+                'compiled_file'          => $compiled_file,
+                'target_file'            => $target_file,
+                'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+                'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+                'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+                'message'                => $is_nginx
+                    ? sprintf(
+                        /* translators: %s: .user.ini target file path */
+                        __('Micro-WAF script compiled cleanly, but %s is read-only to PHP-FPM. Add the fastcgi_param PHP_VALUE or PHP-FPM pool directive below in Nginx to activate 0ms pre-boot filtering.', 'webcare-pro-security'),
+                        $target_file
+                    )
+                    : sprintf(
+                        /* translators: %s: target config file path */
+                        __('Micro-WAF script compiled cleanly, but %s is not writable. Please check file permissions or add auto_prepend_file manually.', 'webcare-pro-security'),
+                        $target_file
+                    ),
+                'status'                 => self::get_status(),
+            ];
         }
 
         // Build directive block
@@ -1315,38 +1475,83 @@ class MicroWafCompiler {
         }
         $block .= $end_marker . "\n";
 
-        $final_content = trim($clean_content) . "\n" . $block;
+        $trimmed_clean = trim($clean_content);
+        $final_content = ($trimmed_clean !== '' ? $trimmed_clean . "\n" : '') . $block;
 
-        $written = file_put_contents($target_file, $final_content);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        $written = @file_put_contents($target_file, $final_content, LOCK_EX);
         if ($written === false) {
             return [
-                'success' => false,
-                'message' => sprintf(
-                    /* translators: %s: file path */
-                    __('Unable to write preload directive into %s. Please verify file permissions.', 'webcare-pro-security'),
-                    $target_file
-                ),
+                'success'                => false,
+                'compiled'               => true,
+                'is_compiled'            => true,
+                'manual_required'        => true,
+                'reason_code'            => 'write_failed',
+                'server_type'            => $target_info['server_type'] ?? 'nginx',
+                'is_nginx'               => $is_nginx,
+                'compiled_file'          => $compiled_file,
+                'target_file'            => $target_file,
+                'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+                'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+                'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+                'message'                => $is_nginx
+                    ? sprintf(
+                        /* translators: %s: .user.ini target file path */
+                        __('Micro-WAF compiled cleanly, but unable to write %s. Use the Nginx fastcgi_param PHP_VALUE or PHP-FPM pool snippet below instead.', 'webcare-pro-security'),
+                        $target_file
+                    )
+                    : sprintf(
+                        /* translators: %s: file path */
+                        __('Unable to write preload directive into %s. Please verify file permissions.', 'webcare-pro-security'),
+                        $target_file
+                    ),
+                'status'                 => self::get_status(),
             ];
         }
 
-        AuditLogger::log('micro_waf_installed', [
-            'target_file'   => $target_file,
-            'compiled_file' => $compiled_file,
-            'chained_file'  => $chained_file,
-            'environment'   => $target_info['reason'],
-        ]);
+        try {
+            AuditLogger::log('micro_waf_installed', [
+                'target_file'   => $target_file,
+                'compiled_file' => $compiled_file,
+                'chained_file'  => $chained_file,
+                'environment'   => $target_info['reason'],
+            ]);
+        } catch (\Throwable $e) {
+            // Never fail installation return payload if secondary audit logging hits disk contention.
+        }
 
-        return [
-            'success'     => true,
-            'message'     => sprintf(
+        $cache_ttl = (int) ($target_info['user_ini_cache_ttl'] ?? 300);
+        $success_msg = $is_nginx
+            ? sprintf(
+                /* translators: 1: filename, 2: cache TTL in seconds */
+                __('Preload Micro-WAF written into %1$s for Nginx + PHP-FPM. PHP-FPM refreshes .user.ini every %2$ds (or immediately on PHP-FPM reload). Ensure Nginx blocks direct HTTP access to .user.ini and /wp-content/webcare-waf/.', 'webcare-pro-security'),
+                $target_info['filename'],
+                $cache_ttl
+            )
+            : sprintf(
                 /* translators: 1: filename, 2: environment description */
                 __('Preload Micro-WAF installed successfully into %1$s (%2$s).', 'webcare-pro-security'),
                 $target_info['filename'],
                 $target_info['reason']
-            ),
-            'target_file' => $target_file,
-            'is_active'   => self::is_active_in_runtime(),
-            'status'      => self::get_status(),
+            );
+
+        return [
+            'success'                => true,
+            'compiled'               => true,
+            'is_compiled'            => true,
+            'activated_via'          => $target_info['target'],
+            'message'                => $success_msg,
+            'target_file'            => $target_file,
+            'compiled_file'          => $compiled_file,
+            'is_active'              => self::is_active_in_runtime(),
+            'is_installed'           => self::is_directive_installed(),
+            'is_nginx'               => $is_nginx,
+            'nginx_guard_required'   => $is_nginx,
+            'user_ini_cache_ttl'     => $cache_ttl,
+            'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+            'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+            'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+            'status'                 => self::get_status(),
         ];
     }
 
@@ -1369,10 +1574,11 @@ class MicroWafCompiler {
         delete_option('webcareproscan_micro_waf_chained_file');
 
         foreach ($files as $file) {
-            if (file_exists($file) && wp_is_writable($file)) {
-                $content = (string) file_get_contents($file);
+            if (file_exists($file) && is_readable($file) && wp_is_writable($file)) {
+                $content = (string) @file_get_contents($file);
                 if (str_contains($content, $begin_marker)) {
-                    $cleaned = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $content);
+                    $cleaned_raw = preg_replace('/' . preg_quote($begin_marker, '/') . '[\s\S]*?' . preg_quote($end_marker, '/') . '\s*/i', '', $content);
+                    $cleaned = is_string($cleaned_raw) ? $cleaned_raw : $content;
                     // If an external chained prepend previously existed, restore its single directive
                     if (!empty($chained_file) && !str_contains($cleaned, 'auto_prepend_file')) {
                         if (str_ends_with($file, '.user.ini')) {
@@ -1381,7 +1587,8 @@ class MicroWafCompiler {
                             $cleaned = trim($cleaned) . "\n<IfModule mod_php.c>\n    php_value auto_prepend_file '{$chained_file}'\n</IfModule>\n";
                         }
                     }
-                    file_put_contents($file, trim($cleaned) . "\n");
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                    @file_put_contents($file, trim($cleaned) . "\n", LOCK_EX);
                     $modified_count++;
                 }
             }
@@ -1419,9 +1626,9 @@ class MicroWafCompiler {
 
         $recent_drops = [];
         $log_exists   = file_exists($fail2ban_log_path);
-        $log_size     = $log_exists ? (int) filesize($fail2ban_log_path) : 0;
-        if ($log_exists) {
-            $lines = file($fail2ban_log_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
+        $log_size     = ($log_exists && is_readable($fail2ban_log_path)) ? ((int) @filesize($fail2ban_log_path)) : 0;
+        if ($log_exists && is_readable($fail2ban_log_path)) {
+            $lines = @file($fail2ban_log_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
             if (is_array($lines)) {
                 $recent_drops = array_slice(array_reverse($lines), 0, 15);
             }
@@ -1436,20 +1643,29 @@ class MicroWafCompiler {
             $opcache_enabled = (bool) ini_get('opcache.enable');
         }
 
-        $file_size = $is_compiled ? (int) filesize($compiled_file) : 0;
+        $file_size = ($is_compiled && is_readable($compiled_file)) ? ((int) @filesize($compiled_file)) : 0;
+        $compiled_mtime = ($is_compiled && is_readable($compiled_file)) ? @filemtime($compiled_file) : false;
         $compiled_time = !empty($saved_status['compiled_at'])
             ? ((int) $saved_status['compiled_at'] * 1000)
-            : ($is_compiled ? ((int) filemtime($compiled_file) * 1000) : null);
+            : ($compiled_mtime ? ((int) $compiled_mtime * 1000) : null);
 
         $total_ips = !empty($saved_status['blocked_ips_count']) ? (int) $saved_status['blocked_ips_count'] : 0;
         $total_patterns = !empty($saved_status['signatures_count']) ? (int) $saved_status['signatures_count'] : ($is_compiled ? 4 : 0);
 
         return [
             // Canonical keys expected by ServerSecurityTab.tsx
-            'installed'           => $is_installed,
-            'compiled_exists'     => $is_compiled,
-            'method'              => $target_info['target'] ?? 'user_ini',
-            'opcache_enabled'     => $opcache_enabled,
+            'installed'              => $is_installed,
+            'is_installed'           => $is_installed,
+            'compiled_exists'        => $is_compiled,
+            'method'                 => $target_info['target'] ?? 'user_ini',
+            'server_type'            => $target_info['server_type'] ?? 'fastcgi',
+            'is_nginx'               => !empty($target_info['is_nginx']),
+            'user_ini_enabled'       => !empty($target_info['user_ini_enabled']),
+            'user_ini_cache_ttl'     => (int) ($target_info['user_ini_cache_ttl'] ?? 300),
+            'nginx_fastcgi_snippet'  => $target_info['nginx_fastcgi_snippet'] ?? '',
+            'php_fpm_pool_snippet'   => $target_info['php_fpm_pool_snippet'] ?? '',
+            'nginx_security_snippet' => $target_info['nginx_security_snippet'] ?? '',
+            'opcache_enabled'        => $opcache_enabled,
             'compiled_size'       => $file_size,
             'compiled_time'       => $compiled_time,
             'stats'               => [
@@ -1584,12 +1800,13 @@ class MicroWafCompiler {
         }
 
         $temp_file = $caf_file . '.tmp.' . bin2hex(random_bytes(8));
-        if (file_put_contents($temp_file, $php_code) === false) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        if (@file_put_contents($temp_file, $php_code, LOCK_EX) === false) {
             return false;
         }
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink
-        if (!rename($temp_file, $caf_file)) {
+        if (!@rename($temp_file, $caf_file)) {
             if (function_exists('wp_delete_file')) {
                 wp_delete_file($temp_file);
             } else {

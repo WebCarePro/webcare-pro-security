@@ -171,6 +171,10 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
 
     if (opts.protect_webcare_data_dir) {
       c += "# --- 5b. Shield WebCare Pro Security & Firewall Data Directory (Logs, Vault, DB Backups) ---\n";
+      c += "location ^~ /wp-content/webcare-waf/ {\n";
+      c += "    deny all;\n";
+      c += "    return 403;\n";
+      c += "}\n";
       c += "location ^~ /wp-content/uploads/webcare-pro-security/ {\n";
       c += "    deny all;\n";
       c += "    access_log off;\n";
@@ -490,7 +494,8 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
     try {
       const res = await apiRequest({
         path: '/firewall/micro-waf/compile',
-        method: 'POST'
+        method: 'POST',
+        data: {}
       });
       if (res?.success) {
         setFeedback({ type: 'success', message: res.message || 'Micro-WAF compiled successfully into OPcache memory.' });
@@ -524,7 +529,8 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
     try {
       const res = await apiRequest({
         path: '/firewall/micro-waf/install',
-        method: 'POST'
+        method: 'POST',
+        data: {}
       });
       if (res?.success) {
         setFeedback({ type: 'success', message: res.message || 'Micro-WAF auto_prepend_file directive activated successfully.' });
@@ -534,10 +540,13 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
           await fetchMicroWafStatus();
         }
       } else {
+        if (res?.status) {
+          setMicroWafStatus(res.status);
+        }
         setFeedback({ type: 'error', message: res?.message || 'Failed to activate auto_prepend_file.' });
       }
     } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || 'Server error while activating Micro-WAF.' });
+      setFeedback({ type: 'error', message: err?.message || err?.data?.message || 'Server error while activating Micro-WAF.' });
     } finally {
       setMicroWafInstalling(false);
     }
@@ -558,7 +567,8 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
     try {
       const res = await apiRequest({
         path: '/firewall/micro-waf/uninstall',
-        method: 'POST'
+        method: 'POST',
+        data: {}
       });
       if (res?.success) {
         setFeedback({ type: 'success', message: res.message || 'Micro-WAF auto_prepend_file directive removed.' });
@@ -763,6 +773,12 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
         const fail2banSize = fail2banLogObj?.size ?? 0;
         const fail2banPath = fail2banLogObj?.path || (typeof microWafStatus?.fail2ban_log === 'string' ? microWafStatus.fail2ban_log : 'waf-compiled/fail2ban.log');
         const fail2banLines: string[] = fail2banLogObj?.recent_lines || microWafStatus?.recent_drops || [];
+        const targetInfo = microWafStatus?.target_info || {};
+        const isNginxServer = Boolean(microWafStatus?.is_nginx ?? targetInfo.is_nginx ?? isAutoNginx);
+        const isRuntimeActive = Boolean(microWafStatus?.is_active);
+        const userIniEnabled = targetInfo.user_ini_enabled !== undefined ? Boolean(targetInfo.user_ini_enabled) : true;
+        const nginxFastcgiSnippet = microWafStatus?.nginx_fastcgi_snippet || targetInfo.nginx_fastcgi_snippet || '';
+        const nginxSecuritySnippet = microWafStatus?.nginx_security_snippet || targetInfo.nginx_security_snippet || '';
 
         return (
           <div className="webcare-microwaf-card">
@@ -778,7 +794,9 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                       {isInstalled ? (
                         <span className="webcare-telemetry-badge webcare-badge-success">
                           <CheckCircle2 size={12} />
-                          Preload Active ({targetMethod === 'user_ini' ? '.user.ini' : '.htaccess'})
+                          {isRuntimeActive
+                            ? `Preload Active (${isNginxServer && targetMethod === 'user_ini' ? 'Nginx / PHP-FPM' : (targetMethod === 'user_ini' ? '.user.ini' : '.htaccess')})`
+                            : `Directive Wired (${targetMethod === 'user_ini' ? '.user.ini' : '.htaccess'})`}
                         </span>
                       ) : isCompiled ? (
                         <span className="webcare-telemetry-badge webcare-badge-warning">
@@ -811,10 +829,15 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
               <div className="webcare-microwaf-metric-tile">
                 <span className="webcare-microwaf-metric-label">Interception Layer</span>
                 <div className="webcare-microwaf-metric-val">
-                  {isInstalled ? (
+                  {isRuntimeActive ? (
                     <>
                       <ShieldCheck size={16} color="#16a34a" />
                       <span>Pre-Core (0ms)</span>
+                    </>
+                  ) : isInstalled ? (
+                    <>
+                      <Shield size={16} color="#4f46e5" />
+                      <span>Directive Wired</span>
                     </>
                   ) : (
                     <>
@@ -824,8 +847,10 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                   )}
                 </div>
                 <span className="webcare-microwaf-metric-sub">
-                  {isInstalled
-                    ? `Active via ${targetMethod === 'user_ini' ? '.user.ini (PHP FastCGI)' : '.htaccess (Apache/LiteSpeed)'}`
+                  {isRuntimeActive
+                    ? `Active via ${isNginxServer ? 'Nginx / PHP-FPM (auto_prepend_file)' : (targetMethod === 'user_ini' ? '.user.ini (PHP FastCGI)' : '.htaccess (Apache/LiteSpeed)')}`
+                    : isInstalled
+                    ? `Written to ${targetMethod === 'user_ini' ? '.user.ini (refreshes after cache_ttl or PHP-FPM reload)' : '.htaccess'}`
                     : 'Install preload directive for early pre-core execution'}
                 </span>
               </div>
@@ -923,6 +948,51 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {isNginxServer && (nginxFastcgiSnippet || nginxSecuritySnippet) && (
+              <div className="webcare-nginx-guide-card" style={{ marginTop: '14px' }}>
+                <div className="webcare-nginx-guide-header">
+                  <Server size={15} />
+                  <strong>Nginx + PHP-FPM Preload Directives</strong>
+                  <span style={{ marginLeft: 'auto', fontSize: '11px', opacity: 0.85 }}>
+                    .user.ini: {userIniEnabled ? (targetInfo.is_writable === false ? 'Read-Only' : 'Enabled') : 'Disabled'}
+                  </span>
+                </div>
+                <p className="webcare-nginx-guide-text">
+                  On Nginx + PHP-FPM, add <code>fastcgi_param PHP_VALUE</code> inside your PHP handler block for instant activation, and ensure <code>.user.ini</code> plus <code>/wp-content/webcare-waf/</code> are denied at Nginx level:
+                </p>
+                {nginxFastcgiSnippet && (
+                  <div className="webcare-include-box">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span className="webcare-include-label">Nginx PHP Location Directive:</span>
+                      <button
+                        type="button"
+                        className="webcare-mini-copy-btn"
+                        onClick={() => handleCopy(nginxFastcgiSnippet, 'mw_nginx_fcgi')}
+                      >
+                        {copiedKey === 'mw_nginx_fcgi' ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                    <code className="webcare-include-code" style={{ whiteSpace: 'pre-wrap' }}>{nginxFastcgiSnippet}</code>
+                  </div>
+                )}
+                {nginxSecuritySnippet && (
+                  <div className="webcare-filepath-box" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span className="webcare-filepath-label">Required Nginx HTTP Access Guard:</span>
+                      <button
+                        type="button"
+                        className="webcare-mini-copy-btn"
+                        onClick={() => handleCopy(nginxSecuritySnippet, 'mw_nginx_guard')}
+                      >
+                        {copiedKey === 'mw_nginx_guard' ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                    <code className="webcare-filepath-code" style={{ whiteSpace: 'pre-wrap' }}>{nginxSecuritySnippet}</code>
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Live Fail2ban Stream Drawer */}
             {showLogModal && (

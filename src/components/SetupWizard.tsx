@@ -49,7 +49,7 @@ interface WizardStatus {
   active_plugin_slugs?: string[];
   settings?: any;
   cloudflare_status?: { has_saved_token: boolean; zone_id: string; is_active: boolean };
-  preload_waf?: { is_active: boolean; is_compiled: boolean; auto_prepend_ini: string; target_info?: any };
+  preload_waf?: { is_active: boolean; is_installed?: boolean; is_compiled: boolean; auto_prepend_ini: string; compiled_file?: string; target_info?: any };
   egress_status?: any;
   stack_snapshot?: any;
   capability_profile?: any;
@@ -870,6 +870,7 @@ export const SetupWizard = () => {
             setFirewallToggles={setFirewallToggles}
             wafAdvanced={wafAdvanced}
             setWafAdvanced={setWafAdvanced}
+            onRefreshStatus={fetchStatus}
           />
         );
       case 6:
@@ -1225,6 +1226,7 @@ export const SetupWizard = () => {
               setFirewallToggles={setFirewallToggles}
               wafAdvanced={wafAdvanced}
               setWafAdvanced={setWafAdvanced}
+              onRefreshStatus={fetchStatus}
             />
           </div>
         );

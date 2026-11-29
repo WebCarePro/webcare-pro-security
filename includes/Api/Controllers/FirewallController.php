@@ -1747,42 +1747,66 @@ final class FirewallController extends AbstractApiController {
         if (is_multisite() && !current_user_can('manage_network')) {
             return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
         }
-        if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
-            if (file_exists($f)) {
-                require_once $f;
+        try {
+            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
+                if (file_exists($f)) {
+                    require_once $f;
+                }
             }
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+            return rest_ensure_response($result);
+        } catch (\Throwable $e) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'micro_waf_compile_exception',
+                'message' => $e->getMessage() ?: __('Unexpected server error while compiling Micro-WAF.', 'webcare-pro-security'),
+            ], 500);
         }
-        $result = \WebCareProScanner\Firewall\MicroWafCompiler::compile();
-        return rest_ensure_response($result);
     }
 
     public static function install_micro_waf_preload(\WP_REST_Request $request) {
         if (is_multisite() && !current_user_can('manage_network')) {
             return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
         }
-        if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
-            if (file_exists($f)) {
-                require_once $f;
+        try {
+            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
+                if (file_exists($f)) {
+                    require_once $f;
+                }
             }
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::install_preload();
+            return rest_ensure_response($result);
+        } catch (\Throwable $e) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'micro_waf_install_exception',
+                'message' => $e->getMessage() ?: __('Unexpected server error while installing Micro-WAF.', 'webcare-pro-security'),
+            ], 500);
         }
-        $result = \WebCareProScanner\Firewall\MicroWafCompiler::install_preload();
-        return rest_ensure_response($result);
     }
 
     public static function uninstall_micro_waf_preload(\WP_REST_Request $request) {
         if (is_multisite() && !current_user_can('manage_network')) {
             return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
         }
-        if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
-            if (file_exists($f)) {
-                require_once $f;
+        try {
+            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
+                if (file_exists($f)) {
+                    require_once $f;
+                }
             }
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::uninstall_preload();
+            return rest_ensure_response($result);
+        } catch (\Throwable $e) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'micro_waf_uninstall_exception',
+                'message' => $e->getMessage() ?: __('Unexpected server error while uninstalling Micro-WAF.', 'webcare-pro-security'),
+            ], 500);
         }
-        $result = \WebCareProScanner\Firewall\MicroWafCompiler::uninstall_preload();
-        return rest_ensure_response($result);
     }
 
     public static function get_whitelist_rules(\WP_REST_Request $request) {

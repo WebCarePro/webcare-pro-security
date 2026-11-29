@@ -126,4 +126,74 @@ class MicroWafCompilerTest extends TestCase {
         $contentTrue = (string) file_get_contents($compiledFile);
         $this->assertStringContainsString('$cf_enabled = true;', $contentTrue);
     }
+
+    public function testDetectServerTargetAndInstallPreloadForNginxWithReadOnlyFallback(): void {
+        $origServerSoftware = $_SERVER['SERVER_SOFTWARE'] ?? null;
+        $userIniPath = ABSPATH . '.user.ini';
+        if (file_exists($userIniPath)) {
+            @chmod($userIniPath, 0644);
+            @unlink($userIniPath);
+        }
+
+        try {
+            $_SERVER['SERVER_SOFTWARE'] = 'nginx/1.24.0';
+
+            // 1. Target detection identifies Nginx and exposes copy-ready fastcgi / PHP-FPM / security snippets
+            $targetInfo = MicroWafCompiler::detect_server_target();
+            $this->assertTrue($targetInfo['is_nginx'] ?? false);
+            $this->assertSame('nginx', $targetInfo['server_type'] ?? '');
+            $this->assertSame('user_ini', $targetInfo['target'] ?? '');
+            $this->assertStringContainsString('fastcgi_param PHP_VALUE "auto_prepend_file=', $targetInfo['nginx_fastcgi_snippet'] ?? '');
+            $this->assertStringContainsString('php_admin_value[auto_prepend_file]', $targetInfo['php_fpm_pool_snippet'] ?? '');
+            $this->assertStringContainsString('wp-content/webcare-waf/', $targetInfo['nginx_security_snippet'] ?? '');
+
+            // 2. When .user.ini is writable & enabled, install_preload() writes directive and returns Nginx guard guidance
+            $reqInstall = new \WP_REST_Request('POST', '/webcare-pro-security/v1/firewall/micro-waf/install');
+            $resp = \WebCareProScanner\Api\Controllers\FirewallController::install_micro_waf_preload($reqInstall);
+            $data = is_object($resp) && method_exists($resp, 'get_data') ? $resp->get_data() : $resp;
+
+            if (!empty($targetInfo['user_ini_enabled'])) {
+                $this->assertTrue($data['success'] ?? false);
+                $this->assertTrue($data['is_nginx'] ?? false);
+                $this->assertTrue($data['nginx_guard_required'] ?? false);
+                $this->assertFileExists($userIniPath);
+                $iniBody = (string) file_get_contents($userIniPath);
+                $this->assertStringContainsString('### BEGIN WEBCARE_MICRO_WAF', $iniBody);
+                $this->assertStringContainsString(MicroWafCompiler::COMPILED_FILE_NAME, $iniBody);
+
+                // 3. Read-only .user.ini fails gracefully without PHP warnings and returns Nginx manual snippets + compiled script
+                @chmod($userIniPath, 0444);
+                clearstatcache(true, $userIniPath);
+                $roResp = \WebCareProScanner\Api\Controllers\FirewallController::install_micro_waf_preload($reqInstall);
+                $roData = is_object($roResp) && method_exists($roResp, 'get_data') ? $roResp->get_data() : $roResp;
+
+                $this->assertFalse($roData['success'] ?? true);
+                $this->assertTrue($roData['compiled'] ?? false);
+                $this->assertTrue($roData['manual_required'] ?? false);
+                $this->assertSame('target_not_writable', $roData['reason_code'] ?? '');
+                $this->assertStringContainsString('fastcgi_param PHP_VALUE', $roData['nginx_fastcgi_snippet'] ?? '');
+
+                @chmod($userIniPath, 0644);
+                MicroWafCompiler::uninstall_preload();
+                $afterUninstall = file_exists($userIniPath) ? (string) file_get_contents($userIniPath) : '';
+                $this->assertStringNotContainsString('### BEGIN WEBCARE_MICRO_WAF', $afterUninstall);
+            } else {
+                // Disabled user_ini.filename returns clean manual_required + Nginx fastcgi snippet
+                $this->assertFalse($data['success'] ?? true);
+                $this->assertTrue($data['compiled'] ?? false);
+                $this->assertTrue($data['manual_required'] ?? false);
+                $this->assertSame('user_ini_disabled', $data['reason_code'] ?? '');
+            }
+        } finally {
+            if (file_exists($userIniPath)) {
+                @chmod($userIniPath, 0644);
+                @unlink($userIniPath);
+            }
+            if ($origServerSoftware === null) {
+                unset($_SERVER['SERVER_SOFTWARE']);
+            } else {
+                $_SERVER['SERVER_SOFTWARE'] = $origServerSoftware;
+            }
+        }
+    }
 }
