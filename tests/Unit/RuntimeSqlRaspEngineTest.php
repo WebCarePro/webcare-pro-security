@@ -365,4 +365,36 @@ class RuntimeSqlRaspEngineTest extends TestCase {
         $setRenameAttack = "UPDATE wp_options SET option_name = 'active_plugins', option_value = 'a:0:{}' WHERE option_name = 'cron'";
         $this->assertSame('UNAUTH_CRITICAL_OPTION_SQL_MUTATION', RuntimeSqlRaspEngine::detect_sql_anomaly($setRenameAttack));
     }
+
+    public function testLiveProductionMetadataVariantsAndOptionsUnionQueries(): void {
+        $pluginRoot  = rtrim(str_replace('\\', '/', (string) WP_PLUGIN_DIR), '/');
+        $affwpTrait  = $this->createTempFile($pluginRoot . '/affiliate-wp/includes/utils/traits/trait-db.php');
+        $cleanInputs = ['params' => [], 'surfaces' => ['/entrar/']];
+
+        // Trailing semicolon and explicit TABLE_TYPE OR / inequality filters from verified AffiliateWP trait
+        $trailingSemi = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 's3xDB_affiliate_wp_affiliates';";
+        $this->assertTrue(RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($trailingSemi, [['file' => $affwpTrait]], $cleanInputs));
+
+        $typeOrQuery = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'stealthformen_db' AND TABLE_NAME = 's3xDB_affiliate_wp_campaigns' AND (TABLE_TYPE = 'BASE TABLE' OR TABLE_TYPE = 'VIEW') AND TABLE_TYPE != 'SYSTEM VIEW'";
+        $this->assertTrue(RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($typeOrQuery, [['file' => $affwpTrait]], $cleanInputs));
+
+        // Tautological boolean OR must still be rejected even from an installed plugin file
+        $tautologyProbe = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() OR 1=1";
+        $this->assertFalse(RuntimeSqlRaspEngine::is_verified_runtime_schema_metadata_query($tautologyProbe, [['file' => $affwpTrait]], $cleanInputs));
+
+        // Uncanny Automator options UNION query across custom *_options and wp_options tables
+        $uapFile    = $this->createTempFile($pluginRoot . '/uncanny-automator/src/core/classes/automator-options/class-automator-options-query.php');
+        $uapUnion   = "SELECT option_name, option_value FROM s3xDB_uap_options WHERE option_name = 'automator_settings' UNION ALL SELECT option_name, option_value FROM wp_options WHERE option_name = 'automator_legacy'";
+        $this->assertTrue(RuntimeSqlRaspEngine::is_verified_plugin_options_union_query($uapUnion, [['file' => $uapFile]], $cleanInputs));
+
+        // Malicious UNION injection joining wp_posts or touching wp_users or tainted request input MUST be rejected
+        $sqliPostsUnion = "SELECT post_title, post_content FROM wp_posts WHERE ID = 1 UNION SELECT option_name, option_value FROM wp_options WHERE option_name = 'siteurl'";
+        $this->assertFalse(RuntimeSqlRaspEngine::is_verified_plugin_options_union_query($sqliPostsUnion, [['file' => $uapFile]], $cleanInputs));
+
+        $sqliUsersUnion = "SELECT option_name, option_value FROM wp_uap_options UNION SELECT user_login, user_pass FROM wp_users";
+        $this->assertFalse(RuntimeSqlRaspEngine::is_verified_plugin_options_union_query($sqliUsersUnion, [['file' => $uapFile]], $cleanInputs));
+
+        $taintedUnion = ['params' => ['q' => "1 UNION ALL SELECT option_name, option_value FROM wp_options"], 'surfaces' => []];
+        $this->assertFalse(RuntimeSqlRaspEngine::is_verified_plugin_options_union_query($uapUnion, [['file' => $uapFile]], $taintedUnion));
+    }
 }

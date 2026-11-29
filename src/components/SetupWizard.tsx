@@ -127,6 +127,11 @@ export const SetupWizard = () => {
     waf_woo_registration_protection: true,
     waf_woo_cart_flood_protection: true,
     waf_woo_scraping_protection: true,
+    waf_affiliate_shield_enabled: false,
+    waf_affiliate_max_clicks_min: 10,
+    waf_affiliate_anti_injection: true,
+    waf_affiliate_reg_spam_protection: true,
+    waf_affiliate_direct_link_armor: true,
     waf_max_404_per_minute: 20,
     waf_lockout_duration_mins: 30,
     waf_woo_carding_max_attempts: 5,
@@ -336,6 +341,11 @@ export const SetupWizard = () => {
         res.detected_archetype === 'membership'
       );
 
+      const isAffiliateStack = Boolean(
+        res.affiliate_telemetry?.is_active ||
+        res.stack_snapshot?.detected_ecosystems?.includes('affiliate')
+      );
+
       setFirewallToggles((prev) => ({
         ...prev,
         block_malicious_uploads: res.waf_settings.waf_block_uploads_exec !== undefined ? !!res.waf_settings.waf_block_uploads_exec : prev.block_malicious_uploads,
@@ -350,6 +360,13 @@ export const SetupWizard = () => {
         waf_ecommerce_safe_mode: res.waf_settings.waf_ecommerce_safe_mode !== undefined
           ? !!res.waf_settings.waf_ecommerce_safe_mode
           : isShopStack,
+        waf_affiliate_shield_enabled: isAffiliateStack
+          ? (res.waf_settings.waf_affiliate_shield_enabled !== undefined ? !!res.waf_settings.waf_affiliate_shield_enabled : true)
+          : false,
+        waf_affiliate_max_clicks_min: res.waf_settings.waf_affiliate_max_clicks_min ?? prev.waf_affiliate_max_clicks_min ?? 10,
+        waf_affiliate_anti_injection: res.waf_settings.waf_affiliate_anti_injection !== undefined ? !!res.waf_settings.waf_affiliate_anti_injection : true,
+        waf_affiliate_reg_spam_protection: res.waf_settings.waf_affiliate_reg_spam_protection !== undefined ? !!res.waf_settings.waf_affiliate_reg_spam_protection : true,
+        waf_affiliate_direct_link_armor: res.waf_settings.waf_affiliate_direct_link_armor !== undefined ? !!res.waf_settings.waf_affiliate_direct_link_armor : true,
       }));
     }
 
@@ -527,6 +544,14 @@ export const SetupWizard = () => {
       waf_woo_registration_protection: !!wafAdvanced.waf_woo_registration_protection,
       waf_woo_cart_flood_protection: !!wafAdvanced.waf_woo_cart_flood_protection,
       waf_woo_scraping_protection: !!wafAdvanced.waf_woo_scraping_protection,
+      waf_affiliate_shield_enabled: !!(
+        wafAdvanced.waf_affiliate_shield_enabled &&
+        (status?.affiliate_telemetry?.is_active || status?.stack_snapshot?.detected_ecosystems?.includes('affiliate'))
+      ),
+      waf_affiliate_max_clicks_min: wafAdvanced.waf_affiliate_max_clicks_min || 10,
+      waf_affiliate_anti_injection: wafAdvanced.waf_affiliate_anti_injection !== false,
+      waf_affiliate_reg_spam_protection: wafAdvanced.waf_affiliate_reg_spam_protection !== false,
+      waf_affiliate_direct_link_armor: wafAdvanced.waf_affiliate_direct_link_armor !== false,
       waf_max_404_per_minute: wafAdvanced.waf_max_404_per_minute || 20,
       waf_lockout_duration_mins: wafAdvanced.waf_lockout_duration_mins || 30,
       waf_woo_carding_max_attempts: wafAdvanced.waf_woo_carding_max_attempts || 5,

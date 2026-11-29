@@ -1013,4 +1013,44 @@ class WafReplayHarnessTest extends TestCase {
             @unlink($blocker_file);
         }
     }
+
+    public function testPaypalShippingCallbackRestRouteAllowAndSpoofRejection(): void {
+        $refMethod = new \ReflectionMethod(FirewallEngine::class, 'is_safe_guest_rest_mutation_route');
+        $refMethod->setAccessible(true);
+
+        $jwtToken = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyX2lkIjoiMTYzIn0.signature123';
+
+        try {
+            // 1. Official PayPal CIDR IP (173.0.81.65) + valid Store API JWT cart_token -> allowed
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::$real_ip = null;
+            FirewallEngine::$connecting_peer_ip = '173.0.81.65';
+            $_SERVER['REMOTE_ADDR'] = '173.0.81.65';
+            $_GET['cart_token'] = $jwtToken;
+            $this->assertTrue($refMethod->invoke(null, '/paypal/v1/shipping-callback', 'POST', []));
+
+            // 2. Non-PayPal attacker IP even with valid JWT cart_token -> rejected (fail-closed)
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::$real_ip = null;
+            FirewallEngine::$connecting_peer_ip = '198.51.100.77';
+            $_SERVER['REMOTE_ADDR'] = '198.51.100.77';
+            $this->assertFalse($refMethod->invoke(null, '/paypal/v1/shipping-callback', 'POST', []));
+
+            // 3. Official PayPal CIDR without JWT token or PayPal signature headers -> rejected
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::$real_ip = null;
+            FirewallEngine::$connecting_peer_ip = '173.0.81.65';
+            $_SERVER['REMOTE_ADDR'] = '173.0.81.65';
+            unset($_GET['cart_token']);
+            $this->assertFalse($refMethod->invoke(null, '/paypal/v1/shipping-callback', 'POST', []));
+
+            // 4. Arbitrary PayPal private action remains blocked even from PayPal CIDR
+            $_GET['cart_token'] = $jwtToken;
+            $this->assertFalse($refMethod->invoke(null, '/paypal/v1/private-action', 'POST', []));
+        } finally {
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::$real_ip = null;
+            FirewallEngine::$connecting_peer_ip = null;
+        }
+    }
 }

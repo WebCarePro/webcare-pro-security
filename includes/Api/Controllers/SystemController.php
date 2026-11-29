@@ -604,7 +604,14 @@ final class SystemController extends AbstractApiController {
             $egress_status = \WebCareProScanner\Firewall\OutboundEgressFirewall::get_status();
         }
 
-        // Stack Profile & Capabilities
+        // Live Affiliate Ecosystem Detection & Zero-Waste Auto-Sync BEFORE reading saved WAF state
+        $affiliate_telemetry = ['is_active' => false, 'plugins' => [], 'themes' => [], 'summary' => 'No affiliate ecosystem detected'];
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')) {
+            \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::invalidate_detection_cache();
+            $affiliate_telemetry = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem();
+        }
+
+        // Stack Profile & Capabilities (Capture fresh live stack snapshot so newly activated plugins appear immediately)
         $stack_snapshot = [];
         $caf_status = [
             'active_profile'      => 'balanced',
@@ -612,7 +619,7 @@ final class SystemController extends AbstractApiController {
         ];
         if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')) {
             $advisor = new \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor();
-            $snapshot_obj = $advisor->get_stack_snapshot();
+            $snapshot_obj = $advisor->capture_stack_snapshot();
             if (method_exists($snapshot_obj, 'to_array')) {
                 $stack_snapshot = $snapshot_obj->to_array();
             }
@@ -623,6 +630,26 @@ final class SystemController extends AbstractApiController {
         $capability_profile = [];
         if (class_exists('\\WebCareProScanner\\Advisor\\SiteCapabilityProfiler')) {
             $capability_profile = \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile();
+        }
+
+        // Refresh global/WAF settings after auto-sync so Wizard UI receives synced waf_affiliate_* state
+        $waf_settings = get_option('webcareproscan_waf_settings', []);
+        if (!is_array($waf_settings)) {
+            $waf_settings = [];
+        }
+        $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : $global_settings;
+        foreach ([
+            'waf_affiliate_shield_enabled',
+            'waf_affiliate_max_clicks_min',
+            'waf_affiliate_anti_injection',
+            'waf_affiliate_reg_spam_protection',
+            'waf_affiliate_direct_link_armor',
+        ] as $aff_ui_key) {
+            if (isset($global_settings[$aff_ui_key])) {
+                $waf_settings[$aff_ui_key] = $global_settings[$aff_ui_key];
+            }
         }
 
         $notification_settings = get_option('webcareproscan_notification_settings', []);
@@ -852,9 +879,7 @@ final class SystemController extends AbstractApiController {
             'server_security'       => $server_security_data,
             'egress_status'         => $egress_status,
             'stack_snapshot'        => $stack_snapshot,
-            'affiliate_telemetry'   => class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')
-                ? \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem()
-                : ['is_active' => false, 'plugins' => [], 'themes' => [], 'summary' => ''],
+            'affiliate_telemetry'   => $affiliate_telemetry,
             'caf_status'            => $caf_status,
             'capability_profile'    => $capability_profile,
             'notification_settings' => $notification_settings,
@@ -942,7 +967,10 @@ final class SystemController extends AbstractApiController {
                     'waf_caf_strict_guest_admin_ajax', 'waf_ecommerce_safe_mode',
                     'waf_woo_carding_protection', 'waf_woo_coupon_protection',
                     'waf_woo_registration_protection', 'waf_woo_cart_flood_protection',
-                    'waf_woo_scraping_protection', 'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
+                    'waf_woo_scraping_protection',
+                    'waf_affiliate_shield_enabled', 'waf_affiliate_anti_injection',
+                    'waf_affiliate_reg_spam_protection', 'waf_affiliate_direct_link_armor',
+                    'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
                     'waf_smart_rule_48', 'waf_smart_rule_49', 'waf_smart_rule_50',
                     'waf_smart_rule_51', 'waf_smart_rule_52', 'waf_smart_rule_53', 'waf_smart_rule_54',
                 ];
@@ -961,11 +989,35 @@ final class SystemController extends AbstractApiController {
                     'waf_woo_cart_max_adds_per_min'     => [5, 300],
                     'waf_woo_reg_max_per_hour'          => [1, 100],
                     'waf_woo_scraping_max_reqs_per_min' => [10, 600],
+                    'waf_affiliate_max_clicks_min'      => [3, 300],
                     'cf_ddos_threshold'                 => [20, 5000],
                 ];
                 foreach ($int_waf_keys as $k => $bounds) {
                     if (isset($fs[$k])) {
                         $waf_settings[$k] = max($bounds[0], min($bounds[1], (int) $fs[$k]));
+                    }
+                }
+
+                // Sync Affiliate Ecosystem opt-out / zero-waste guarantee
+                if (class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')) {
+                    $aff_eco = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem();
+                    $aff_active = !empty($aff_eco['is_active']);
+                    if ($aff_active) {
+                        if (isset($fs['waf_affiliate_shield_enabled'])) {
+                            if (empty($fs['waf_affiliate_shield_enabled'])) {
+                                update_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED, true, false);
+                                $waf_settings['waf_affiliate_shield_enabled'] = false;
+                            } else {
+                                delete_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED);
+                                $waf_settings['waf_affiliate_shield_enabled'] = true;
+                            }
+                        } else {
+                            $waf_settings['waf_affiliate_shield_enabled'] = !get_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED, false);
+                            $firewall_payload['waf_affiliate_shield_enabled'] = $waf_settings['waf_affiliate_shield_enabled'];
+                        }
+                    } else {
+                        $waf_settings['waf_affiliate_shield_enabled'] = false;
+                        $firewall_payload['waf_affiliate_shield_enabled'] = false;
                     }
                 }
                 update_option('webcareproscan_waf_settings', $waf_settings, false);
@@ -1340,6 +1392,9 @@ final class SystemController extends AbstractApiController {
             }
 
             // 8. Recompile Pre-Boot Micro-WAF Snapshot with all updated exemptions & rules
+            if (class_exists('\\WebCareProScanner\\Core\\CompiledStackManifest')) {
+                \WebCareProScanner\Core\CompiledStackManifest::compile();
+            }
             if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
                 \WebCareProScanner\Firewall\MicroWafCompiler::compile();
             }

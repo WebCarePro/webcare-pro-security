@@ -78,6 +78,9 @@ final class AdaptiveFirewallAdvisor {
 				if ( preg_match( '/(?:post-smtp|postman|wp-mail-smtp|fluent-smtp|easy-wp-smtp|smtp-mailer|suremails|wp-offload-ses|mailgun|sendgrid|sparkpost|mailin|brevo|postmark|zoho-mail)/i', $active_str ) ) {
 					$eco[] = 'email_smtp';
 				}
+				if ( preg_match( '/(?:affiliate|slicewp|solid-affiliate|easy-affiliate|indeed-affiliate-pro|yith-woocommerce-affiliates|coupon-affiliates|post-affiliate-pro|thirstyaffiliates|pretty-link)/i', $active_str ) ) {
+					$eco[] = 'affiliate';
+				}
 				self::$runtime_ecosystems = $eco;
 			}
 		}
@@ -636,7 +639,22 @@ final class AdaptiveFirewallAdvisor {
 		// Regenerate snapshot
 		$snapshot = $this->capture_stack_snapshot();
 
-		// Compile into MicroWaf rules
+		// Synchronize Rule #43 (Affiliate Ecosystem Shield) with detected stack:
+		// Auto-enable when affiliate plugins/themes are active (unless explicitly disabled by user),
+		// and force-disable when absent so non-affiliate sites pay zero runtime cost.
+		$has_affiliate_stack = in_array( 'affiliate', $snapshot->detected_ecosystems, true );
+		if ( class_exists( '\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine' ) ) {
+			$was_enabled = ! empty( ( \WebCareProScanner\System\SettingsManager::get_settings()['waf_affiliate_shield_enabled'] ?? false ) );
+			$is_armed    = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::sync_auto_activation_with_stack( $has_affiliate_stack );
+			if ( $has_affiliate_stack && $is_armed && ! $was_enabled ) {
+				$auto_enabled[] = 'Affiliate Ecosystem Shield & Click-Fraud Armor (Rule #43 auto-enabled for detected affiliate stack)';
+			}
+		}
+
+		// Recompile OPcache CompiledStackManifest & MicroWaf rules
+		if ( class_exists( '\\WebCareProScanner\\Core\\CompiledStackManifest' ) ) {
+			\WebCareProScanner\Core\CompiledStackManifest::compile();
+		}
 		$compile_success = false;
 		if ( class_exists( MicroWafCompiler::class ) ) {
 			$compile_success = MicroWafCompiler::compile_script();

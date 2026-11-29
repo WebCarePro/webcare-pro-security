@@ -204,7 +204,9 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
 
         {detectedEcosystems.length > 0 || hasAffiliate ? (
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px' }}>
-            {detectedEcosystems.map((eco) => (
+            {detectedEcosystems
+              .filter((eco) => eco !== 'affiliate')
+              .map((eco) => (
               <span
                 key={eco}
                 style={{
@@ -225,7 +227,7 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
                 {eco}
               </span>
             ))}
-            {hasAffiliate && !detectedEcosystems.includes('affiliate') && (
+            {hasAffiliate && (
               <span
                 key="affiliate_shield_telemetry"
                 style={{
@@ -242,7 +244,7 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
                 }}
               >
                 <ShieldCheck size={12} color="var(--webcare-primary, #4f46e5)" />
-                Rule #43 Affiliate Shield ({affiliateSummary})
+                Affiliate Shield Auto-Armed ({affiliateSummary})
               </span>
             )}
           </div>

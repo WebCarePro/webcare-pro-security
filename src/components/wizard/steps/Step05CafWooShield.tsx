@@ -12,7 +12,8 @@ import {
   FileText,
   MessageSquare,
   ShieldCheck,
-  Check
+  Check,
+  Link2
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
 
@@ -34,6 +35,12 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
   setCafProfile,
 }) => {
   const isWooDetected = (status?.stack_snapshot?.detected_ecosystems || []).includes('woocommerce') || archetype === 'ecommerce';
+  const affiliateTelemetry = status?.affiliate_telemetry || status?.stack_snapshot?.affiliate_telemetry || null;
+  const isAffiliateDetected = Boolean(
+    affiliateTelemetry?.is_active ||
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('affiliate')
+  );
+  const affiliatePlugins: string[] = Array.isArray(affiliateTelemetry?.plugins) ? affiliateTelemetry.plugins : [];
 
   const isLowMemoryHost = status?.server_info?.php?.memory_limit === '128M' || status?.server_info?.is_shared_hosting;
 
@@ -383,6 +390,131 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
               </div>
             </label>
           </div>
+        </div>
+      )}
+
+      {/* Affiliate Ecosystem Shield & Click-Fraud Armor (Auto-Enabled only when Affiliate Suite Detected) */}
+      {isAffiliateDetected ? (
+        <div style={{ padding: '20px', borderRadius: '12px', background: 'var(--webcare-bg-panel, #ffffff)', border: '2px solid rgba(79, 70, 229, 0.3)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '14px', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'var(--webcare-primary-soft, rgba(79, 70, 229, 0.1))', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--webcare-primary, #4f46e5)' }}>
+                <Link2 size={18} />
+              </div>
+              <div>
+                <div style={{ fontSize: '15px', fontWeight: 800, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Affiliate Ecosystem Shield &amp; Click-Fraud Armor (Rule #43)
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)' }}>
+                  Detected: {affiliatePlugins.length > 0 ? affiliatePlugins.join(', ') : (affiliateTelemetry?.summary || 'Affiliate Suite Active')}
+                </div>
+              </div>
+            </div>
+            <span style={{ fontSize: '11px', fontWeight: 700, color: wafAdvanced.waf_affiliate_shield_enabled ? '#059669' : 'var(--webcare-text-muted, #64748b)', background: wafAdvanced.waf_affiliate_shield_enabled ? 'rgba(16, 185, 129, 0.1)' : 'var(--webcare-bg-elevated, #f1f5f9)', padding: '3px 10px', borderRadius: '10px' }}>
+              {wafAdvanced.waf_affiliate_shield_enabled ? 'AUTO-ARMED & LOADED' : 'PAUSED BY ADMIN'}
+            </span>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '14px' }}>
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={!!wafAdvanced.waf_affiliate_shield_enabled}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_shield_enabled: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Enable Affiliate Shield &amp; Click-Fraud Suppression
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Protects referral links and suppresses synthetic visit flooding into database tables.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_anti_injection !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_anti_injection: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Referral Parameter Anti-Injection Armor
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Blocks SQLi, XSS, null-bytes, and path traversal payloads in ?ref=, ?aff=, ?sld= params.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_reg_spam_protection !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_reg_spam_protection: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Affiliate Registration Anti-Spam Gate
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Stops disposable email throwaway signups and automated affiliate registration bots.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_direct_link_armor !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_direct_link_armor: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Direct Link Tracking Referer Integrity
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Prevents fake commission credits from automated curl probes or missing browser User-Agents.
+                </div>
+              </div>
+            </label>
+          </div>
+
+          <div style={{ padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
+              <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                Max Referral Clicks / Min / IP (waf_affiliate_max_clicks_min):
+              </label>
+              <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
+                {wafAdvanced.waf_affiliate_max_clicks_min || 10}
+              </span>
+            </div>
+            <input
+              type="range"
+              min={3}
+              max={60}
+              value={wafAdvanced.waf_affiliate_max_clicks_min || 10}
+              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_max_clicks_min: parseInt(e.target.value, 10) }))}
+              style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+            />
+          </div>
+        </div>
+      ) : (
+        <div style={{ padding: '12px 16px', borderRadius: '10px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
+            <Link2 size={15} color="var(--webcare-text-muted, #64748b)" />
+            <span>
+              <strong>Affiliate Ecosystem Shield (Rule #43):</strong> No affiliate plugin detected — module stays completely unloaded for 0ms runtime overhead.
+            </span>
+          </div>
+          <span style={{ fontSize: '10px', fontWeight: 700, color: 'var(--webcare-text-muted, #64748b)', background: 'var(--webcare-bg-panel, #ffffff)', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '2px 8px', borderRadius: '8px', whiteSpace: 'nowrap' }}>
+            ZERO-WASTE UNLOADED
+          </span>
         </div>
       )}
 

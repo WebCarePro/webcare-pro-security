@@ -102,12 +102,29 @@ final class CompiledStackManifest {
         }
         $active_str = implode(' ', $active_plugins);
 
+        // Invalidate transient cache cleanly on manifest compile without unconditionally loading affiliate runtime
+        delete_transient('webcareproscan_affiliate_detected_stack');
+
         // Detect ecosystems
         $has_woo = str_contains($active_str, 'woocommerce');
         $has_edd = (bool) preg_match('/(?:easy-digital-downloads|surecart|fluent-cart|wp-easycart)/i', $active_str);
         $has_commerce = $has_woo || $has_edd;
         $has_lms = (bool) preg_match('/(?:learndash|sfwd-lms|memberpress|lifterlms|simple-membership|ultimate-member)/i', $active_str);
         $has_graphql = str_contains($active_str, 'wp-graphql');
+
+        $has_affiliate = (bool) preg_match(
+            '/(?:affiliate|slicewp|solid-affiliate|easy-affiliate|indeed-affiliate-pro|yith-woocommerce-affiliates|coupon-affiliates|post-affiliate-pro|thirstyaffiliates|pretty-link)/i',
+            $active_str
+        ) || defined('AFFILIATEWP_VERSION') || defined('SLICEWP_VERSION') || defined('SOLID_AFFILIATE_VERSION') || defined('EASY_AFFILIATE_VERSION') || defined('UAP_PATH') || defined('YITH_WCAF_VERSION');
+        if (!$has_affiliate && function_exists('wp_get_theme')) {
+            $theme = wp_get_theme();
+            if ($theme->exists()) {
+                $theme_blob = strtolower((string) $theme->get_template() . ' ' . (string) $theme->get_stylesheet() . ' ' . (string) $theme->get('Name'));
+                if (preg_match('/(?:affiliate|rehub|couponxl|kupon|affiliatetheme|bluchic|price-comparison)/i', $theme_blob)) {
+                    $has_affiliate = true;
+                }
+            }
+        }
 
         // Determine Site Archetype
         $archetype = SiteArchetype::Editorial;
@@ -222,6 +239,19 @@ final class CompiledStackManifest {
             ],
         ];
 
+        // Zero-waste conditional capability registration: attach AffiliateShieldEvaluator ONLY when affiliate stack is active
+        if ($has_affiliate) {
+            foreach ([
+                RouteClass::PublicGet->value,
+                RouteClass::PublicMutation->value,
+                RouteClass::Commerce->value,
+                RouteClass::RestApi->value,
+                RouteClass::AdminAjax->value,
+            ] as $aff_route) {
+                $routes[$aff_route][] = 'WebCareProScanner\\Firewall\\Evaluators\\AffiliateShieldEvaluator';
+            }
+        }
+
         // Custom evaluator registration hook for developers via policy
         if (function_exists('apply_filters')) {
             $filtered_routes = apply_filters('webcare/waf/manifest_routes', $routes, $archetype);
@@ -261,6 +291,7 @@ final class CompiledStackManifest {
                 'commerce'    => $has_commerce,
                 'lms'         => $has_lms,
                 'graphql'     => $has_graphql,
+                'affiliate'   => $has_affiliate,
             ],
             'commerce_slugs'   => $commerce_slugs,
             'membership_slugs' => $membership_slugs,

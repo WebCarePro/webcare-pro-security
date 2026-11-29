@@ -565,7 +565,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         // 2. INFORMATION_SCHEMA metadata probing or time/file SQLi primitives in unquoted SQL skeleton
-        if (preg_match('/\bINFORMATION_SCHEMA\.(?:TABLES|COLUMNS|SCHEMATA|USER_PRIVILEGES)\b/i', $skeleton)) {
+        if (preg_match('/(?<![a-zA-Z0-9_])`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS|SCHEMATA|USER_PRIVILEGES)`?(?![a-zA-Z0-9_])/i', $skeleton)) {
             if (self::is_legitimate_security_or_core_caller() || self::is_safe_single_table_existence_check($skeleton, $uncommented)) {
                 return null;
             }
@@ -944,53 +944,212 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * @param array|null $request_inputs   Optional guest parameter map override (`['get' => ..., 'post' => ..., 'raw' => ...]`).
      */
     public static function is_verified_runtime_schema_metadata_query(string $sql, ?array $backtrace_frames = null, ?array $request_inputs = null): bool {
+        $eval = self::evaluate_verified_runtime_schema_metadata_query($sql, $backtrace_frames, $request_inputs);
+        return !empty($eval['allowed']);
+    }
+
+    /**
+     * Evaluate runtime verification for legitimate WordPress Core / installed Plugin / Theme schema metadata queries
+     * and return structured failure reason for non-sensitive diagnostic logging when rejected.
+     *
+     * @param string     $sql
+     * @param array|null $backtrace_frames Optional override for deterministic unit testing.
+     * @param array|null $request_inputs   Optional guest parameter map override (`['params' => ..., 'surfaces' => ...]`).
+     * @return array{allowed: bool, reason: string}
+     */
+    private static function evaluate_verified_runtime_schema_metadata_query(string $sql, ?array $backtrace_frames = null, ?array $request_inputs = null): array {
         $trimmed = trim($sql);
         if ($trimmed === '') {
-            return false;
+            return ['allowed' => false, 'reason' => 'empty_sql'];
         }
 
         // 1. Raw SQL must reference INFORMATION_SCHEMA.TABLES or .COLUMNS without comment-splitting obfuscation
-        if (preg_match('/\bINFORMATION_SCHEMA\s*\.\s*(?:TABLES|COLUMNS)\b/i', $trimmed) !== 1) {
-            return false;
+        if (preg_match('/(?<![a-zA-Z0-9_])`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS)`?(?![a-zA-Z0-9_])/i', $trimmed) !== 1) {
+            return ['allowed' => false, 'reason' => 'unsupported_meta_table'];
         }
 
-        $skeleton    = self::normalize_sql_skeleton($trimmed, true);
-        $uncommented = self::normalize_sql_skeleton($trimmed, false);
+        $skeleton      = self::normalize_sql_skeleton($trimmed, true);
+        $uncommented   = self::normalize_sql_skeleton($trimmed, false);
+        $skeleton_stmt = (string) preg_replace('/;\s*$/', '', trim($skeleton));
 
         // Reject privilege/schema dumps or injection/extraction primitives
-        if (preg_match('/\bINFORMATION_SCHEMA\.(?:SCHEMATA|USER_PRIVILEGES|SCHEMA_PRIVILEGES|TABLE_PRIVILEGES)\b/i', $skeleton)) {
-            return false;
+        if (preg_match('/(?<![a-zA-Z0-9_])`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:SCHEMATA|USER_PRIVILEGES|SCHEMA_PRIVILEGES|TABLE_PRIVILEGES)`?(?![a-zA-Z0-9_])/i', $skeleton_stmt)) {
+            return ['allowed' => false, 'reason' => 'restricted_meta_table'];
         }
-        if (preg_match('/\b(?:UNION|JOIN|GROUP_CONCAT|CONCAT|CONCAT_WS|CHAR|HEX|UNHEX|SLEEP|BENCHMARK|PG_SLEEP|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO|OR|REGEXP|RLIKE)\b|;|!=|<>/i', $skeleton)) {
-            return false;
+        if (preg_match('/\b(?:UNION|JOIN|GROUP_CONCAT|CONCAT|CONCAT_WS|CHAR|HEX|UNHEX|SLEEP|BENCHMARK|PG_SLEEP|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO|REGEXP|RLIKE)\b|;/i', $skeleton_stmt)) {
+            return ['allowed' => false, 'reason' => 'disallowed_keyword'];
         }
 
-        $ast_skeleton = self::normalize_metadata_probe_ast($skeleton);
+        $ast_skeleton = self::normalize_metadata_probe_ast($skeleton_stmt);
         if (preg_match_all('/\bSELECT\b/i', $ast_skeleton) !== 1) {
-            return false;
+            return ['allowed' => false, 'reason' => 'nested_select'];
         }
-        if (preg_match('/^\s*SELECT\s+[a-zA-Z0-9_.*(),\s`\']+\s+FROM\s+`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS)`?(?:\s+(?:AS\s+)?`?[a-zA-Z0-9_]+`?)?\s+WHERE\b/i', $ast_skeleton) !== 1) {
-            return false;
+        if (preg_match('/^\s*SELECT\s+[a-zA-Z0-9_.*(),\s`\'=><+-]+\s+FROM\s+`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS)`?(?:\s+(?:AS\s+)?`?[a-zA-Z0-9_]+`?)?\s+WHERE\b/i', $ast_skeleton) !== 1) {
+            return ['allowed' => false, 'reason' => 'ast_pattern_mismatch'];
         }
 
         // 2. Must bind TABLE_SCHEMA or TABLE_NAME and must NEVER target sensitive core/commerce credential tables
         [, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
         if (!$has_where || trim($where_part) === '') {
-            return false;
+            return ['allowed' => false, 'reason' => 'missing_where'];
         }
-        $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+        $where_skeleton = self::normalize_sql_skeleton((string) preg_replace('/;\s*$/', '', trim($where_part)), true);
+
+        // Allow strictly typed metadata OR / inequality filters (e.g. TABLE_TYPE = 'BASE TABLE' OR TABLE_TYPE = 'VIEW')
+        // while blocking boolean tautologies and arbitrary OR/!=/<> injection vectors.
+        $or_check = (string) preg_replace(
+            '/\bOR\s+(?:[a-zA-Z0-9_`]+\.)?`?(?:TABLE_TYPE|TABLE_NAME|COLUMN_NAME|TABLE_SCHEMA|ENGINE)`?\s*(?:=|LIKE)\s*(?:\'\'|DATABASE\s*\(\s*\)|SCHEMA\s*\(\s*\))/i',
+            '',
+            $where_skeleton
+        );
+        $or_check = (string) preg_replace(
+            '/\b(?:[a-zA-Z0-9_`]+\.)?`?TABLE_TYPE`?\s*(?:!=|<>)\s*\'\'/i',
+            '',
+            $or_check
+        );
         if (
-            preg_match('/\b`?TABLE_SCHEMA`?\s*=/i', $where_skeleton) !== 1
-            && preg_match('/\b`?TABLE_NAME`?\s*(?:=|LIKE)\s*\'\'/i', $where_skeleton) !== 1
+            preg_match('/\b(?:OR)\b|!=|<>/i', $or_check) === 1
+            || preg_match('/\b1\s*=\s*1\b|\'\'\s*=\s*\'\'|\bTRUE\b/i', $where_skeleton) === 1
         ) {
-            return false;
+            return ['allowed' => false, 'reason' => 'disallowed_boolean_op'];
+        }
+
+        $has_schema_scope = preg_match('/\b`?TABLE_SCHEMA`?\s*(?:=|LIKE|IN\s*\()/i', $where_skeleton) === 1
+            || preg_match('/\b(?:DATABASE|SCHEMA)\s*\(\s*\)\s*=\s*`?TABLE_SCHEMA`?/i', $where_skeleton) === 1;
+        $has_table_scope = preg_match('/\b`?TABLE_NAME`?\s*(?:=|LIKE|IN\s*\()\s*\'\'/i', $where_skeleton) === 1
+            || preg_match('/\b`?TABLE_NAME`?\s+IN\s*\(\s*\'\'(?:\s*,\s*\'\')*\s*\)/i', $where_skeleton) === 1;
+        if (!$has_schema_scope && !$has_table_scope) {
+            return ['allowed' => false, 'reason' => 'missing_schema_scope'];
         }
         if (self::sql_references_sensitive_table_literal($uncommented)) {
-            return false;
+            return ['allowed' => false, 'reason' => 'sensitive_table_target'];
         }
 
         // 3. Verify genuine installed WordPress Core / Plugin / MU-Plugin / Theme PHP caller via realpath()
-        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance verification for runtime schema introspection
+        $caller_reason = '';
+        if (!self::is_verified_wp_code_caller($backtrace_frames, $caller_reason)) {
+            return ['allowed' => false, 'reason' => $caller_reason !== '' ? $caller_reason : 'caller_unverified'];
+        }
+
+        // 4. Request taint correlation: inspect guest inputs for schema/SQLi markers or injected table/column names
+        $where_identifiers = [];
+        if (preg_match_all('/\b`?(?:TABLE_NAME|COLUMN_NAME)`?\s*(?:=|LIKE)\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*")/i', $where_part, $id_matches)) {
+            foreach ($id_matches[1] as $raw_lit) {
+                $val = strtolower(trim(str_replace(['\\\\%', '\\%', '\\_'], ['', '', '_'], self::unquote_sql_literal($raw_lit))));
+                if (strlen($val) >= 3) {
+                    $where_identifiers[] = $val;
+                }
+            }
+        }
+
+        $taint = self::collect_guest_request_taint($request_inputs);
+        if (self::has_sqli_or_identifier_taint($taint, $where_identifiers)) {
+            return ['allowed' => false, 'reason' => 'request_taint'];
+        }
+
+        return ['allowed' => true, 'reason' => ''];
+    }
+
+    /**
+     * Runtime verification for legitimate WordPress plugin queries performing UNION (ALL) SELECT
+     * strictly across WordPress options and plugin-owned `*_options` tables (e.g. Uncanny Automator options lookup).
+     *
+     * Never permits queries referencing users, usermeta, wc_orders, woocommerce_api_keys, or non-options tables.
+     *
+     * @param string     $sql
+     * @param array|null $backtrace_frames Optional override for deterministic unit testing.
+     * @param array|null $request_inputs   Optional guest parameter map override (`['params' => ..., 'surfaces' => ...]`).
+     */
+    public static function is_verified_plugin_options_union_query(string $sql, ?array $backtrace_frames = null, ?array $request_inputs = null): bool {
+        global $wpdb;
+
+        $trimmed = trim($sql);
+        if ($trimmed === '') {
+            return false;
+        }
+
+        // Require unsplit UNION [ALL|DISTINCT] SELECT and reject comments or SQLi extraction/timing primitives
+        if (preg_match('/\/\*|--|\s#|^\s*#/m', $trimmed) === 1) {
+            return false;
+        }
+        $skeleton    = self::normalize_sql_skeleton($trimmed, true);
+        $uncommented = self::normalize_sql_skeleton($trimmed, false);
+        $stmt        = (string) preg_replace('/;\s*$/', '', trim($skeleton));
+
+        if (preg_match('/\bUNION\s+(?:(?:ALL|DISTINCT)\s+)?SELECT\b/i', $stmt) !== 1) {
+            return false;
+        }
+        if (preg_match('/(?<![a-zA-Z0-9_])INFORMATION_SCHEMA(?![a-zA-Z0-9_])|\b(?:SLEEP|BENCHMARK|PG_SLEEP|EXTRACTVALUE|UPDATEXML|LOAD_FILE|INTO|CHAR|HEX|UNHEX|GROUP_CONCAT)\b|;/i', $stmt) === 1) {
+            return false;
+        }
+
+        // Never permit ANY reference to users, usermeta, WooCommerce orders/keys, or non-options core tables
+        $prefix       = isset($wpdb->prefix) ? (string) $wpdb->prefix : 'wp_';
+        $options_tbl  = isset($wpdb->options) ? strtolower((string) $wpdb->options) : strtolower($prefix . 'options');
+        $blocked_tbls = [
+            isset($wpdb->users) ? preg_quote((string) $wpdb->users, '/') : preg_quote($prefix . 'users', '/'),
+            isset($wpdb->usermeta) ? preg_quote((string) $wpdb->usermeta, '/') : preg_quote($prefix . 'usermeta', '/'),
+            preg_quote($prefix . 'wc_orders', '/'),
+            preg_quote($prefix . 'woocommerce_api_keys', '/'),
+            'wp_users',
+            'wp_usermeta',
+            'wp_wc_orders',
+            'wp_woocommerce_api_keys',
+        ];
+        if (preg_match('/\b(?:' . implode('|', $blocked_tbls) . ')\b/i', $stmt) === 1) {
+            return false;
+        }
+
+        // Every FROM / JOIN table across every UNION branch MUST be an `options` or `<prefix>*_options` table
+        $branches = preg_split('/\bUNION\s+(?:(?:ALL|DISTINCT)\s+)?/i', $stmt);
+        if (!is_array($branches) || count($branches) < 2) {
+            return false;
+        }
+        foreach ($branches as $branch) {
+            $branch = trim($branch, " \t\n\r\0\x0B()");
+            if ($branch === '' || stripos($branch, 'SELECT') !== 0) {
+                return false;
+            }
+            if (preg_match_all('/\b(?:FROM|JOIN)\s+`?(?:[a-zA-Z0-9_]+\.)?([a-zA-Z0-9_]+)`?\b/i', $branch, $tbl_matches) < 1) {
+                return false;
+            }
+            foreach ($tbl_matches[1] as $tbl_name) {
+                $tbl_lower = strtolower($tbl_name);
+                $is_allowed_opt_table = ($tbl_lower === $options_tbl || $tbl_lower === 'wp_options' || str_ends_with($tbl_lower, '_options'));
+                if (!$is_allowed_opt_table) {
+                    return false;
+                }
+            }
+        }
+
+        // Must originate inside a realpath-verified WordPress Core / Plugin / Theme file
+        if (!self::is_verified_wp_code_caller($backtrace_frames)) {
+            return false;
+        }
+
+        // Request taint correlation: inspect guest inputs for SQLi primitives or injected option-name literals
+        $literal_identifiers = [];
+        foreach (self::extract_sql_string_literals($uncommented) as $lit) {
+            $norm = strtolower(trim($lit));
+            if (strlen($norm) >= 4) {
+                $literal_identifiers[] = $norm;
+            }
+        }
+        $taint = self::collect_guest_request_taint($request_inputs);
+        if (self::has_sqli_or_identifier_taint($taint, $literal_identifiers)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Verify genuine installed WordPress Core / Plugin / MU-Plugin / Theme PHP caller via realpath().
+     *
+     * @param array|null $backtrace_frames Optional override for deterministic unit testing.
+     */
+    private static function is_verified_wp_code_caller(?array $backtrace_frames = null, string &$reject_reason = ''): bool {
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance verification for runtime RASP queries
         $frames       = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
         $origin_frame = null;
         foreach ($frames as $frame) {
@@ -1002,6 +1161,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             break;
         }
         if (!$origin_frame || empty($origin_frame['file'])) {
+            $reject_reason = 'no_origin_frame';
             return false;
         }
 
@@ -1015,15 +1175,18 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             || str_ends_with($origin_norm, '/xmlrpc.php')
             || str_ends_with($origin_norm, '/wp-cron.php')
         ) {
+            $reject_reason = 'excluded_entrypoint';
             return false;
         }
 
         $origin_real = realpath($origin_raw);
         if ($origin_real === false) {
+            $reject_reason = 'origin_realpath_failed';
             return false;
         }
         $resolved_origin = wp_normalize_path($origin_real);
         if (!str_ends_with(strtolower($resolved_origin), '.php') || str_contains($resolved_origin, '/wp-content/uploads/')) {
+            $reject_reason = 'non_php_or_uploads';
             return false;
         }
 
@@ -1043,7 +1206,6 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $candidate_roots[] = rtrim((string) ABSPATH, '/\\') . '/wp-admin';
         }
 
-        $caller_verified = false;
         foreach ($candidate_roots as $root) {
             $root_real = realpath($root);
             if ($root_real === false) {
@@ -1051,15 +1213,21 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
             $root_dir = rtrim(wp_normalize_path($root_real), '/') . '/';
             if (str_starts_with($resolved_origin, $root_dir)) {
-                $caller_verified = true;
-                break;
+                return true;
             }
         }
-        if (!$caller_verified) {
-            return false;
-        }
 
-        // 4. Request taint correlation: inspect guest inputs for schema/SQLi markers or injected table/column names
+        $reject_reason = 'origin_outside_roots';
+        return false;
+    }
+
+    /**
+     * Collect guest request strings for RASP taint correlation.
+     *
+     * @param array|null $request_inputs Optional test override (`['params' => ..., 'surfaces' => ...]`).
+     * @return array{params: string[], surfaces: string[]}
+     */
+    private static function collect_guest_request_taint(?array $request_inputs = null): array {
         $param_values = [];
         $raw_surfaces = [];
 
@@ -1079,15 +1247,21 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
         }
 
-        $where_identifiers = [];
-        if (preg_match_all('/\b`?(?:TABLE_NAME|COLUMN_NAME)`?\s*(?:=|LIKE)\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*")/i', $where_part, $id_matches)) {
-            foreach ($id_matches[1] as $raw_lit) {
-                $val = strtolower(trim(str_replace(['\\\\%', '\\%', '\\_'], ['', '', '_'], self::unquote_sql_literal($raw_lit))));
-                if (strlen($val) >= 3) {
-                    $where_identifiers[] = $val;
-                }
-            }
-        }
+        return [
+            'params'   => $param_values,
+            'surfaces' => $raw_surfaces,
+        ];
+    }
+
+    /**
+     * Check whether collected guest inputs contain SQLi primitives or injected SQL identifiers.
+     *
+     * @param array{params: string[], surfaces: string[]} $taint
+     * @param string[]                                    $sql_identifiers
+     */
+    private static function has_sqli_or_identifier_taint(array $taint, array $sql_identifiers = []): bool {
+        $param_values = $taint['params'];
+        $raw_surfaces = $taint['surfaces'];
 
         foreach (array_merge($param_values, $raw_surfaces) as $raw_in) {
             $decoded = $raw_in;
@@ -1103,25 +1277,39 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 stripos($cleaned, 'information_schema') !== false
                 || preg_match('/\b(?:union\s+(?:all\s+|distinct\s+)?select|extractvalue|updatexml|benchmark|pg_sleep|into\s+(?:out|dump)file|load_file)\b|\bsleep\s*\(/i', $cleaned) === 1
             ) {
-                return false;
+                return true;
             }
         }
 
-        if (!empty($where_identifiers)) {
+        if (!empty($sql_identifiers)) {
             foreach ($param_values as $param_val) {
                 $norm_param = strtolower(trim(str_replace(['\\\\%', '\\%', '\\_'], ['', '', '_'], rawurldecode($param_val))));
                 if ($norm_param === '') {
                     continue;
                 }
-                foreach ($where_identifiers as $sql_id) {
+                foreach ($sql_identifiers as $sql_id) {
                     if ($norm_param === $sql_id || (str_contains($norm_param, $sql_id) && preg_match('/[\'"()=;]/', $param_val) === 1)) {
-                        return false;
+                        return true;
                     }
                 }
             }
         }
 
-        return true;
+        return false;
+    }
+
+    /**
+     * Build a redacted, literal-masked SQL structural shape for forensic incident logging.
+     * Strips string literals (`''`) and numeric constants (`?`) so no sensitive values leak.
+     */
+    private static function build_safe_log_shape(string $sql): string {
+        $skeleton = self::normalize_sql_skeleton(trim($sql), true);
+        $masked   = (string) preg_replace('/\b\d+\b/', '?', $skeleton);
+        $single   = trim((string) preg_replace('/\s+/', ' ', $masked));
+        if (strlen($single) > 180) {
+            return substr($single, 0, 177) . '...';
+        }
+        return $single;
     }
 
     /**
@@ -1879,16 +2067,27 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 return $query;
             }
 
-            if (
-                $anomaly === 'INFORMATION_SCHEMA_PROBE'
-                && self::is_verified_runtime_schema_metadata_query($query)
+            $meta_reject_reason = '';
+            if ($anomaly === 'INFORMATION_SCHEMA_PROBE') {
+                $meta_eval = self::evaluate_verified_runtime_schema_metadata_query($query);
+                if (!empty($meta_eval['allowed'])) {
+                    return $query;
+                }
+                $meta_reject_reason = (string) ($meta_eval['reason'] ?? '');
+            } elseif (
+                $anomaly === 'UNION_SELECT_CREDENTIAL_TABLE'
+                && self::is_verified_plugin_options_union_query($query)
             ) {
                 return $query;
             }
 
-            $caller = self::resolve_culprit_caller();
-            $ip     = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
-            $uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+            $caller    = self::resolve_culprit_caller();
+            $ip        = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
+            $uri       = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+            $log_shape = self::build_safe_log_shape($query);
+            $payload   = "Caller: {$caller} URI: {$uri}"
+                . ($meta_reject_reason !== '' ? " Gate: {$meta_reject_reason}" : '')
+                . ($log_shape !== '' ? " Shape: {$log_shape}" : '');
 
             $rule_id = 'WAF-SQL-RASP-' . $anomaly;
             $reason  = sprintf('Runtime SQL RASP aborted anomalous guest query (%s) originating from %s', $anomaly, $caller);
@@ -1903,7 +2102,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     'description' => $reason,
                     'match_type'  => 'SQL AST Anomaly',
                     'match_value' => $anomaly,
-                    'payload'     => "Caller: {$caller} URI: {$uri}",
+                    'payload'     => $payload,
                 ], 'blocked');
 
                 $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')

@@ -330,6 +330,21 @@ if (!function_exists('wp_max_upload_size')) {
     }
 }
 
+if (!function_exists('wp_convert_hr_to_bytes')) {
+    function wp_convert_hr_to_bytes(string $value): int {
+        $value = strtolower(trim($value));
+        $bytes = (int) $value;
+        if (str_contains($value, 'g')) {
+            $bytes *= 1024 * 1024 * 1024;
+        } elseif (str_contains($value, 'm')) {
+            $bytes *= 1024 * 1024;
+        } elseif (str_contains($value, 'k')) {
+            $bytes *= 1024;
+        }
+        return min($bytes, PHP_INT_MAX);
+    }
+}
+
 if (!function_exists('is_multisite')) {
     function is_multisite(): bool {
         return !empty($GLOBALS['wp_mock_is_multisite']);
@@ -783,6 +798,13 @@ if (!function_exists('number_format_i18n')) {
 if (!function_exists('esc_url_raw')) {
     function esc_url_raw(string $url): string {
         return filter_var($url, FILTER_SANITIZE_URL) ?: '';
+    }
+}
+
+if (!function_exists('sanitize_email')) {
+    function sanitize_email($email): string {
+        $sanitized = filter_var((string) $email, FILTER_SANITIZE_EMAIL);
+        return is_string($sanitized) ? $sanitized : '';
     }
 }
 

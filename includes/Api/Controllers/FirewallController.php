@@ -1477,6 +1477,20 @@ final class FirewallController extends AbstractApiController {
         }
 
         $val = $params['value'] ?? null;
+        if ($key === 'waf_affiliate_shield_enabled' && class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')) {
+            $aff_active = !empty(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem()['is_active']);
+            if ($aff_active) {
+                if (empty($val)) {
+                    update_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED, true, false);
+                } else {
+                    delete_option(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::OPTION_USER_DISABLED);
+                }
+            } else {
+                // Zero-waste policy: cannot arm Rule #43 on a site with no active affiliate plugin or theme
+                $val = false;
+            }
+        }
+
         $saved = \WebCareProScanner\System\SettingsManager::save_settings([$key => $val]);
         if ($saved === false || !is_array($saved)) {
             return new \WP_Error(

@@ -139,12 +139,21 @@ class FirewallEngine {
             add_action('template_redirect', [__CLASS__, 'inspect_woo_catalog_scraping'], 1);
         }
 
-        // Always register affiliate cache invalidation hooks so newly activated affiliate plugins are detected immediately
-        if (class_exists(AffiliateSecurityEngine::class)) {
-            AffiliateSecurityEngine::register_cache_invalidation_hooks();
-            if (!empty(AffiliateSecurityEngine::get_detected_ecosystem()['is_active'])) {
-                AffiliateSecurityEngine::init();
-            }
+        // Register non-autoloading lifecycle hooks so newly activated/deactivated affiliate plugins are synced immediately
+        // without eagerly loading AffiliateSecurityEngine on websites without affiliate plugins.
+        add_action('activated_plugin', [AffiliateSecurityEngine::class, 'invalidate_detection_cache']);
+        add_action('deactivated_plugin', [AffiliateSecurityEngine::class, 'invalidate_detection_cache']);
+        add_action('switch_theme', [AffiliateSecurityEngine::class, 'invalidate_detection_cache']);
+
+        $stack_manifest = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            ? \WebCareProScanner\Core\CompiledStackManifest::load()
+            : [];
+        $affiliate_stack_active = !empty($stack_manifest)
+            ? !empty($stack_manifest['ecosystems']['affiliate'])
+            : (class_exists(\WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::class) && \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::has_ecosystem('affiliate'));
+
+        if ($affiliate_stack_active && class_exists(AffiliateSecurityEngine::class)) {
+            AffiliateSecurityEngine::init();
         }
 
         // Rule #44: Runtime Privilege Escalation Guard (In-Memory RASP Hook Firewall)
@@ -3706,8 +3715,15 @@ class FirewallEngine {
             return; // Legitimate Tier 1 guest action permitted
         }
 
-        // Affiliate Ecosystem Public Guest AJAX Handlers (Only loaded if affiliate ecosystem is detected)
-        if (class_exists(AffiliateSecurityEngine::class)
+        // Affiliate Ecosystem Public Guest AJAX Handlers (Only loaded if affiliate ecosystem is active in manifest)
+        $ajax_manifest = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            ? \WebCareProScanner\Core\CompiledStackManifest::load()
+            : [];
+        $has_affiliate_for_ajax = !empty($ajax_manifest)
+            ? !empty($ajax_manifest['ecosystems']['affiliate'])
+            : (class_exists(\WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::class) && \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::has_ecosystem('affiliate'));
+        if ($has_affiliate_for_ajax
+            && class_exists(AffiliateSecurityEngine::class)
             && !empty(AffiliateSecurityEngine::get_detected_ecosystem()['is_active'])
             && AffiliateSecurityEngine::is_public_affiliate_ajax_action($action)
         ) {
@@ -3852,14 +3868,38 @@ class FirewallEngine {
             }
         }
 
-        // Documented payment gateway webhook endpoints:
-        // Must carry the provider's signature header to reach the gateway's native HMAC cryptographic verification.
+        // Documented payment gateway webhook & express shipping callback endpoints:
+        // Must carry the provider's cryptographic signature header OR originate from a verified provider IP CIDR with a valid callback token.
         if ($method === 'POST') {
             if ($route === '/wc-stripe/v1/webhook' && !empty($_SERVER['HTTP_STRIPE_SIGNATURE'])) {
                 return true;
             }
             if ($route === '/paypal/v1/incoming' && !empty($_SERVER['HTTP_PAYPAL_TRANSMISSION_SIG'])) {
                 return true;
+            }
+            if ($route === '/paypal/v1/shipping-callback') {
+                if (!empty($_SERVER['HTTP_PAYPAL_TRANSMISSION_SIG']) && !empty($_SERVER['HTTP_PAYPAL_AUTH_ALGO'])) {
+                    return true;
+                }
+                $client_ip = self::get_client_ip();
+                $is_paypal_cidr = false;
+                if ($client_ip !== '' && class_exists(ClientIpResolver::class) && class_exists(CommerceSessionGuard::class)) {
+                    foreach (array_merge(CommerceSessionGuard::PAYPAL_WEBHOOK_CIDRS, ['185.177.189.0/24', '3.253.0.0/16', '52.212.0.0/15']) as $paypal_cidr) {
+                        if (ClientIpResolver::ip_in_range($client_ip, $paypal_cidr)) {
+                            $is_paypal_cidr = true;
+                            break;
+                        }
+                    }
+                }
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-handler REST gateway verification checks JWT cart_token structure from official PayPal IP CIDRs
+                $raw_cart_token = isset($_GET['cart_token']) && is_string($_GET['cart_token']) ? sanitize_text_field(wp_unslash($_GET['cart_token'])) : '';
+                if ($raw_cart_token === '' && !empty($_SERVER['HTTP_CART_TOKEN']) && is_string($_SERVER['HTTP_CART_TOKEN'])) {
+                    $raw_cart_token = sanitize_text_field(wp_unslash($_SERVER['HTTP_CART_TOKEN']));
+                }
+                $has_jwt_cart_token = ($raw_cart_token !== '' && preg_match('/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/', $raw_cart_token) === 1);
+                if ($is_paypal_cidr && $has_jwt_cart_token) {
+                    return true;
+                }
             }
             if ($route === '/surecart/v1/webhooks' && (!empty($_SERVER['HTTP_X_SURECART_SIGNATURE']) || !empty($_SERVER['HTTP_WEBHOOK_SIGNATURE']))) {
                 return true;
@@ -3890,8 +3930,15 @@ class FirewallEngine {
             return $method === 'POST';
         }
 
-        // Affiliate Ecosystem Public REST Mutations (Only loaded if affiliate ecosystem is detected):
-        if (class_exists(AffiliateSecurityEngine::class)
+        // Affiliate Ecosystem Public REST Mutations (Only loaded if affiliate ecosystem is active in manifest)
+        $rest_manifest = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            ? \WebCareProScanner\Core\CompiledStackManifest::load()
+            : [];
+        $has_affiliate_for_rest = !empty($rest_manifest)
+            ? !empty($rest_manifest['ecosystems']['affiliate'])
+            : (class_exists(CAF\AdaptiveFirewallAdvisor::class) && CAF\AdaptiveFirewallAdvisor::has_ecosystem('affiliate'));
+        if ($has_affiliate_for_rest
+            && class_exists(AffiliateSecurityEngine::class)
             && !empty(AffiliateSecurityEngine::get_detected_ecosystem()['is_active'])
             && AffiliateSecurityEngine::is_public_affiliate_rest_route($route, $method)
         ) {

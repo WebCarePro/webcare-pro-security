@@ -3,6 +3,9 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Contracts\WafAction;
+use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\System\SettingsManager;
 
@@ -33,6 +36,11 @@ if (!defined('ABSPATH')) {
  * @package WebCareProScanner\Firewall\Core
  */
 class AffiliateSecurityEngine {
+
+    /**
+     * Option recording explicit admin opt-out so auto-detection does not override intentional disabling.
+     */
+    public const OPTION_USER_DISABLED = 'webcareproscan_affiliate_shield_disabled_by_user';
 
     /**
      * Cache key for detected affiliate stack in transients.
@@ -195,59 +203,68 @@ class AffiliateSecurityEngine {
         }
 
         $known_plugin_patterns = [
-            'affiliate-wp/affiliate-wp.php'             => 'AffiliateWP Core',
-            'affiliate-wp-direct-link-tracking'         => 'AffiliateWP Direct Link Tracking',
-            'affiliate-wp-rest-api-extended'            => 'AffiliateWP REST API Extended',
-            'affiliate-wp-affiliate-portal'             => 'AffiliateWP Affiliate Portal',
-            'affiliate-wp-payouts-service'              => 'AffiliateWP Payouts Service',
-            'affiliate-wp-recurring-referrals'          => 'AffiliateWP Recurring Referrals',
-            'affiliate-wp-tiered-affiliate-rates'       => 'AffiliateWP Tiered Rates',
-            'affiliate-wp-multi-tier-commissions'       => 'AffiliateWP Multi-Tier Commissions',
-            'affiliate-wp-lifetime-commissions'         => 'AffiliateWP Lifetime Commissions',
-            'affiliate-wp-custom-affiliate-slugs'       => 'AffiliateWP Custom Slugs',
-            'slicewp/slicewp.php'                       => 'SliceWP',
-            'solid-affiliate/solid-affiliate.php'       => 'Solid Affiliate',
-            'easy-affiliate/easy-affiliate.php'         => 'Easy Affiliate',
-            'indeed-affiliate-pro/indeed-affiliate-pro.php' => 'Ultimate Affiliate Pro',
-            'yith-woocommerce-affiliates'               => 'YITH WooCommerce Affiliates',
-            'coupon-affiliates/coupon-affiliates.php'   => 'Coupon Affiliates',
-            'post-affiliate-pro'                        => 'Post Affiliate Pro',
-            'thirstyaffiliates/thirstyaffiliates.php'   => 'ThirstyAffiliates',
-            'pretty-link/pretty-link.php'               => 'Pretty Links',
+            'affiliate-wp/affiliate-wp.php'                    => 'AffiliateWP Core',
+            'affiliatewp-affiliate-forms-gravity-forms'        => 'AffiliateWP Affiliate Forms for Gravity Forms',
+            'affiliatewp-affiliate-info'                       => 'AffiliateWP Affiliate Info',
+            'affiliatewp-affiliate-portal'                     => 'AffiliateWP Affiliate Portal',
+            'affiliatewp-custom-affiliate-slugs'               => 'AffiliateWP Custom Slugs',
+            'affiliatewp-direct-link-tracking'                 => 'AffiliateWP Direct Link Tracking',
+            'affiliatewp-leaderboard'                          => 'AffiliateWP Leaderboard',
+            'affiliatewp-rest-api-extended'                    => 'AffiliateWP REST API Extended',
+            'affiliate-wp-direct-link-tracking'                => 'AffiliateWP Direct Link Tracking',
+            'affiliate-wp-rest-api-extended'                   => 'AffiliateWP REST API Extended',
+            'affiliate-wp-affiliate-portal'                    => 'AffiliateWP Affiliate Portal',
+            'affiliate-wp-payouts-service'                     => 'AffiliateWP Payouts Service',
+            'affiliate-wp-recurring-referrals'                 => 'AffiliateWP Recurring Referrals',
+            'affiliate-wp-tiered-affiliate-rates'              => 'AffiliateWP Tiered Rates',
+            'affiliate-wp-multi-tier-commissions'              => 'AffiliateWP Multi-Tier Commissions',
+            'affiliate-wp-lifetime-commissions'                => 'AffiliateWP Lifetime Commissions',
+            'affiliate-wp-custom-affiliate-slugs'              => 'AffiliateWP Custom Slugs',
+            'slicewp/slicewp.php'                              => 'SliceWP',
+            'solid-affiliate/solid-affiliate.php'              => 'Solid Affiliate',
+            'easy-affiliate/easy-affiliate.php'                => 'Easy Affiliate',
+            'indeed-affiliate-pro/indeed-affiliate-pro.php'    => 'Ultimate Affiliate Pro',
+            'yith-woocommerce-affiliates'                      => 'YITH WooCommerce Affiliates',
+            'coupon-affiliates/coupon-affiliates.php'          => 'Coupon Affiliates',
+            'post-affiliate-pro'                               => 'Post Affiliate Pro',
+            'thirstyaffiliates/thirstyaffiliates.php'          => 'ThirstyAffiliates',
+            'pretty-link/pretty-link.php'                      => 'Pretty Links',
         ];
 
         foreach ($active_plugins as $plugin_path) {
-            $p_lower = strtolower((string) $plugin_path);
+            $p_lower       = strtolower((string) $plugin_path);
+            $matched_known = false;
             foreach ($known_plugin_patterns as $pattern => $label) {
                 if (str_contains($p_lower, strtolower($pattern))) {
                     $detected_plugins[$pattern] = $label;
+                    $matched_known = true;
                 }
             }
-            // Broad match for any bespoke or custom affiliate plugin
-            if (!isset($detected_plugins[$plugin_path]) && str_contains($p_lower, 'affiliate')) {
-                $dir_name = basename(dirname($plugin_path));
-                $detected_plugins[$plugin_path] = ucwords(str_replace(['-', '_'], ' ', $dir_name !== '.' ? $dir_name : basename($plugin_path, '.php')));
+            // Broad match for any bespoke or custom affiliate plugin (skip if already matched above)
+            if (!$matched_known && str_contains($p_lower, 'affiliate')) {
+                $dir_name = basename(dirname((string) $plugin_path));
+                $detected_plugins[(string) $plugin_path] = ucwords(str_replace(['-', '_'], ' ', $dir_name !== '.' ? $dir_name : basename((string) $plugin_path, '.php')));
             }
         }
 
-        // 2. Check Defined Constants & Classes
-        if (defined('AFFILIATEWP_VERSION') || class_exists('Affiliate_WP', false)) {
-            $detected_plugins['affiliatewp_core'] = 'AffiliateWP Core (Runtime)';
+        // 2. Check Defined Constants & Classes (skip runtime fallback when core plugin entry is already listed)
+        if ((defined('AFFILIATEWP_VERSION') || class_exists('Affiliate_WP', false)) && !isset($detected_plugins['affiliate-wp/affiliate-wp.php'])) {
+            $detected_plugins['affiliatewp_core'] = 'AffiliateWP Core';
         }
-        if (defined('SLICEWP_VERSION') || class_exists('SliceWP', false)) {
-            $detected_plugins['slicewp_core'] = 'SliceWP (Runtime)';
+        if ((defined('SLICEWP_VERSION') || class_exists('SliceWP', false)) && !isset($detected_plugins['slicewp/slicewp.php'])) {
+            $detected_plugins['slicewp_core'] = 'SliceWP';
         }
-        if (defined('SOLID_AFFILIATE_VERSION') || class_exists('SolidAffiliate', false)) {
-            $detected_plugins['solid_affiliate_core'] = 'Solid Affiliate (Runtime)';
+        if ((defined('SOLID_AFFILIATE_VERSION') || class_exists('SolidAffiliate', false)) && !isset($detected_plugins['solid-affiliate/solid-affiliate.php'])) {
+            $detected_plugins['solid_affiliate_core'] = 'Solid Affiliate';
         }
-        if (defined('EASY_AFFILIATE_VERSION')) {
-            $detected_plugins['easy_affiliate_core'] = 'Easy Affiliate (Runtime)';
+        if (defined('EASY_AFFILIATE_VERSION') && !isset($detected_plugins['easy-affiliate/easy-affiliate.php'])) {
+            $detected_plugins['easy_affiliate_core'] = 'Easy Affiliate';
         }
-        if (defined('UAP_PATH')) {
-            $detected_plugins['uap_core'] = 'Ultimate Affiliate Pro (Runtime)';
+        if (defined('UAP_PATH') && !isset($detected_plugins['indeed-affiliate-pro/indeed-affiliate-pro.php'])) {
+            $detected_plugins['uap_core'] = 'Ultimate Affiliate Pro';
         }
-        if (defined('YITH_WCAF_VERSION')) {
-            $detected_plugins['yith_wcaf_core'] = 'YITH WooCommerce Affiliates (Runtime)';
+        if (defined('YITH_WCAF_VERSION') && !isset($detected_plugins['yith-woocommerce-affiliates'])) {
+            $detected_plugins['yith_wcaf_core'] = 'YITH WooCommerce Affiliates';
         }
 
         // 3. Check Installed & Active Themes (e.g. ReHub, CouponXL, Kupon)
@@ -269,14 +286,16 @@ class AffiliateSecurityEngine {
             }
         }
 
-        $is_active = (!empty($detected_plugins) || !empty($detected_themes));
+        $plugins_unique = array_values(array_unique(array_values($detected_plugins)));
+        $themes_unique  = array_values(array_unique(array_values($detected_themes)));
+        $is_active      = (!empty($plugins_unique) || !empty($themes_unique));
 
         $result = [
             'is_active' => $is_active,
-            'plugins'   => array_values($detected_plugins),
-            'themes'    => array_values($detected_themes),
+            'plugins'   => $plugins_unique,
+            'themes'    => $themes_unique,
             'summary'   => $is_active
-                ? sprintf('%d affiliate suite(s) and %d theme(s) active', count($detected_plugins), count($detected_themes))
+                ? sprintf('%d affiliate suite(s) and %d theme(s) active', count($plugins_unique), count($themes_unique))
                 : 'No affiliate ecosystem detected',
         ];
 
@@ -287,11 +306,109 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Invalidate cached detection on plugin or theme changes.
+     * Invalidate cached detection on plugin or theme changes and re-sync auto-enablement state.
      */
     public static function invalidate_detection_cache(): void {
         delete_transient(self::TRANSIENT_AFFILIATE_STACK);
         self::$detected_ecosystem = null;
+        $fresh = self::get_detected_ecosystem();
+        self::sync_auto_activation_with_stack(!empty($fresh['is_active']));
+    }
+
+    /**
+     * Auto-enable Rule #43 when affiliate plugins are active (unless explicitly opted out by the admin),
+     * and disable Rule #43 when no affiliate ecosystem exists on the site (zero-waste loading).
+     */
+    public static function sync_auto_activation_with_stack(?bool $is_active = null): bool {
+        if ($is_active === null) {
+            $is_active = !empty(self::get_detected_ecosystem()['is_active']);
+        }
+
+        $user_disabled = (bool) get_option(self::OPTION_USER_DISABLED, false);
+        $target_state  = $is_active ? !$user_disabled : false;
+
+        $settings         = SettingsManager::get_settings();
+        $current_state    = !empty($settings['waf_affiliate_shield_enabled']);
+        $waf_settings     = get_option('webcareproscan_waf_settings', []);
+        $waf_opt_mismatch = !is_array($waf_settings) || (($waf_settings['waf_affiliate_shield_enabled'] ?? null) !== $target_state);
+
+        if ($current_state !== $target_state) {
+            SettingsManager::update_setting('waf_affiliate_shield_enabled', $target_state);
+        }
+        if ($waf_opt_mismatch) {
+            if (!is_array($waf_settings)) {
+                $waf_settings = [];
+            }
+            $waf_settings['waf_affiliate_shield_enabled'] = $target_state;
+            update_option('webcareproscan_waf_settings', $waf_settings, false);
+        }
+
+        return $target_state;
+    }
+
+    /**
+     * Evaluate referral parameter anti-injection and click-flood throttling for modular RequestPipeline evaluators.
+     */
+    public static function evaluate_request_verdict(RequestContext $ctx, array $settings): ?WafVerdict {
+        if (empty($settings['waf_affiliate_shield_enabled'])) {
+            return null;
+        }
+
+        $ecosystem = self::get_detected_ecosystem();
+        if (empty($ecosystem['is_active'])) {
+            return null;
+        }
+
+        $found_params = self::collect_referral_parameters(
+            (array) $ctx->queryParams,
+            (array) $ctx->formParams,
+            (array) $ctx->jsonParams
+        );
+
+        if (empty($found_params)) {
+            return null;
+        }
+
+        // 1. Anti-Injection Inspection
+        if (!empty($settings['waf_affiliate_anti_injection'])) {
+            $injection_violation = self::find_referral_injection($found_params, $ctx->ip, $ctx->uri);
+            if ($injection_violation !== null) {
+                return new WafVerdict(
+                    WafAction::Block,
+                    $injection_violation['id'] ?? 'WAF-AFFILIATE-INJECTION',
+                    $injection_violation['description'] ?? 'Malicious payload detected in referral parameter.',
+                    array_merge($injection_violation, ['status_code' => 403])
+                );
+            }
+        }
+
+        // 2. Click-Fraud & High-Velocity Visit Rate Limiter
+        $max_clicks  = max(3, min(300, (int) ($settings['waf_affiliate_max_clicks_min'] ?? 10)));
+        $is_flooding = self::track_referral_click_velocity($ctx->ip, $max_clicks);
+
+        if (self::suppress_visit_recording_if_flooding($is_flooding)) {
+            $first_key     = array_key_first($found_params);
+            $can_translate = function_exists('did_action') && did_action('init');
+            /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
+            $desc_fmt = $can_translate
+                /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
+                ? __('High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.', 'webcare-pro-security')
+                : 'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.';
+
+            $rule_triggered = [
+                'id'          => 'WAF-AFFILIATE-CLICK-FLOOD',
+                'name'        => 'Affiliate Referral Click-Flood & Database Bloat Shield (Rule #43)',
+                'category'    => 'Affiliate Defense',
+                'description' => sprintf($desc_fmt, $ctx->ip, $max_clicks),
+                'match_type'  => 'Referral Velocity Limit',
+                'match_value' => $ctx->ip,
+                'payload'     => "IP: {$ctx->ip} Param: {$first_key} Clicks: >{$max_clicks}/min",
+            ];
+
+            FirewallEngine::log_incident($rule_triggered, 'throttled');
+        }
+
+        return null;
     }
 
     /**

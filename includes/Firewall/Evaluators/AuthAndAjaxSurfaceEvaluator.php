@@ -373,8 +373,15 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             return null;
         }
 
-        // Affiliate Ecosystem Public Guest AJAX Handlers
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')
+        // Affiliate Ecosystem Public Guest AJAX Handlers (Only loaded when affiliate ecosystem is active in manifest)
+        $ajax_manifest = class_exists('\\WebCareProScanner\\Core\\CompiledStackManifest')
+            ? \WebCareProScanner\Core\CompiledStackManifest::load()
+            : [];
+        $has_affiliate_ajax = !empty($ajax_manifest)
+            ? !empty($ajax_manifest['ecosystems']['affiliate'])
+            : (class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor') && \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::has_ecosystem('affiliate'));
+        if ($has_affiliate_ajax
+            && class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')
             && !empty(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem()['is_active'])
             && \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::is_public_affiliate_ajax_action($action)
         ) {

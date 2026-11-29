@@ -9,7 +9,6 @@ use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
-use WebCareProScanner\Firewall\Core\AffiliateSecurityEngine;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\Core\ExploitSignatureEngine;
@@ -94,12 +93,6 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
         $upload_verdict = $this->evaluate_uploaded_files($ctx, $settings);
         if ($upload_verdict !== null) {
             return $upload_verdict;
-        }
-
-        // 3. Affiliate Ecosystem Shield & Click-Fraud Armor (Rule #43)
-        $affiliate_verdict = $this->evaluate_affiliate_shield($ctx, $settings);
-        if ($affiliate_verdict !== null) {
-            return $affiliate_verdict;
         }
 
         return null;
@@ -289,73 +282,6 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
                     ]
                 );
             }
-        }
-
-        return null;
-    }
-
-    /**
-     * Affiliate Ecosystem Shield & Click-Fraud Armor (Rule #43).
-     */
-    private function evaluate_affiliate_shield(RequestContext $ctx, array $settings): ?WafVerdict {
-        if (empty($settings['waf_affiliate_shield_enabled']) || !class_exists(AffiliateSecurityEngine::class)) {
-            return null;
-        }
-
-        $ecosystem = AffiliateSecurityEngine::get_detected_ecosystem();
-        if (empty($ecosystem['is_active'])) {
-            return null;
-        }
-
-        // Collect referral parameters strictly from $ctx
-        $found_params = AffiliateSecurityEngine::collect_referral_parameters(
-            (array) $ctx->queryParams,
-            (array) $ctx->formParams,
-            (array) $ctx->jsonParams
-        );
-
-        if (empty($found_params)) {
-            return null;
-        }
-
-        // 1. Anti-Injection Inspection
-        if (!empty($settings['waf_affiliate_anti_injection'])) {
-            $injection_violation = AffiliateSecurityEngine::find_referral_injection($found_params, $ctx->ip, $ctx->uri);
-            if ($injection_violation !== null) {
-                return new WafVerdict(
-                    WafAction::Block,
-                    $injection_violation['id'] ?? 'WAF-AFFILIATE-INJECTION',
-                    $injection_violation['description'] ?? 'Malicious payload detected in referral parameter.',
-                    array_merge($injection_violation, ['status_code' => 403])
-                );
-            }
-        }
-
-        // 2. Click-Fraud & High-Velocity Visit Rate Limiter
-        $max_clicks  = max(3, min(300, (int) ($settings['waf_affiliate_max_clicks_min'] ?? 10)));
-        $is_flooding = AffiliateSecurityEngine::track_referral_click_velocity($ctx->ip, $max_clicks);
-
-        if (AffiliateSecurityEngine::suppress_visit_recording_if_flooding($is_flooding)) {
-            $first_key = array_key_first($found_params);
-
-            $can_translate = function_exists('did_action') && did_action('init');
-            /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
-            $desc_fmt = $can_translate
-                /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
-                ? __('High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.', 'webcare-pro-security')
-                : 'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.';
-
-            $rule_triggered = [
-                'id'          => 'WAF-AFFILIATE-CLICK-FLOOD',
-                'name'        => 'Affiliate Referral Click-Flood & Database Bloat Shield (Rule #43)',
-                'category'    => 'Affiliate Defense',
-                'description' => sprintf($desc_fmt, $ctx->ip, $max_clicks),
-                'match_type'  => 'Referral Velocity Limit',
-                'match_value' => $ctx->ip,
-                'payload'     => "IP: {$ctx->ip} Param: {$first_key} Clicks: >{$max_clicks}/min",
-            ];
-
-            FirewallEngine::log_incident($rule_triggered, 'throttled');
         }
 
         return null;
