@@ -17,7 +17,10 @@ import {
   Zap,
   Loader2,
   ExternalLink,
-  Database
+  Database,
+  Wrench,
+  Copy,
+  Check
 } from 'lucide-react';
 import { showConfirm } from '../utils/dialog';
 
@@ -31,6 +34,13 @@ interface DoctorCheck {
   current: string;
   required: string;
   table_name?: string;
+  fix_action?: string;
+  fix_label?: string;
+  fix_requires_confirm?: boolean;
+  copy_snippet?: string;
+  copy_label?: string;
+  target_page?: string;
+  target_tab?: string;
 }
 
 interface DoctorReport {
@@ -60,6 +70,8 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
   const [report, setReport] = useState<DoctorReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [recheckingId, setRecheckingId] = useState<string | null>(null);
+  const [copiedSnippetId, setCopiedSnippetId] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [safeModeSeconds, setSafeModeSeconds] = useState<number>(0);
 
@@ -186,6 +198,72 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
       setActionNotice({ type: 'error', text: err?.message || 'Conversion request failed.' });
     } finally {
       setBusyAction(null);
+    }
+  };
+
+  const handleRecheckSingleCheck = async (checkId: string) => {
+    setRecheckingId(checkId);
+    setActionNotice(null);
+    try {
+      const res = await apiRequest({
+        path: '/system/doctor/check',
+        method: 'POST',
+        data: { check_id: checkId },
+      });
+      if (res?.success && res?.report) {
+        setReport(res.report);
+        const updatedStatus = res?.check?.status;
+        if (updatedStatus === 'pass') {
+          setActionNotice({ type: 'success', text: `${res.check?.title || checkId}: PASS verified.` });
+        }
+      } else {
+        setActionNotice({ type: 'error', text: res?.message || 'Failed to re-check diagnostic item.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', text: err?.message || 'Failed to re-check diagnostic item.' });
+    } finally {
+      setRecheckingId(null);
+    }
+  };
+
+  const handleFixDoctorCheck = async (check: DoctorCheck) => {
+    if (!check.fix_action) return;
+    if (check.fix_action === 'convert_options_innodb') {
+      await handleConvertOptionsInnodb(check.table_name);
+      return;
+    }
+
+    setBusyAction(`fix_${check.id}`);
+    setActionNotice(null);
+    try {
+      const res = await apiRequest({
+        path: '/system/doctor/fix',
+        method: 'POST',
+        data: { fix_action: check.fix_action },
+      });
+      if (res?.success) {
+        if (res.report) setReport(res.report);
+        setActionNotice({ type: 'success', text: res.message || 'Fix applied and verified.' });
+      } else {
+        if (res?.report) setReport(res.report);
+        setActionNotice({ type: 'error', text: res?.message || 'Could not apply fix automatically.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', text: err?.message || 'Fix request failed.' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleCopySnippet = async (checkId: string, snippet: string) => {
+    try {
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(snippet);
+      }
+      setCopiedSnippetId(checkId);
+      setTimeout(() => setCopiedSnippetId((prev) => (prev === checkId ? null : prev)), 2500);
+    } catch {
+      setActionNotice({ type: 'error', text: 'Clipboard copy unavailable — copy the rule from the box below.' });
     }
   };
 
@@ -551,23 +629,114 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
                         <span style={{ fontWeight: 600 }}>Detected:</span> {check.current} &nbsp;|&nbsp; <span style={{ fontWeight: 600 }}>Target:</span> {check.required}
                       </div>
 
-                      {check.id === 'db_options_engine' && !isPass && (
-                        <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                      {!isPass && check.copy_snippet && (
+                        <pre
+                          style={{
+                            marginTop: '10px',
+                            marginBottom: 0,
+                            padding: '10px 12px',
+                            borderRadius: '6px',
+                            background: 'var(--webcare-bg-panel)',
+                            border: '1px solid var(--webcare-border-standard)',
+                            color: 'var(--webcare-text-primary)',
+                            fontSize: '11.5px',
+                            lineHeight: 1.45,
+                            overflowX: 'auto',
+                            whiteSpace: 'pre-wrap',
+                          }}
+                        >
+                          {check.copy_snippet}
+                        </pre>
+                      )}
+
+                      <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                        {!isPass && check.fix_action && (
                           <button
                             type="button"
-                            onClick={() => handleConvertOptionsInnodb(check.table_name)}
-                            disabled={busyAction === 'convert_innodb'}
+                            onClick={() => handleFixDoctorCheck(check)}
+                            disabled={busyAction !== null || recheckingId === check.id}
                             className="webcare-btn webcare-btn-primary"
-                            style={{ fontSize: '12px', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                            style={{ fontSize: '12px', padding: '5px 12px', display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: busyAction !== null ? 'not-allowed' : 'pointer' }}
                           >
-                            {busyAction === 'convert_innodb' ? <Loader2 size={13} className="webcare-spin" /> : <Database size={13} />}
-                            <span>Convert {check.table_name || 'wp_options'} to InnoDB</span>
+                            {busyAction === `fix_${check.id}` || (check.fix_action === 'convert_options_innodb' && busyAction === 'convert_innodb') ? (
+                              <Loader2 size={13} className="webcare-spin" />
+                            ) : check.fix_action === 'convert_options_innodb' ? (
+                              <Database size={13} />
+                            ) : (
+                              <Wrench size={13} />
+                            )}
+                            <span>
+                              {busyAction === `fix_${check.id}` || (check.fix_action === 'convert_options_innodb' && busyAction === 'convert_innodb')
+                                ? 'Fixing...'
+                                : (check.fix_label || '1-Click Fix')}
+                            </span>
                           </button>
-                          <code style={{ fontSize: '11px', padding: '4px 8px', borderRadius: '6px', background: 'var(--webcare-bg-panel)', border: '1px solid var(--webcare-border-standard)' }}>
-                            ALTER TABLE {check.table_name || 'wp_options'} ENGINE=InnoDB;
-                          </code>
-                        </div>
-                      )}
+                        )}
+
+                        {!isPass && check.copy_snippet && (
+                          <button
+                            type="button"
+                            onClick={() => handleCopySnippet(check.id, check.copy_snippet!)}
+                            className="webcare-btn"
+                            style={{
+                              fontSize: '12px',
+                              padding: '5px 10px',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '5px',
+                              background: 'var(--webcare-bg-panel)',
+                              color: 'var(--webcare-text-primary)',
+                              border: '1px solid var(--webcare-border-strong)',
+                              borderRadius: '6px',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            {copiedSnippetId === check.id ? <Check size={13} color="var(--webcare-status-clean)" /> : <Copy size={13} />}
+                            <span>{copiedSnippetId === check.id ? 'Copied!' : (check.copy_label || 'Copy Rule')}</span>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => handleRecheckSingleCheck(check.id)}
+                          disabled={recheckingId === check.id || busyAction !== null || loading}
+                          className="webcare-btn"
+                          style={{
+                            fontSize: '12px',
+                            padding: '5px 10px',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: '5px',
+                            background: 'var(--webcare-bg-panel)',
+                            color: 'var(--webcare-text-primary)',
+                            border: '1px solid var(--webcare-border-strong)',
+                            borderRadius: '6px',
+                            cursor: recheckingId === check.id ? 'not-allowed' : 'pointer',
+                          }}
+                        >
+                          <RotateCw size={12} className={recheckingId === check.id ? 'webcare-spin' : ''} />
+                          <span>{recheckingId === check.id ? 'Rechecking...' : 'Re-check'}</span>
+                        </button>
+
+                        {!isPass && check.target_page && (
+                          <a
+                            href={`admin.php?page=${check.target_page}${check.target_tab ? `&tab=${check.target_tab}` : ''}`}
+                            style={{
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: '4px',
+                              fontSize: '12px',
+                              fontWeight: 600,
+                              color: 'var(--webcare-accent-indigo, #4f46e5)',
+                              textDecoration: 'none',
+                              marginLeft: '4px',
+                            }}
+                          >
+                            <span>Open Setting</span>
+                            <ExternalLink size={12} />
+                          </a>
+                        )}
+                      </div>
                     </div>
                   </div>
                 </div>

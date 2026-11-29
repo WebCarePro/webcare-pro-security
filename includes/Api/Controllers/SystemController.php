@@ -347,9 +347,27 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/system/doctor/check', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'run_single_doctor_check'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/system/doctor/fix', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'fix_doctor_check'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/system/doctor/convert-options-innodb', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'convert_options_table_to_innodb'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/system/conflict-check/fix', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'fix_conflict_check'],
             'permission_callback' => $permission,
         ]);
 
@@ -373,6 +391,71 @@ final class SystemController extends AbstractApiController {
     public static function get_system_doctor(): \WP_REST_Response {
         $report = \WebCareProScanner\System\SystemDoctor::run_diagnostics();
         return new \WP_REST_Response(['success' => true, 'report' => $report], 200);
+    }
+
+    /**
+     * Re-run a single Core Infrastructure Health Check alongside the refreshed Doctor report.
+     */
+    public static function run_single_doctor_check(\WP_REST_Request $request): \WP_REST_Response {
+        $params = $request->get_json_params();
+        if (!is_array($params) || empty($params)) {
+            $params = $request->get_params();
+        }
+        $check_id = sanitize_key((string) ($params['check_id'] ?? ''));
+        if ($check_id === '') {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'missing_check_id',
+                'message' => __('Diagnostic check ID is required.', 'webcare-pro-security'),
+            ], 400);
+        }
+
+        $res = \WebCareProScanner\System\SystemDoctor::run_single_check($check_id);
+        return new \WP_REST_Response($res, 200);
+    }
+
+    /**
+     * Apply an individual 1-click Doctor remediation action.
+     */
+    public static function fix_doctor_check(\WP_REST_Request $request): \WP_REST_Response {
+        if (!current_user_can('manage_options')) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'rest_forbidden',
+                'message' => __('Administrator privileges are required to apply infrastructure fixes.', 'webcare-pro-security'),
+            ], 403);
+        }
+
+        $params = $request->get_json_params();
+        if (!is_array($params) || empty($params)) {
+            $params = $request->get_params();
+        }
+        $fix_action = sanitize_key((string) ($params['fix_action'] ?? ($params['action'] ?? '')));
+        if ($fix_action === '') {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'missing_fix_action',
+                'message' => __('Fix action identifier is required.', 'webcare-pro-security'),
+            ], 400);
+        }
+
+        if ($fix_action === 'convert_options_innodb') {
+            return self::convert_options_table_to_innodb();
+        }
+
+        $filesystem_or_cron_actions = ['fix_vault_permissions', 'fix_log_guards', 'trigger_cron_recovery'];
+        if (is_multisite() && in_array($fix_action, $filesystem_or_cron_actions, true) && !current_user_can('manage_network')) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'rest_forbidden',
+                'message' => __('Network Administrator privileges are required to modify server-wide vault or cron state.', 'webcare-pro-security'),
+            ], 403);
+        }
+
+        $res    = \WebCareProScanner\System\SystemDoctor::apply_fix($fix_action);
+        $status = !empty($res['success']) ? 200 : ((int) ($res['status'] ?? 500));
+        unset($res['status']);
+        return new \WP_REST_Response($res, $status);
     }
 
     /**
@@ -476,6 +559,44 @@ final class SystemController extends AbstractApiController {
         }
 
         return new \WP_REST_Response(\WebCareProScanner\System\PluginConflictChecker::run_check(), 200);
+    }
+
+    /**
+     * Apply a 1-click WebCare Pro compatibility fix and return the refreshed conflict report.
+     */
+    public static function fix_conflict_check(\WP_REST_Request $request): \WP_REST_Response {
+        if (!current_user_can('manage_options')) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'rest_forbidden',
+                'message' => __('Administrator privileges are required to apply compatibility fixes.', 'webcare-pro-security'),
+            ], 403);
+        }
+
+        if (!class_exists(\WebCareProScanner\System\PluginConflictChecker::class)) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => __('Plugin conflict checker is unavailable.', 'webcare-pro-security'),
+            ], 500);
+        }
+
+        $params = $request->get_json_params();
+        if (!is_array($params) || empty($params)) {
+            $params = $request->get_params();
+        }
+        $fix_action = sanitize_key((string) ($params['fix_action'] ?? ($params['action'] ?? '')));
+        if ($fix_action === '') {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'missing_fix_action',
+                'message' => __('Compatibility fix action is required.', 'webcare-pro-security'),
+            ], 400);
+        }
+
+        $res    = \WebCareProScanner\System\PluginConflictChecker::apply_fix($fix_action);
+        $status = !empty($res['success']) ? 200 : ((int) ($res['status'] ?? 500));
+        unset($res['status']);
+        return new \WP_REST_Response($res, $status);
     }
 
     /**

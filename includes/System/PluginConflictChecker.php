@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\System;
 
+use WebCareProScanner\Firewall\MicroWafCompiler;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -86,6 +88,8 @@ final readonly class PluginConflictChecker {
                     'recommended_action' => __('Use either WebCare Pro 2FA or your standalone 2FA plugin—not both—so logging in stays smooth.', 'webcare-pro-security'),
                     'target_page'        => 'webcare-pro-login',
                     'target_tab'         => '2fa',
+                    'fix_action'         => 'disable_webcare_2fa',
+                    'fix_label'          => __('Use Standalone 2FA Only', 'webcare-pro-security'),
                 ];
             }
 
@@ -167,6 +171,8 @@ final readonly class PluginConflictChecker {
                 'recommended_action' => __('Open Firewall -> Settings and switch Cloudflare Proxy Trust Mode to "Enabled (Verified Cloudflare IPs)" so WebCare Pro logs accurate visitor IPs.', 'webcare-pro-security'),
                 'target_page'        => 'webcare-pro-firewall',
                 'target_tab'         => 'settings',
+                'fix_action'         => 'enable_cloudflare_proxy_trust',
+                'fix_label'          => __('Enable Cloudflare Proxy Trust', 'webcare-pro-security'),
             ];
         }
 
@@ -199,6 +205,76 @@ final readonly class PluginConflictChecker {
             'attention_count'       => $attention_count,
             'conflicts'             => $conflicts,
             'checked_at_gmt'        => gmdate('Y-m-d H:i:s'),
+        ];
+    }
+
+    /**
+     * Apply a safe, scoped 1-click WebCare Pro configuration fix for a detected compatibility item.
+     * Never modifies third-party plugin files or third-party plugin options.
+     *
+     * @return array<string, mixed>
+     */
+    public static function apply_fix(string $fix_action): array {
+        $action = sanitize_key($fix_action);
+        if (!class_exists(SettingsManager::class)) {
+            return [
+                'success' => false,
+                'code'    => 'settings_unavailable',
+                'status'  => 500,
+                'message' => __('Settings manager is unavailable.', 'webcare-pro-security'),
+            ];
+        }
+
+        $patch = match ($action) {
+            'enable_cloudflare_proxy_trust' => ['waf_cloudflare_proxy_trust_mode' => 'enabled'],
+            'disable_webcare_2fa'           => ['auth_2fa_enabled' => false],
+            default                         => null,
+        };
+
+        if ($patch === null) {
+            return [
+                'success' => false,
+                'code'    => 'unsupported_fix_action',
+                'status'  => 400,
+                'message' => __('Requested compatibility fix action is not supported.', 'webcare-pro-security'),
+            ];
+        }
+
+        $saved = SettingsManager::save_settings($patch);
+        if ($saved === false || !is_array($saved)) {
+            $err = SettingsManager::get_last_save_error();
+            return [
+                'success' => false,
+                'code'    => !empty($err['code']) ? (string) $err['code'] : 'save_failed',
+                'status'  => 500,
+                'message' => !empty($err['message'])
+                    ? (string) $err['message']
+                    : __('Failed to persist compatibility setting.', 'webcare-pro-security'),
+            ];
+        }
+
+        if ($action === 'enable_cloudflare_proxy_trust' && class_exists(MicroWafCompiler::class)) {
+            $compiled_path = MicroWafCompiler::get_compiled_file_path();
+            if (
+                MicroWafCompiler::is_directive_installed()
+                || MicroWafCompiler::is_active_in_runtime()
+                || (file_exists($compiled_path) && !MicroWafCompiler::is_noop_stub($compiled_path))
+            ) {
+                MicroWafCompiler::compile();
+            }
+        }
+
+        $success_msg = match ($action) {
+            'enable_cloudflare_proxy_trust' => __('Cloudflare Proxy Trust Mode switched to "Enabled (Verified Cloudflare IPs)".', 'webcare-pro-security'),
+            'disable_webcare_2fa'           => __('WebCare Pro built-in 2FA disabled so your standalone 2FA plugin runs without duplicate prompts.', 'webcare-pro-security'),
+            default                         => __('Compatibility fix applied successfully.', 'webcare-pro-security'),
+        };
+
+        return [
+            'success' => true,
+            'action'  => $action,
+            'message' => $success_msg,
+            'report'  => self::run_check(),
         ];
     }
 }

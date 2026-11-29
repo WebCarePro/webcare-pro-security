@@ -189,4 +189,68 @@ class SafeModeAndDoctorTest extends TestCase {
         $this->assertTrue($resOk['success']);
         $this->assertFileDoesNotExist($marker_path);
     }
+
+    public function testDoctorOneClickFixesAndSingleCheckRecheck(): void {
+        $origCan    = $GLOBALS['wp_mock_current_user_can'] ?? null;
+        $GLOBALS['wp_mock_current_user_can'] = true;
+        $origCf     = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? null;
+        $origRemote = $_SERVER['REMOTE_ADDR'] ?? null;
+
+        try {
+            // 1. Vault stats & permission hardening
+            WafVaultManager::increment_blocked_counter(1);
+            $vaultFix = SystemDoctor::apply_fix('fix_vault_permissions');
+            $this->assertTrue($vaultFix['success'] ?? false);
+            $this->assertIsArray($vaultFix['report'] ?? null);
+
+            // 2. Custom rules degraded reset
+            set_transient('webcareproscan_custom_rules_degraded', ['error' => 'Simulated exception'], 600);
+            $degradedCheck = SystemDoctor::run_single_check('custom_rules_status');
+            $this->assertSame('warn', $degradedCheck['check']['status'] ?? null);
+            $this->assertSame('reset_custom_rules_degraded', $degradedCheck['check']['fix_action'] ?? null);
+
+            $resetFix = SystemDoctor::apply_fix('reset_custom_rules_degraded');
+            $this->assertTrue($resetFix['success'] ?? false);
+            $clearedCheck = SystemDoctor::run_single_check('custom_rules_status');
+            $this->assertSame('pass', $clearedCheck['check']['status'] ?? null);
+
+            // 3. Manifest HMAC recompile
+            $manifestFix = SystemDoctor::apply_fix('recompile_manifest');
+            $this->assertTrue($manifestFix['success'] ?? false);
+            $manifestCheck = SystemDoctor::run_single_check('manifest_hmac');
+            $this->assertSame('pass', $manifestCheck['check']['status'] ?? null);
+
+            // 4. Proxy IP Cloudflare trust 1-click fix
+            $_SERVER['HTTP_CF_CONNECTING_IP'] = '198.51.100.12';
+            $_SERVER['REMOTE_ADDR']           = '173.245.48.10';
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_cloudflare_proxy_trust_mode' => 'disabled']);
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            $proxyBefore = SystemDoctor::run_single_check('proxy_ip_integrity');
+            $this->assertSame('warn', $proxyBefore['check']['status'] ?? null);
+            $this->assertSame('enable_cloudflare_proxy_trust', $proxyBefore['check']['fix_action'] ?? null);
+
+            $proxyFix = SystemDoctor::apply_fix('enable_cloudflare_proxy_trust');
+            $this->assertTrue($proxyFix['success'] ?? false);
+            $proxyAfter = SystemDoctor::run_single_check('proxy_ip_integrity');
+            $this->assertSame('pass', $proxyAfter['check']['status'] ?? null);
+        } finally {
+            if ($origCf === null) {
+                unset($_SERVER['HTTP_CF_CONNECTING_IP']);
+            } else {
+                $_SERVER['HTTP_CF_CONNECTING_IP'] = $origCf;
+            }
+            if ($origRemote === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $origRemote;
+            }
+            if ($origCan === null) {
+                unset($GLOBALS['wp_mock_current_user_can']);
+            } else {
+                $GLOBALS['wp_mock_current_user_can'] = $origCan;
+            }
+            delete_transient('webcareproscan_custom_rules_degraded');
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+        }
+    }
 }

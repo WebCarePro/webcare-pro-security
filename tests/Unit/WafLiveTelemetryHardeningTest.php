@@ -256,7 +256,7 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
         $this->assertFalse(BlocklistRepository::add_blocked_ip($cf_edge_ip, 'Test edge ban guard', 3600));
         $this->assertFalse(BlocklistRepository::is_ip_blocked($cf_edge_ip));
 
-        // 7. PluginConflictChecker surfaces calm warning when Cloudflare is active with proxy trust disabled
+        // 7. PluginConflictChecker surfaces calm warning with 1-click fix when Cloudflare is active with proxy trust disabled
         update_option(SettingsManager::OPTION_KEY, array_merge($settings, [
             'cloudflare_enabled'              => true,
             'waf_cloudflare_proxy_trust_mode' => 'disabled',
@@ -265,6 +265,33 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
         $compat = PluginConflictChecker::run_check();
         $ids    = array_column($compat['conflicts'], 'id');
         $this->assertContains('env_cloudflare_proxy_trust_disabled', $ids);
+        $cfConflict = null;
+        foreach ($compat['conflicts'] as $item) {
+            if (($item['id'] ?? '') === 'env_cloudflare_proxy_trust_disabled') {
+                $cfConflict = $item;
+                break;
+            }
+        }
+        $this->assertSame('enable_cloudflare_proxy_trust', $cfConflict['fix_action'] ?? null);
+
+        $origCan = $GLOBALS['wp_mock_current_user_can'] ?? null;
+        $GLOBALS['wp_mock_current_user_can'] = true;
+        try {
+            $fixRes = PluginConflictChecker::apply_fix('enable_cloudflare_proxy_trust');
+            $this->assertTrue($fixRes['success'] ?? false);
+            SettingsManager::reset_settings_cache();
+            $updatedSettings = SettingsManager::get_settings();
+            $this->assertSame('enabled', $updatedSettings['waf_cloudflare_proxy_trust_mode'] ?? null);
+            $afterIds = array_column($fixRes['report']['conflicts'] ?? [], 'id');
+            $this->assertNotContains('env_cloudflare_proxy_trust_disabled', $afterIds);
+        } finally {
+            if ($origCan === null) {
+                unset($GLOBALS['wp_mock_current_user_can']);
+            } else {
+                $GLOBALS['wp_mock_current_user_can'] = $origCan;
+            }
+            SettingsManager::reset_settings_cache();
+        }
 
         // 8. WafFileLogger reports cf_sync_state = 'not_queued' (never 'queued') on non-ban detections
         $_SERVER['REMOTE_ADDR'] = '198.51.100.230';

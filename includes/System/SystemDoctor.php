@@ -92,19 +92,27 @@ final class SystemDoctor {
         $engine_label = is_string($detected_engine) && $detected_engine !== '' ? $detected_engine : __('Unknown / Unavailable', 'webcare-pro-security');
 
         $checks['db_options_engine'] = [
-            'id'          => 'db_options_engine',
-            'title'       => __('Database Options Storage Engine (InnoDB)', 'webcare-pro-security'),
-            'category'    => 'runtime',
-            'status'      => $is_innodb ? 'pass' : 'fail',
-            'severity'    => 'critical',
-            'message'     => $is_innodb
+            'id'                  => 'db_options_engine',
+            'title'               => __('Database Options Storage Engine (InnoDB)', 'webcare-pro-security'),
+            'category'            => 'runtime',
+            'status'              => $is_innodb ? 'pass' : 'fail',
+            'severity'            => 'critical',
+            'message'             => $is_innodb
                 /* translators: %1$s: Options table name, %2$s: Storage engine name */
                 ? sprintf(__('WordPress options table (%1$s) uses %2$s for ACID-compliant atomic security settings.', 'webcare-pro-security'), $options_table_name, $engine_label)
                 /* translators: %1$s: Options table name, %2$s: Detected engine name */
                 : sprintf(__('WordPress options table (%1$s) uses "%2$s" instead of InnoDB. WebCare Pro requires InnoDB row-level locking and transactions to safely persist API tokens and WAF rules without race-condition corruption.', 'webcare-pro-security'), $options_table_name, $engine_label),
-            'current'     => $engine_label,
-            'required'    => 'InnoDB',
-            'table_name'  => $options_table_name,
+            'current'             => $engine_label,
+            'required'            => 'InnoDB',
+            'table_name'          => $options_table_name,
+            'fix_action'          => $is_innodb ? '' : 'convert_options_innodb',
+            'fix_label'           => $is_innodb ? '' : sprintf(
+                /* translators: %s: Options table name */
+                __('Convert %s to InnoDB', 'webcare-pro-security'),
+                $options_table_name
+            ),
+            'fix_requires_confirm' => !$is_innodb,
+            'copy_snippet'        => $is_innodb ? '' : "ALTER TABLE {$options_table_name} ENGINE=InnoDB;",
         ];
 
         // 3. OPcache Acceleration
@@ -174,6 +182,8 @@ final class SystemDoctor {
                 : sprintf(__('Vault permissions issue detected (%1$s). Ensure web server user owns %2$s with 0750 permissions.', 'webcare-pro-security'), $vault_perms, $vault_dir),
             'current'     => sprintf('Dir: 0%s, Files checked: %d (%s)', $vault_perms, $checked_files, $file_perms_ok ? 'Isolated' : 'World-readable risk'),
             'required'    => '0750 directory / 0600 files',
+            'fix_action'  => $vault_status === 'pass' ? '' : 'fix_vault_permissions',
+            'fix_label'   => $vault_status === 'pass' ? '' : __('Fix Vault Permissions (0750 / 0600)', 'webcare-pro-security'),
         ];
 
         // 4b. Honest Server-Aware WAF Log Storage HTTP Protection Check
@@ -296,15 +306,46 @@ final class SystemDoctor {
             $waf_prot_current = 'Unverified (Unknown server software)';
         }
 
+        $waf_fix_action   = '';
+        $waf_fix_label    = '';
+        $waf_copy_snippet = '';
+        $waf_target_page  = '';
+        $waf_target_tab   = '';
+        if ($waf_prot_status !== 'pass') {
+            if ($is_apache_or_ls || $is_iis) {
+                $waf_fix_action = 'fix_log_guards';
+                $waf_fix_label  = __('Repair Server Access Guards', 'webcare-pro-security');
+            } elseif ($is_nginx) {
+                $waf_copy_snippet = "location ^~ /wp-content/webcare-waf/ {\n    deny all;\n    return 403;\n}";
+                $waf_target_page  = 'webcare-pro-firewall';
+                $waf_target_tab   = 'server';
+            } elseif ($is_caddy) {
+                $waf_copy_snippet = "@webcare_waf_vault {\n    path /wp-content/webcare-waf/*\n}\nrespond @webcare_waf_vault 403";
+                $waf_target_page  = 'webcare-pro-firewall';
+                $waf_target_tab   = 'server';
+            } else {
+                $waf_fix_action  = 'fix_log_guards';
+                $waf_fix_label   = __('Repair Server Access Guards', 'webcare-pro-security');
+                $waf_target_page = 'webcare-pro-firewall';
+                $waf_target_tab  = 'server';
+            }
+        }
+
         $checks['waf_log_storage_protection'] = [
-            'id'          => 'waf_log_storage_protection',
-            'title'       => __('WAF Log Storage HTTP Access Protection', 'webcare-pro-security'),
-            'category'    => 'security',
-            'status'      => $waf_prot_status,
-            'severity'    => 'critical',
-            'message'     => $waf_prot_message,
-            'current'     => $waf_prot_current,
-            'required'    => '0750 directory / deny all web guards',
+            'id'           => 'waf_log_storage_protection',
+            'title'        => __('WAF Log Storage HTTP Access Protection', 'webcare-pro-security'),
+            'category'     => 'security',
+            'status'       => $waf_prot_status,
+            'severity'     => 'critical',
+            'message'      => $waf_prot_message,
+            'current'      => $waf_prot_current,
+            'required'     => '0750 directory / deny all web guards',
+            'fix_action'   => $waf_fix_action,
+            'fix_label'    => $waf_fix_label,
+            'copy_snippet' => $waf_copy_snippet,
+            'copy_label'   => $waf_copy_snippet !== '' ? __('Copy Server Deny Rule', 'webcare-pro-security') : '',
+            'target_page'  => $waf_target_page,
+            'target_tab'   => $waf_target_tab,
         ];
 
         // 4c. SecretVault Key Source Check (S4 Finding 9)
@@ -359,6 +400,8 @@ final class SystemDoctor {
             'message'     => $manifest_msg,
             'current'     => $manifest_intact ? __('HMAC Verified (SHA-256)', 'webcare-pro-security') : __('Unverified / Pending Recompile', 'webcare-pro-security'),
             'required'    => __('Match stored HMAC signature', 'webcare-pro-security'),
+            'fix_action'  => $manifest_intact ? '' : 'recompile_manifest',
+            'fix_label'   => $manifest_intact ? '' : __('Recompile & Sign Manifest', 'webcare-pro-security'),
         ];
 
         // 6. WP-Cron Schedule Health
@@ -389,6 +432,8 @@ final class SystemDoctor {
                 : sprintf(__('WP-Cron has %d overdue jobs. Loopback worker will self-chain background scans safely.', 'webcare-pro-security'), $cron_due_count),
             'current'     => sprintf('Overdue: %d | DISABLE_WP_CRON: %s | ALTERNATE_WP_CRON: %s', $cron_due_count, $cron_disabled ? 'true' : 'false', $alternate_cron ? 'true' : 'false'),
             'required'    => __('Functioning WP-Cron or Server Cron runner', 'webcare-pro-security'),
+            'fix_action'  => $cron_healthy ? '' : 'trigger_cron_recovery',
+            'fix_label'   => $cron_healthy ? '' : __('Run Scheduled Cron Recovery', 'webcare-pro-security'),
         ];
 
         // 7. Conflicting Security / Dual-WAF Plugins
@@ -461,15 +506,17 @@ final class SystemDoctor {
         if (!empty($custom_rules_degraded) && is_array($custom_rules_degraded)) {
             $err_text = (string) ($custom_rules_degraded['error'] ?? 'Unknown runtime exception');
             $checks['custom_rules_status'] = [
-                'id'       => 'custom_rules_status',
-                'title'    => __('Custom Rules Evaluator Integrity', 'webcare-pro-security'),
-                'category' => 'waf',
-                'status'   => 'warn',
-                'severity' => 'high',
+                'id'         => 'custom_rules_status',
+                'title'      => __('Custom Rules Evaluator Integrity', 'webcare-pro-security'),
+                'category'   => 'waf',
+                'status'     => 'warn',
+                'severity'   => 'high',
                 /* translators: %s: Error message from Custom Rules evaluator */
-                'message'  => sprintf(__('Custom Rules evaluator has entered degraded status due to an operational exception: %s. Active enforced blocking rules may be impaired.', 'webcare-pro-security'), $err_text),
-                'current'  => __('Degraded', 'webcare-pro-security'),
-                'required' => __('Operational without exceptions', 'webcare-pro-security'),
+                'message'    => sprintf(__('Custom Rules evaluator has entered degraded status due to an operational exception: %s. Active enforced blocking rules may be impaired.', 'webcare-pro-security'), $err_text),
+                'current'    => __('Degraded', 'webcare-pro-security'),
+                'required'   => __('Operational without exceptions', 'webcare-pro-security'),
+                'fix_action' => 'reset_custom_rules_degraded',
+                'fix_label'  => __('Clear Degraded State & Recompile', 'webcare-pro-security'),
             ];
         } else {
             $checks['custom_rules_status'] = [
@@ -493,7 +540,10 @@ final class SystemDoctor {
             : [];
         $cf_trusted = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
             && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_cloudflare_request();
+        $cf_settings   = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
+        $cf_trust_mode = (string) ($cf_settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
         $proxy_misconfig = false;
+        $proxy_can_enable_cf_trust = false;
         $proxy_msg       = __('Client IP resolution is properly isolated against untrusted forwarding headers.', 'webcare-pro-security');
         $proxy_current   = $remote_addr !== '' ? $remote_addr : __('Unknown', 'webcare-pro-security');
 
@@ -503,17 +553,25 @@ final class SystemDoctor {
         } elseif ($has_cf_header && !$cf_trusted) {
             $proxy_misconfig = true;
             $proxy_msg = __('CF-Connecting-IP header is arriving from a non-Cloudflare origin IP or unverified origin secret. Configure Cloudflare Origin Secret or Trusted Proxies to preserve real client IP detection.', 'webcare-pro-security');
+        } elseif ($has_cf_header && $cf_trusted && $cf_trust_mode === 'disabled') {
+            $proxy_misconfig           = true;
+            $proxy_can_enable_cf_trust = true;
+            $proxy_msg = __('Verified Cloudflare proxy traffic detected while Cloudflare Proxy Trust Mode is disabled. Enable Proxy Trust so visitor logs and rate limits use real visitor IPs instead of Cloudflare edge IPs.', 'webcare-pro-security');
         }
 
         $checks['proxy_ip_integrity'] = [
-            'id'       => 'proxy_ip_integrity',
-            'title'    => __('Client IP & Reverse-Proxy Attribution', 'webcare-pro-security'),
-            'category' => 'waf',
-            'status'   => $proxy_misconfig ? 'warn' : 'pass',
-            'severity' => $proxy_misconfig ? 'high' : 'info',
-            'message'  => $proxy_msg,
-            'current'  => $proxy_current,
-            'required' => __('Verified real visitor IP attribution', 'webcare-pro-security'),
+            'id'          => 'proxy_ip_integrity',
+            'title'       => __('Client IP & Reverse-Proxy Attribution', 'webcare-pro-security'),
+            'category'    => 'waf',
+            'status'      => $proxy_misconfig ? 'warn' : 'pass',
+            'severity'    => $proxy_misconfig ? 'high' : 'info',
+            'message'     => $proxy_msg,
+            'current'     => $proxy_current,
+            'required'    => __('Verified real visitor IP attribution', 'webcare-pro-security'),
+            'fix_action'  => $proxy_can_enable_cf_trust ? 'enable_cloudflare_proxy_trust' : '',
+            'fix_label'   => $proxy_can_enable_cf_trust ? __('Enable Cloudflare Proxy Trust', 'webcare-pro-security') : '',
+            'target_page' => ($proxy_misconfig && !$proxy_can_enable_cf_trust) ? 'webcare-pro-firewall' : '',
+            'target_tab'  => ($proxy_misconfig && !$proxy_can_enable_cf_trust) ? 'settings' : '',
         ];
 
         // Compute overall score
@@ -605,5 +663,166 @@ final class SystemDoctor {
 
         // Fail-closed invariant: Never return raw un-redacted diagnostic bundle when DLP is unavailable or fails
         return new \WP_Error('dlp_unavailable', __('Diagnostic export unavailable: DLP protection component is not loaded.', 'webcare-pro-security'));
+    }
+
+    /**
+     * Re-run diagnostics and extract one specific check entry alongside the refreshed full report.
+     *
+     * @return array<string, mixed>
+     */
+    public static function run_single_check(string $check_id): array {
+        $clean_id = sanitize_key($check_id);
+        $report   = self::run_diagnostics();
+        $found    = null;
+
+        foreach ((array) ($report['checks'] ?? []) as $check) {
+            if (is_array($check) && ($check['id'] ?? '') === $clean_id) {
+                $found = $check;
+                break;
+            }
+        }
+
+        return [
+            'success'  => true,
+            'check_id' => $clean_id,
+            'check'    => $found,
+            'report'   => $report,
+        ];
+    }
+
+    /**
+     * Apply an explicit 1-click Doctor remediation action (never invoked automatically during read-only diagnostics).
+     *
+     * @return array<string, mixed>
+     */
+    public static function apply_fix(string $fix_action): array {
+        $action = sanitize_key($fix_action);
+
+        switch ($action) {
+            case 'fix_vault_permissions':
+                if (!class_exists(WafVaultManager::class)) {
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => __('WafVaultManager is unavailable.', 'webcare-pro-security'),
+                    ];
+                }
+                $res = WafVaultManager::harden_all_vault_permissions();
+                if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
+                    \WebCareProScanner\Firewall\WafFileLogger::ensure_directory_secured();
+                }
+                $msg = sprintf(
+                    /* translators: 1: Hardened files count, 2: Vault path */
+                    __('Hardened vault directory (0750), security guards, and %1$d vault files to 0600 inside %2$s.', 'webcare-pro-security'),
+                    (int) ($res['hardened_files'] ?? 0),
+                    (string) ($res['vault_dir'] ?? '')
+                );
+                break;
+
+            case 'fix_log_guards':
+                if (class_exists(WafVaultManager::class)) {
+                    WafVaultManager::get_vault_dir();
+                }
+                $ok = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
+                    ? \WebCareProScanner\Firewall\WafFileLogger::ensure_directory_secured()
+                    : false;
+                if (!$ok) {
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => __('Unable to write .htaccess / web.config / index.php guards to the WAF log directory.', 'webcare-pro-security'),
+                        'report'  => self::run_diagnostics(),
+                    ];
+                }
+                $msg = __('Repaired .htaccess, web.config, and index.php guards on the WAF log storage directory.', 'webcare-pro-security');
+                break;
+
+            case 'recompile_manifest':
+                if (!class_exists(CompiledStackManifest::class)) {
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => __('CompiledStackManifest is unavailable.', 'webcare-pro-security'),
+                    ];
+                }
+                $res = CompiledStackManifest::compile();
+                if (empty($res['success'])) {
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => (string) ($res['message'] ?? __('Manifest recompilation failed.', 'webcare-pro-security')),
+                        'report'  => self::run_diagnostics(),
+                    ];
+                }
+                $msg = __('Stack manifest recompiled and signed with SecretVault HMAC-SHA256.', 'webcare-pro-security');
+                break;
+
+            case 'reset_custom_rules_degraded':
+                if (function_exists('delete_transient')) {
+                    delete_transient('webcareproscan_custom_rules_degraded');
+                }
+                if (class_exists(CompiledStackManifest::class)) {
+                    CompiledStackManifest::compile();
+                }
+                if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                    $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
+                    if (
+                        \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed()
+                        || \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime()
+                        || (file_exists($compiled_path) && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path))
+                    ) {
+                        \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+                    }
+                }
+                $msg = __('Cleared degraded Custom Rules signal and refreshed firewall manifests.', 'webcare-pro-security');
+                break;
+
+            case 'trigger_cron_recovery':
+                if (function_exists('spawn_cron')) {
+                    @spawn_cron(time());
+                }
+                $msg = __('Triggered WP-Cron background scheduler recovery.', 'webcare-pro-security');
+                break;
+
+            case 'enable_cloudflare_proxy_trust':
+                if (!class_exists(SettingsManager::class)) {
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => __('SettingsManager is unavailable.', 'webcare-pro-security'),
+                    ];
+                }
+                $saved = SettingsManager::save_settings(['waf_cloudflare_proxy_trust_mode' => 'enabled']);
+                if ($saved === false || !is_array($saved)) {
+                    $err = SettingsManager::get_last_save_error();
+                    return [
+                        'success' => false,
+                        'status'  => 500,
+                        'message' => !empty($err['message'])
+                            ? (string) $err['message']
+                            : __('Failed to enable Cloudflare Proxy Trust Mode.', 'webcare-pro-security'),
+                        'report'  => self::run_diagnostics(),
+                    ];
+                }
+                if (class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')) {
+                    \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+                }
+                $msg = __('Enabled Cloudflare Proxy Trust Mode (Verified Cloudflare IPs).', 'webcare-pro-security');
+                break;
+
+            default:
+                return [
+                    'success' => false,
+                    'status'  => 400,
+                    'message' => __('Requested Doctor fix action is not supported.', 'webcare-pro-security'),
+                ];
+        }
+
+        return [
+            'success' => true,
+            'action'  => $action,
+            'message' => $msg,
+            'report'  => self::run_diagnostics(),
+        ];
     }
 }

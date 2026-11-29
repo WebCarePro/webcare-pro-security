@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CheckCircle2, AlertCircle, Info, RefreshCw, ShieldCheck, ArrowRight } from 'lucide-react';
+import { CheckCircle2, AlertCircle, Info, RefreshCw, ShieldCheck, ArrowRight, Wrench, Loader2 } from 'lucide-react';
 
 interface ConflictItem {
   id: string;
@@ -12,6 +12,8 @@ interface ConflictItem {
   recommended_action: string;
   target_page?: string;
   target_tab?: string;
+  fix_action?: string;
+  fix_label?: string;
 }
 
 interface ConflictCheckResult {
@@ -31,16 +33,30 @@ interface PluginConflictCheckerCardProps {
 
 export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps> = ({ apiRequest }) => {
   const [loading, setLoading] = useState(false);
+  const [fixingId, setFixingId] = useState<string | null>(null);
+  const [recheckingId, setRecheckingId] = useState<string | null>(null);
   const [result, setResult] = useState<ConflictCheckResult | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const handleRunCheck = async () => {
-    setLoading(true);
+  const handleRunCheck = async (itemId?: string) => {
+    if (itemId) {
+      setRecheckingId(itemId);
+    } else {
+      setLoading(true);
+      setNotice(null);
+    }
     setError(null);
     try {
       const res = await apiRequest({ path: '/system/conflict-check', method: 'POST' });
       if (res && res.success) {
         setResult(res as ConflictCheckResult);
+        if (itemId) {
+          const stillExists = Array.isArray(res.conflicts) && res.conflicts.some((c: ConflictItem) => c.id === itemId);
+          if (!stillExists) {
+            setNotice('Resolved — item cleared on re-check.');
+          }
+        }
       } else {
         setError(res?.message || 'Unable to complete the compatibility check right now.');
       }
@@ -48,6 +64,33 @@ export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps>
       setError(err?.message || 'Unable to complete the compatibility check right now.');
     } finally {
       setLoading(false);
+      setRecheckingId(null);
+    }
+  };
+
+  const handleApplyFix = async (item: ConflictItem) => {
+    if (!item.fix_action) return;
+    setFixingId(item.id);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await apiRequest({
+        path: '/system/conflict-check/fix',
+        method: 'POST',
+        data: { fix_action: item.fix_action },
+      });
+      if (res && res.success) {
+        if (res.report) {
+          setResult(res.report as ConflictCheckResult);
+        }
+        setNotice(res.message || 'Compatibility fix applied and re-checked.');
+      } else {
+        setError(res?.message || 'Failed to apply compatibility fix.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to apply compatibility fix.');
+    } finally {
+      setFixingId(null);
     }
   };
 
@@ -76,8 +119,8 @@ export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps>
 
         <button
           type="button"
-          onClick={handleRunCheck}
-          disabled={loading}
+          onClick={() => handleRunCheck()}
+          disabled={loading || fixingId !== null}
           className="button button-primary"
           style={{
             display: 'inline-flex',
@@ -109,6 +152,27 @@ export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps>
           }}
         >
           {error}
+        </div>
+      )}
+
+      {notice && (
+        <div
+          style={{
+            marginTop: '16px',
+            padding: '12px 14px',
+            borderRadius: '8px',
+            background: 'var(--webcare-status-clean-soft, #ecfdf5)',
+            border: '1px solid var(--webcare-status-clean-border, #a7f3d0)',
+            color: 'var(--webcare-status-clean, #047857)',
+            fontSize: '13px',
+            fontWeight: 600,
+            display: 'flex',
+            alignItems: 'center',
+            gap: '8px',
+          }}
+        >
+          <CheckCircle2 size={15} />
+          <span>{notice}</span>
         </div>
       )}
 
@@ -190,27 +254,72 @@ export const PluginConflictCheckerCard: React.FC<PluginConflictCheckerCardProps>
                   flexWrap: 'wrap',
                 }}
               >
-                <span>
+                <span style={{ flex: '1 1 320px' }}>
                   <strong>What to do:</strong> {item.recommended_action}
                 </span>
-                {item.target_page && (
-                  <a
-                    href={`admin.php?page=${item.target_page}${item.target_tab ? `&tab=${item.target_tab}` : ''}`}
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  {item.fix_action && (
+                    <button
+                      type="button"
+                      onClick={() => handleApplyFix(item)}
+                      disabled={fixingId !== null || recheckingId === item.id}
+                      className="webcare-btn webcare-btn-primary"
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontSize: '12px',
+                        padding: '5px 12px',
+                        fontWeight: 600,
+                        cursor: fixingId !== null ? 'not-allowed' : 'pointer',
+                      }}
+                    >
+                      {fixingId === item.id ? <Loader2 size={13} className="webcare-spin" /> : <Wrench size={13} />}
+                      <span>{fixingId === item.id ? 'Fixing...' : (item.fix_label || '1-Click Fix')}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleRunCheck(item.id)}
+                    disabled={recheckingId === item.id || fixingId === item.id || loading}
+                    className="webcare-btn"
                     style={{
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: '4px',
+                      gap: '5px',
                       fontSize: '12px',
+                      padding: '5px 10px',
                       fontWeight: 600,
-                      color: '#4f46e5',
-                      textDecoration: 'none',
-                      whiteSpace: 'nowrap',
+                      background: 'var(--webcare-bg-panel, #ffffff)',
+                      color: 'var(--webcare-text-primary, #0f172a)',
+                      border: '1px solid var(--webcare-border-strong, #cbd5e1)',
+                      borderRadius: '6px',
+                      cursor: recheckingId === item.id ? 'not-allowed' : 'pointer',
                     }}
                   >
-                    <span>Open Setting</span>
-                    <ArrowRight size={13} />
-                  </a>
-                )}
+                    <RefreshCw size={12} className={recheckingId === item.id ? 'webcare-spin' : ''} />
+                    <span>{recheckingId === item.id ? 'Rechecking...' : 'Re-check'}</span>
+                  </button>
+                  {item.target_page && (
+                    <a
+                      href={`admin.php?page=${item.target_page}${item.target_tab ? `&tab=${item.target_tab}` : ''}`}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '4px',
+                        fontSize: '12px',
+                        fontWeight: 600,
+                        color: 'var(--webcare-accent-indigo, #4f46e5)',
+                        textDecoration: 'none',
+                        whiteSpace: 'nowrap',
+                        marginLeft: '4px',
+                      }}
+                    >
+                      <span>Open Setting</span>
+                      <ArrowRight size={13} />
+                    </a>
+                  )}
+                </div>
               </div>
             </div>
           ))}

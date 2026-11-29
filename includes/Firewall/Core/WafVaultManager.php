@@ -192,6 +192,7 @@ final class WafVaultManager {
             flock($fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
+            self::harden_file_permissions($file);
         } else {
             if ($fp) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
@@ -230,6 +231,7 @@ final class WafVaultManager {
             flock($fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
+            self::harden_file_permissions($file);
         } elseif ($fp) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
@@ -249,6 +251,7 @@ final class WafVaultManager {
                 flock($dfp, LOCK_UN);
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 fclose($dfp);
+                self::harden_file_permissions($daily_index);
             } elseif ($dfp) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 fclose($dfp);
@@ -268,6 +271,8 @@ final class WafVaultManager {
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($dir, 0750);
 
         $file = $dir . '/daily-index.json';
         $day  = gmdate('Y-m-d');
@@ -332,6 +337,7 @@ final class WafVaultManager {
             flock($fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
+            self::harden_file_permissions($file);
         } elseif ($fp) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
@@ -493,5 +499,54 @@ final class WafVaultManager {
         }
 
         return $catches;
+    }
+
+    /**
+     * Enforce strict 0600 file permissions on sensitive vault files.
+     */
+    private static function harden_file_permissions(string $file): void {
+        if ($file !== '' && file_exists($file)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($file, 0600);
+        }
+    }
+
+    /**
+     * Explicitly harden the vault directory (0750), logs subdirectory (0750),
+     * server guard files, and all vault JSON/JSONL telemetry files (0600).
+     *
+     * @return array{hardened_files: int, vault_dir: string}
+     */
+    public static function harden_all_vault_permissions(): array {
+        $dir      = self::get_vault_dir();
+        $logs_dir = $dir . '/logs';
+        if (!is_dir($logs_dir)) {
+            wp_mkdir_p($logs_dir);
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($logs_dir, 0750);
+
+        $root_files = @glob($dir . '/*.{json,jsonl}', GLOB_BRACE) ?: [];
+        $log_files  = @glob($logs_dir . '/*.{json,jsonl}', GLOB_BRACE) ?: [];
+        $targets    = array_merge($root_files, $log_files);
+
+        $legacy_micro_waf = dirname($dir) . '/webcare-micro-waf.php';
+        if (file_exists($legacy_micro_waf)) {
+            $targets[] = $legacy_micro_waf;
+        }
+
+        $hardened = 0;
+        foreach ($targets as $file) {
+            if (!is_string($file) || !file_exists($file)) {
+                continue;
+            }
+            self::harden_file_permissions($file);
+            $hardened++;
+        }
+
+        return [
+            'hardened_files' => $hardened,
+            'vault_dir'      => $dir,
+        ];
     }
 }
