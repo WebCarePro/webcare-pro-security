@@ -16,8 +16,10 @@ import {
   Server,
   Zap,
   Loader2,
-  ExternalLink
+  ExternalLink,
+  Database
 } from 'lucide-react';
+import { showConfirm } from '../utils/dialog';
 
 interface DoctorCheck {
   id: string;
@@ -28,6 +30,7 @@ interface DoctorCheck {
   message: string;
   current: string;
   required: string;
+  table_name?: string;
 }
 
 interface DoctorReport {
@@ -155,6 +158,32 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
       }
     } catch (err: any) {
       setActionNotice({ type: 'error', text: err?.message || 'Failed to export diagnostic bundle.' });
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleConvertOptionsInnodb = async (tableName?: string) => {
+    const confirmed = await showConfirm({
+      title: 'Convert Options Table to InnoDB',
+      message: `Convert WordPress table "${tableName || 'wp_options'}" to InnoDB storage engine? InnoDB enables atomic row-level locking and rollback safety for firewall & SecretVault settings.`,
+      confirmLabel: 'Convert to InnoDB',
+      variant: 'primary',
+    });
+    if (!confirmed) return;
+
+    setBusyAction('convert_innodb');
+    setActionNotice(null);
+    try {
+      const res = await apiRequest({ path: '/system/doctor/convert-options-innodb', method: 'POST' });
+      if (res?.success) {
+        if (res.report) setReport(res.report);
+        setActionNotice({ type: 'success', text: res.message || 'WordPress options table converted to InnoDB successfully.' });
+      } else {
+        setActionNotice({ type: 'error', text: res?.message || 'Could not convert options table automatically.' });
+      }
+    } catch (err: any) {
+      setActionNotice({ type: 'error', text: err?.message || 'Conversion request failed.' });
     } finally {
       setBusyAction(null);
     }
@@ -521,6 +550,24 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
                       <div style={{ marginTop: '6px', fontSize: '11.5px', color: 'var(--webcare-text-secondary)', fontFamily: 'var(--font-mono, monospace)' }}>
                         <span style={{ fontWeight: 600 }}>Detected:</span> {check.current} &nbsp;|&nbsp; <span style={{ fontWeight: 600 }}>Target:</span> {check.required}
                       </div>
+
+                      {check.id === 'db_options_engine' && !isPass && (
+                        <div style={{ marginTop: '10px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                          <button
+                            type="button"
+                            onClick={() => handleConvertOptionsInnodb(check.table_name)}
+                            disabled={busyAction === 'convert_innodb'}
+                            className="webcare-btn webcare-btn-primary"
+                            style={{ fontSize: '12px', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+                          >
+                            {busyAction === 'convert_innodb' ? <Loader2 size={13} className="webcare-spin" /> : <Database size={13} />}
+                            <span>Convert {check.table_name || 'wp_options'} to InnoDB</span>
+                          </button>
+                          <code style={{ fontSize: '11px', padding: '4px 8px', borderRadius: '6px', background: 'var(--webcare-bg-panel)', border: '1px solid var(--webcare-border-standard)' }}>
+                            ALTER TABLE {check.table_name || 'wp_options'} ENGINE=InnoDB;
+                          </code>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

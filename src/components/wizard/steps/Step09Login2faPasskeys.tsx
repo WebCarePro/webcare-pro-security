@@ -1,6 +1,7 @@
 ﻿import React from 'react';
 import { Lock } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
+import { useDelimitedListDraft } from '../../../hooks/useDelimitedListDraft';
 
 interface Step09Props {
   identitySettings: {
@@ -25,10 +26,11 @@ export const Step09Login2faPasskeys: React.FC<Step09Props> = ({
   identitySettings,
   setIdentitySettings,
 }) => {
-  const handleHoneypotChange = (val: string) => {
-    const list = val.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-    setIdentitySettings((prev: any) => ({ ...prev, login_honeypot_usernames: list }));
-  };
+  const honeypotDraft = useDelimitedListDraft(
+    identitySettings.login_honeypot_usernames,
+    (list) => setIdentitySettings((prev: any) => ({ ...prev, login_honeypot_usernames: list })),
+    { separator: ',', normalizeItem: (s) => s.toLowerCase() }
+  );
 
   const handleRoleToggle = (role: string) => {
     const roles = identitySettings.two_factor_roles || ['administrator'];
@@ -107,8 +109,10 @@ export const Step09Login2faPasskeys: React.FC<Step09Props> = ({
           </label>
           <input
             type="text"
-            value={(identitySettings.login_honeypot_usernames || []).join(', ')}
-            onChange={(e) => handleHoneypotChange(e.target.value)}
+            value={honeypotDraft.value}
+            onChange={(e) => honeypotDraft.onChange(e.target.value)}
+            onFocus={honeypotDraft.onFocus}
+            onBlur={honeypotDraft.onBlur}
             placeholder="admin, administrator, root, test, wpadmin, guest"
             className="webcare-firewall-input"
             style={{ width: '100%', padding: '8px 12px', fontSize: '12px', borderRadius: '6px' }}

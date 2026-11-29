@@ -1012,6 +1012,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   };
 
   const handleToggleAutoSyncBans = async (val: boolean) => {
+    const previousVal = cfAutoSyncBans;
     setCfAutoSyncBans(val);
     if (cfStatus?.configured) {
       try {
@@ -1021,8 +1022,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           data: { cloudflare_auto_sync_bans: val }
         });
         await loadCloudflareData();
-      } catch (err) {
-        console.error('Failed to update Cloudflare auto-sync bans', err);
+      } catch (err: any) {
+        setCfAutoSyncBans(previousVal);
+        setCfVerifyResult({
+          success: false,
+          message: err?.message || 'Failed to update Cloudflare auto-sync bans setting.'
+        });
       }
     }
   };
@@ -1039,24 +1044,32 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           zone_id: cfZoneId.trim() || undefined,
         }
       });
-      setCfVerifyResult(res);
       if (res && res.success) {
         const resolvedZoneId = (res.zone_id || cfZoneId).trim();
         if (resolvedZoneId) {
           setCfZoneId(resolvedZoneId);
         }
-        setCfAutoSyncBans(true);
-        await apiRequest({
-          path: '/settings',
-          method: 'POST',
-          data: {
-            cloudflare_enabled: true,
-            cloudflare_api_token: cfToken.trim() || undefined,
-            cloudflare_zone_id: resolvedZoneId,
-            cloudflare_auto_sync_bans: true,
-          }
-        });
-        await loadCloudflareData();
+        try {
+          await apiRequest({
+            path: '/settings',
+            method: 'POST',
+            data: {
+              cloudflare_enabled: true,
+              cloudflare_api_token: cfToken.trim() || undefined,
+              cloudflare_zone_id: resolvedZoneId,
+              cloudflare_auto_sync_bans: cfAutoSyncBans,
+            }
+          });
+          setCfVerifyResult(res);
+          await loadCloudflareData();
+        } catch (saveErr: any) {
+          setCfVerifyResult({
+            success: false,
+            message: saveErr?.message || `Cloudflare token verified for ${res.zone_name || resolvedZoneId}, but settings failed to persist.`
+          });
+        }
+      } else {
+        setCfVerifyResult(res);
       }
     } catch (err: any) {
       setCfVerifyResult({
@@ -3484,8 +3497,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               </div>
               <div>
                 <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Auto-Ban Sync</span>
-                <span style={{ fontWeight: 600, color: cfAutoSyncBans ? '#059669' : '#64748b' }}>
-                  {cfAutoSyncBans ? 'Active Edge Sync' : 'Disabled'}
+                <span style={{ fontWeight: 600, color: !cfStatus?.configured ? '#64748b' : (cfAutoSyncBans ? '#059669' : '#64748b') }}>
+                  {!cfStatus?.configured ? 'Pending Connection' : (cfAutoSyncBans ? 'Active Edge Sync' : 'Disabled')}
                 </span>
               </div>
             </div>
@@ -3528,6 +3541,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                 <div style={{ position: 'relative' }}>
                   <input
                     type={showCfToken ? 'text' : 'password'}
+                    autoComplete="new-password"
                     value={cfToken}
                     onChange={(e) => setCfToken(e.target.value)}
                     placeholder={cfStatus?.configured ? '••••••••••••••••••••••••••••' : 'Enter Cloudflare API Bearer Token'}
@@ -3575,21 +3589,14 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                 </label>
                 <div style={{ position: 'relative' }}>
                   <input
-                    type={showCfZone ? 'text' : 'password'}
+                    type="text"
+                    autoComplete="off"
                     value={cfZoneId}
                     onChange={(e) => setCfZoneId(e.target.value)}
-                    placeholder={cfStatus?.configured ? (cfStatus.zone_id || '••••••••••••••••••••••••••••••••') : `Leave blank to auto-detect for ${cfStatus?.site_root_domain || 'site domain'}`}
+                    placeholder={cfStatus?.configured && cfStatus.zone_id ? `Saved: ${cfStatus.zone_id}` : `Leave blank to auto-detect for ${cfStatus?.site_root_domain || 'site domain'}`}
                     className="webcare-input"
-                    style={{ width: '100%', padding: '9px 36px 9px 12px', fontFamily: 'monospace', fontSize: '13px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}
+                    style={{ width: '100%', padding: '9px 12px', fontFamily: 'monospace', fontSize: '13px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}
                   />
-                  <button
-                    type="button"
-                    onClick={() => setShowCfZone(!showCfZone)}
-                    title={showCfZone ? 'Hide Zone ID' : 'Show Zone ID'}
-                    style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: 0, display: 'flex', alignItems: 'center' }}
-                  >
-                    {showCfZone ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
                 </div>
               </div>
             </div>
@@ -3664,11 +3671,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               </div>
 
               {cfVerifyResult ? (
-                <div style={{ fontSize: '13px', fontWeight: 600, color: cfVerifyResult.success ? '#166534' : '#991b1b' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: cfVerifyResult.success ? 'var(--webcare-status-clean, #059669)' : 'var(--webcare-status-critical, #dc2626)' }}>
                   {cfVerifyResult.success ? `✓ Connected to ${cfVerifyResult.zone_name} (${cfVerifyResult.plan} Plan)` : `✗ ${cfVerifyResult.message}`}
                 </div>
               ) : cfStatus?.configured ? (
-                <div style={{ fontSize: '13px', fontWeight: 600, color: '#166534' }}>
+                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-status-clean, #059669)' }}>
                   ✓ Connected to <strong>{cfStatus.zone_name}</strong> ({cfStatus.plan} Plan)
                 </div>
               ) : null}

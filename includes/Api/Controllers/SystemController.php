@@ -347,6 +347,12 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/system/doctor/convert-options-innodb', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'convert_options_table_to_innodb'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/system/diagnostic-export', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'export_diagnostic_bundle'],
@@ -367,6 +373,80 @@ final class SystemController extends AbstractApiController {
     public static function get_system_doctor(): \WP_REST_Response {
         $report = \WebCareProScanner\System\SystemDoctor::run_diagnostics();
         return new \WP_REST_Response(['success' => true, 'report' => $report], 200);
+    }
+
+    /**
+     * Explicitly convert the WordPress options table to InnoDB storage engine after admin confirmation.
+     */
+    public static function convert_options_table_to_innodb(): \WP_REST_Response {
+        if (!current_user_can('manage_options') || (is_multisite() && !current_user_can('manage_network'))) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'rest_forbidden',
+                'message' => __('Administrator or Network Administrator privileges are required to alter database table storage engines.', 'webcare-pro-security'),
+            ], 403);
+        }
+
+        global $wpdb;
+        if (!($wpdb instanceof \wpdb) || empty($wpdb->options) || !is_string($wpdb->options)) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'invalid_options_table',
+                'message' => __('WordPress options table identifier could not be resolved safely.', 'webcare-pro-security'),
+            ], 500);
+        }
+
+        // Strict identifier validation before ALTER TABLE (strips backticks only when syntactically valid)
+        $raw_table = trim((string) $wpdb->options, "` \t\r\n\0");
+        if ($raw_table === '' || preg_match('/^(?:[A-Za-z0-9_$-]+\.)?[A-Za-z0-9_$-]+$/', $raw_table) !== 1) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'invalid_options_table',
+                'message' => __('WordPress options table identifier contains unexpected characters.', 'webcare-pro-security'),
+            ], 400);
+        }
+
+        $before_engine = \WebCareProScanner\System\SettingsManager::detect_options_table_engine();
+        if (is_string($before_engine) && strcasecmp($before_engine, 'InnoDB') === 0) {
+            return new \WP_REST_Response([
+                'success' => true,
+                'message' => __('WordPress options table is already running InnoDB.', 'webcare-pro-security'),
+                'report'  => \WebCareProScanner\System\SystemDoctor::run_diagnostics(),
+            ], 200);
+        }
+
+        $safe_ident = str_contains($raw_table, '.')
+            ? implode('.', array_map(static fn(string $p): string => "`{$p}`", explode('.', $raw_table, 2)))
+            : "`{$raw_table}`";
+
+        $wpdb->last_error = '';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $altered = $wpdb->query("ALTER TABLE {$safe_ident} ENGINE=InnoDB");
+        \WebCareProScanner\System\SettingsManager::reset_storage_engine_cache();
+
+        if ($altered === false || !\WebCareProScanner\System\SettingsManager::is_options_table_innodb()) {
+            $err_detail = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'engine_conversion_failed',
+                'message' => sprintf(
+                    /* translators: 1: Options table name, 2: Optional database error detail */
+                    __('Could not convert %1$s to InnoDB automatically%2$s. Please run ALTER TABLE %1$s ENGINE=InnoDB; from your hosting database panel.', 'webcare-pro-security'),
+                    $raw_table,
+                    $err_detail
+                ),
+            ], 500);
+        }
+
+        return new \WP_REST_Response([
+            'success' => true,
+            'message' => sprintf(
+                /* translators: %s: Options table name */
+                __('Converted %s to InnoDB successfully. Atomic security settings writes are now enabled.', 'webcare-pro-security'),
+                $raw_table
+            ),
+            'report'  => \WebCareProScanner\System\SystemDoctor::run_diagnostics(),
+        ], 200);
     }
 
     /**
@@ -711,6 +791,24 @@ final class SystemController extends AbstractApiController {
             ],
         ];
 
+        // Server Security Config & Nginx/Apache Armor Status
+        $server_security_data = null;
+        if (!class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine')) {
+            $sse_file = WEBCAREPROSCAN_PATH . 'includes/Firewall/ServerSecurityEngine.php';
+            if (file_exists($sse_file)) {
+                require_once $sse_file;
+            }
+        }
+        if (class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine')) {
+            $sse_opts = \WebCareProScanner\Firewall\ServerSecurityEngine::get_options();
+            $server_security_data = [
+                'options'            => $sse_opts,
+                'file_info'          => \WebCareProScanner\Firewall\ServerSecurityEngine::get_file_info(),
+                'nginx_content'      => \WebCareProScanner\Firewall\ServerSecurityEngine::generate_nginx_config($sse_opts),
+                'nginx_http_content' => \WebCareProScanner\Firewall\ServerSecurityEngine::generate_nginx_http_config($sse_opts),
+            ];
+        }
+
         // Behavioral Vault & Modular Rules Summary
         $modular_vault_summary = class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\BehavioralVaultManager')
             ? \WebCareProScanner\Firewall\CustomRules\BehavioralVaultManager::get_vault_summary()
@@ -751,6 +849,7 @@ final class SystemController extends AbstractApiController {
                 : 'manual',
             'cloudflare_status'     => $cloudflare_status,
             'preload_waf'           => $preload_waf_status,
+            'server_security'       => $server_security_data,
             'egress_status'         => $egress_status,
             'stack_snapshot'        => $stack_snapshot,
             'affiliate_telemetry'   => class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')
@@ -1151,21 +1250,58 @@ final class SystemController extends AbstractApiController {
                 }
 
                 // Trusted proxy IPs
-                if (!empty($adv['trusted_proxy_ips'])) {
-                    $advanced_payload['trusted_proxy_ips'] = sanitize_textarea_field($adv['trusted_proxy_ips']);
+                if (isset($adv['trusted_proxy_ips'])) {
+                    $advanced_payload['trusted_proxy_ips'] = sanitize_textarea_field((string) $adv['trusted_proxy_ips']);
                 }
                 // Excluded paths & extensions
-                if (!empty($adv['excluded_paths'])) {
-                    $advanced_payload['excluded_paths'] = sanitize_textarea_field($adv['excluded_paths']);
+                if (isset($adv['excluded_paths'])) {
+                    $advanced_payload['excluded_paths'] = sanitize_textarea_field((string) $adv['excluded_paths']);
                 }
-                if (!empty($adv['custom_extensions'])) {
-                    $advanced_payload['custom_extensions'] = sanitize_text_field($adv['custom_extensions']);
+                if (isset($adv['excluded_extensions'])) {
+                    $advanced_payload['scan_excluded_extensions'] = sanitize_text_field((string) $adv['excluded_extensions']);
+                }
+                if (isset($adv['custom_extensions'])) {
+                    $advanced_payload['custom_extensions'] = sanitize_text_field((string) $adv['custom_extensions']);
                 }
             }
 
             // Save via SettingsManager
             if (!empty($advanced_payload) && class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
                 \WebCareProScanner\System\SettingsManager::save_settings($advanced_payload);
+            }
+
+            // Sync ServerSecurityEngine matrix options & regenerate Nginx .conf when running Nginx
+            if (!class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine')) {
+                $sse_file = WEBCAREPROSCAN_PATH . 'includes/Firewall/ServerSecurityEngine.php';
+                if (file_exists($sse_file)) {
+                    require_once $sse_file;
+                }
+            }
+            if (class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine') && isset($params['advanced_settings']) && is_array($params['advanced_settings'])) {
+                $adv_sse = $params['advanced_settings'];
+                $sse_sync = [];
+                if (isset($adv_sse['header_nosniff'])) {
+                    $sse_sync['header_x_content_type'] = !empty($adv_sse['header_nosniff']);
+                }
+                if (isset($adv_sse['header_x_frame_options'])) {
+                    $sse_sync['header_x_frame_options'] = !empty($adv_sse['header_x_frame_options']);
+                }
+                if (isset($adv_sse['header_referrer_policy'])) {
+                    $sse_sync['header_referrer_policy'] = !empty($adv_sse['header_referrer_policy']);
+                }
+                if (isset($adv_sse['header_permissions_policy'])) {
+                    $sse_sync['header_permissions'] = !empty($adv_sse['header_permissions_policy']);
+                }
+                if (isset($adv_sse['header_hsts'])) {
+                    $sse_sync['header_hsts'] = !empty($adv_sse['header_hsts']);
+                }
+                if (!empty($sse_sync)) {
+                    if (\WebCareProScanner\Firewall\ServerSecurityEngine::is_nginx_server()) {
+                        \WebCareProScanner\Firewall\ServerSecurityEngine::save_config_file('nginx', $sse_sync);
+                    } else {
+                        \WebCareProScanner\Firewall\ServerSecurityEngine::save_options($sse_sync);
+                    }
+                }
             }
 
             // 7. Security Alert Notifications & Webhooks
@@ -1484,11 +1620,16 @@ final class SystemController extends AbstractApiController {
         $old_settings = \WebCareProScanner\System\SettingsManager::get_settings();
         $saved = \WebCareProScanner\System\SettingsManager::save_settings((array) $params);
         if ($saved === false || !is_array($saved)) {
-            return new \WP_Error(
-                'settings_save_failed',
-                __('Failed to persist settings or encrypt webhook secret in SecretVault.', 'webcare-pro-security'),
-                ['status' => 500]
-            );
+            $save_err = \WebCareProScanner\System\SettingsManager::get_last_save_error();
+            $err_code = !empty($save_err['code']) ? (string) $save_err['code'] : 'settings_save_failed';
+            $err_msg  = !empty($save_err['message'])
+                ? (string) $save_err['message']
+                : __('Failed to persist settings or encrypt webhook secret in SecretVault.', 'webcare-pro-security');
+            $err_data = ['status' => ($err_code === 'revision_conflict' || $err_code === 'mutation_lock_timeout') ? 409 : 500];
+            if (!empty($save_err['context']) && is_array($save_err['context'])) {
+                $err_data['details'] = $save_err['context'];
+            }
+            return new \WP_Error($err_code, $err_msg, $err_data);
         }
         $time_info = self::build_schedule_time_info();
 

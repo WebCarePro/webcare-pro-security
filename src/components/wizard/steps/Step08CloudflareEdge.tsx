@@ -119,32 +119,35 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
         const resolvedZone = (res.zone_id || cfZone).trim();
         if (resolvedZone) setCfZone(resolvedZone);
 
-        // Automatically persist verified credentials to Secret Vault & Settings
-        try {
-          const tokenToSave = (token && token !== '••••••••') ? token : undefined;
-          await apiRequest({
-            path: '/settings',
-            method: 'POST',
-            data: {
-              cloudflare_enabled: true,
-              ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
-              ...(resolvedZone ? { cloudflare_zone_id: resolvedZone } : {}),
-              cloudflare_auto_sync_bans: true,
-            }
-          });
+        // Automatically persist verified credentials to Secret Vault & Settings (never swallow save failures)
+        const tokenToSave = (token && token !== '••••••••') ? token : undefined;
+        const saveRes = await apiRequest({
+          path: '/settings',
+          method: 'POST',
+          data: {
+            cloudflare_enabled: true,
+            ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
+            ...(resolvedZone ? { cloudflare_zone_id: resolvedZone } : {}),
+            cloudflare_auto_sync_bans: true,
+          }
+        });
+
+        if (saveRes && saveRes.success !== false) {
           if (cfStatus) {
             cfStatus.has_saved_token = true;
             if (resolvedZone) cfStatus.zone_id = resolvedZone;
           }
           setCfToken('••••••••');
-        } catch (saveErr) {
-          console.error('Failed to auto-save verified credentials', saveErr);
+          setVerifyMsg({
+            type: 'success',
+            text: `Verified & Saved: Connected to zone "${res.zone_name || status?.site_domain || 'Active'}" (${res.plan || 'Free'} plan). API Token and Zone ID saved in Vault!`
+          });
+        } else {
+          setVerifyMsg({
+            type: 'error',
+            text: saveRes?.message || `Cloudflare token verified for zone "${res.zone_name || resolvedZone}", but saving to WordPress settings failed.`
+          });
         }
-
-        setVerifyMsg({
-          type: 'success',
-          text: `Verified & Saved: Connected to zone "${res.zone_name || status?.site_domain || 'Active'}" (${res.plan || 'Free'} plan). API Token and Zone ID saved in Vault!`
-        });
       } else {
         setVerifyMsg({
           type: 'error',
@@ -203,10 +206,11 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
     setDeployingRules(true);
     setDeployMsg(null);
     try {
-      // Auto-persist credentials if user entered an unmasked token or zone ID
+      // Auto-persist credentials if user entered a new token or changed Zone ID before rule sync
       const tokenToSave = (cfToken.trim() && cfToken !== '••••••••') ? cfToken.trim() : undefined;
       const zoneToSave = cfZone.trim() || undefined;
-      if (tokenToSave || zoneToSave) {
+      const shouldPersistCreds = Boolean(tokenToSave) || Boolean(zoneToSave && (!cfStatus?.has_saved_token || zoneToSave !== cfStatus?.zone_id));
+      if (shouldPersistCreds) {
         await apiRequest({
           path: '/settings',
           method: 'POST',

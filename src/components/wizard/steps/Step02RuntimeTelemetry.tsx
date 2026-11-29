@@ -22,6 +22,7 @@ import {
   Loader2
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
+import { useDelimitedListDraft } from '../../../hooks/useDelimitedListDraft';
 
 interface Step02Props {
   status: any;
@@ -72,10 +73,11 @@ export const Step02RuntimeTelemetry: React.FC<Step02Props> = ({
     setTimeout(() => setCopiedTab(null), 2000);
   };
 
-  const handleProxyIpsChange = (val: string) => {
-    const list = val.split('\n').map((s) => s.trim()).filter(Boolean);
-    setTrustedProxyIps(list);
-  };
+  const proxyIpsDraft = useDelimitedListDraft(
+    trustedProxyIps,
+    setTrustedProxyIps,
+    { separator: '\n' }
+  );
 
   return (
     <div className="webcare-wizard-step-container" style={{ display: 'flex', flexDirection: 'column', gap: '24px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
@@ -436,8 +438,10 @@ export const Step02RuntimeTelemetry: React.FC<Step02Props> = ({
             </label>
             <textarea
               rows={4}
-              value={trustedProxyIps.join('\n')}
-              onChange={(e) => handleProxyIpsChange(e.target.value)}
+              value={proxyIpsDraft.value}
+              onChange={(e) => proxyIpsDraft.onChange(e.target.value)}
+              onFocus={proxyIpsDraft.onFocus}
+              onBlur={proxyIpsDraft.onBlur}
               placeholder="173.245.48.0/20&#10;103.21.244.0/22&#10;192.168.1.0/24"
               className="webcare-firewall-input"
               style={{

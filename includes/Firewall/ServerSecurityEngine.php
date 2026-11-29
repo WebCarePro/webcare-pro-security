@@ -20,8 +20,22 @@ class ServerSecurityEngine {
     const OPTION_KEY = 'webcareproscan_server_security_options';
     const WAF_FOLDER = 'webcare-pro-security/waf';
     const NGINX_FILENAME = 'nginX-WebCare-security.conf';
+    const NGINX_HTTP_FILENAME = 'webcare-nginx-http.conf';
     const APACHE_FILENAME = 'apache-webcare-security.conf';
     const CADDY_FILENAME = 'caddy-webcare-security.conf';
+
+    /**
+     * Detect whether the active HTTP server software is Nginx (without Apache/LiteSpeed .htaccess parsing).
+     */
+    public static function is_nginx_server(): bool {
+        $software = isset($_SERVER['SERVER_SOFTWARE'])
+            ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE'])))
+            : '';
+        if ($software === '') {
+            return false;
+        }
+        return str_contains($software, 'nginx') && !str_contains($software, 'apache') && !str_contains($software, 'litespeed');
+    }
 
     /**
      * Default security matrix options
@@ -113,74 +127,105 @@ class ServerSecurityEngine {
     public static function get_file_info(): array {
         $dir = self::get_storage_dir();
         $nginx_path = $dir . '/' . self::NGINX_FILENAME;
+        $nginx_http_path = $dir . '/' . self::NGINX_HTTP_FILENAME;
         $apache_path = $dir . '/' . self::APACHE_FILENAME;
         $caddy_path = $dir . '/' . self::CADDY_FILENAME;
         $htaccess_root = ABSPATH . '.htaccess';
+        $server_software = isset($_SERVER['SERVER_SOFTWARE'])
+            ? sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE']))
+            : '';
 
         return [
-            'storage_dir'          => $dir,
-            'nginx_path'           => $nginx_path,
-            'nginx_exists'         => file_exists($nginx_path),
-            'nginx_writable'       => wp_is_writable(dirname($nginx_path)),
-            'nginx_size'           => file_exists($nginx_path) ? filesize($nginx_path) : 0,
-            'nginx_updated_at'     => file_exists($nginx_path) ? gmdate('Y-m-d H:i:s', filemtime($nginx_path)) : null,
-            'nginx_include_code'   => 'include ' . $nginx_path . ';',
-            'apache_path'          => $apache_path,
-            'apache_exists'        => file_exists($apache_path),
-            'apache_updated_at'    => file_exists($apache_path) ? gmdate('Y-m-d H:i:s', filemtime($apache_path)) : null,
-            'caddy_path'           => $caddy_path,
-            'caddy_exists'         => file_exists($caddy_path),
-            'caddy_updated_at'     => file_exists($caddy_path) ? gmdate('Y-m-d H:i:s', filemtime($caddy_path)) : null,
-            'caddy_import_code'    => 'import ' . $caddy_path,
-            'htaccess_root'        => $htaccess_root,
-            'htaccess_writable'    => wp_is_writable($htaccess_root) || (!file_exists($htaccess_root) && wp_is_writable(ABSPATH)),
+            'storage_dir'              => $dir,
+            'server_software'          => $server_software,
+            'is_nginx'                 => self::is_nginx_server(),
+            'nginx_path'               => $nginx_path,
+            'nginx_exists'             => file_exists($nginx_path),
+            'nginx_writable'           => wp_is_writable(dirname($nginx_path)),
+            'nginx_size'               => file_exists($nginx_path) ? filesize($nginx_path) : 0,
+            'nginx_updated_at'         => file_exists($nginx_path) ? gmdate('Y-m-d H:i:s', filemtime($nginx_path)) : null,
+            'nginx_include_code'       => 'include ' . $nginx_path . ';',
+            'nginx_http_path'          => $nginx_http_path,
+            'nginx_http_exists'        => file_exists($nginx_http_path),
+            'nginx_http_size'          => file_exists($nginx_http_path) ? filesize($nginx_http_path) : 0,
+            'nginx_http_updated_at'    => file_exists($nginx_http_path) ? gmdate('Y-m-d H:i:s', filemtime($nginx_http_path)) : null,
+            'nginx_http_include_code'  => 'include ' . $nginx_http_path . ';',
+            'apache_path'              => $apache_path,
+            'apache_exists'            => file_exists($apache_path),
+            'apache_updated_at'        => file_exists($apache_path) ? gmdate('Y-m-d H:i:s', filemtime($apache_path)) : null,
+            'caddy_path'               => $caddy_path,
+            'caddy_exists'             => file_exists($caddy_path),
+            'caddy_updated_at'         => file_exists($caddy_path) ? gmdate('Y-m-d H:i:s', filemtime($caddy_path)) : null,
+            'caddy_import_code'        => 'import ' . $caddy_path,
+            'htaccess_root'            => $htaccess_root,
+            'htaccess_writable'        => wp_is_writable($htaccess_root) || (!file_exists($htaccess_root) && wp_is_writable(ABSPATH)),
         ];
     }
 
     /**
-     * Generate complete Nginx Security Configuration
+     * Generate Nginx http {} context rate-limiting zones separately so server {} includes never fail nginx -t.
      */
-    public static function generate_nginx_config(array $opts): string {
+    public static function generate_nginx_http_config(array $opts): string {
         $now = gmdate('Y-m-d H:i:s \U\T\C');
         $site_url = function_exists('get_site_url') ? get_site_url() : 'https://example.com';
 
         $c = "# =========================================================================\n";
-        $c .= "# WebCare Pro - High Performance Nginx Security & Web Server Armor\n";
+        $c .= "# WebCare Pro - Nginx http {} Context Rate-Limit Zones\n";
         $c .= "# Site: {$site_url}\n";
         $c .= "# Generated: {$now}\n";
-        $c .= "# Architecture: Tailored Modular Server-Level Protection\n";
+        $c .= "# Include INSIDE your /etc/nginx/nginx.conf 'http { ... }' block ONLY.\n";
+        $c .= "# Do NOT put limit_req_zone inside 'server { ... }'.\n";
+        $c .= "# =========================================================================\n\n";
+
+        if (empty($opts['rate_limit_login']) && empty($opts['rate_limit_global'])) {
+            $c .= "# Rate-limiting zones are currently disabled; no http {} zone definitions required.\n";
+            return $c;
+        }
+
+        if (!empty($opts['rate_limit_login'])) {
+            $login_rate = max(1, (int) $opts['login_rate_limit']);
+            $c .= "limit_req_zone \$binary_remote_addr zone=webcare_wp_login:10m rate={$login_rate}r/m;\n";
+        }
+        if (!empty($opts['rate_limit_global'])) {
+            $global_rate = max(5, (int) $opts['global_rate_limit']);
+            $c .= "limit_req_zone \$binary_remote_addr zone=webcare_global:10m rate={$global_rate}r/s;\n";
+        }
+
+        return $c;
+    }
+
+    /**
+     * Generate complete Nginx Security Configuration strictly valid inside a server {} block.
+     */
+    public static function generate_nginx_config(array $opts): string {
+        $now = gmdate('Y-m-d H:i:s \U\T\C');
+        $site_url = function_exists('get_site_url') ? get_site_url() : 'https://example.com';
+        $http_zone_file = self::get_storage_dir() . '/' . self::NGINX_HTTP_FILENAME;
+
+        $c = "# =========================================================================\n";
+        $c .= "# WebCare Pro - High Performance Nginx server {} Armor\n";
+        $c .= "# Site: {$site_url}\n";
+        $c .= "# Generated: {$now}\n";
+        $c .= "# Architecture: Valid strictly inside your Nginx 'server { ... }' block\n";
         $c .= "# IMPORTANT: Test with 'nginx -t' before reloading Nginx!\n";
         $c .= "# =========================================================================\n\n";
 
-        // Global Rate Limiting Zones
+        // Guidance for http {} zones (kept strictly outside server {} file so nginx -t never fails)
         if (!empty($opts['rate_limit_login']) || !empty($opts['rate_limit_global'])) {
-            $c .= "# =========================================================================\n";
-            $c .= "# SECTION 1: Place inside your nginx.conf 'http {}' context\n";
-            $c .= "# =========================================================================\n";
-            if (!empty($opts['rate_limit_login'])) {
-                $login_rate = max(1, (int) $opts['login_rate_limit']);
-                $c .= "limit_req_zone \$binary_remote_addr zone=webcare_wp_login:10m rate={$login_rate}r/m;\n";
-            }
-            if (!empty($opts['rate_limit_global'])) {
-                $global_rate = max(5, (int) $opts['global_rate_limit']);
-                $c .= "limit_req_zone \$binary_remote_addr zone=webcare_global:10m rate={$global_rate}r/s;\n";
-            }
-            $c .= "\n# =========================================================================\n";
-            $c .= "# SECTION 2: Place inside your site 'server {}' context\n";
-            $c .= "# =========================================================================\n\n";
+            $c .= "# --- 1. Rate-Limit Prerequisite (Place in /etc/nginx/nginx.conf http {} block) ---\n";
+            $c .= "#     include {$http_zone_file};\n\n";
         }
 
         if (!empty($opts['rate_limit_login'])) {
             $burst = max(1, (int) $opts['login_burst_limit']);
-            $c .= "# --- 1. Login Brute Force Throttling (Insertion-Only Directive) ---\n";
-            $c .= "# Note: Add this directive directly inside your site's existing PHP-FPM fastcgi location block (e.g. location ~ \\.php$):\n";
-            $c .= "#     limit_req zone=webcare_wp_login burst={$burst} nodelay;\n";
-            $c .= "# Verify configuration with 'nginx -t' before reloading Nginx.\n\n";
+            $c .= "# --- 1b. Login Brute Force Throttling (Inside your existing PHP handler block) ---\n";
+            $c .= "# Add inside your site's existing PHP-FPM location block (for wp-login.php):\n";
+            $c .= "#     limit_req zone=webcare_wp_login burst={$burst} nodelay;\n\n";
         }
 
-        // Global Request Rate Limit
+        // Global Request Rate Limit (only emit if enabled, requires webcare-nginx-http.conf in http {})
         if (!empty($opts['rate_limit_global'])) {
-            $c .= "# --- 2. Global IP Request Throttling ---\n";
+            $c .= "# --- 2. Global IP Request Throttling (requires http {} include above) ---\n";
             $c .= "limit_req zone=webcare_global burst=50 nodelay;\n\n";
         }
 
@@ -197,13 +242,18 @@ class ServerSecurityEngine {
             $c .= "}\n\n";
         }
 
-        // Block Uploads PHP Execution
+        // Block Uploads PHP Execution (prefix ^~ wins regardless of location ~ \.php$ declaration order!)
         if (!empty($opts['block_uploads_php'])) {
             $c .= "# --- 5. Block Direct PHP Script Execution in Uploads & Cache ---\n";
-            $c .= "location ~* /(?:uploads|files|cache)/.*\\.php$ {\n";
+            $c .= "location ^~ /wp-content/uploads/ {\n";
+            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
+            $c .= "        deny all;\n";
+            $c .= "        return 403;\n";
+            $c .= "    }\n";
+            $c .= "}\n";
+            $c .= "location ~* /(?:files|cache)/.*\\.(?:php|phtml|pht|phar)\$ {\n";
             $c .= "    deny all;\n";
-            $c .= "    access_log off;\n";
-            $c .= "    log_not_found off;\n";
+            $c .= "    return 403;\n";
             $c .= "}\n\n";
         }
 
@@ -457,7 +507,9 @@ class ServerSecurityEngine {
         global $wp_filesystem;
         if ($server_type === 'nginx') {
             $content = self::generate_nginx_config($saved_opts);
+            $http_content = self::generate_nginx_http_config($saved_opts);
             $target_file = $file_info['nginx_path'];
+            $http_target_file = $file_info['nginx_http_path'];
             $written = @file_put_contents($target_file, $content);
             if ($written === false) {
                 return [
@@ -469,19 +521,30 @@ class ServerSecurityEngine {
                     ),
                 ];
             }
+            $http_written = @file_put_contents($http_target_file, $http_content);
             if ($wp_filesystem) {
                 $wp_filesystem->chmod($target_file, 0644);
+                if ($http_written !== false) {
+                    $wp_filesystem->chmod($http_target_file, 0644);
+                }
             } else {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
                 @chmod($target_file, 0644);
+                if ($http_written !== false) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                    @chmod($http_target_file, 0644);
+                }
             }
             return [
-                'success'      => true,
-                'message'      => __('Nginx security configuration file generated and saved successfully.', 'webcare-pro-security'),
-                'file_path'    => $target_file,
-                'include_code' => 'include ' . $target_file . ';',
-                'options'      => $saved_opts,
-                'content'      => $content,
+                'success'                 => true,
+                'message'                 => __('Nginx http {} zone file and server {} armor configuration saved successfully.', 'webcare-pro-security'),
+                'file_path'               => $target_file,
+                'include_code'            => 'include ' . $target_file . ';',
+                'nginx_http_path'         => $http_target_file,
+                'nginx_http_include_code' => 'include ' . $http_target_file . ';',
+                'http_content'            => $http_content,
+                'options'                 => $saved_opts,
+                'content'                 => $content,
             ];
         } elseif ($server_type === 'caddy') {
             $content = self::generate_caddy_config($saved_opts);
@@ -543,9 +606,23 @@ class ServerSecurityEngine {
     }
 
     /**
-     * Deploy rules directly into root .htaccess for Apache / LiteSpeed
+     * Deploy rules directly into root .htaccess for Apache / LiteSpeed.
+     * Refuses silent no-op .htaccess writes on Nginx servers and generates Nginx .conf files instead.
      */
     public static function deploy_to_htaccess(array $options): array {
+        if (self::is_nginx_server()) {
+            $nginx_res = self::save_config_file('nginx', $options);
+            $nginx_path = $nginx_res['file_path'] ?? (self::get_file_info()['nginx_path'] ?? '');
+            return [
+                'success'     => false,
+                'is_nginx'    => true,
+                'code'        => 'nginx_no_htaccess',
+                'message'     => __('Nginx server detected — Nginx ignores .htaccess files. WebCare Pro generated your Nginx server armor .conf files instead; include them in your Nginx config and reload Nginx.', 'webcare-pro-security'),
+                'file_path'   => $nginx_path,
+                'nginx_result' => $nginx_res,
+            ];
+        }
+
         $saved_opts = self::save_options($options);
         $rules = self::generate_apache_config($saved_opts);
         $htaccess_path = ABSPATH . '.htaccess';

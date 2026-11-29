@@ -373,6 +373,35 @@ export const SetupWizard = () => {
       if (s.scan_memory_safety_envelope) setMemoryEnvelope(s.scan_memory_safety_envelope);
       if (s.scan_adaptive_throttling !== undefined) setAdaptiveThrottling(s.scan_adaptive_throttling);
       if (s.scan_batch_delay_ms !== undefined) setBatchDelayMs(s.scan_batch_delay_ms);
+      if (typeof s.trusted_proxy_ips === 'string') {
+        setTrustedProxyIps(
+          s.trusted_proxy_ips
+            .split('\n')
+            .map((line: string) => line.trim())
+            .filter(Boolean)
+        );
+      }
+      if (typeof s.excluded_paths === 'string' || typeof s.scan_excluded_extensions === 'string') {
+        setScannerSettings((prev: any) => ({
+          ...prev,
+          ...(typeof s.excluded_paths === 'string'
+            ? {
+                excluded_paths: s.excluded_paths
+                  .split('\n')
+                  .map((line: string) => line.trim())
+                  .filter(Boolean),
+              }
+            : {}),
+          ...(typeof s.scan_excluded_extensions === 'string'
+            ? {
+                excluded_extensions: s.scan_excluded_extensions
+                  .split(',')
+                  .map((ext: string) => ext.trim().replace(/^\./, '').toLowerCase())
+                  .filter(Boolean),
+              }
+            : {}),
+        }));
+      }
 
       // Governance
       setGovernanceSettings({
@@ -558,6 +587,11 @@ export const SetupWizard = () => {
       header_x_frame_options: serverSettings.security_headers_enabled,
       header_referrer_policy: serverSettings.security_headers_enabled,
       auto_quarantine_critical: scannerSettings.auto_quarantine_high_confidence,
+      ...(status ? {
+        trusted_proxy_ips: (trustedProxyIps || []).join('\n'),
+        excluded_paths: (scannerSettings.excluded_paths || []).join('\n'),
+        excluded_extensions: (scannerSettings.excluded_extensions || []).join(', '),
+      } : {}),
       ai_enabled: (aiProvider === 'wp_ai_connect') || (aiApiKey.trim() !== '' && aiApiKey !== '••••••••'),
       ai_provider: aiProvider,
       gemini_api_key: (aiProvider === 'gemini' && aiApiKey !== '••••••••') ? aiApiKey.trim() : undefined,
@@ -928,8 +962,10 @@ export const SetupWizard = () => {
       case 11:
         return (
           <Step10ServerArmorHeaders
+            status={status}
             serverSettings={serverSettings}
             setServerSettings={setServerSettings}
+            onRefreshStatus={fetchStatus}
           />
         );
       case 12:
@@ -1277,8 +1313,10 @@ export const SetupWizard = () => {
               setIdentitySettings={setIdentitySettings}
             />
             <Step10ServerArmorHeaders
+              status={status}
               serverSettings={serverSettings}
               setServerSettings={setServerSettings}
+              onRefreshStatus={fetchStatus}
             />
             <Step12MalwareResourceEnvelope
               status={status}

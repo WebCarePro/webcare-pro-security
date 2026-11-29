@@ -1515,13 +1515,15 @@ final class FirewallController extends AbstractApiController {
         $options = \WebCareProScanner\Firewall\ServerSecurityEngine::get_options();
         $file_info = \WebCareProScanner\Firewall\ServerSecurityEngine::get_file_info();
         $nginx_content = \WebCareProScanner\Firewall\ServerSecurityEngine::generate_nginx_config($options);
+        $nginx_http_content = \WebCareProScanner\Firewall\ServerSecurityEngine::generate_nginx_http_config($options);
         $apache_content = \WebCareProScanner\Firewall\ServerSecurityEngine::generate_apache_config($options);
 
         return rest_ensure_response([
-            'options'        => $options,
-            'file_info'      => $file_info,
-            'nginx_content'  => $nginx_content,
-            'apache_content' => $apache_content,
+            'options'            => $options,
+            'file_info'          => $file_info,
+            'nginx_content'      => $nginx_content,
+            'nginx_http_content' => $nginx_http_content,
+            'apache_content'     => $apache_content,
         ]);
     }
 

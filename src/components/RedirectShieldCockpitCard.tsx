@@ -367,7 +367,7 @@ export const RedirectShieldCockpitCard: React.FC<RedirectShieldCockpitProps> = (
 
         {/* Action Controls */}
         <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-          {!status?.is_htaccess_active && (
+          {!status?.is_htaccess_active && !(String(status?.server_software || '').toLowerCase().includes('nginx') && !String(status?.server_software || '').toLowerCase().includes('apache') && !String(status?.server_software || '').toLowerCase().includes('litespeed')) && (
             <button
               type="button"
               className="webcare-btn"
@@ -451,10 +451,19 @@ export const RedirectShieldCockpitCard: React.FC<RedirectShieldCockpitProps> = (
           <span className="webcare-microwaf-metric-label">Live .htaccess Integrity</span>
           <div className="webcare-microwaf-metric-val">
             {!status?.is_htaccess_active ? (
-              <>
-                <AlertTriangle size={16} color="#f59e0b" />
-                <span style={{ color: '#f59e0b' }}>File Missing</span>
-              </>
+              String(status?.server_software || '').toLowerCase().includes('nginx') &&
+              !String(status?.server_software || '').toLowerCase().includes('apache') &&
+              !String(status?.server_software || '').toLowerCase().includes('litespeed') ? (
+                <>
+                  <ShieldCheck size={16} color="#16a34a" />
+                  <span style={{ color: '#16a34a' }}>Nginx Mode (N/A)</span>
+                </>
+              ) : (
+                <>
+                  <AlertTriangle size={16} color="#f59e0b" />
+                  <span style={{ color: '#f59e0b' }}>File Missing</span>
+                </>
+              )
             ) : status?.analysis?.hostile_count > 0 ? (
               <>
                 <ShieldAlert size={16} color="#dc2626" />
@@ -469,7 +478,11 @@ export const RedirectShieldCockpitCard: React.FC<RedirectShieldCockpitProps> = (
           </div>
           <span className="webcare-microwaf-metric-sub">
             {!status?.is_htaccess_active
-              ? 'Root .htaccess not found on disk. Click Generate to restore canonical WordPress routing.'
+              ? (String(status?.server_software || '').toLowerCase().includes('nginx') &&
+                 !String(status?.server_software || '').toLowerCase().includes('apache') &&
+                 !String(status?.server_software || '').toLowerCase().includes('litespeed')
+                  ? 'Nginx ignores .htaccess by design. DB Core URL & Canary Probes remain active.'
+                  : 'Root .htaccess not found on disk. Click Generate to restore canonical WordPress routing.')
               : (status?.analysis?.summary || 'Standard WordPress permalink structure')}
           </span>
         </div>

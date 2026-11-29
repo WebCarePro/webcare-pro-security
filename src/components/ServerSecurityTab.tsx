@@ -126,27 +126,25 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
   const [microWafInstalling, setMicroWafInstalling] = useState<boolean>(false);
   const [showLogModal, setShowLogModal] = useState<boolean>(false);
 
-  // Real-time generator for Nginx configuration based on current options
+  // Real-time generator for Nginx server {} configuration (never places limit_req_zone inside server {})
   const generateNginxCode = (opts: ServerSecurityOptions): string => {
     let c = "# =========================================================================\n";
-    c += "# WebCare Pro - High Performance Nginx Security & Web Server Armor\n";
-    c += "# Architecture: Tailored Modular Server-Level Protection\n";
+    c += "# WebCare Pro - High Performance Nginx server {} Armor\n";
+    c += "# Architecture: Valid strictly inside your Nginx 'server { ... }' block\n";
     c += "# =========================================================================\n\n";
 
-    if (opts.rate_limit_login) {
-      c += "# --- 1. Login Brute Force Throttling Zone ---\n";
-      c += `# Tip: Ensure 'limit_req_zone' is defined in your nginx.conf http {} block if needed:\n`;
-      c += `# limit_req_zone $binary_remote_addr zone=webcare_wp_login:10m rate=${opts.login_rate_limit || 5}r/m;\n\n`;
-      c += "location = /wp-login.php {\n";
-      c += `    limit_req zone=webcare_wp_login burst=${opts.login_burst_limit || 10} nodelay;\n`;
-      c += "    include fastcgi_params;\n";
-      c += "    fastcgi_pass php-fpm;\n";
-      c += "}\n\n";
+    if (opts.rate_limit_login || opts.rate_limit_global) {
+      const httpPath = fileInfo?.nginx_http_path || '/wp-content/uploads/webcare-pro-security/waf/webcare-nginx-http.conf';
+      c += "# --- 1. Rate-Limit Prerequisite (Place inside nginx.conf http {} block) ---\n";
+      c += `#     include ${httpPath};\n`;
+      if (opts.rate_limit_login) {
+        c += `# Inside your PHP-FPM wp-login.php handler: limit_req zone=webcare_wp_login burst=${opts.login_burst_limit || 10} nodelay;\n`;
+      }
+      c += "\n";
     }
 
     if (opts.rate_limit_global) {
-      c += "# --- 2. Global IP Request Throttling ---\n";
-      c += `# limit_req_zone $binary_remote_addr zone=webcare_global:10m rate=${opts.global_rate_limit || 30}r/s;\n`;
+      c += "# --- 2. Global IP Request Throttling (requires http {} include above) ---\n";
       c += "limit_req zone=webcare_global burst=50 nodelay;\n\n";
     }
 
@@ -155,17 +153,22 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
 
     if (opts.restrict_http_methods) {
       c += "# --- 4. Restrict Hostile HTTP Methods ---\n";
-      c += "if ($request_method !~ ^(GET|POST|HEAD)$ ) {\n";
+      c += "if ($request_method !~ ^(GET|POST|HEAD|OPTIONS|PUT|PATCH|DELETE)$ ) {\n";
       c += "    return 405;\n";
       c += "}\n\n";
     }
 
     if (opts.block_uploads_php) {
       c += "# --- 5. Block Direct PHP Script Execution in Uploads & Cache ---\n";
-      c += "location ~* /(?:uploads|files|cache)/.*\\.php$ {\n";
+      c += "location ^~ /wp-content/uploads/ {\n";
+      c += "    location ~* \\.(?:php|phtml|pht|phar)$ {\n";
+      c += "        deny all;\n";
+      c += "        return 403;\n";
+      c += "    }\n";
+      c += "}\n";
+      c += "location ~* /(?:files|cache)/.*\\.(?:php|phtml|pht|phar)$ {\n";
       c += "    deny all;\n";
-      c += "    access_log off;\n";
-      c += "    log_not_found off;\n";
+      c += "    return 403;\n";
       c += "}\n\n";
     }
 
@@ -1431,8 +1434,8 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
               </p>
               
               <div className="webcare-filepath-box">
-                <span className="webcare-filepath-label">Server Filepath:</span>
-                <code className="webcare-filepath-code">{fileInfo?.nginx_path || '/wp-content/uploads/webcare-waf/nginx-webcare-security.conf'}</code>
+                <span className="webcare-filepath-label">Server Config File (<code>server &#123; ... &#125;</code>):</span>
+                <code className="webcare-filepath-code">{fileInfo?.nginx_path || '/wp-content/uploads/webcare-pro-security/waf/nginX-WebCare-security.conf'}</code>
                 <button
                   type="button"
                   className="webcare-mini-copy-btn"
@@ -1443,23 +1446,40 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 </button>
               </div>
 
+              {(options.rate_limit_login || options.rate_limit_global) && (
+                <div className="webcare-include-box" style={{ marginBottom: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                    <span className="webcare-include-label">1. Place inside <code>/etc/nginx/nginx.conf</code> <code>http &#123; ... &#125;</code> context ONLY:</span>
+                    <button
+                      type="button"
+                      className="webcare-mini-copy-btn"
+                      onClick={() => handleCopy(fileInfo?.nginx_http_include_code || `include ${fileInfo?.nginx_http_path || '/wp-content/uploads/webcare-pro-security/waf/webcare-nginx-http.conf'};`, 'include_http')}
+                    >
+                      {copiedKey === 'include_http' ? <Check size={12} color="#16a34a" /> : <Copy size={12} />}
+                      <span style={{ fontSize: '11px', marginLeft: '4px' }}>Copy http &#123;&#125; Include</span>
+                    </button>
+                  </div>
+                  <code className="webcare-include-code">{fileInfo?.nginx_http_include_code || `include ${fileInfo?.nginx_http_path || '/wp-content/uploads/webcare-pro-security/waf/webcare-nginx-http.conf'};`}</code>
+                </div>
+              )}
+
               <div className="webcare-include-box">
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                  <span className="webcare-include-label">Include Directive for your Nginx Domain config:</span>
+                  <span className="webcare-include-label">{(options.rate_limit_login || options.rate_limit_global) ? '2. Place inside your site ' : 'Include Directive for your site '}<code>server &#123; ... &#125;</code> block:</span>
                   <button
                     type="button"
                     className="webcare-mini-copy-btn"
                     onClick={() => handleCopy(fileInfo?.nginx_include_code || `include ${fileInfo?.nginx_path};`, 'include')}
                   >
                     {copiedKey === 'include' ? <Check size={12} color="#16a34a" /> : <Copy size={12} />}
-                    <span style={{ fontSize: '11px', marginLeft: '4px' }}>Copy Include</span>
+                    <span style={{ fontSize: '11px', marginLeft: '4px' }}>Copy server &#123;&#125; Include</span>
                   </button>
                 </div>
                 <code className="webcare-include-code">{fileInfo?.nginx_include_code || `include ${fileInfo?.nginx_path};`}</code>
               </div>
 
               <div className="webcare-nginx-steps">
-                <span><strong>Quick Setup:</strong> Paste this inside your <code>server &#123; ... &#125;</code> block in <code>/etc/nginx/sites-available/your-site.conf</code>, then run <code>nginx -t &amp;&amp; systemctl reload nginx</code>.</span>
+                <span><strong>Quick Setup:</strong> Never place <code>limit_req_zone</code> directly inside <code>server &#123; ... &#125;</code>. Use the split includes above, then run <code>nginx -t &amp;&amp; systemctl reload nginx</code>.</span>
               </div>
             </div>
           )}
@@ -1471,6 +1491,14 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 <HardDrive size={17} />
                 <strong>Apache / LiteSpeed .htaccess Integration</strong>
               </div>
+              {isAutoNginx && (
+                <div className="webcare-notice-banner is-error" style={{ margin: '8px 0', fontSize: '12px' }}>
+                  <AlertTriangle size={15} />
+                  <span>
+                    <strong>Nginx Server Detected ({serverSoftwareRaw}):</strong> Nginx ignores <code>.htaccess</code> files. Use the <strong>Nginx (.conf)</strong> tab for active OS-level protection.
+                  </span>
+                </div>
+              )}
               <p className="webcare-apache-guide-text">
                 Apache and LiteSpeed process directives on-the-fly via <code>.htaccess</code>. You can write these rules directly to your root <code>.htaccess</code> file with one click, or copy and paste them manually.
               </p>

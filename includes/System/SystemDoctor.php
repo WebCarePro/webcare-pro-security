@@ -84,6 +84,29 @@ final class SystemDoctor {
             'required'    => '>= 7.0.0 (Recommended)',
         ];
 
+        // 2b. Database Options Table Storage Engine (InnoDB Requirement)
+        global $wpdb;
+        $options_table_name = ($wpdb instanceof \wpdb && !empty($wpdb->options)) ? (string) $wpdb->options : 'wp_options';
+        $detected_engine = class_exists(SettingsManager::class) ? SettingsManager::detect_options_table_engine() : null;
+        $is_innodb = class_exists(SettingsManager::class) ? SettingsManager::is_options_table_innodb() : true;
+        $engine_label = is_string($detected_engine) && $detected_engine !== '' ? $detected_engine : __('Unknown / Unavailable', 'webcare-pro-security');
+
+        $checks['db_options_engine'] = [
+            'id'          => 'db_options_engine',
+            'title'       => __('Database Options Storage Engine (InnoDB)', 'webcare-pro-security'),
+            'category'    => 'runtime',
+            'status'      => $is_innodb ? 'pass' : 'fail',
+            'severity'    => 'critical',
+            'message'     => $is_innodb
+                /* translators: %1$s: Options table name, %2$s: Storage engine name */
+                ? sprintf(__('WordPress options table (%1$s) uses %2$s for ACID-compliant atomic security settings.', 'webcare-pro-security'), $options_table_name, $engine_label)
+                /* translators: %1$s: Options table name, %2$s: Detected engine name */
+                : sprintf(__('WordPress options table (%1$s) uses "%2$s" instead of InnoDB. WebCare Pro requires InnoDB row-level locking and transactions to safely persist API tokens and WAF rules without race-condition corruption.', 'webcare-pro-security'), $options_table_name, $engine_label),
+            'current'     => $engine_label,
+            'required'    => 'InnoDB',
+            'table_name'  => $options_table_name,
+        ];
+
         // 3. OPcache Acceleration
         $opcache_enabled = function_exists('opcache_get_status') && !empty(@opcache_get_status(false)['opcache_enabled']);
         $checks['opcache'] = [

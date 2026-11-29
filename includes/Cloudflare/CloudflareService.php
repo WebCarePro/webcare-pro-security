@@ -293,6 +293,8 @@ class CloudflareService {
         if (!$has_token || empty($zone_id)) {
             return [
                 'configured'       => false,
+                'has_token'        => $has_token,
+                'has_zone_id'      => !empty($zone_id),
                 'zone_name'        => '',
                 'site_root_domain' => $site_root_domain,
                 'plan'             => '',
@@ -309,6 +311,8 @@ class CloudflareService {
         if (!$verify['success']) {
             return [
                 'configured'       => false,
+                'has_token'        => $has_token,
+                'has_zone_id'      => !empty($zone_id),
                 'error'            => $verify['message'],
                 'site_root_domain' => $site_root_domain,
                 'auto_sync_bans'   => !empty($settings['cloudflare_auto_sync_bans']),

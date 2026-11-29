@@ -22,12 +22,49 @@ class SettingsManager {
     private static bool $last_webhook_secret_store_failed = false;
 
     /**
+     * Structured diagnostic metadata for the most recent save/undo/reset failure.
+     *
+     * @var array{code: string, message: string, context?: array<string, mixed>}|null
+     */
+    private static ?array $last_save_error = null;
+
+    /**
+     * Return structured diagnostic info for the most recent settings persistence failure.
+     *
+     * @return array{code: string, message: string, context?: array<string, mixed>}|null
+     */
+    public static function get_last_save_error(): ?array {
+        return self::$last_save_error;
+    }
+
+    /**
+     * Record structured failure details without exposing secret values.
+     *
+     * @param array<string, mixed> $context
+     */
+    private static function set_last_save_error(string $code, string $message, array $context = []): void {
+        self::$last_save_error = [
+            'code'    => $code,
+            'message' => $message,
+            'context' => $context,
+        ];
+    }
+
+    /**
      * Table-scoped cache of InnoDB storage-engine verification results keyed by
      * "<dbname>|<table_name>" so multisite blog switches re-verify the active options table.
+     * Fails closed (returns false) if table identity is missing/ambiguous or engine is non-InnoDB/inconclusive.
      *
      * @var array<string, bool>
      */
     private static array $options_table_innodb_cache = [];
+
+    /**
+     * Table-scoped cache of detected SQL storage engine names (or null when inconclusive).
+     *
+     * @var array<string, string|null>
+     */
+    private static array $options_table_engine_cache = [];
 
     /**
      * Per-request memoized decrypted settings cache keyed by "<blog_id>:<md5_of_raw_options>".
@@ -57,6 +94,7 @@ class SettingsManager {
      */
     public static function reset_storage_engine_cache(): void {
         self::$options_table_innodb_cache = [];
+        self::$options_table_engine_cache = [];
         self::reset_settings_cache();
     }
 
@@ -135,20 +173,19 @@ class SettingsManager {
     }
 
     /**
-     * Verify that the currently active $wpdb->options table uses the InnoDB storage engine before
-     * relying on transactional SELECT ... FOR UPDATE row locking and ROLLBACK semantics.
+     * Detect the SQL storage engine backing the currently active $wpdb->options table.
      * Cache is strictly scoped per table identity so multisite blog switches always re-check new tables.
-     * Fails closed (returns false) if table identity is missing/ambiguous or engine is non-InnoDB/inconclusive.
+     * Falls back to SHOW TABLE STATUS ONLY if information_schema.TABLES returns null/empty.
      */
-    public static function is_options_table_innodb(): bool {
+    public static function detect_options_table_engine(): ?string {
         $identity = self::resolve_options_table_identity();
         if ($identity === null) {
-            return false;
+            return null;
         }
 
         $cache_key = $identity['cache_key'];
-        if (array_key_exists($cache_key, self::$options_table_innodb_cache)) {
-            return self::$options_table_innodb_cache[$cache_key];
+        if (array_key_exists($cache_key, self::$options_table_engine_cache)) {
+            return self::$options_table_engine_cache[$cache_key];
         }
 
         global $wpdb;
@@ -179,6 +216,61 @@ class SettingsManager {
             );
         }
 
+        // Restricted shared MySQL/MariaDB grants can hide rows in information_schema.TABLES while SHOW TABLE STATUS remains readable.
+        if (!is_string($engine) || trim($engine) === '') {
+            $status_row = null;
+            if ($identity['schema_name'] !== null) {
+                if (preg_match('/^[A-Za-z0-9_$-]+$/', $identity['schema_name']) === 1) {
+                    $schema_ident = $identity['schema_name'];
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                    $status_row = $wpdb->get_row(
+                        $wpdb->prepare(
+                            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+                            "SHOW TABLE STATUS FROM `{$schema_ident}` WHERE Name = %s",
+                            $identity['table_name']
+                        )
+                    );
+                }
+            } else {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $status_row = $wpdb->get_row(
+                    $wpdb->prepare(
+                        'SHOW TABLE STATUS WHERE Name = %s',
+                        $identity['table_name']
+                    )
+                );
+            }
+
+            if (is_object($status_row) && isset($status_row->Name, $status_row->Engine) && $status_row->Name === $identity['table_name']) {
+                $engine = (string) $status_row->Engine;
+            } elseif (is_array($status_row) && isset($status_row['Name'], $status_row['Engine']) && $status_row['Name'] === $identity['table_name']) {
+                $engine = (string) $status_row['Engine'];
+            }
+        }
+
+        $normalized = (is_string($engine) && trim($engine) !== '') ? trim($engine) : null;
+        self::$options_table_engine_cache[$cache_key] = $normalized;
+        return $normalized;
+    }
+
+    /**
+     * Verify that the currently active $wpdb->options table uses the InnoDB storage engine before
+     * relying on transactional SELECT ... FOR UPDATE row locking and ROLLBACK semantics.
+     * Cache is strictly scoped per table identity so multisite blog switches always re-check new tables.
+     * Fails closed (returns false) if table identity is missing/ambiguous or engine is non-InnoDB/inconclusive.
+     */
+    public static function is_options_table_innodb(): bool {
+        $identity = self::resolve_options_table_identity();
+        if ($identity === null) {
+            return false;
+        }
+
+        $cache_key = $identity['cache_key'];
+        if (array_key_exists($cache_key, self::$options_table_innodb_cache)) {
+            return self::$options_table_innodb_cache[$cache_key];
+        }
+
+        $engine = self::detect_options_table_engine();
         $is_innodb = is_string($engine) && strcasecmp(trim($engine), 'InnoDB') === 0;
         self::$options_table_innodb_cache[$cache_key] = $is_innodb;
         return $is_innodb;
@@ -346,17 +438,20 @@ class SettingsManager {
      */
     public static function renew_mutation_lock(string $token, int $ttl = self::MUTATION_LOCK_TTL): bool {
         if ($token === '' || $ttl <= 0) {
+            self::set_last_save_error('mutation_lock_invalid', __('Settings mutation lock token was empty or invalid.', 'webcare-pro-security'));
             return false;
         }
         $ttl = max(5, min(300, $ttl));
         $now = time();
         $existing = self::read_raw_mutation_lock();
         if ($existing === '' || !str_starts_with($existing, $token . '|')) {
+            self::set_last_save_error('mutation_lock_lost', __('Settings mutation lock ownership was lost or cleared before saving completed. Please retry.', 'webcare-pro-security'));
             return false;
         }
 
         $expires_at = (int) substr($existing, strlen($token) + 1);
         if ($expires_at < $now) {
+            self::set_last_save_error('mutation_lock_expired', __('Settings mutation lock lease expired before persisting changes. Please retry.', 'webcare-pro-security'));
             return false;
         }
 
@@ -365,9 +460,14 @@ class SettingsManager {
         global $wpdb;
         if ($wpdb instanceof \wpdb && !empty($wpdb->options)) {
             if ($new_payload === $existing) {
-                return self::verify_mutation_lock_owner($token);
+                if (self::verify_mutation_lock_owner($token)) {
+                    return true;
+                }
+                self::set_last_save_error('mutation_lock_lost', __('Settings mutation lock could not be verified in database options.', 'webcare-pro-security'));
+                return false;
             }
 
+            $wpdb->last_error = '';
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $updated = $wpdb->query(
                 $wpdb->prepare(
@@ -385,13 +485,26 @@ class SettingsManager {
             if (function_exists('wp_cache_delete')) {
                 wp_cache_delete(self::OPTION_MUTATION_LOCK, 'options');
             }
-            return ($updated === 1);
+            if ($updated !== 1) {
+                $db_err = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
+                self::set_last_save_error(
+                    'mutation_lock_renew_failed',
+                    sprintf(
+                        /* translators: %s: Optional database error detail */
+                        __('Failed to renew settings mutation lock lease in database%s.', 'webcare-pro-security'),
+                        $db_err
+                    )
+                );
+                return false;
+            }
+            return true;
         }
 
         if ($new_payload === $existing) {
             return self::verify_mutation_lock_owner($token);
         }
         if (self::read_raw_mutation_lock() !== $existing) {
+            self::set_last_save_error('mutation_lock_lost', __('Settings mutation lock changed unexpectedly before renewal.', 'webcare-pro-security'));
             return false;
         }
         return update_option(self::OPTION_MUTATION_LOCK, $new_payload, false);
@@ -443,20 +556,29 @@ class SettingsManager {
                 continue;
             }
 
-            if (str_contains($existing, '|')) {
-                $parts = explode('|', $existing, 2);
-                $expires_at = (int) ($parts[1] ?? 0);
-                if ($expires_at > 0 && $expires_at < $now) {
-                    if (is_callable(self::$stale_lock_observed_hook)) {
-                        (self::$stale_lock_observed_hook)($existing);
+            $is_valid_delimited = str_contains($existing, '|');
+            $parts = $is_valid_delimited ? explode('|', $existing, 2) : [];
+            $expires_at = $is_valid_delimited ? (int) ($parts[1] ?? 0) : 0;
+
+            if (!$is_valid_delimited || $expires_at <= 0) {
+                // Reclaim malformed/corrupted lock rows so broken state cannot wedge saves indefinitely
+                if (self::compare_and_delete_mutation_lock($existing, null)) {
+                    $reclaim_payload = $token . '|' . (time() + $ttl);
+                    if (self::try_insert_mutation_lock($reclaim_payload)) {
+                        return $token;
                     }
-                    if (self::compare_and_delete_mutation_lock($existing, $now)) {
-                        $reclaim_payload = $token . '|' . (time() + $ttl);
-                        if (self::try_insert_mutation_lock($reclaim_payload)) {
-                            return $token;
-                        }
-                        continue;
+                    continue;
+                }
+            } elseif ($expires_at < $now) {
+                if (is_callable(self::$stale_lock_observed_hook)) {
+                    (self::$stale_lock_observed_hook)($existing);
+                }
+                if (self::compare_and_delete_mutation_lock($existing, $now)) {
+                    $reclaim_payload = $token . '|' . (time() + $ttl);
+                    if (self::try_insert_mutation_lock($reclaim_payload)) {
+                        return $token;
                     }
+                    continue;
                 }
             }
 
@@ -465,6 +587,16 @@ class SettingsManager {
             }
         }
 
+        global $wpdb;
+        $db_err = ($wpdb instanceof \wpdb && !empty($wpdb->last_error)) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
+        self::set_last_save_error(
+            'mutation_lock_timeout',
+            sprintf(
+                /* translators: %s: Optional database error detail */
+                __('Another settings update holds the mutation lock or the options lock row could not be acquired%s. Please wait a moment and try again.', 'webcare-pro-security'),
+                $db_err
+            )
+        );
         return null;
     }
 
@@ -671,6 +803,7 @@ class SettingsManager {
         array $touched_options = []
     ): bool {
         if ($lock_token === '') {
+            self::set_last_save_error('mutation_lock_invalid', __('Settings mutation lock token was empty.', 'webcare-pro-security'));
             return false;
         }
 
@@ -678,11 +811,47 @@ class SettingsManager {
         if ($wpdb instanceof \wpdb && !empty($wpdb->options)) {
             // Fail closed if $wpdb->options is not verified InnoDB (never silently fall back to non-transactional writes)
             if (!self::is_options_table_innodb()) {
+                $detected_engine = self::detect_options_table_engine();
+                $table_name = (string) $wpdb->options;
+                if (is_string($detected_engine) && $detected_engine !== '') {
+                    self::set_last_save_error(
+                        'non_innodb_options_table',
+                        sprintf(
+                            /* translators: 1: Options table name, 2: Detected SQL storage engine */
+                            __('Cannot persist settings: WordPress table "%1$s" uses storage engine "%2$s" instead of InnoDB (required for ACID atomic writes). Open Settings -> Doctor & Rescue Center or run ALTER TABLE %1$s ENGINE=InnoDB; to fix.', 'webcare-pro-security'),
+                            $table_name,
+                            $detected_engine
+                        ),
+                        ['table' => $table_name, 'engine' => $detected_engine]
+                    );
+                } else {
+                    $db_err = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
+                    self::set_last_save_error(
+                        'options_engine_unverified',
+                        sprintf(
+                            /* translators: 1: Options table name, 2: Optional database error */
+                            __('Cannot persist settings: unable to verify InnoDB storage engine on table "%1$s"%2$s.', 'webcare-pro-security'),
+                            $table_name,
+                            $db_err
+                        ),
+                        ['table' => $table_name]
+                    );
+                }
                 return false;
             }
 
+            $wpdb->last_error = '';
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             if ($wpdb->query('START TRANSACTION') === false) {
+                $db_err = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
+                self::set_last_save_error(
+                    'tx_start_failed',
+                    sprintf(
+                        /* translators: %s: Optional database error */
+                        __('Failed to start SQL transaction on WordPress options table%s.', 'webcare-pro-security'),
+                        $db_err
+                    )
+                );
                 return false;
             }
 
@@ -713,6 +882,7 @@ class SettingsManager {
                 if (!is_string($locked_mutex) || !str_starts_with($locked_mutex, $lock_token . '|')) {
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query('ROLLBACK');
+                    self::set_last_save_error('tx_lock_lost', __('Settings mutation lock was lost or expired before writing options.', 'webcare-pro-security'));
                     return false;
                 }
 
@@ -722,14 +892,24 @@ class SettingsManager {
                     if (max(0, (int) $db_rev_raw) !== $expected_revision) {
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                         $wpdb->query('ROLLBACK');
+                        self::set_last_save_error('revision_conflict', __('Settings revision changed concurrently while saving. Please refresh and try again.', 'webcare-pro-security'));
                         return false;
                     }
                 }
 
                 // 3. Perform all protected option upserts inside the active transaction
                 if ($operation() !== true) {
+                    $db_err = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query('ROLLBACK');
+                    self::set_last_save_error(
+                        'tx_upsert_failed',
+                        sprintf(
+                            /* translators: %s: Optional database error */
+                            __('Database error while writing WebCare Pro settings into options table%s.', 'webcare-pro-security'),
+                            $db_err
+                        )
+                    );
                     return false;
                 }
 
@@ -760,6 +940,7 @@ class SettingsManager {
                 if (!is_string($still_valid) || $still_valid !== $locked_mutex) {
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query('ROLLBACK');
+                    self::set_last_save_error('tx_lock_lost', __('Settings mutation lock expired before SQL COMMIT could complete.', 'webcare-pro-security'));
                     return false;
                 }
 
@@ -781,15 +962,26 @@ class SettingsManager {
                     if ($lease_updated !== 1) {
                         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                         $wpdb->query('ROLLBACK');
+                        self::set_last_save_error('tx_commit_failed', __('Failed to refresh settings lock lease prior to database commit.', 'webcare-pro-security'));
                         return false;
                     }
                 }
 
                 // 5. Commit all protected writes + refreshed lease atomically
+                $wpdb->last_error = '';
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 if ($wpdb->query('COMMIT') === false) {
+                    $db_err = !empty($wpdb->last_error) ? ' (' . sanitize_text_field((string) $wpdb->last_error) . ')' : '';
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $wpdb->query('ROLLBACK');
+                    self::set_last_save_error(
+                        'tx_commit_failed',
+                        sprintf(
+                            /* translators: %s: Optional database error */
+                            __('SQL COMMIT failed when saving WebCare Pro settings%s.', 'webcare-pro-security'),
+                            $db_err
+                        )
+                    );
                     return false;
                 }
                 $committed = true;
@@ -981,7 +1173,9 @@ class SettingsManager {
 
             // 5. Exclusions & Ignore Rules
             'excluded_paths'           => ".git/*\n.svn/*\n.hg/*\n.vault/*\n.backups/*\n.logs/*\n*.log\n*.tar.gz\n*.zip",
+            'scan_excluded_extensions' => 'mp4, mov, avi, mkv, iso, tar, gz',
             'custom_extensions'        => 'php, phtml, phps, inc, tpl',
+            'trusted_proxy_ips'        => '',
 
             // 6. Developer & Admin Security Tweaks & HTTP Headers
             'disable_file_editing'     => false,
@@ -1765,6 +1959,7 @@ class SettingsManager {
      * @return array<string, mixed>|false
      */
     public static function save_settings(array $input, bool $record_snapshot = true): array|false {
+        self::$last_save_error = null;
         $lock_token = self::acquire_mutation_lock();
         if ($lock_token === null) {
             return false;
@@ -1772,6 +1967,14 @@ class SettingsManager {
 
         try {
             return self::save_settings_locked($input, $lock_token, $record_snapshot);
+        } catch (\Throwable $e) {
+            $msg = $e->getMessage();
+            $is_vault = stripos($msg, 'SecretVault') !== false || stripos($msg, 'openssl') !== false;
+            self::set_last_save_error(
+                $is_vault ? 'vault_encrypt_failed' : 'settings_save_exception',
+                $msg !== '' ? $msg : __('Unexpected error while persisting settings.', 'webcare-pro-security')
+            );
+            return false;
         } finally {
             self::release_mutation_lock($lock_token);
         }
@@ -1929,8 +2132,10 @@ class SettingsManager {
         $clean['auto_quarantine_critical'] = !empty($merged['auto_quarantine_critical']);
 
         // 5. Exclusions & Ignore Rules
-        $clean['excluded_paths']    = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);
-        $clean['custom_extensions'] = sanitize_text_field($merged['custom_extensions'] ?? $defaults['custom_extensions']);
+        $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);
+        $clean['scan_excluded_extensions'] = sanitize_text_field($merged['scan_excluded_extensions'] ?? $defaults['scan_excluded_extensions']);
+        $clean['custom_extensions']        = sanitize_text_field($merged['custom_extensions'] ?? $defaults['custom_extensions']);
+        $clean['trusted_proxy_ips']        = sanitize_textarea_field($merged['trusted_proxy_ips'] ?? ($defaults['trusted_proxy_ips'] ?? ''));
 
         // 6. Security Tweaks & HTTP Security Headers
         $clean['disable_file_editing']  = !empty($merged['disable_file_editing']);
@@ -2395,6 +2600,10 @@ class SettingsManager {
 
         if (self::$last_webhook_secret_store_failed) {
             self::$last_webhook_secret_store_failed = false;
+            self::set_last_save_error(
+                'webhook_secret_store_failed',
+                __('Failed to encrypt and store targeted allowlist webhook signing secret in SecretVault.', 'webcare-pro-security')
+            );
             return false;
         }
 
@@ -2849,6 +3058,7 @@ class SettingsManager {
      * @return array<string, mixed>|false
      */
     public static function reset_defaults(): array|false {
+        self::$last_save_error = null;
         $lock_token = self::acquire_mutation_lock();
         if ($lock_token === null) {
             return false;
@@ -3174,6 +3384,7 @@ class SettingsManager {
      * @return array<string, mixed>
      */
     public static function undo_last_settings(): array {
+        self::$last_save_error = null;
         $lock_token = self::acquire_mutation_lock();
         if ($lock_token === null) {
             return [
@@ -3466,6 +3677,18 @@ class SettingsManager {
             }
         }
 
+        // 3. Excluded extensions list (Step 12 Custom Excluded File Extensions)
+        $raw_exts = (string) self::get('scan_excluded_extensions', '');
+        if ($raw_exts !== '') {
+            $ext = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
+            if ($ext !== '') {
+                $ext_list = array_filter(array_map(static fn(string $e): string => ltrim(strtolower(trim($e)), '.'), explode(',', $raw_exts)));
+                if (in_array($ext, $ext_list, true)) {
+                    return true;
+                }
+            }
+        }
+
         return false;
     }
 
@@ -3492,10 +3715,16 @@ class SettingsManager {
             }
             $pattern = str_replace('\\', '/', $pattern);
 
-            // 1. Filename / extension wildcard pattern (e.g. *.log, *.zip, *.tar.gz, *.bak)
+            // 1. Filename / extension wildcard pattern (e.g. *.log, *.zip, *.tar.gz, *.bak) or bare slug (e.g. visual-sizer)
             if (!str_contains($pattern, '/')) {
                 if (fnmatch($pattern, $filename, FNM_CASEFOLD)) {
                     return true;
+                }
+                if (!str_contains($pattern, '*') && !str_contains($pattern, '?')) {
+                    $clean_seg = trim($pattern, '/');
+                    if ($clean_seg !== '' && preg_match('#(?:^|/)' . preg_quote($clean_seg, '#') . '(?:/|$)#i', $normalized)) {
+                        return true;
+                    }
                 }
                 continue;
             }
@@ -3516,6 +3745,18 @@ class SettingsManager {
             if (str_contains($clean_pattern, '*')) {
                 $regex_pattern = '#(?:^|/)' . str_replace('\*', '[^/]*', preg_quote($clean_pattern, '#')) . '(?:/|$)#i';
                 if (preg_match($regex_pattern, $normalized)) {
+                    return true;
+                }
+            }
+        }
+
+        // 3. Excluded extensions list (Step 12 Custom Excluded File Extensions)
+        $raw_exts = (string) self::get('scan_excluded_extensions', '');
+        if ($raw_exts !== '') {
+            $ext = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
+            if ($ext !== '') {
+                $ext_list = array_filter(array_map(static fn(string $e): string => ltrim(strtolower(trim($e)), '.'), explode(',', $raw_exts)));
+                if (in_array($ext, $ext_list, true)) {
                     return true;
                 }
             }

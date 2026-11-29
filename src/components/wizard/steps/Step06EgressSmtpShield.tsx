@@ -11,6 +11,7 @@ import {
   CheckCircle2
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
+import { useDelimitedListDraft } from '../../../hooks/useDelimitedListDraft';
 
 interface Step06Props {
   status: any;
@@ -35,10 +36,11 @@ export const Step06EgressSmtpShield: React.FC<Step06Props> = ({
   const activeMailer = egressStatus.active_mailer || 'Standard wp_mail() / PHP mail()';
   const detectedSmtpHosts = egressStatus.detected_smtp_hosts || [];
 
-  const handleDomainsChange = (val: string) => {
-    const list = val.split('\n').map((s) => s.trim().toLowerCase()).filter(Boolean);
-    setEgressAllowedDomains(list);
-  };
+  const domainsDraft = useDelimitedListDraft(
+    egressAllowedDomains,
+    setEgressAllowedDomains,
+    { separator: '\n', normalizeItem: (s) => s.toLowerCase() }
+  );
 
   const modes = [
     {
@@ -180,8 +182,10 @@ export const Step06EgressSmtpShield: React.FC<Step06Props> = ({
             </label>
             <textarea
               rows={4}
-              value={egressAllowedDomains.join('\n')}
-              onChange={(e) => handleDomainsChange(e.target.value)}
+              value={domainsDraft.value}
+              onChange={(e) => domainsDraft.onChange(e.target.value)}
+              onFocus={domainsDraft.onFocus}
+              onBlur={domainsDraft.onBlur}
               placeholder="api.customcrm.com&#10;erp.internal-gateway.io&#10;webhook.inventory-sync.org"
               className="webcare-firewall-input"
               style={{
