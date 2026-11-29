@@ -176,7 +176,12 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
           summary: res.summary,
           issues: res.issues || [],
           files_count: res.files_count || 0,
-          diagnostics: res.diagnostics || res.scan?.diagnostics
+          diagnostics: res.diagnostics || res.scan?.diagnostics,
+          interruption: res.interruption || res.scan?.interruption || null,
+          execution_trace: Array.isArray(res.execution_trace)
+            ? res.execution_trace
+            : (Array.isArray(res.interruption?.execution_trace) ? res.interruption.execution_trace : []),
+          manifest_summary: res.manifest_summary || null
         });
         if (updateUrl) {
           try {
@@ -981,7 +986,14 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                               scan_id: selectedScanDetail?.scan?.id,
                               status: selectedScanDetail?.scan?.status,
                               target: selectedScanDetail?.scan?.scan_target,
+                              scanned_files: selectedScanDetail?.scan?.scanned_files,
+                              total_files: selectedScanDetail?.scan?.total_files,
+                              duration: selectedScanDetail?.scan?.duration,
                               interruption: intData,
+                              execution_trace: Array.isArray(selectedScanDetail?.execution_trace)
+                                ? selectedScanDetail.execution_trace
+                                : (Array.isArray(intData?.execution_trace) ? intData.execution_trace : []),
+                              diagnostics: selectedScanDetail?.diagnostics || null,
                             }, null, 2);
                             navigator.clipboard?.writeText(dump);
                             toast.success('Copied abort & flight-recorder debug dossier to clipboard.');

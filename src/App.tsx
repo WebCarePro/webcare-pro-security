@@ -2079,7 +2079,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   // Scan Logs state
   const [scanHistory, setScanHistory] = useState<ScanData[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
-  const [selectedScanDetail, setSelectedScanDetail] = useState<{ scan: ScanData; summary: RiskSummary; issues: IssueData[]; files_count: number; diagnostics?: ScanDiagnostics } | null>(null);
+  const [selectedScanDetail, setSelectedScanDetail] = useState<{ scan: ScanData; summary: RiskSummary; issues: IssueData[]; files_count: number; diagnostics?: ScanDiagnostics; interruption?: any; execution_trace?: any[]; manifest_summary?: any } | null>(null);
   const [expandedLogIssue, setExpandedLogIssue] = useState<number | null>(null);
   const [logIssueSearch, setLogIssueSearch] = useState<string>('');
   const [logSeverityFilter, setLogSeverityFilter] = useState<string>('all');
@@ -2768,7 +2768,12 @@ Source Code,${escapeCsv(code)}
           summary: res.summary,
           issues: res.issues || [],
           files_count: res.files_count || 0,
-          diagnostics: res.diagnostics || res.scan?.diagnostics
+          diagnostics: res.diagnostics || res.scan?.diagnostics,
+          interruption: res.interruption || res.scan?.interruption || null,
+          execution_trace: Array.isArray(res.execution_trace)
+            ? res.execution_trace
+            : (Array.isArray(res.interruption?.execution_trace) ? res.interruption.execution_trace : []),
+          manifest_summary: res.manifest_summary || null
         });
 
         setExpandedLogIssue(null);
