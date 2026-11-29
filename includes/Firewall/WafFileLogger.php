@@ -761,6 +761,8 @@ class WafFileLogger {
             $is_banned = false;
             $cf_synced = false;
             $cf_queued = false;
+            $cf_sync_status = '';
+            $cf_sync_error  = '';
             $ban_scope = 'none';
             $ban_meta  = null;
 
@@ -796,8 +798,15 @@ class WafFileLogger {
                     }
                 }
 
-                if (!$cf_synced && (isset($pending_cf_queue[$ip]) || (($log['cf_sync_state'] ?? '') === 'queued'))) {
-                    $cf_queued = true;
+                $pending_entry  = isset($pending_cf_queue[$ip]) && is_array($pending_cf_queue[$ip]) ? $pending_cf_queue[$ip] : null;
+                $cf_sync_status = is_array($pending_entry) ? (string) ($pending_entry['status'] ?? 'pending') : '';
+                $cf_sync_error  = is_array($pending_entry) ? (string) ($pending_entry['last_error'] ?? '') : '';
+                if (!$cf_synced) {
+                    if ($cf_sync_status === 'dead_letter') {
+                        $cf_queued = false;
+                    } elseif ($pending_entry !== null || (($log['cf_sync_state'] ?? '') === 'queued')) {
+                        $cf_queued = true;
+                    }
                 }
 
                 if ($cf_synced) {
@@ -813,6 +822,8 @@ class WafFileLogger {
             $log['is_banned']       = $is_banned;
             $log['cf_synced']       = $cf_synced;
             $log['cf_queued']       = $cf_queued;
+            $log['cf_sync_failed']  = ($cf_sync_status === 'dead_letter');
+            $log['cf_sync_error']   = $cf_sync_error;
             $log['ban_scope']       = $ban_scope;
             $log['cf_sync_enabled'] = $cf_auto_sync_enabled;
             $log['cf_connected']    = $cf_connected;

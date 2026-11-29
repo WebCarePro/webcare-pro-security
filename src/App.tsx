@@ -2981,8 +2981,19 @@ Source Code,${escapeCsv(code)}
         const cleanRoot = String(root).replace(/\/$/, '');
         const payload = JSON.stringify({ scan_id: activeId, graceful });
 
-        // Prefer keepalive fetch (standard REST headers/cookies across Cloudflare & ModSecurity),
-        // falling back to form-encoded navigator.sendBeacon if fetch throws or is unavailable.
+        // Prefer form-encoded navigator.sendBeacon on unload/pagehide so OS/Chrome teardown delivers reliably
+        // without JSON-Blob preflight drops, falling back to keepalive fetch if unavailable or declined.
+        if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const beaconUrl = nonce
+            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
+            : `${cleanRoot}/scan/handoff`;
+          const sent = navigator.sendBeacon(beaconUrl, new URLSearchParams({
+            scan_id: String(activeId),
+            graceful: '0',
+          }));
+          if (sent) return;
+        }
+
         if (typeof fetch === 'function') {
           fetch(`${cleanRoot}/scan/handoff`, {
             method: 'POST',
@@ -2993,28 +3004,7 @@ Source Code,${escapeCsv(code)}
               ...(nonce ? { 'X-WP-Nonce': nonce } : {}),
             },
             body: payload,
-          }).catch(() => {
-            if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-              const beaconUrl = nonce
-                ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
-                : `${cleanRoot}/scan/handoff`;
-              navigator.sendBeacon(beaconUrl, new URLSearchParams({
-                scan_id: String(activeId),
-                graceful: graceful ? '1' : '0',
-              }));
-            }
-          });
-          return;
-        }
-
-        if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-          const beaconUrl = nonce
-            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
-            : `${cleanRoot}/scan/handoff`;
-          navigator.sendBeacon(beaconUrl, new URLSearchParams({
-            scan_id: String(activeId),
-            graceful: graceful ? '1' : '0',
-          }));
+          }).catch(() => {});
         }
       } catch (_) {}
     };

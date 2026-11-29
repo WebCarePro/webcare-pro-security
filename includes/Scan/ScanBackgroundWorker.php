@@ -160,25 +160,20 @@ final class ScanBackgroundWorker {
     }
 
     /**
-     * Trigger immediate non-blocking loopback request to advance the background scan
-     * without relying on incoming site visitors or WP-Cron's 60-second lock.
+     * Dispatch a cryptographically authenticated HTTP POST to this site's own admin-ajax.php
+     * using wp_safe_remote_post() with host/port validation strictly scoped to the exact own-site URL.
      *
-     * @param int  $scan_id           Target scan ID.
-     * @param bool $bypass_idle_check Whether the loopback worker should bypass the 8s browser idle grace check.
-     * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
+     * @param array<string, mixed> $body            POST form body fields.
+     * @param float                $timeout_seconds Request timeout in seconds.
+     * @return array<string, mixed>|\WP_Error
      */
-    public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false): bool {
-        if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')) {
-            return false;
+    public static function send_self_loopback_post(array $body, float $timeout_seconds = 6.0): array|\WP_Error {
+        if (!function_exists('wp_safe_remote_post')) {
+            return new \WP_Error('http_unavailable', 'WordPress HTTP API is unavailable.');
         }
 
         $ajax_url = admin_url('admin-ajax.php');
-        // Use a brief blocking POST (6.0s) on live servers because handle_loopback_tick() detaches
-        // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
-        // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
-        $max_attempts = $is_testing ? 1 : 2;
-        $dispatched_ok = false;
 
         // Scope WordPress HTTP safe-URL filters strictly to our exact own admin-ajax.php URL because wp_safe_remote_post()
         // forcibly sets reject_unsafe_urls=true (which blocks split-DNS/Docker/Plesk internal IPs and non-standard ports).
@@ -194,41 +189,64 @@ final class ScanBackgroundWorker {
             return $ports;
         };
 
+        if (function_exists('add_filter')) {
+            add_filter('http_request_host_is_external', $allow_self_host, 99, 3);
+            if ($target_port > 0) {
+                add_filter('http_allowed_safe_ports', $allow_self_port, 99, 3);
+            }
+        }
+        try {
+            return wp_safe_remote_post($ajax_url, [
+                'timeout'     => $is_testing ? 1 : max(1.0, $timeout_seconds),
+                'blocking'    => !$is_testing,
+                'redirection' => 0,
+                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                'headers'     => [
+                    'X-WebCare-Loopback' => '1',
+                ],
+                'body'        => $body,
+            ]);
+        } finally {
+            if (function_exists('remove_filter')) {
+                remove_filter('http_request_host_is_external', $allow_self_host, 99);
+                if ($target_port > 0) {
+                    remove_filter('http_allowed_safe_ports', $allow_self_port, 99);
+                }
+            }
+        }
+    }
+
+    /**
+     * Trigger immediate non-blocking loopback request to advance the background scan
+     * without relying on incoming site visitors or WP-Cron's 60-second lock.
+     *
+     * @param int  $scan_id           Target scan ID.
+     * @param bool $bypass_idle_check Whether the loopback worker should bypass the 8s browser idle grace check.
+     * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
+     */
+    public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false): bool {
+        if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')) {
+            return false;
+        }
+
+        // Use a brief blocking POST (6.0s) on live servers because handle_loopback_tick() detaches
+        // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
+        // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        $max_attempts = $is_testing ? 1 : 2;
+        $dispatched_ok = false;
+
         for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
             $token = self::build_loopback_token($scan_id, $bypass_idle_check);
             if ($token === null) {
                 return false;
             }
 
-            if (function_exists('add_filter')) {
-                add_filter('http_request_host_is_external', $allow_self_host, 99, 3);
-                if ($target_port > 0) {
-                    add_filter('http_allowed_safe_ports', $allow_self_port, 99, 3);
-                }
-            }
-            try {
-                $resp = wp_safe_remote_post($ajax_url, [
-                    'timeout'             => $is_testing ? 1 : 6.0,
-                    'blocking'            => !$is_testing,
-                    'redirection'         => 0,
-                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                    'sslverify'           => apply_filters('https_local_ssl_verify', false),
-                    'headers'             => [
-                        'X-WebCare-Loopback' => '1',
-                    ],
-                    'body'                => [
-                        'action' => self::AJAX_ACTION,
-                        'token'  => $token,
-                    ],
-                ]);
-            } finally {
-                if (function_exists('remove_filter')) {
-                    remove_filter('http_request_host_is_external', $allow_self_host, 99);
-                    if ($target_port > 0) {
-                        remove_filter('http_allowed_safe_ports', $allow_self_port, 99);
-                    }
-                }
-            }
+            $resp = self::send_self_loopback_post([
+                'action' => self::AJAX_ACTION,
+                'token'  => $token,
+            ], 6.0);
 
             if ($is_testing) {
                 return true;

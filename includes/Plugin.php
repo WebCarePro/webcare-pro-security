@@ -24,7 +24,14 @@ class Plugin {
 
     private function init(): void {
         $is_cli   = (defined('WP_CLI') && WP_CLI);
-        $is_cron  = (defined('DOING_CRON') && DOING_CRON);
+        $req_uri_early = isset($_SERVER['REQUEST_URI']) ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI']))) : '';
+        // Include ALTERNATE_WP_CRON (?doing_wp_cron=...) and direct wp-cron.php hits because DOING_CRON may be defined on wp_loaded
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Detection only for WP-Cron bootstrap routing
+        $is_cron  = (defined('DOING_CRON') && DOING_CRON)
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+            || isset($_GET['doing_wp_cron'])
+            || str_contains($req_uri_early, 'wp-cron.php')
+            || (defined('ALTERNATE_WP_CRON') && ALTERNATE_WP_CRON);
         $is_admin = is_admin();
 
         // 0. Sandbox & Installation Guard: Prevent third-party kit managers (e.g. Elementor) from crashing during wp_install / Plugin Check sandbox initialization
@@ -202,6 +209,13 @@ class Plugin {
                         \WebCareProScanner\Database\Migration::install();
                     }
                 }, 5);
+                if (!function_exists('wp_doing_ajax') || !wp_doing_ajax()) {
+                    add_action('admin_init', static function (): void {
+                        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\CloudflareIpListSynchronizer')) {
+                            \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::maybe_schedule_admin_recovery_flush();
+                        }
+                    }, 20);
+                }
             }
             self::ensure_uploads_storage_protected();
             \WebCareProScanner\Scan\ScanVaultManager::register();
@@ -224,6 +238,17 @@ class Plugin {
             if (function_exists('is_multisite') && is_multisite()) {
                 add_action('wp_delete_site', [self::class, 'cleanup_deleted_multisite_blog'], 10, 1);
             }
+        } else {
+            // Late-cron fallback for hosts/runners defining DOING_CRON during wp_loaded (priority < 20 before _wp_cron())
+            add_action('wp_loaded', static function (): void {
+                if (defined('DOING_CRON') && DOING_CRON) {
+                    \WebCareProScanner\System\Scheduler::register();
+                    \WebCareProScanner\Backup\DatabaseBackup::init();
+                    \WebCareProScanner\Quarantine\ReinfectionWatchdog::init();
+                    \WebCareProScanner\Firewall\DomainReputationMonitor::init();
+                    \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
+                }
+            }, 5);
         }
 
         if ($is_cli && class_exists('\\WP_CLI')) {

@@ -1028,4 +1028,89 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
         }
     }
+
+    public function test_cloudflare_flush_loopback_uses_cryptographic_verification_and_scoped_post(): void {
+        $origHttpCb = $GLOBALS['wp_mock_http_callback'] ?? null;
+        $origSettings = get_option('webcareproscan_settings', null);
+
+        try {
+            $validToken = \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::build_loopback_token();
+            $this->assertIsString($validToken);
+            $this->assertNotSame('', $validToken);
+
+            // Non-consuming check passes without burning nonce; forged/garbage fail
+            $this->assertIsArray(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::verify_loopback_token($validToken, false));
+            $this->assertTrue(is_wp_error(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::verify_loopback_token('garbage:1', false)));
+            $this->assertTrue(is_wp_error(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::verify_loopback_token(time() . ':nonce123:' . str_repeat('b', 64), false)));
+
+            update_option('webcareproscan_settings', [
+                'waf_enabled'                  => true,
+                'waf_mode'                     => 'enabled',
+                'waf_limit_admin_ajax'         => true,
+                'waf_admin_ajax_limit_per_min' => 0,
+                'waf_guest_ajax_policy'        => 'block',
+            ]);
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+
+            $evaluator = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
+            $ctx = new \WebCareProScanner\Contracts\RequestContext();
+            $ctx->ip = '203.0.113.56';
+            $ctx->method = 'POST';
+            $ctx->uri = '/wp-admin/admin-ajax.php';
+            $ctx->cleanUri = '/wp-admin/admin-ajax.php';
+            $ctx->formParams = [
+                'action' => 'webcare_flush_cf_ban_queue',
+                'token'  => $validToken,
+            ];
+            $ctx->userAgent = 'WordPress/7.0';
+
+            // Signed fresh token passes both burst limiter and guest matrix
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+
+            // Forged token fails closed under guest matrix too
+            update_option('webcareproscan_settings', [
+                'waf_enabled'           => true,
+                'waf_mode'              => 'enabled',
+                'waf_limit_admin_ajax'  => false,
+                'waf_guest_ajax_policy' => 'block',
+            ]);
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+            $forgedCtx = clone $ctx;
+            $forgedCtx->formParams = [
+                'action' => 'webcare_flush_cf_ban_queue',
+                'token'  => time() . ':badnonce:' . str_repeat('c', 64),
+            ];
+            $this->assertNotNull($evaluator->evaluate_runtime_request($forgedCtx));
+
+            // Single-use consume rejects subsequent replay both in verifier and WAF
+            $this->assertIsArray(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::verify_loopback_token($validToken, true));
+            $this->assertTrue(is_wp_error(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::verify_loopback_token($validToken, true)));
+            $this->assertNotNull($evaluator->evaluate_runtime_request($ctx));
+
+            // Background flush trigger uses reliable scoped loopback transport (returns true on 200, false on 403)
+            $GLOBALS['wp_mock_http_callback'] = static fn(): array => [
+                'response' => ['code' => 200, 'message' => 'OK'],
+                'body'     => '{"success":true}',
+            ];
+            $this->assertTrue(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::trigger_background_queue_flush());
+
+            $dir = \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir();
+            @unlink($dir . '/cf-flush-debounce.stamp');
+
+            $GLOBALS['wp_mock_http_callback'] = static fn(): array => [
+                'response' => ['code' => 403, 'message' => 'Forbidden'],
+                'body'     => 'Cloudflare Challenge',
+            ];
+            $this->assertFalse(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::trigger_background_queue_flush());
+            @unlink($dir . '/cf-flush-debounce.stamp');
+        } finally {
+            $GLOBALS['wp_mock_http_callback'] = $origHttpCb;
+            if ($origSettings === null) {
+                delete_option('webcareproscan_settings');
+            } else {
+                update_option('webcareproscan_settings', $origSettings);
+            }
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+        }
+    }
 }

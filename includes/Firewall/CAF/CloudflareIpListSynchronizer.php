@@ -436,10 +436,83 @@ class CloudflareIpListSynchronizer {
     }
 
     /**
-     * Trigger immediate non-blocking loopback request to flush bans without waiting for cron visitor.
-     * Uses a 5-second filesystem stamp inside /webcare-waf/ to avoid wp_options transient writes on shared hosting.
+     * Build a cryptographically signed single-use token for Cloudflare queue flush loopbacks.
+     *
+     * @return string|null Signed token string or null when signing key is unavailable.
      */
-    public static function trigger_background_queue_flush(): void {
+    public static function build_loopback_token(): ?string {
+        $now = time();
+        $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
+        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
+            ? \WebCareProScanner\Security\SecretVault::get_key()
+            : (function_exists('wp_salt') ? wp_salt('auth') : '');
+        if ($salt === '') {
+            return null;
+        }
+        $signature = hash_hmac('sha256', "cf_flush|{$now}|{$random_nonce}", $salt);
+        return "{$now}:{$random_nonce}:{$signature}";
+    }
+
+    /**
+     * Verify a Cloudflare queue flush loopback token (format, 300s timestamp window,
+     * constant-time HMAC signature, and single-use nonce freshness).
+     *
+     * @param string $token         Raw loopback token from POST body.
+     * @param bool   $consume_nonce True when executing the AJAX handler; false for non-mutating WAF checks.
+     * @return array{timestamp: int, nonce: string}|\WP_Error
+     */
+    public static function verify_loopback_token(string $token, bool $consume_nonce = false): array|\WP_Error {
+        $parts = explode(':', $token, 3);
+        if (count($parts) !== 3) {
+            return new \WP_Error('malformed_loopback_token', 'Malformed loopback token.', ['status' => 403]);
+        }
+
+        [$timestamp_raw, $rand_nonce, $sig] = $parts;
+        if (!ctype_digit($timestamp_raw) || $rand_nonce === '' || $sig === '') {
+            return new \WP_Error('malformed_loopback_token', 'Malformed loopback token.', ['status' => 403]);
+        }
+
+        $timestamp = (int) $timestamp_raw;
+        if (abs(time() - $timestamp) > 300) {
+            return new \WP_Error('expired_loopback_token', 'Expired loopback token.', ['status' => 403]);
+        }
+
+        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
+            ? \WebCareProScanner\Security\SecretVault::get_key()
+            : (function_exists('wp_salt') ? wp_salt('auth') : '');
+        if ($salt === '') {
+            return new \WP_Error('secret_vault_unavailable', 'Secret vault unavailable.', ['status' => 403]);
+        }
+
+        $expected_sig = hash_hmac('sha256', "cf_flush|{$timestamp}|{$rand_nonce}", $salt);
+        if (!hash_equals($expected_sig, $sig)) {
+            return new \WP_Error('invalid_loopback_signature', 'Invalid loopback signature.', ['status' => 403]);
+        }
+
+        if (!class_exists(\WebCareProScanner\Security\AtomicNonceStore::class)) {
+            return new \WP_Error('replayed_loopback_nonce', 'Replayed or invalid loopback token.', ['status' => 403]);
+        }
+
+        $nonce_ok = $consume_nonce
+            ? \WebCareProScanner\Security\AtomicNonceStore::consume('cf_flush', $rand_nonce, 300)
+            : !\WebCareProScanner\Security\AtomicNonceStore::is_consumed('cf_flush', $rand_nonce);
+        if (!$nonce_ok) {
+            return new \WP_Error('replayed_loopback_nonce', 'Replayed or invalid loopback token.', ['status' => 403]);
+        }
+
+        return [
+            'timestamp' => $timestamp,
+            'nonce'     => $rand_nonce,
+        ];
+    }
+
+    /**
+     * Trigger immediate loopback request to flush bans without waiting for cron visitor.
+     * Uses a 5-second filesystem stamp inside /webcare-waf/ to avoid wp_options transient writes on shared hosting.
+     *
+     * @return bool True if the loopback endpoint accepted the dispatch.
+     */
+    public static function trigger_background_queue_flush(): bool {
         $now = time();
         if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
             $dir = \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir();
@@ -452,7 +525,7 @@ class CloudflareIpListSynchronizer {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
                     $last_spawn = (int) trim((string) @file_get_contents($stamp_file));
                     if (($now - $last_spawn) < 5) {
-                        return; // Debounce to at most once per 5 seconds (zero SQL)
+                        return false; // Debounce to at most once per 5 seconds (zero SQL)
                     }
                 }
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
@@ -460,32 +533,120 @@ class CloudflareIpListSynchronizer {
             }
         }
 
-        $random_nonce = function_exists('wp_generate_password') ? wp_generate_password(16, false) : bin2hex(random_bytes(8));
-        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
-            ? \WebCareProScanner\Security\SecretVault::get_key()
-            : (function_exists('wp_salt') ? wp_salt('auth') : '');
-        if ($salt === '') {
+        $token = self::build_loopback_token();
+        if ($token === null) {
+            return false;
+        }
+
+        $body = [
+            'action' => 'webcare_flush_cf_ban_queue',
+            'token'  => $token,
+        ];
+
+        if (class_exists(\WebCareProScanner\Scan\ScanBackgroundWorker::class)) {
+            $resp = \WebCareProScanner\Scan\ScanBackgroundWorker::send_self_loopback_post($body, 4.0);
+        } elseif (function_exists('wp_safe_remote_post')) {
+            $resp = wp_safe_remote_post(admin_url('admin-ajax.php'), [
+                'timeout'     => 4.0,
+                'blocking'    => true,
+                'redirection' => 0,
+                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                'body'        => $body,
+            ]);
+        } else {
+            return false;
+        }
+
+        if (is_wp_error($resp)) {
+            self::log_sync_event([
+                'type'   => 'ban_flush_loopback_failed',
+                'status' => 'error',
+                'error'  => substr($resp->get_error_message(), 0, 160),
+            ]);
+            return false;
+        }
+
+        $code = (int) wp_remote_retrieve_response_code($resp);
+        if ($code >= 400 || $code === 0) {
+            self::log_sync_event([
+                'type'   => 'ban_flush_loopback_failed',
+                'status' => 'http_' . $code,
+                'error'  => sprintf('admin-ajax.php returned HTTP %d during Cloudflare ban flush.', $code),
+            ]);
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Self-heal stuck Cloudflare ban queues when an admin visits wp-admin if WP-Cron or loopbacks failed.
+     * Throttled to once every 30s and runs after response detachment so wp-admin adds zero UI latency.
+     */
+    public static function maybe_schedule_admin_recovery_flush(): void {
+        if ((defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) || (function_exists('wp_doing_ajax') && wp_doing_ajax())) {
             return;
         }
-        $signature = hash_hmac('sha256', "cf_flush|{$now}|{$random_nonce}", $salt);
-        $token = "{$now}:{$random_nonce}:{$signature}";
 
-        $ajax_url = admin_url('admin-ajax.php');
-        $post_args = [
-            'timeout'   => 0.01,
-            'blocking'  => false,
-            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-            'sslverify' => apply_filters('https_local_ssl_verify', false),
-            'body'      => [
-                'action' => 'webcare_flush_cf_ban_queue',
-                'token'  => $token,
-            ],
-        ];
-        if (str_starts_with(strtolower($ajax_url), 'https://') && function_exists('wp_safe_remote_post')) {
-            wp_safe_remote_post($ajax_url, $post_args);
-        } else {
-            wp_remote_post($ajax_url, $post_args);
+        $settings = SettingsManager::get_settings();
+        if (empty($settings['cloudflare_enabled']) || empty($settings['cloudflare_api_token']) || empty($settings['cloudflare_zone_id'])) {
+            return;
         }
+
+        $queue = get_option(self::OPTION_BAN_QUEUE, []);
+        if (empty($queue) || !is_array($queue)) {
+            return;
+        }
+
+        $now = time();
+        $has_eligible = false;
+        foreach ($queue as $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $attempts = (int) ($entry['attempts'] ?? 0);
+            $next_retry = (int) ($entry['next_retry'] ?? 0);
+            if ($attempts < 5 && $next_retry <= $now) {
+                $has_eligible = true;
+                break;
+            }
+        }
+        if (!$has_eligible) {
+            return;
+        }
+
+        $cooldown_key = 'webcare_cf_admin_recovery_cooldown';
+        if (get_transient($cooldown_key)) {
+            return;
+        }
+        set_transient($cooldown_key, 1, 30);
+
+        register_shutdown_function(static function (): void {
+            if (function_exists('ignore_user_abort')) {
+                // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+                @ignore_user_abort(true);
+            }
+            if (function_exists('fastcgi_finish_request') || function_exists('litespeed_finish_request')) {
+                if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+                    @session_write_close();
+                }
+                while (ob_get_level() > 0) {
+                    @ob_end_flush();
+                }
+                @flush();
+                if (function_exists('litespeed_finish_request')) {
+                    @litespeed_finish_request();
+                } elseif (function_exists('fastcgi_finish_request')) {
+                    @fastcgi_finish_request();
+                }
+                $sync = new self();
+                $sync->process_sync_queue();
+                return;
+            }
+
+            self::trigger_background_queue_flush();
+        });
     }
 
     /**
@@ -1989,31 +2150,52 @@ class CloudflareIpListSynchronizer {
     public static function handle_loopback_flush(): void {
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $token = isset($_POST['token']) ? sanitize_text_field(wp_unslash($_POST['token'])) : '';
-        $parts = explode(':', $token, 3);
-        if (count($parts) !== 3) {
-            wp_send_json_error(['message' => 'Malformed loopback token.'], 403);
+        $auth = self::verify_loopback_token($token, true);
+        if (is_wp_error($auth)) {
+            wp_send_json_error(['message' => $auth->get_error_message()], 403);
         }
 
-        [$timestamp, $rand_nonce, $sig] = $parts;
-        $now = time();
-        if (abs($now - (int) $timestamp) > 300) {
-            \wp_send_json_error(['message' => 'Expired loopback token.'], 403);
+        if (function_exists('ignore_user_abort')) {
+            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+            @ignore_user_abort(true);
         }
+        if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+            @session_write_close();
+        }
+        $can_finish_early = function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request');
+        if ($can_finish_early && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+            $ack_body = wp_json_encode([
+                'success' => true,
+                'data'    => ['accepted' => true],
+            ]);
+            if (!headers_sent()) {
+                status_header(200);
+                header('Content-Type: application/json; charset=utf-8');
+                header('Cache-Control: no-store, no-cache, must-revalidate');
+                header('X-Accel-Buffering: no');
+                header('Connection: close');
+                $zlib_compressed = filter_var((string) ini_get('zlib.output_compression'), FILTER_VALIDATE_BOOLEAN);
+                if (is_string($ack_body) && !$zlib_compressed) {
+                    header('Content-Length: ' . strlen($ack_body));
+                }
+            }
+            if (is_string($ack_body)) {
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped
+                echo $ack_body;
+            }
+            while (ob_get_level() > 0) {
+                @ob_end_flush();
+            }
+            @flush();
+            if (function_exists('litespeed_finish_request')) {
+                @litespeed_finish_request();
+            } elseif (function_exists('fastcgi_finish_request')) {
+                @fastcgi_finish_request();
+            }
 
-        $salt = class_exists(\WebCareProScanner\Security\SecretVault::class)
-            ? \WebCareProScanner\Security\SecretVault::get_key()
-            : (function_exists('wp_salt') ? wp_salt('auth') : '');
-        if ($salt === '') {
-            \wp_send_json_error(['message' => 'Secret vault unavailable.'], 403);
-        }
-        $expected_sig = hash_hmac('sha256', "cf_flush|{$timestamp}|{$rand_nonce}", $salt);
-        if (!hash_equals($expected_sig, $sig)) {
-            \wp_send_json_error(['message' => 'Invalid loopback signature.'], 403);
-        }
-
-        // Prevent replay attacks by consuming nonce atomically
-        if (!class_exists(\WebCareProScanner\Security\AtomicNonceStore::class) || !\WebCareProScanner\Security\AtomicNonceStore::consume('cf_flush', $rand_nonce, 300)) {
-            \wp_send_json_error(['message' => 'Replayed or invalid loopback token.'], 403);
+            $sync = new self();
+            $sync->process_sync_queue();
+            exit;
         }
 
         $sync = new self();

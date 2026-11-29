@@ -118,7 +118,10 @@ export interface WafIncident {
   matching_entry?: string | null;
   is_banned?: boolean;
   cf_synced?: boolean;
-  ban_scope?: 'edge_synced' | 'local' | 'none';
+  cf_queued?: boolean;
+  cf_sync_failed?: boolean;
+  cf_sync_error?: string;
+  ban_scope?: 'edge_synced' | 'edge_queued' | 'local' | 'none';
   cf_sync_enabled?: boolean;
   cf_connected?: boolean;
   ban_meta?: {
@@ -2903,7 +2906,9 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                         alignItems: 'center',
                                         gap: '3px'
                                       }}
-                                      title="Terminal recorded hit: IP is banned locally and queued for immediate Cloudflare Edge synchronization"
+                                      title={log.cf_sync_error
+                                        ? `Queued for Cloudflare Edge sync (last retry note: ${log.cf_sync_error})`
+                                        : 'Terminal recorded hit: IP is banned locally and queued for immediate Cloudflare Edge synchronization'}
                                     >
                                       <Cloud size={9} /> BANNED • CF SYNCING
                                     </span>
@@ -2918,9 +2923,11 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                         alignItems: 'center',
                                         gap: '3px'
                                       }}
-                                      title="Terminal recorded hit: IP is actively banned locally on Origin Server WAF"
+                                      title={log.cf_sync_failed && log.cf_sync_error
+                                        ? `Banned locally. Cloudflare sync halted after max retries: ${log.cf_sync_error}`
+                                        : 'Terminal recorded hit: IP is actively banned locally on Origin Server WAF'}
                                     >
-                                      <ShieldAlert size={9} /> BANNED
+                                      <ShieldAlert size={9} /> {log.cf_sync_failed ? 'BANNED (CF ERR)' : 'BANNED'}
                                     </span>
                                   )}
                                 </div>

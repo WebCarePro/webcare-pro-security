@@ -9,6 +9,7 @@ use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\Core\TransientRateLimiter;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -238,21 +239,27 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
 
     /**
      * Check whether an incoming AJAX/admin-post request originates from the server/loopback
-     * or carries a cryptographically verified, unconsumed internal background-scan loopback token.
+     * or carries a cryptographically verified, unconsumed internal loopback token.
      */
     private static function is_verified_scan_loopback_request(RequestContext $ctx, string $ajax_action, bool $is_ajax): bool {
         if (FirewallEngine::is_server_origin_or_loopback($ctx->ip)) {
             return true;
         }
-        if (!$is_ajax || $ajax_action !== ScanBackgroundWorker::AJAX_ACTION) {
+        if (!$is_ajax) {
             return false;
         }
         $raw_token = $ctx->formParams['token'] ?? null;
-        if (!is_string($raw_token) || $raw_token === '' || !class_exists(ScanBackgroundWorker::class)) {
+        if (!is_string($raw_token) || $raw_token === '') {
             return false;
         }
         $clean_token = sanitize_text_field(wp_unslash($raw_token));
-        return !is_wp_error(ScanBackgroundWorker::verify_loopback_token($clean_token, false));
+        if ($ajax_action === ScanBackgroundWorker::AJAX_ACTION && class_exists(ScanBackgroundWorker::class)) {
+            return !is_wp_error(ScanBackgroundWorker::verify_loopback_token($clean_token, false));
+        }
+        if ($ajax_action === 'webcare_flush_cf_ban_queue' && class_exists(CloudflareIpListSynchronizer::class)) {
+            return !is_wp_error(CloudflareIpListSynchronizer::verify_loopback_token($clean_token, false));
+        }
+        return false;
     }
 
     /**
@@ -316,7 +323,6 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         if ($tier1_actions === null) {
             $tier1_actions = array_fill_keys([
                 'heartbeat',
-                'webcare_flush_cf_ban_queue',
                 'webcare_ast_bg_tick',
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',
