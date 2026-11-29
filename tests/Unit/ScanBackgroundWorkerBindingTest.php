@@ -1113,4 +1113,94 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             \WebCareProScanner\System\SettingsManager::reset_settings_cache();
         }
     }
+
+    public function test_scan_log_detail_returns_synthesized_interruption_trace_and_manifest_summary(): void {
+        $scanId = 918;
+        $origWpdb = $GLOBALS['wpdb'] ?? null;
+        $manifestPath = null;
+
+        try {
+            $createdUtc = gmdate('Y-m-d H:i:s', time() - 338);
+            $rows = [
+                $scanId => [
+                    'id'               => $scanId,
+                    'status'           => 'aborted',
+                    'scan_target'      => 'full',
+                    'trigger_type'     => 'manual',
+                    'scanned_files'    => 2682,
+                    'total_files'      => 185956,
+                    'duration'         => 338,
+                    'issues_found'     => 0,
+                    'generation_token' => 'tok_918',
+                    'created_at'       => $createdUtc,
+                    'created_at_gmt'   => $createdUtc,
+                    'started_at'       => $createdUtc,
+                ],
+            ];
+
+            $GLOBALS['wpdb'] = new class($rows) extends \wpdb {
+                public array $rows;
+                public function __construct(array $rows) {
+                    $this->rows = $rows;
+                    $this->mock_get_var_callback = static fn(string $q) => 0;
+                }
+                public function get_row(string $query, string $output = 'OBJECT') {
+                    $this->queries[] = $query;
+                    if (preg_match('/WHERE id = (\d+)/', $query, $m) && isset($this->rows[(int) $m[1]])) {
+                        return $this->rows[(int) $m[1]];
+                    }
+                    return null;
+                }
+                public function get_results(string $query, string $output = 'OBJECT') {
+                    $this->queries[] = $query;
+                    return [];
+                }
+            };
+
+            // Ensure no stored interruption option exists so ScanInterruptionForensics::get() synthesizes fallback
+            delete_option(\WebCareProScanner\Scan\ScanInterruptionForensics::OPTION_PREFIX . $scanId);
+            \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+            \WebCareProScanner\Scan\ScanExecutionTrace::log($scanId, 'scan_started', 'Started full filesystem scan');
+            \WebCareProScanner\Scan\ScanExecutionTrace::log($scanId, 'loopback_http_error', 'HTTP 403 challenge on loopback', ['http_status' => 403]);
+
+            $vaultDir = \WebCareProScanner\Scan\ScanVaultManager::get_vault_dir();
+            if (!is_dir($vaultDir)) {
+                mkdir($vaultDir, 0755, true);
+            }
+            $manifestPath = rtrim($vaultDir, '/\\') . "/example_scan{$scanId}_20261129.json";
+            file_put_contents($manifestPath, wp_json_encode([
+                'scan_meta' => [
+                    'scan_id'       => $scanId,
+                    'scanned_files' => 2682,
+                    'total_files'   => 185956,
+                ],
+                'files_count' => 2682,
+            ]));
+
+            $req = new \WP_REST_Request('GET', '/webcare-pro-security/v1/scan/history/' . $scanId);
+            $req->set_param('id', $scanId);
+            $resp = \WebCareProScanner\Api\Controllers\ScanController::get_scan_log_detail($req);
+            $data = is_object($resp) && method_exists($resp, 'get_data') ? $resp->get_data() : $resp;
+
+            $this->assertTrue($data['success'] ?? false);
+            $this->assertIsArray($data['interruption'] ?? null);
+            $this->assertSame(
+                \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT,
+                $data['interruption']['reason_code'] ?? ''
+            );
+            $this->assertIsArray($data['execution_trace'] ?? null);
+            $this->assertCount(2, $data['execution_trace']);
+            $this->assertSame('loopback_http_error', $data['execution_trace'][1]['event'] ?? '');
+            $this->assertIsArray($data['manifest_summary'] ?? null);
+            $this->assertTrue($data['manifest_summary']['exists'] ?? false);
+            $this->assertSame(2682, $data['manifest_summary']['files_count'] ?? 0);
+        } finally {
+            \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+            \WebCareProScanner\Scan\ScanInterruptionForensics::delete($scanId);
+            if ($manifestPath && file_exists($manifestPath)) {
+                @unlink($manifestPath);
+            }
+            $GLOBALS['wpdb'] = $origWpdb;
+        }
+    }
 }

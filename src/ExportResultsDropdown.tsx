@@ -27,6 +27,7 @@ interface ExportResultsDropdownProps {
   scan?: any;
   summary?: any;
   diagnostics?: any;
+  interruption?: any;
   buttonLabel?: string;
   className?: string;
 }
@@ -37,6 +38,7 @@ export default function ExportResultsDropdown({
   scan,
   summary,
   diagnostics,
+  interruption,
   buttonLabel = 'Export Report',
   className = '',
 }: ExportResultsDropdownProps) {
@@ -145,7 +147,7 @@ export default function ExportResultsDropdown({
       enginesActive: diag.engines_active || 10,
       includeSystemInfo: includeSystemInfo,
       environmentSnapshot: cachedSnapshot,
-      interruption: scan?.interruption || null,
+      interruption: interruption ?? scan?.interruption ?? null,
     };
   };
 

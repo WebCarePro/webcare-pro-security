@@ -120,6 +120,7 @@ import { ContextualSubNav } from './components/ContextualSubNav';
 import { WebCareAnimatedLogo } from './components/WebCareAnimatedLogo';
 import { applyWebCareTheme, getWebCareTheme } from './utils/theme';
 import { toast } from './utils/dialog';
+import { normalizeScanLogDetail } from './utils/scanDetailHelpers';
 // Global CSS is now provided by build/global.css
 // import './index.css';
 
@@ -1937,6 +1938,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
         if (scanResultId) {
           loadScanLogDetail(parseInt(scanResultId, 10), false);
         } else {
+          scanDetailRequestSeqRef.current += 1;
           setSelectedScanDetail(null);
         }
       }
@@ -2080,6 +2082,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const [scanHistory, setScanHistory] = useState<ScanData[]>([]);
   const [historyLoading, setHistoryLoading] = useState<boolean>(false);
   const [selectedScanDetail, setSelectedScanDetail] = useState<{ scan: ScanData; summary: RiskSummary; issues: IssueData[]; files_count: number; diagnostics?: ScanDiagnostics; interruption?: any; execution_trace?: any[]; manifest_summary?: any } | null>(null);
+  const scanDetailRequestSeqRef = useRef<number>(0);
   const [expandedLogIssue, setExpandedLogIssue] = useState<number | null>(null);
   const [logIssueSearch, setLogIssueSearch] = useState<string>('');
   const [logSeverityFilter, setLogSeverityFilter] = useState<string>('all');
@@ -2760,21 +2763,14 @@ Source Code,${escapeCsv(code)}
 
   // Load single historical scan log
   const loadScanLogDetail = async (id: number, updateUrl: boolean = true) => {
+    const requestSeq = ++scanDetailRequestSeqRef.current;
     try {
       const res: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${id}` });
+      if (requestSeq !== scanDetailRequestSeqRef.current) {
+        return;
+      }
       if (res?.success) {
-        setSelectedScanDetail({
-          scan: res.scan,
-          summary: res.summary,
-          issues: res.issues || [],
-          files_count: res.files_count || 0,
-          diagnostics: res.diagnostics || res.scan?.diagnostics,
-          interruption: res.interruption || res.scan?.interruption || null,
-          execution_trace: Array.isArray(res.execution_trace)
-            ? res.execution_trace
-            : (Array.isArray(res.interruption?.execution_trace) ? res.interruption.execution_trace : []),
-          manifest_summary: res.manifest_summary || null
-        });
+        setSelectedScanDetail(normalizeScanLogDetail(res));
 
         setExpandedLogIssue(null);
         setLogIssueSearch('');
@@ -2826,6 +2822,7 @@ Source Code,${escapeCsv(code)}
             if (isScanActive) {
               await loadScanHistory();
             } else {
+              scanDetailRequestSeqRef.current += 1;
               setScanHistory([]);
               setSelectedScanDetail(null);
               await loadLatestScan();
@@ -9182,14 +9179,7 @@ Source Code,${escapeCsv(code)}
                 if (res?.success) {
                   setSelectedScanDetail((prev: any) => {
                     if (!prev || prev.scan?.id !== currentScanId) return prev;
-                    return {
-                      ...prev,
-                      scan: res.scan,
-                      summary: res.summary,
-                      issues: res.issues || [],
-                      files_count: res.files_count || 0,
-                      diagnostics: res.diagnostics || res.scan?.diagnostics,
-                    };
+                    return normalizeScanLogDetail(res, prev);
                   });
                 }
               })

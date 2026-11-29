@@ -798,6 +798,35 @@ if (!function_exists('current_time')) {
     }
 }
 
+if (!function_exists('date_i18n')) {
+    function date_i18n(string $format, int|bool $timestamp_with_offset = false, bool $gmt = false): string {
+        $ts = is_int($timestamp_with_offset) ? $timestamp_with_offset : time();
+        return gmdate($format, $ts);
+    }
+}
+
+if (!function_exists('wp_timezone_string')) {
+    function wp_timezone_string(): string {
+        return 'UTC';
+    }
+}
+
+if (!function_exists('wp_timezone')) {
+    function wp_timezone(): \DateTimeZone {
+        return new \DateTimeZone(wp_timezone_string());
+    }
+}
+
+if (!function_exists('get_gmt_from_date')) {
+    function get_gmt_from_date(string $date_string, string $format = 'Y-m-d H:i:s'): string {
+        $dt = date_create($date_string, wp_timezone());
+        if (!$dt) {
+            return '';
+        }
+        return $dt->setTimezone(new \DateTimeZone('UTC'))->format($format);
+    }
+}
+
 if (!function_exists('size_format')) {
     function size_format(int|float $bytes, int $decimals = 0): string {
         $units = ['B', 'KB', 'MB', 'GB', 'TB'];

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, Fragment } from 'react';
+import React, { useState, useEffect, useMemo, useRef, Fragment } from 'react';
 import {
   History,
   Archive,
@@ -56,6 +56,12 @@ import { formatRelativeTime, formatTelemetryDateFull, formatDateTimeComprehensiv
 import { FindingForensicsDrawer } from './components/FindingForensicsDrawer';
 import { EmptyStateCard } from './components/ui/EmptyStateCard';
 import { toast, showConfirm } from './utils/dialog';
+import {
+  normalizeScanLogDetail,
+  resolveScanInterruptionRecord,
+  resolveScanExecutionTrace,
+  buildScanDebugDossier,
+} from './utils/scanDetailHelpers';
 
 interface ScanLogsPageProps {
   apiRequest: (opts: any) => Promise<any>;
@@ -130,6 +136,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
   const [localScanHistory, setLocalScanHistory] = useState<any[]>([]);
   const [localHistoryLoading, setLocalHistoryLoading] = useState<boolean>(true);
   const [localSelectedScanDetail, setLocalSelectedScanDetail] = useState<any>(null);
+  const localScanDetailRequestSeqRef = useRef<number>(0);
   const [localCopiedIssuePath, setLocalCopiedIssuePath] = useState<string | null>(null);
 
   const scanHistory = propScanHistory !== undefined ? propScanHistory : localScanHistory;
@@ -168,21 +175,14 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
   const loadScanHistory = propLoadScanHistory || loadLocalScanHistory;
 
   const loadScanLogDetail = propLoadScanLogDetail || (async (id: number, updateUrl: boolean = true) => {
+    const requestSeq = ++localScanDetailRequestSeqRef.current;
     try {
       const res: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${id}` });
+      if (requestSeq !== localScanDetailRequestSeqRef.current) {
+        return;
+      }
       if (res?.success) {
-        setSelectedScanDetail({
-          scan: res.scan,
-          summary: res.summary,
-          issues: res.issues || [],
-          files_count: res.files_count || 0,
-          diagnostics: res.diagnostics || res.scan?.diagnostics,
-          interruption: res.interruption || res.scan?.interruption || null,
-          execution_trace: Array.isArray(res.execution_trace)
-            ? res.execution_trace
-            : (Array.isArray(res.interruption?.execution_trace) ? res.interruption.execution_trace : []),
-          manifest_summary: res.manifest_summary || null
-        });
+        setSelectedScanDetail(normalizeScanLogDetail(res));
         if (updateUrl) {
           try {
             const url = new URL(window.location.href);
@@ -217,6 +217,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
         method: 'POST'
       });
       if (res?.success) {
+        localScanDetailRequestSeqRef.current += 1;
         setSelectedScanDetail(null);
         toast.success(res?.message || (isScanActive ? 'Past scan logs cleared. Active scan continues running.' : 'All scan history logs have been cleared successfully.'));
         await loadScanHistory();
@@ -934,6 +935,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                 type="button"
                 className="webcare-btn webcare-btn-close-inspector"
                 onClick={() => {
+                  localScanDetailRequestSeqRef.current += 1;
                   setSelectedScanDetail(null);
                   try {
                     const url = new URL(window.location.href);
@@ -950,10 +952,10 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
 
           {/* Interruption Forensic Incident Card (Rendered if scan was stopped prematurely) */}
           {(selectedScanDetail?.interruption || selectedScanDetail?.scan?.interruption || selectedScanDetail?.scan?.status === 'interrupted' || selectedScanDetail?.scan?.status === 'aborted') && (() => {
-            const intData = selectedScanDetail?.interruption || selectedScanDetail?.scan?.interruption || {};
+            const intData = resolveScanInterruptionRecord(selectedScanDetail);
             const isManualAbort = intData.reason_code === 'manual_abort';
             const isAbortedStatus = selectedScanDetail?.scan?.status === 'aborted' || isManualAbort || intData.reason_code === 'cancelled_cleanup' || intData.reason_code === 'orphan_abort';
-            const traceList = Array.isArray(intData.execution_trace) ? intData.execution_trace : [];
+            const traceList = resolveScanExecutionTrace(selectedScanDetail);
             return (
               <div className={`webcare-interruption-dossier-card ${isAbortedStatus ? 'is-aborted' : 'is-error'}`}>
                 <div className="webcare-interruption-header">
@@ -980,22 +982,14 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                       <button
                         type="button"
                         className="webcare-interruption-copy-btn"
-                        onClick={() => {
+                        onClick={async () => {
                           try {
-                            const dump = JSON.stringify({
-                              scan_id: selectedScanDetail?.scan?.id,
-                              status: selectedScanDetail?.scan?.status,
-                              target: selectedScanDetail?.scan?.scan_target,
-                              scanned_files: selectedScanDetail?.scan?.scanned_files,
-                              total_files: selectedScanDetail?.scan?.total_files,
-                              duration: selectedScanDetail?.scan?.duration,
-                              interruption: intData,
-                              execution_trace: Array.isArray(selectedScanDetail?.execution_trace)
-                                ? selectedScanDetail.execution_trace
-                                : (Array.isArray(intData?.execution_trace) ? intData.execution_trace : []),
-                              diagnostics: selectedScanDetail?.diagnostics || null,
-                            }, null, 2);
-                            navigator.clipboard?.writeText(dump);
+                            const dump = JSON.stringify(buildScanDebugDossier(selectedScanDetail), null, 2);
+                            if (!navigator.clipboard?.writeText) {
+                              toast.error('Clipboard API is unavailable in this browser context.');
+                              return;
+                            }
+                            await navigator.clipboard.writeText(dump);
                             toast.success('Copied abort & flight-recorder debug dossier to clipboard.');
                           } catch {
                             toast.error('Could not copy debug dossier.');
@@ -1019,15 +1013,15 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                   <div className="webcare-interruption-cell">
                     <span className="webcare-interruption-label">Progress at Halt</span>
                     <strong className="webcare-interruption-val">
-                      {intData.scanned_files !== undefined ? intData.scanned_files.toLocaleString() : (selectedScanDetail.scan.scanned_files || 0).toLocaleString()} / {intData.total_files !== undefined ? intData.total_files.toLocaleString() : (selectedScanDetail.scan.total_files || 0).toLocaleString()}
-                      <span className="webcare-interruption-sub"> ({intData.progress_percent !== undefined ? `${intData.progress_percent}%` : 'Partial'})</span>
+                      {(typeof intData.scanned_files === 'number' ? intData.scanned_files : (Number(selectedScanDetail?.scan?.scanned_files) || 0)).toLocaleString()} / {(typeof intData.total_files === 'number' ? intData.total_files : (Number(selectedScanDetail?.scan?.total_files) || 0)).toLocaleString()}
+                      <span className="webcare-interruption-sub"> ({intData.progress_percent !== undefined && intData.progress_percent !== null ? `${intData.progress_percent}%` : 'Partial'})</span>
                     </strong>
                   </div>
 
                   <div className="webcare-interruption-cell">
                     <span className="webcare-interruption-label">Memory at Halt</span>
                     <strong className="webcare-interruption-val">
-                      {intData.peak_memory_formatted || selectedScanDetail.diagnostics?.peak_memory_fmt || 'N/A'}
+                      {intData.peak_memory_formatted || selectedScanDetail?.diagnostics?.peak_memory_fmt || 'N/A'}
                       {intData.memory_limit && (
                         <span className="webcare-interruption-sub"> (Limit: {intData.memory_limit})</span>
                       )}
@@ -1037,7 +1031,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                   <div className="webcare-interruption-cell">
                     <span className="webcare-interruption-label">Time Elapsed</span>
                     <strong className="webcare-interruption-val">
-                      {intData.elapsed_seconds !== undefined ? `${intData.elapsed_seconds}s` : (selectedScanDetail.scan.duration ? `${selectedScanDetail.scan.duration}s` : 'N/A')}
+                      {intData.elapsed_seconds !== undefined && intData.elapsed_seconds !== null ? `${intData.elapsed_seconds}s` : (selectedScanDetail?.scan?.duration ? `${selectedScanDetail.scan.duration}s` : 'N/A')}
                       {intData.max_execution_time ? (
                         <span className="webcare-interruption-sub"> (Timeout: {intData.max_execution_time}s)</span>
                       ) : null}
@@ -1108,12 +1102,12 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                     </summary>
                     <div className="webcare-interruption-trace-list">
                       {traceList.map((ev: any, idx: number) => (
-                        <div key={`${ev.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
-                          <span className="webcare-interruption-trace-ts">{ev.ts || ''}</span>
-                          <span className="webcare-interruption-trace-ev">{ev.event || 'event'}</span>
-                          <span>{ev.detail || ''}</span>
+                        <div key={`${ev?.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
+                          <span className="webcare-interruption-trace-ts">{ev?.ts || ''}</span>
+                          <span className="webcare-interruption-trace-ev">{ev?.event || 'event'}</span>
+                          <span>{ev?.detail || ''}</span>
                           <span className="webcare-interruption-trace-meta">
-                            {ev.sapi || ''}{ev.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
+                            {ev?.sapi || ''}{ev?.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
                           </span>
                         </div>
                       ))}
@@ -1126,7 +1120,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
 
           {/* Telemetry Ribbon */}
           {(() => {
-            const diag = selectedScanDetail.diagnostics || selectedScanDetail.scan.diagnostics;
+            const diag = selectedScanDetail?.diagnostics || selectedScanDetail?.scan?.diagnostics;
             return (
               <div className="webcare-inspector-telemetry-ribbon">
                 <div className="webcare-telemetry-items">
@@ -1134,7 +1128,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                     <Clock size={14} color="#38bdf8" />
                     <span className="webcare-metric-label">Execution Duration:</span>
                     <strong className="webcare-metric-val webcare-telemetry-metric-val">
-                      {diag?.duration_formatted || (selectedScanDetail.scan.duration_formatted ? selectedScanDetail.scan.duration_formatted : (selectedScanDetail.scan.duration ? `${selectedScanDetail.scan.duration}s` : 'N/A'))}
+                      {diag?.duration_formatted || (selectedScanDetail?.scan?.duration_formatted ? selectedScanDetail.scan.duration_formatted : (selectedScanDetail?.scan?.duration ? `${selectedScanDetail.scan.duration}s` : 'N/A'))}
                     </strong>
                   </div>
 
@@ -1184,51 +1178,59 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
           {/* Flight-Recorder Timeline for non-interrupted scans (e.g. active/running or completed scans) */}
           {!selectedScanDetail?.interruption &&
             !['interrupted', 'aborted', 'failed'].includes(selectedScanDetail?.scan?.status) &&
-            Array.isArray(selectedScanDetail?.execution_trace) &&
-            selectedScanDetail.execution_trace.length > 0 && (
-              <details className="webcare-interruption-trace-box" style={{ marginTop: '14px' }}>
-                <summary className="webcare-interruption-trace-toggle">
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
-                    <Clock size={13} />
-                    <span>Background &amp; Execution Timeline ({selectedScanDetail.execution_trace.length} recorded events)</span>
-                  </span>
-                  <button
-                    type="button"
-                    className="webcare-interruption-copy-btn"
-                    onClick={(e) => {
-                      e.preventDefault();
-                      try {
-                        const dump = JSON.stringify({
-                          scan_id: selectedScanDetail?.scan?.id,
-                          status: selectedScanDetail?.scan?.status,
-                          target: selectedScanDetail?.scan?.scan_target,
-                          execution_trace: selectedScanDetail.execution_trace,
-                        }, null, 2);
-                        navigator.clipboard?.writeText(dump);
-                        toast.success('Copied scan execution timeline JSON to clipboard.');
-                      } catch {
-                        toast.error('Could not copy execution timeline.');
-                      }
-                    }}
-                  >
-                    <Copy size={12} />
-                    <span>Copy Trace JSON</span>
-                  </button>
-                </summary>
-                <div className="webcare-interruption-trace-list">
-                  {selectedScanDetail.execution_trace.map((ev: any, idx: number) => (
-                    <div key={`${ev.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
-                      <span className="webcare-interruption-trace-ts">{ev.ts || ''}</span>
-                      <span className="webcare-interruption-trace-ev">{ev.event || 'event'}</span>
-                      <span>{ev.detail || ''}</span>
-                      <span className="webcare-interruption-trace-meta">
-                        {ev.sapi || ''}{ev.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </details>
-            )}
+            (() => {
+              const standaloneTrace = resolveScanExecutionTrace(selectedScanDetail);
+              if (standaloneTrace.length === 0) return null;
+              return (
+                <details className="webcare-interruption-trace-box" style={{ marginTop: '14px' }}>
+                  <summary className="webcare-interruption-trace-toggle">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                      <Clock size={13} />
+                      <span>Background &amp; Execution Timeline ({standaloneTrace.length} recorded events)</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="webcare-interruption-copy-btn"
+                      onClick={async (e) => {
+                        e.preventDefault();
+                        try {
+                          const dump = JSON.stringify({
+                            scan_id: selectedScanDetail?.scan?.id ?? null,
+                            status: selectedScanDetail?.scan?.status ?? null,
+                            target: selectedScanDetail?.scan?.scan_target ?? null,
+                            execution_trace: standaloneTrace,
+                            manifest_summary: selectedScanDetail?.manifest_summary ?? null,
+                          }, null, 2);
+                          if (!navigator.clipboard?.writeText) {
+                            toast.error('Clipboard API is unavailable in this browser context.');
+                            return;
+                          }
+                          await navigator.clipboard.writeText(dump);
+                          toast.success('Copied scan execution timeline JSON to clipboard.');
+                        } catch {
+                          toast.error('Could not copy execution timeline.');
+                        }
+                      }}
+                    >
+                      <Copy size={12} />
+                      <span>Copy Trace JSON</span>
+                    </button>
+                  </summary>
+                  <div className="webcare-interruption-trace-list">
+                    {standaloneTrace.map((ev: any, idx: number) => (
+                      <div key={`${ev?.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
+                        <span className="webcare-interruption-trace-ts">{ev?.ts || ''}</span>
+                        <span className="webcare-interruption-trace-ev">{ev?.event || 'event'}</span>
+                        <span>{ev?.detail || ''}</span>
+                        <span className="webcare-interruption-trace-meta">
+                          {ev?.sapi || ''}{ev?.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </details>
+              );
+            })()}
 
           {/* Solo Freelancer 1-on-1 Assistance Banner */}
           {logIssues.length > 0 && (
@@ -1400,6 +1402,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                     scan={selectedScanDetail.scan}
                     summary={selectedScanDetail.summary}
                     diagnostics={selectedScanDetail.diagnostics || selectedScanDetail.scan?.diagnostics}
+                    interruption={selectedScanDetail.interruption ?? selectedScanDetail.scan?.interruption ?? null}
                   />
                 </div>
               </div>
