@@ -934,4 +934,88 @@ final class ScanBackgroundWorkerBindingTest extends TestCase
             delete_transient("webcareproscan_active_scan_last_browser_touch_{$scanId}");
         }
     }
+
+    public function test_trigger_loopback_scopes_wp_safe_url_filters_and_active_scan_exposes_trace_and_env(): void {
+        $scanId = 915;
+        $token = 'tok_915';
+        $origWpdb = $GLOBALS['wpdb'] ?? null;
+        $origHttpCb = $GLOBALS['wp_mock_http_callback'] ?? null;
+        \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+        ScanLock::force_release($scanId);
+
+        try {
+            $ajaxUrl = admin_url('admin-ajax.php');
+            $ajaxHost = strtolower((string) (wp_parse_url($ajaxUrl, PHP_URL_HOST) ?? 'localhost'));
+            $observed = [];
+
+            $GLOBALS['wp_mock_http_callback'] = static function (string $url, array $args) use ($ajaxUrl, $ajaxHost, &$observed): array {
+                $observed['url'] = $url;
+                $observed['self_external'] = apply_filters('http_request_host_is_external', false, $ajaxHost, $ajaxUrl);
+                $observed['other_external'] = apply_filters('http_request_host_is_external', false, 'evil.example.com', 'https://evil.example.com/wp-admin/admin-ajax.php');
+                $observed['other_url_same_host'] = apply_filters('http_request_host_is_external', false, $ajaxHost, 'https://' . $ajaxHost . '/wp-login.php');
+                return [
+                    'response' => ['code' => 200, 'message' => 'OK'],
+                    'body'     => '{}',
+                ];
+            };
+
+            $ok = ScanBackgroundWorker::trigger_loopback_tick($scanId, true);
+            $this->assertTrue($ok);
+            $this->assertSame($ajaxUrl, $observed['url'] ?? '');
+            $this->assertTrue($observed['self_external'] ?? false, 'Own exact admin-ajax.php loopback URL must be allowed even under split-DNS.');
+            $this->assertFalse($observed['other_external'] ?? true, 'Unrelated external hosts must NEVER be exempted.');
+            $this->assertFalse($observed['other_url_same_host'] ?? true, 'Other paths even on same host must NEVER be exempted by loopback filter.');
+            // Filters must be cleanly unhooked after trigger_loopback_tick returns
+            $this->assertFalse(apply_filters('http_request_host_is_external', false, $ajaxHost, $ajaxUrl));
+
+            // Active scan endpoint must expose execution_trace and worker_env diagnostics
+            $this->assertTrue(ScanLock::acquire($scanId, $token));
+            \WebCareProScanner\Scan\ScanExecutionTrace::log($scanId, 'scan_started', 'Queued test files.');
+
+            $GLOBALS['wpdb'] = new class($scanId, $token) extends \wpdb {
+                public string $options = 'wp_options';
+                public array $row;
+                public function __construct(int $id, string $tok) {
+                    $this->row = [
+                        'id'               => $id,
+                        'status'           => 'running',
+                        'generation_token' => $tok,
+                        'scan_target'      => 'full',
+                        'trigger_type'     => 'manual',
+                        'total_files'      => 200,
+                        'scanned_files'    => 10,
+                        'issues_found'     => 0,
+                        'created_at'       => gmdate('Y-m-d H:i:s'),
+                    ];
+                }
+                public function get_row(string $query, string $output = 'OBJECT') {
+                    return $this->row;
+                }
+                public function get_results(string $query, string $output = 'OBJECT') {
+                    return [];
+                }
+                public function get_var(string $query = '') {
+                    return 0;
+                }
+            };
+
+            $req = new \WP_REST_Request('GET', '/webcare-pro-security/v1/scan/active');
+            $req->set_param('from_browser', 1);
+            $res = \WebCareProScanner\Api\Controllers\ScanController::get_active_scan($req);
+            $data = $res instanceof \WP_REST_Response ? $res->get_data() : (array) $res;
+            $this->assertTrue($data['is_running'] ?? false);
+            $this->assertIsArray($data['execution_trace'] ?? null);
+            $this->assertCount(1, $data['execution_trace']);
+            $this->assertSame('scan_started', $data['execution_trace'][0]['event'] ?? '');
+            $this->assertIsArray($data['worker_env'] ?? null);
+            $this->assertArrayHasKey('cron_enabled', $data['worker_env']);
+            $this->assertArrayHasKey('disable_wp_cron', $data['worker_env']);
+            $this->assertArrayHasKey('early_flush', $data['worker_env']);
+        } finally {
+            $GLOBALS['wpdb'] = $origWpdb;
+            $GLOBALS['wp_mock_http_callback'] = $origHttpCb;
+            ScanLock::force_release($scanId, $token);
+            \WebCareProScanner\Scan\ScanExecutionTrace::delete($scanId);
+        }
+    }
 }

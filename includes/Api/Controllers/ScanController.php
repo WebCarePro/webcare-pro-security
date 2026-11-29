@@ -517,13 +517,16 @@ final class ScanController extends AbstractApiController {
         }
 
         return rest_ensure_response([
-            'success'     => true,
-            'scan_id'     => $scan_id,
-            'lease_token' => $lease_token,
-            'total_files' => $total_files,
-            'status'      => 'running',
-            'started_at'  => $now_exact,
-            'telemetry'   => $init_telemetry,
+            'success'         => true,
+            'scan_id'         => $scan_id,
+            'lease_token'     => $lease_token,
+            'total_files'     => $total_files,
+            'status'          => 'running',
+            'started_at'      => $now_exact,
+            'telemetry'       => $init_telemetry,
+            'execution_trace' => class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
+                ? \WebCareProScanner\Scan\ScanExecutionTrace::get($scan_id)
+                : [],
         ]);
     }
 
@@ -2031,6 +2034,11 @@ final class ScanController extends AbstractApiController {
         if (in_array($scan['status'], ['interrupted', 'aborted', 'failed'], true)) {
             $interruption = \WebCareProScanner\Scan\ScanInterruptionForensics::get($scan_id);
         }
+        $execution_trace = is_array($interruption) && isset($interruption['execution_trace'])
+            ? $interruption['execution_trace']
+            : (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
+                ? \WebCareProScanner\Scan\ScanExecutionTrace::get($scan_id)
+                : []);
 
         return rest_ensure_response([
             'success'          => true,
@@ -2040,7 +2048,8 @@ final class ScanController extends AbstractApiController {
             'files_count'      => $files_count,
             'manifest_summary' => $manifest_summary,
             'diagnostics'      => $diagnostics,
-            'interruption' => $interruption,
+            'interruption'     => $interruption,
+            'execution_trace'  => $execution_trace,
         ]);
     }
 
@@ -2685,6 +2694,20 @@ final class ScanController extends AbstractApiController {
             'db_progress'    => is_array($db_progress) ? $db_progress : null,
             'issues_found'   => (int) $running_scan['issues_found'],
             'telemetry'      => $live_telemetry,
+            'execution_trace' => class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
+                ? \WebCareProScanner\Scan\ScanExecutionTrace::get((int) $locked_id)
+                : [],
+            'worker_env'     => [
+                'cron_enabled'    => class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')
+                    ? \WebCareProScanner\System\Cron\CronControlCenter::is_task_enabled(\WebCareProScanner\Scan\ScanBackgroundWorker::CRON_HOOK)
+                    : true,
+                'disable_wp_cron' => defined('DISABLE_WP_CRON') && DISABLE_WP_CRON,
+                'php_sapi'        => (string) (php_sapi_name() ?: 'unknown'),
+                'max_exec_time'   => (int) ini_get('max_execution_time'),
+                'early_flush'     => function_exists('litespeed_finish_request')
+                    ? 'litespeed_finish_request'
+                    : (function_exists('fastcgi_finish_request') ? 'fastcgi_finish_request' : 'none'),
+            ],
             'phase'          => ($trigger_type === 'scheduled') 
                 ? (($scanned >= $total && $total > 0) ? 'deep_audit' : 'batch')
                 : (($remaining > 0) ? 'batch' : 'deep_audit'),
@@ -2896,7 +2919,7 @@ final class ScanController extends AbstractApiController {
                 delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
                 if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
                     \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(1);
-                    \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id, true);
+                    \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id, true, true);
                 }
             }
         }

@@ -180,27 +180,54 @@ final class ScanBackgroundWorker {
         $max_attempts = $is_testing ? 1 : 2;
         $dispatched_ok = false;
 
+        // Scope WordPress HTTP safe-URL filters strictly to our exact own admin-ajax.php URL because wp_safe_remote_post()
+        // forcibly sets reject_unsafe_urls=true (which blocks split-DNS/Docker/Plesk internal IPs and non-standard ports).
+        $target_host = strtolower((string) (wp_parse_url($ajax_url, PHP_URL_HOST) ?? ''));
+        $target_port = (int) (wp_parse_url($ajax_url, PHP_URL_PORT) ?: 0);
+        $allow_self_host = static function (bool $external, string $host, string $url) use ($target_host, $ajax_url): bool {
+            return $external || ($target_host !== '' && strtolower($host) === $target_host && $url === $ajax_url);
+        };
+        $allow_self_port = static function (array $ports) use ($target_port): array {
+            if ($target_port > 0 && !in_array($target_port, $ports, true)) {
+                $ports[] = $target_port;
+            }
+            return $ports;
+        };
+
         for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
             $token = self::build_loopback_token($scan_id, $bypass_idle_check);
             if ($token === null) {
                 return false;
             }
 
-            $resp = wp_safe_remote_post($ajax_url, [
-                'timeout'             => $is_testing ? 1 : 6.0,
-                'blocking'            => !$is_testing,
-                // Strictly allow internal/loopback IP resolution for admin-ajax on Docker / localhost / private IP VPS
-                'reject_unsafe_urls'  => false,
-                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                'sslverify'           => apply_filters('https_local_ssl_verify', false),
-                'headers'             => [
-                    'X-WebCare-Loopback' => '1',
-                ],
-                'body'                => [
-                    'action' => self::AJAX_ACTION,
-                    'token'  => $token,
-                ],
-            ]);
+            if (function_exists('add_filter')) {
+                add_filter('http_request_host_is_external', $allow_self_host, 99, 3);
+                if ($target_port > 0) {
+                    add_filter('http_allowed_safe_ports', $allow_self_port, 99);
+                }
+            }
+            try {
+                $resp = wp_safe_remote_post($ajax_url, [
+                    'timeout'             => $is_testing ? 1 : 6.0,
+                    'blocking'            => !$is_testing,
+                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                    'sslverify'           => apply_filters('https_local_ssl_verify', false),
+                    'headers'             => [
+                        'X-WebCare-Loopback' => '1',
+                    ],
+                    'body'                => [
+                        'action' => self::AJAX_ACTION,
+                        'token'  => $token,
+                    ],
+                ]);
+            } finally {
+                if (function_exists('remove_filter')) {
+                    remove_filter('http_request_host_is_external', $allow_self_host, 99);
+                    if ($target_port > 0) {
+                        remove_filter('http_allowed_safe_ports', $allow_self_port, 99);
+                    }
+                }
+            }
 
             if ($is_testing) {
                 return true;
@@ -361,28 +388,63 @@ final class ScanBackgroundWorker {
     /**
      * Dispatch non-blocking background continuation only after the current request & CronControlCenter lock finish.
      *
-     * @param int  $scan_id           Target scan ID.
-     * @param bool $bypass_idle_check Whether the deferred loopback worker may bypass the 8s browser idle check.
+     * @param int  $scan_id                   Target scan ID.
+     * @param bool $bypass_idle_check         Whether the deferred loopback worker may bypass the 8s browser idle check.
+     * @param bool $inline_fallback_on_fail   When true (e.g. unload handoff), falls back inline in the already-detached
+     *                                        PHP worker if outbound HTTP loopback is blocked by host/proxy.
      */
-    public static function dispatch_deferred_tick(int $scan_id, bool $bypass_idle_check = false): void {
+    public static function dispatch_deferred_tick(int $scan_id, bool $bypass_idle_check = false, bool $inline_fallback_on_fail = false): void {
         if ($scan_id <= 0 || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
             return;
         }
-        static $queued_bypass = [];
-        $already_registered = isset($queued_bypass[$scan_id]);
-        $queued_bypass[$scan_id] = !empty($queued_bypass[$scan_id]) || $bypass_idle_check;
+        static $queued_opts = [];
+        $already_registered = isset($queued_opts[$scan_id]);
+        $queued_opts[$scan_id] = [
+            'bypass'   => !empty($queued_opts[$scan_id]['bypass']) || $bypass_idle_check,
+            'fallback' => !empty($queued_opts[$scan_id]['fallback']) || $inline_fallback_on_fail,
+        ];
         if ($already_registered) {
             return;
         }
-        register_shutdown_function(static function () use ($scan_id, &$queued_bypass): void {
-            $use_bypass = !empty($queued_bypass[$scan_id]);
-            unset($queued_bypass[$scan_id]);
+        register_shutdown_function(static function () use ($scan_id, &$queued_opts): void {
+            $opts = $queued_opts[$scan_id] ?? ['bypass' => false, 'fallback' => false];
+            unset($queued_opts[$scan_id]);
             if (ScanLock::get_locked_scan_id() !== $scan_id) {
                 return;
             }
-            self::trigger_loopback_tick($scan_id, $use_bypass);
+            $use_bypass = !empty($opts['bypass']);
+            $allow_fallback = !empty($opts['fallback']);
+
+            // Detach client response before triggering outbound loopback / inline fallback
+            if ($allow_fallback && (function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request'))) {
+                if (function_exists('ignore_user_abort')) {
+                    // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+                    @ignore_user_abort(true);
+                }
+                if (function_exists('session_status') && session_status() === PHP_SESSION_ACTIVE) {
+                    @session_write_close();
+                }
+                while (ob_get_level() > 0) {
+                    @ob_end_flush();
+                }
+                @flush();
+                if (function_exists('litespeed_finish_request')) {
+                    @litespeed_finish_request();
+                } elseif (function_exists('fastcgi_finish_request')) {
+                    @fastcgi_finish_request();
+                }
+            }
+
+            $dispatched = self::trigger_loopback_tick($scan_id, $use_bypass);
             if (function_exists('spawn_cron')) {
                 @spawn_cron();
+            }
+
+            if (!$dispatched && $allow_fallback && ScanLock::get_locked_scan_id() === $scan_id && (function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request'))) {
+                if (class_exists(ScanExecutionTrace::class)) {
+                    ScanExecutionTrace::log($scan_id, 'loopback_inline_fallback', 'Loopback HTTP failed/blocked during handoff; running detached inline slice fallback.');
+                }
+                self::run_background_step(true, $scan_id);
             }
         });
     }

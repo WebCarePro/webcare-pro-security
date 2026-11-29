@@ -1169,6 +1169,55 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
             );
           })()}
 
+          {/* Flight-Recorder Timeline for non-interrupted scans (e.g. active/running or completed scans) */}
+          {!selectedScanDetail?.interruption &&
+            !['interrupted', 'aborted', 'failed'].includes(selectedScanDetail?.scan?.status) &&
+            Array.isArray(selectedScanDetail?.execution_trace) &&
+            selectedScanDetail.execution_trace.length > 0 && (
+              <details className="webcare-interruption-trace-box" style={{ marginTop: '14px' }}>
+                <summary className="webcare-interruption-trace-toggle">
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
+                    <Clock size={13} />
+                    <span>Background &amp; Execution Timeline ({selectedScanDetail.execution_trace.length} recorded events)</span>
+                  </span>
+                  <button
+                    type="button"
+                    className="webcare-interruption-copy-btn"
+                    onClick={(e) => {
+                      e.preventDefault();
+                      try {
+                        const dump = JSON.stringify({
+                          scan_id: selectedScanDetail?.scan?.id,
+                          status: selectedScanDetail?.scan?.status,
+                          target: selectedScanDetail?.scan?.scan_target,
+                          execution_trace: selectedScanDetail.execution_trace,
+                        }, null, 2);
+                        navigator.clipboard?.writeText(dump);
+                        toast.success('Copied scan execution timeline JSON to clipboard.');
+                      } catch {
+                        toast.error('Could not copy execution timeline.');
+                      }
+                    }}
+                  >
+                    <Copy size={12} />
+                    <span>Copy Trace JSON</span>
+                  </button>
+                </summary>
+                <div className="webcare-interruption-trace-list">
+                  {selectedScanDetail.execution_trace.map((ev: any, idx: number) => (
+                    <div key={`${ev.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
+                      <span className="webcare-interruption-trace-ts">{ev.ts || ''}</span>
+                      <span className="webcare-interruption-trace-ev">{ev.event || 'event'}</span>
+                      <span>{ev.detail || ''}</span>
+                      <span className="webcare-interruption-trace-meta">
+                        {ev.sapi || ''}{ev.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </details>
+            )}
+
           {/* Solo Freelancer 1-on-1 Assistance Banner */}
           {logIssues.length > 0 && (
             <div className="webcare-logs-assistance-banner">

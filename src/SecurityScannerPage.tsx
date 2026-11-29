@@ -85,6 +85,14 @@ export interface SecurityScannerPageProps {
   scanStage: string;
   currentFile: string;
   scanTelemetry: any;
+  scanExecutionTrace?: any[];
+  workerEnv?: {
+    cron_enabled?: boolean;
+    disable_wp_cron?: boolean;
+    php_sapi?: string;
+    max_exec_time?: number;
+    early_flush?: string;
+  } | null;
   scanElapsed: number;
   dbProgress: any;
   activeScanTrigger: string | null;
@@ -190,6 +198,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   scanStage,
   currentFile,
   scanTelemetry,
+  scanExecutionTrace = [],
+  workerEnv = null,
   scanElapsed,
   dbProgress,
   activeScanTrigger,
@@ -1200,6 +1210,71 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   </div>
                 </div>
               </div>
+
+              {(scanExecutionTrace.length > 0 || workerEnv) && (() => {
+                const traceIssues = scanExecutionTrace.filter((ev: any) =>
+                  ['loopback_http_error', 'loopback_rejected', 'bg_batch_error', 'batch_ownership_lost', 'batch_shutdown_recovery'].includes(ev?.event)
+                );
+                const hasCronDisabled = workerEnv?.cron_enabled === false;
+                return (
+                  <details className="webcare-interruption-trace-box" style={{ marginTop: '12px' }} open={traceIssues.length > 0 || hasCronDisabled}>
+                    <summary className="webcare-interruption-trace-toggle">
+                      <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                        <Clock size={13} />
+                        <span>Live Background &amp; Loopback Timeline ({scanExecutionTrace.length} events)</span>
+                        {workerEnv && (
+                          <span className="webcare-interruption-trace-meta">
+                            • {workerEnv.php_sapi || 'php'} • detach: {workerEnv.early_flush || 'none'}
+                            {workerEnv.disable_wp_cron ? ' • DISABLE_WP_CRON=true' : ''}
+                            {hasCronDisabled ? ' • Cron Task Paused' : ''}
+                          </span>
+                        )}
+                        {traceIssues.length > 0 && (
+                          <span className="webcare-log-reason-sub">
+                            {traceIssues[traceIssues.length - 1]?.event}
+                          </span>
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        className="webcare-interruption-copy-btn"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          try {
+                            const dump = JSON.stringify({
+                              worker_env: workerEnv,
+                              execution_trace: scanExecutionTrace,
+                            }, null, 2);
+                            navigator.clipboard?.writeText(dump);
+                            showGlobalToast('success', 'Copied live scan execution trace JSON.');
+                          } catch {
+                            showGlobalToast('error', 'Could not copy trace JSON.');
+                          }
+                        }}
+                      >
+                        <Copy size={12} />
+                        <span>Copy Trace JSON</span>
+                      </button>
+                    </summary>
+                    <div className="webcare-interruption-trace-list">
+                      {scanExecutionTrace.length === 0 ? (
+                        <div className="webcare-interruption-trace-row">
+                          <span className="webcare-interruption-trace-meta">No trace events recorded yet for this scan.</span>
+                        </div>
+                      ) : scanExecutionTrace.map((ev: any, idx: number) => (
+                        <div key={`${ev.ts || idx}-${idx}`} className="webcare-interruption-trace-row">
+                          <span className="webcare-interruption-trace-ts">{ev.ts || ''}</span>
+                          <span className="webcare-interruption-trace-ev">{ev.event || 'event'}</span>
+                          <span>{ev.detail || ''}</span>
+                          <span className="webcare-interruption-trace-meta">
+                            {ev.sapi || ''}{ev.mem_mb ? ` • ${ev.mem_mb}MB` : ''}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </details>
+                );
+              })()}
             </div>
           </div>
         )}

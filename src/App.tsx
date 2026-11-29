@@ -2018,6 +2018,8 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   // Live Audit Telemetry & Resource states
   const [scanElapsed, setScanElapsed] = useState<number>(0);
   const [scanTelemetry, setScanTelemetry] = useState<LiveScanTelemetry | null>(null);
+  const [scanExecutionTrace, setScanExecutionTrace] = useState<any[]>([]);
+  const [workerEnv, setWorkerEnv] = useState<any | null>(null);
   const [dbProgress, setDbProgress] = useState<{
     current_table: string;
     table_index: number;
@@ -2979,15 +2981,8 @@ Source Code,${escapeCsv(code)}
         const cleanRoot = String(root).replace(/\/$/, '');
         const payload = JSON.stringify({ scan_id: activeId, graceful });
 
-        // Prefer navigator.sendBeacon on unload/pagehide so OS/Chrome window teardown delivers the handoff reliably
-        if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
-          const beaconUrl = nonce
-            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
-            : `${cleanRoot}/scan/handoff`;
-          const sent = navigator.sendBeacon(beaconUrl, new Blob([payload], { type: 'application/json' }));
-          if (sent) return;
-        }
-
+        // Prefer keepalive fetch (standard REST headers/cookies across Cloudflare & ModSecurity),
+        // falling back to form-encoded navigator.sendBeacon if fetch throws or is unavailable.
         if (typeof fetch === 'function') {
           fetch(`${cleanRoot}/scan/handoff`, {
             method: 'POST',
@@ -2998,7 +2993,28 @@ Source Code,${escapeCsv(code)}
               ...(nonce ? { 'X-WP-Nonce': nonce } : {}),
             },
             body: payload,
-          }).catch(() => {});
+          }).catch(() => {
+            if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+              const beaconUrl = nonce
+                ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
+                : `${cleanRoot}/scan/handoff`;
+              navigator.sendBeacon(beaconUrl, new URLSearchParams({
+                scan_id: String(activeId),
+                graceful: graceful ? '1' : '0',
+              }));
+            }
+          });
+          return;
+        }
+
+        if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const beaconUrl = nonce
+            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
+            : `${cleanRoot}/scan/handoff`;
+          navigator.sendBeacon(beaconUrl, new URLSearchParams({
+            scan_id: String(activeId),
+            graceful: graceful ? '1' : '0',
+          }));
         }
       } catch (_) {}
     };
@@ -3187,6 +3203,12 @@ Source Code,${escapeCsv(code)}
             }
             if (activeRes.telemetry) {
               setScanTelemetry(activeRes.telemetry);
+            }
+            if (Array.isArray(activeRes.execution_trace)) {
+              setScanExecutionTrace(activeRes.execution_trace);
+            }
+            if (activeRes.worker_env) {
+              setWorkerEnv(activeRes.worker_env);
             }
             if (activeRes.last_file) {
               setCurrentFile(activeRes.last_file);
@@ -3636,6 +3658,12 @@ Source Code,${escapeCsv(code)}
         if (activeRes.telemetry) {
           setScanTelemetry(activeRes.telemetry);
         }
+        if (Array.isArray(activeRes.execution_trace)) {
+          setScanExecutionTrace(activeRes.execution_trace);
+        }
+        if (activeRes.worker_env) {
+          setWorkerEnv(activeRes.worker_env);
+        }
 
         if (lastFile) {
           setCurrentFile(lastFile);
@@ -3689,6 +3717,12 @@ Source Code,${escapeCsv(code)}
         if (activeRes.telemetry) {
           setScanTelemetry(activeRes.telemetry);
         }
+        if (Array.isArray(activeRes.execution_trace)) {
+          setScanExecutionTrace(activeRes.execution_trace);
+        }
+        if (activeRes.worker_env) {
+          setWorkerEnv(activeRes.worker_env);
+        }
 
         if (triggerType === 'scheduled') {
           await monitorBackgroundScan(scanId, total, target, scanned, elapsed);
@@ -3721,6 +3755,8 @@ Source Code,${escapeCsv(code)}
         scanStartTimeRef.current = null;
         setScanElapsed(0);
         setScanTelemetry(null);
+        setScanExecutionTrace([]);
+        setWorkerEnv(null);
         setTargetedScanning(null);
         setProgress(0);
         setTargetedProgress(0);
@@ -3749,6 +3785,7 @@ Source Code,${escapeCsv(code)}
       setScanning(true);
       setProgress(0);
       setScanElapsed(0);
+      setScanExecutionTrace([]);
       scanStartTimeRef.current = Date.now();
       setScanStage(
         targetToUse === 'custom'
@@ -3776,6 +3813,9 @@ Source Code,${escapeCsv(code)}
 
       if (startRes?.telemetry) {
         setScanTelemetry(startRes.telemetry);
+      }
+      if (Array.isArray(startRes?.execution_trace)) {
+        setScanExecutionTrace(startRes.execution_trace);
       }
 
       const scanId = startRes.scan_id;
@@ -5717,6 +5757,8 @@ Source Code,${escapeCsv(code)}
             scanStage={scanStage}
             currentFile={currentFile}
             scanTelemetry={scanTelemetry}
+            scanExecutionTrace={scanExecutionTrace}
+            workerEnv={workerEnv}
             scanElapsed={scanElapsed}
             dbProgress={dbProgress}
             activeScanTrigger={activeScanTrigger}
