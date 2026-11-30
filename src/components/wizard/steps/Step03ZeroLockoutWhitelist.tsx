@@ -24,7 +24,43 @@ interface Step03Props {
   setWhitelistIp: (val: boolean) => void;
   ipWhitelistEntries: WhitelistEntry[];
   setIpWhitelistEntries: (entries: WhitelistEntry[]) => void;
+  onPersistWhitelist?: (nextWhitelistIp: boolean, nextEntries: WhitelistEntry[]) => Promise<boolean>;
+  savingWhitelist?: boolean;
+  whitelistSaveNotice?: { type: 'success' | 'error'; text: string } | null;
 }
+
+const isValidIpOrCidr = (candidate: string): boolean => {
+  const parts = candidate.split('/');
+  if (parts.length > 2) return false;
+  const ip = parts[0].trim();
+  const maskStr = parts.length === 2 ? parts[1].trim() : null;
+  if (maskStr !== null && !/^\d+$/.test(maskStr)) return false;
+
+  const ipv4Match = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(ip);
+  if (ipv4Match) {
+    const octetsValid = [1, 2, 3, 4].every((idx) => {
+      const n = Number(ipv4Match[idx]);
+      return n >= 0 && n <= 255;
+    });
+    if (!octetsValid) return false;
+    if (maskStr !== null) {
+      const prefix = Number(maskStr);
+      return prefix >= 0 && prefix <= 32;
+    }
+    return true;
+  }
+
+  // IPv6 (contains at least two colons and valid hex/colon/mapped-v4 chars)
+  if ((ip.match(/:/g) || []).length >= 2 && /^[0-9a-fA-F:]+(\.\d{1,3}){0,3}$/.test(ip)) {
+    if (maskStr !== null) {
+      const prefix = Number(maskStr);
+      return prefix >= 0 && prefix <= 128;
+    }
+    return true;
+  }
+
+  return false;
+};
 
 export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
   status,
@@ -32,6 +68,9 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
   setWhitelistIp,
   ipWhitelistEntries,
   setIpWhitelistEntries,
+  onPersistWhitelist,
+  savingWhitelist = false,
+  whitelistSaveNotice = null,
 }) => {
   const [newIp, setNewIp] = useState('');
   const [newLabel, setNewLabel] = useState('');
@@ -40,8 +79,21 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
 
   const clientIp = status?.client_ip || '127.0.0.1';
   const supportCode = status?.support_code || '#WEBCARE-SAFE';
+  const isOwnerSaved = !!status?.is_whitelisted;
 
-  const handleAddEntry = () => {
+  const handleToggleOwnerIp = async (nextChecked: boolean) => {
+    setIpError('');
+    const previousChecked = whitelistIp;
+    setWhitelistIp(nextChecked);
+    if (onPersistWhitelist) {
+      const ok = await onPersistWhitelist(nextChecked, ipWhitelistEntries);
+      if (!ok) {
+        setWhitelistIp(previousChecked);
+      }
+    }
+  };
+
+  const handleAddEntry = async () => {
     setIpError('');
     const trimmedIp = newIp.trim();
     if (!trimmedIp) {
@@ -49,15 +101,27 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
       return;
     }
 
-    // Basic format check
-    const isIp = /^([0-9]{1,3}\.){3}[0-9]{1,3}$/.test(trimmedIp) || trimmedIp.includes(':');
-    const isCidr = trimmedIp.includes('/');
-    if (!isIp && !isCidr) {
+    if (!isValidIpOrCidr(trimmedIp)) {
       setIpError('Invalid IP or CIDR notation (e.g. 203.0.113.1 or 198.51.100.0/24).');
       return;
     }
 
-    // Check duplicate
+    // Check duplicate against current Owner IP toggle
+    if (trimmedIp === clientIp) {
+      if (whitelistIp && isOwnerSaved) {
+        setIpError('Your current detected IP is already protected by the Owner IP toggle above.');
+        return;
+      }
+      setWhitelistIp(true);
+      setNewIp('');
+      setNewLabel('');
+      if (onPersistWhitelist) {
+        await onPersistWhitelist(true, ipWhitelistEntries);
+      }
+      return;
+    }
+
+    // Check duplicate in custom entries table
     if (ipWhitelistEntries.some((e) => e.ip === trimmedIp)) {
       setIpError('This IP or CIDR is already in your whitelist table.');
       return;
@@ -69,13 +133,33 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
       created_at: new Date().toISOString().split('T')[0]
     };
 
-    setIpWhitelistEntries([...ipWhitelistEntries, entry]);
+    const previousEntries = ipWhitelistEntries;
+    const nextEntries = [...ipWhitelistEntries, entry];
+    setIpWhitelistEntries(nextEntries);
     setNewIp('');
     setNewLabel('');
+
+    if (onPersistWhitelist) {
+      const ok = await onPersistWhitelist(whitelistIp, nextEntries);
+      if (!ok) {
+        setIpWhitelistEntries(previousEntries);
+        setNewIp(trimmedIp);
+        setNewLabel(newLabel);
+      }
+    }
   };
 
-  const handleRemoveEntry = (ipToRemove: string) => {
-    setIpWhitelistEntries(ipWhitelistEntries.filter((e) => e.ip !== ipToRemove));
+  const handleRemoveEntry = async (ipToRemove: string) => {
+    setIpError('');
+    const previousEntries = ipWhitelistEntries;
+    const nextEntries = ipWhitelistEntries.filter((e) => e.ip !== ipToRemove);
+    setIpWhitelistEntries(nextEntries);
+    if (onPersistWhitelist) {
+      const ok = await onPersistWhitelist(whitelistIp, nextEntries);
+      if (!ok) {
+        setIpWhitelistEntries(previousEntries);
+      }
+    }
   };
 
   const handleCopyOverride = () => {
@@ -117,17 +201,57 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
             </div>
           </div>
 
-          <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer', background: 'var(--webcare-bg-panel, #ffffff)', padding: '8px 14px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}>
-            <input
-              type="checkbox"
-              checked={whitelistIp}
-              onChange={(e) => setWhitelistIp(e.target.checked)}
-              style={{ accentColor: 'var(--webcare-primary, #4f46e5)' }}
-            />
-            <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-              Whitelist My Current IP
-            </span>
-          </label>
+          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: '6px' }}>
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: '10px',
+                cursor: savingWhitelist ? 'wait' : 'pointer',
+                opacity: savingWhitelist ? 0.75 : 1,
+                background: 'var(--webcare-bg-panel, #ffffff)',
+                padding: '8px 14px',
+                borderRadius: '8px',
+                border: '1px solid var(--webcare-border, #cbd5e1)'
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={whitelistIp}
+                disabled={savingWhitelist}
+                onChange={(e) => {
+                  void handleToggleOwnerIp(e.target.checked);
+                }}
+                style={{ accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <span style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                Whitelist My Current IP
+              </span>
+            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap', justifyContent: 'flex-end' }}>
+              {savingWhitelist ? (
+                <span className="webcare-badge-pill webcare-badge-info" style={{ fontSize: '11px', padding: '2px 8px' }}>
+                  Saving to Firewall Rules…
+                </span>
+              ) : isOwnerSaved ? (
+                <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '11px', padding: '2px 8px' }}>
+                  ✓ Saved in Firewall Rules
+                </span>
+              ) : whitelistIp ? (
+                <span className="webcare-badge-pill webcare-badge-warn" style={{ fontSize: '11px', padding: '2px 8px' }}>
+                  Will save on Next Step (or toggle)
+                </span>
+              ) : null}
+              {whitelistSaveNotice && !savingWhitelist && (
+                <span
+                  className={`webcare-badge-pill ${whitelistSaveNotice.type === 'error' ? 'webcare-badge-critical' : 'webcare-badge-clean'}`}
+                  style={{ fontSize: '11px', padding: '2px 8px' }}
+                >
+                  {whitelistSaveNotice.text}
+                </span>
+              )}
+            </div>
+          </div>
         </div>
       </div>
 

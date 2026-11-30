@@ -653,22 +653,31 @@ final class SystemController extends AbstractApiController {
             $waf_settings = [];
         }
 
-        $current_whitelist = (string) get_option('webcareproscan_waf_whitelisted_ips', '');
-        $is_whitelisted = strpos($current_whitelist, $client_ip) !== false;
+        $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
 
-        $ip_whitelist_entries = get_option('webcareproscan_ip_whitelist', []);
-        if (!is_array($ip_whitelist_entries)) {
-            $ip_whitelist_entries = [];
-        }
-        if (empty($ip_whitelist_entries) && !empty($current_whitelist)) {
-            $lines = array_filter(array_map('trim', explode("\n", $current_whitelist)));
-            foreach ($lines as $line) {
-                $ip_whitelist_entries[] = [
-                    'ip'         => $line,
-                    'label'      => __('Allowlisted Address', 'webcare-pro-security'),
-                    'created_at' => current_time('mysql'),
-                ];
+        $current_whitelist = trim((string) ($global_settings['waf_whitelisted_ips'] ?? ''));
+        $whitelist_lines   = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", '', $current_whitelist)))));
+        $is_whitelisted    = in_array($client_ip, $whitelist_lines, true);
+
+        $all_whitelisted = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
+            ? \WebCareProScanner\Firewall\FirewallEngine::get_all_whitelisted_ips()
+            : [];
+        $ip_whitelist_entries = [];
+        foreach ($all_whitelisted as $wl_item) {
+            if (!is_array($wl_item) || empty($wl_item['ip'])) {
+                continue;
             }
+            $wl_ip = trim((string) $wl_item['ip']);
+            if ($wl_ip === '' || $wl_ip === $client_ip) {
+                continue;
+            }
+            $ip_whitelist_entries[] = [
+                'ip'         => $wl_ip,
+                'label'      => (string) ($wl_item['reason'] ?? __('Allowlisted Address', 'webcare-pro-security')),
+                'created_at' => (string) ($wl_item['added_at'] ?? ''),
+            ];
         }
 
         $uid = get_current_user_id();
@@ -682,10 +691,6 @@ final class SystemController extends AbstractApiController {
         $server_info = class_exists('\WebCareProScanner\System\ServerInfo')
             ? \WebCareProScanner\System\ServerInfo::get_info(false)
             : null;
-
-        $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
-            ? \WebCareProScanner\System\SettingsManager::get_settings()
-            : [];
 
         $active_plugin_slugs = class_exists('\WebCareProScanner\Firewall\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::get_active_plugin_slugs()
@@ -1011,6 +1016,66 @@ final class SystemController extends AbstractApiController {
         ], 200);
     }
 
+    private static function is_valid_ip_or_cidr(string $candidate): bool {
+        $candidate = trim($candidate);
+        if ($candidate === '') {
+            return false;
+        }
+        if (filter_var($candidate, FILTER_VALIDATE_IP)) {
+            return true;
+        }
+        if (!str_contains($candidate, '/')) {
+            return false;
+        }
+        [$subnet, $mask] = array_pad(explode('/', $candidate, 2), 2, '');
+        if ($subnet === '' || $mask === '' || !ctype_digit($mask)) {
+            return false;
+        }
+        $mask_int = (int) $mask;
+        if (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            return $mask_int >= 0 && $mask_int <= 32;
+        }
+        if (filter_var($subnet, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            return $mask_int >= 0 && $mask_int <= 128;
+        }
+        return false;
+    }
+
+    /**
+     * Build Step 4 whitelist response arrays directly from canonical firewall storage.
+     *
+     * @return array{is_whitelisted: bool, ip_whitelist: array<int, array<string, string>>, waf_whitelisted_ips: string}
+     */
+    private static function get_canonical_wizard_whitelist_payload(string $client_ip): array {
+        $settings    = class_exists('\WebCareProScanner\System\SettingsManager') ? \WebCareProScanner\System\SettingsManager::get_settings() : [];
+        $raw_text    = trim((string) ($settings['waf_whitelisted_ips'] ?? ''));
+        $lines       = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", '', $raw_text)))));
+        $is_owner_in = in_array($client_ip, $lines, true);
+        $all         = class_exists('\WebCareProScanner\Firewall\FirewallEngine') ? \WebCareProScanner\Firewall\FirewallEngine::get_all_whitelisted_ips() : [];
+        $entries     = [];
+
+        foreach ($all as $item) {
+            if (!is_array($item) || empty($item['ip'])) {
+                continue;
+            }
+            $ip = trim((string) $item['ip']);
+            if ($ip === '' || $ip === $client_ip) {
+                continue;
+            }
+            $entries[] = [
+                'ip'         => $ip,
+                'label'      => (string) ($item['reason'] ?? __('Allowlisted Address', 'webcare-pro-security')),
+                'created_at' => (string) ($item['added_at'] ?? ''),
+            ];
+        }
+
+        return [
+            'is_whitelisted'      => $is_owner_in,
+            'ip_whitelist'        => $entries,
+            'waf_whitelisted_ips' => $raw_text,
+        ];
+    }
+
     /**
      * Atomic save handler for Onboarding Quickstart settings.
      *
@@ -1019,6 +1084,7 @@ final class SystemController extends AbstractApiController {
      */
     public static function save_wizard_settings(\WP_REST_Request $request) {
         $params = $request->get_json_params() ?: [];
+        $is_whitelist_only = !empty($params['whitelist_only']);
 
         // Suppress fragmented option watcher entries so wizard produces 1 clean consolidated event
         if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
@@ -1026,44 +1092,92 @@ final class SystemController extends AbstractApiController {
         }
 
         try {
-            // 1. Whitelist Owner IP & Multi-IP/CIDR Entries
-            $whitelist_updated = false;
+            // 1. Whitelist Owner IP & Multi-IP/CIDR Entries (canonical SettingsManager + FirewallEngine storage)
             $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
-            $existing_ips = (string) get_option('webcareproscan_waf_whitelisted_ips', '');
-            $ip_lines = array_filter(array_map('trim', explode("\n", $existing_ips)));
+            $has_whitelist_toggle = array_key_exists('whitelist_ip', $params);
+            $has_custom_entries   = array_key_exists('ip_whitelist_entries', $params) && is_array($params['ip_whitelist_entries']);
 
-            if (!empty($params['whitelist_ip'])) {
-                if (!in_array($client_ip, $ip_lines, true)) {
-                    $ip_lines[] = $client_ip;
-                    $whitelist_updated = true;
-                }
-            }
+            if ($has_whitelist_toggle || $has_custom_entries) {
+                $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
+                    ? \WebCareProScanner\System\SettingsManager::get_settings()
+                    : [];
+                $existing_raw = trim((string) ($global_settings['waf_whitelisted_ips'] ?? ''));
+                $existing_ips = array_values(array_filter(array_map('trim', explode("\n", str_replace("\r", '', $existing_raw)))));
+                $existing_meta = \WebCareProScanner\Firewall\FirewallEngine::get_all_whitelist_meta();
 
-            $custom_whitelist = $request->get_param('ip_whitelist_entries');
-            if (is_array($custom_whitelist)) {
-                $sanitized_whitelist = [];
-                foreach ($custom_whitelist as $entry) {
-                    if (!is_array($entry) || empty($entry['ip'])) {
-                        continue;
-                    }
-                    $cand = sanitize_text_field((string) $entry['ip']);
-                    if (filter_var($cand, FILTER_VALIDATE_IP) || preg_match('/^[0-9a-fA-F:\.]+\/\d{1,3}$/', $cand)) {
-                        $sanitized_whitelist[] = [
-                            'ip'         => $cand,
-                            'label'      => sanitize_text_field((string) ($entry['label'] ?? __('Setup Studio Whitelist', 'webcare-pro-security'))),
-                            'created_at' => sanitize_text_field((string) ($entry['created_at'] ?? current_time('mysql'))),
-                        ];
-                        if (!in_array($cand, $ip_lines, true)) {
-                            $ip_lines[] = $cand;
-                            $whitelist_updated = true;
+                $desired_map = [];
+                if ($has_custom_entries) {
+                    foreach ($params['ip_whitelist_entries'] as $entry) {
+                        if (!is_array($entry) || empty($entry['ip'])) {
+                            continue;
                         }
+                        $cand = trim(sanitize_text_field((string) $entry['ip']));
+                        if (!self::is_valid_ip_or_cidr($cand)) {
+                            continue;
+                        }
+                        $label = trim(sanitize_text_field((string) ($entry['label'] ?? '')));
+                        $desired_map[$cand] = $label !== '' ? $label : __('Setup Studio Whitelist', 'webcare-pro-security');
+                    }
+                } else {
+                    foreach ($existing_ips as $old_ip) {
+                        if ($old_ip === $client_ip) {
+                            continue;
+                        }
+                        $desired_map[$old_ip] = (string) ($existing_meta[$old_ip]['reason'] ?? __('Trusted access policy approved by administrator', 'webcare-pro-security'));
                     }
                 }
-                update_option('webcareproscan_ip_whitelist', $sanitized_whitelist, false);
+
+                if ($has_whitelist_toggle) {
+                    if (!empty($params['whitelist_ip']) && self::is_valid_ip_or_cidr($client_ip)) {
+                        $desired_map[$client_ip] = $desired_map[$client_ip]
+                            ?? (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator Owner Guarantee (Setup Studio)', 'webcare-pro-security'));
+                    }
+                } elseif (in_array($client_ip, $existing_ips, true)) {
+                    $desired_map[$client_ip] = (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator Owner Guarantee (Setup Studio)', 'webcare-pro-security'));
+                }
+
+                $new_ip_lines = array_keys($desired_map);
+                $current_user = wp_get_current_user();
+                $admin_user   = ($current_user && $current_user->exists()) ? (string) $current_user->user_login : 'admin';
+                $now          = time();
+
+                foreach ($existing_ips as $prev_ip) {
+                    if (!array_key_exists($prev_ip, $desired_map)) {
+                        \WebCareProScanner\Firewall\FirewallEngine::delete_ip_whitelist_meta($prev_ip);
+                    }
+                }
+
+                foreach ($desired_map as $wl_ip => $wl_reason) {
+                    $prev_meta = $existing_meta[$wl_ip] ?? null;
+                    if (!is_array($prev_meta) || ($prev_meta['reason'] ?? '') !== $wl_reason) {
+                        \WebCareProScanner\Firewall\FirewallEngine::set_ip_whitelist_meta($wl_ip, [
+                            'ip'            => $wl_ip,
+                            'reason'        => $wl_reason,
+                            'added_at'      => is_array($prev_meta) && !empty($prev_meta['added_at']) ? (int) $prev_meta['added_at'] : $now,
+                            'added_by'      => is_array($prev_meta) && !empty($prev_meta['added_by']) ? (string) $prev_meta['added_by'] : $admin_user,
+                            'type'          => is_array($prev_meta) && !empty($prev_meta['type']) ? (string) $prev_meta['type'] : 'manual_admin',
+                            'scope'         => is_array($prev_meta) && !empty($prev_meta['scope']) ? (string) $prev_meta['scope'] : 'global',
+                            'allowed_rules' => is_array($prev_meta) && !empty($prev_meta['allowed_rules']) ? (array) $prev_meta['allowed_rules'] : [],
+                            'allowed_cats'  => is_array($prev_meta) && !empty($prev_meta['allowed_cats']) ? (array) $prev_meta['allowed_cats'] : [],
+                            'endpoint'      => is_array($prev_meta) && !empty($prev_meta['endpoint']) ? (string) $prev_meta['endpoint'] : '',
+                            'expires_at'    => is_array($prev_meta) && isset($prev_meta['expires_at']) ? (int) $prev_meta['expires_at'] : 0,
+                        ]);
+                    }
+                }
+
+                if (class_exists('\WebCareProScanner\System\SettingsManager')) {
+                    \WebCareProScanner\System\SettingsManager::save_settings([
+                        'waf_whitelisted_ips' => implode("\n", $new_ip_lines),
+                    ]);
+                }
             }
 
-            if ($whitelist_updated) {
-                update_option('webcareproscan_waf_whitelisted_ips', implode("\n", array_unique($ip_lines)), false);
+            if ($is_whitelist_only) {
+                $wl_payload = self::get_canonical_wizard_whitelist_payload($client_ip);
+                return new \WP_REST_Response(array_merge([
+                    'success' => true,
+                    'message' => __('IP whitelist synchronized with Firewall Rules.', 'webcare-pro-security'),
+                ], $wl_payload), 200);
             }
 
             // 2. Archetype & Profile
@@ -1512,12 +1626,19 @@ final class SystemController extends AbstractApiController {
                 }
             }
 
-            // 8. Recompile Pre-Boot Micro-WAF Snapshot with all updated exemptions & rules
+            // 8. Recompile Pre-Boot Micro-WAF Snapshot (without overwriting a neutralized NOOP stub)
             if (class_exists('\\WebCareProScanner\\Core\\CompiledStackManifest')) {
                 \WebCareProScanner\Core\CompiledStackManifest::compile();
             }
             if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-                \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+                $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
+                if (
+                    \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed()
+                    || \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime()
+                    || (file_exists($compiled_path) && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path))
+                ) {
+                    \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+                }
             }
 
             // 9. Save Step Progress & Completion Status
@@ -1561,10 +1682,12 @@ final class SystemController extends AbstractApiController {
             );
         }
 
-        return new \WP_REST_Response([
+        $wl_payload = self::get_canonical_wizard_whitelist_payload(\WebCareProScanner\Firewall\FirewallEngine::get_client_ip());
+
+        return new \WP_REST_Response(array_merge([
             'success' => true,
             'message' => __('WebCare Protection Quickstart successfully configured.', 'webcare-pro-security'),
-        ], 200);
+        ], $wl_payload), 200);
     }
 
     /**

@@ -256,6 +256,8 @@ export const SetupWizard = () => {
   const [aiProvider, setAiProvider] = useState<string>('gemini');
   const [aiApiKey, setAiApiKey] = useState<string>('');
   const [aiModel, setAiModel] = useState<string>('gemini-3.5-flash-lite');
+  const [savingWhitelist, setSavingWhitelist] = useState<boolean>(false);
+  const [whitelistSaveNotice, setWhitelistSaveNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Step 14: Data Governance & Audit Ledger
   const [governanceSettings, setGovernanceSettings] = useState<any>({
@@ -274,7 +276,13 @@ export const SetupWizard = () => {
     setStatus(res);
     if (res.detected_archetype) setArchetype(res.detected_archetype);
     if (res.admin_email) setAlertEmail(res.admin_email);
-    if (res.is_whitelisted) setWhitelistIp(true);
+    if (typeof res.is_whitelisted === 'boolean') {
+      if (res.is_whitelisted) {
+        setWhitelistIp(true);
+      } else if (!updateStepAndMode || res.wizard_completed || Number(res.wizard_current_step || 1) > 4) {
+        setWhitelistIp(false);
+      }
+    }
     if (res.scan_schedule) setScanSchedule(res.scan_schedule);
 
     if (updateStepAndMode) {
@@ -308,7 +316,7 @@ export const SetupWizard = () => {
     }
 
     // State Re-Hydration: IP Whitelist
-    if (Array.isArray(res.ip_whitelist) && res.ip_whitelist.length > 0) {
+    if (Array.isArray(res.ip_whitelist)) {
       setIpWhitelistEntries(res.ip_whitelist);
     }
 
@@ -498,6 +506,62 @@ export const SetupWizard = () => {
     }
   };
 
+  const handlePersistWizardWhitelist = async (
+    nextWhitelistIp: boolean,
+    nextEntries: Array<{ ip: string; label: string; created_at?: string }>
+  ): Promise<boolean> => {
+    setSavingWhitelist(true);
+    setWhitelistSaveNotice(null);
+    try {
+      const res = await apiRequest({
+        path: '/wizard/save',
+        method: 'POST',
+        data: {
+          whitelist_only: true,
+          is_intermediate_step: true,
+          whitelist_ip: nextWhitelistIp,
+          ip_whitelist_entries: nextEntries,
+        },
+      });
+      if (!res?.success) {
+        setWhitelistSaveNotice({
+          type: 'error',
+          text: res?.message || 'Failed to save IP whitelist to Firewall Rules.',
+        });
+        return false;
+      }
+      setStatus((prev) =>
+        prev
+          ? {
+              ...prev,
+              is_whitelisted:
+                typeof res.is_whitelisted === 'boolean' ? res.is_whitelisted : nextWhitelistIp,
+              ip_whitelist: Array.isArray(res.ip_whitelist) ? res.ip_whitelist : nextEntries,
+            }
+          : prev
+      );
+      if (typeof res.is_whitelisted === 'boolean') {
+        setWhitelistIp(res.is_whitelisted);
+      }
+      if (Array.isArray(res.ip_whitelist)) {
+        setIpWhitelistEntries(res.ip_whitelist);
+      }
+      setWhitelistSaveNotice({
+        type: 'success',
+        text: res.message || 'Saved to Firewall Rules IP Whitelist.',
+      });
+      return true;
+    } catch (err: any) {
+      setWhitelistSaveNotice({
+        type: 'error',
+        text: err?.message || 'Failed to save IP whitelist to Firewall Rules.',
+      });
+      return false;
+    } finally {
+      setSavingWhitelist(false);
+    }
+  };
+
   // Load initial status with complete state re-hydration
   useEffect(() => {
     let isMounted = true;
@@ -638,7 +702,7 @@ export const SetupWizard = () => {
 
     setSavingStep(true);
     try {
-      await apiRequest({
+      const saveRes = await apiRequest({
         path: '/wizard/save',
         method: 'POST',
         data: {
@@ -646,6 +710,18 @@ export const SetupWizard = () => {
           is_intermediate_step: true,
         },
       });
+      if (saveRes && (typeof saveRes.is_whitelisted === 'boolean' || Array.isArray(saveRes.ip_whitelist))) {
+        setStatus((prev) =>
+          prev
+            ? {
+                ...prev,
+                is_whitelisted:
+                  typeof saveRes.is_whitelisted === 'boolean' ? saveRes.is_whitelisted : prev.is_whitelisted,
+                ip_whitelist: Array.isArray(saveRes.ip_whitelist) ? saveRes.ip_whitelist : prev.ip_whitelist,
+              }
+            : prev
+        );
+      }
     } catch (e) {
       console.warn('Silent save on step advance warning', e);
     } finally {
@@ -919,6 +995,9 @@ export const SetupWizard = () => {
             setWhitelistIp={setWhitelistIp}
             ipWhitelistEntries={ipWhitelistEntries}
             setIpWhitelistEntries={setIpWhitelistEntries}
+            onPersistWhitelist={handlePersistWizardWhitelist}
+            savingWhitelist={savingWhitelist}
+            whitelistSaveNotice={whitelistSaveNotice}
           />
         );
       case 5:
@@ -1129,6 +1208,9 @@ export const SetupWizard = () => {
               setWhitelistIp={setWhitelistIp}
               ipWhitelistEntries={ipWhitelistEntries}
               setIpWhitelistEntries={setIpWhitelistEntries}
+              onPersistWhitelist={handlePersistWizardWhitelist}
+              savingWhitelist={savingWhitelist}
+              whitelistSaveNotice={whitelistSaveNotice}
             />
 
             {/* Alert Email & Learning Mode Card */}
@@ -1269,6 +1351,9 @@ export const SetupWizard = () => {
               setWhitelistIp={setWhitelistIp}
               ipWhitelistEntries={ipWhitelistEntries}
               setIpWhitelistEntries={setIpWhitelistEntries}
+              onPersistWhitelist={handlePersistWizardWhitelist}
+              savingWhitelist={savingWhitelist}
+              whitelistSaveNotice={whitelistSaveNotice}
             />
           </div>
         );

@@ -1224,4 +1224,157 @@ final class CustomerTrustAndAtomicLimitsTest extends TestCase {
         $this->assertTrue($batchData['settings']['waf_enable_progressive_warnings'] ?? false);
         $this->assertSame('https://example.com/contact', $batchData['settings']['waf_contact_support_url'] ?? null);
     }
+
+    public function test_wizard_whitelist_persists_to_canonical_firewall_whitelist_and_syncs_status(): void {
+        $prevUserCan = $GLOBALS['wp_mock_current_user_can'] ?? null;
+        $prevUserId  = function_exists('get_current_user_id') ? get_current_user_id() : 0;
+        \wp_set_current_user(1);
+        $GLOBALS['wp_mock_current_user_can'] = true;
+
+        $prevRemoteAddr   = $_SERVER['REMOTE_ADDR'] ?? null;
+        $prevCfConnecting = $_SERVER['HTTP_CF_CONNECTING_IP'] ?? null;
+        $prevForwardedFor = $_SERVER['HTTP_X_FORWARDED_FOR'] ?? null;
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.42';
+        unset($_SERVER['HTTP_CF_CONNECTING_IP'], $_SERVER['HTTP_X_FORWARDED_FOR']);
+        \WebCareProScanner\Firewall\FirewallEngine::reset_client_ip_cache();
+
+        try {
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_whitelisted_ips' => '']);
+            delete_option('webcareproscan_waf_whitelisted_ips_meta');
+
+            // 1. Save Owner IP + custom IPs/CIDRs via fast wizard whitelist persistence
+            $saveReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/wizard/save');
+            $saveReq->set_header('content-type', 'application/json');
+            $saveReq->set_body((string) wp_json_encode([
+                'whitelist_only'       => true,
+                'is_intermediate_step' => true,
+                'whitelist_ip'         => true,
+                'ip_whitelist_entries' => [
+                    [
+                        'ip'    => '203.0.113.55',
+                        'label' => 'Lead Dev Office',
+                    ],
+                    [
+                        'ip'    => '192.0.2.0/24',
+                        'label' => 'Studio Subnet',
+                    ],
+                ],
+            ]));
+
+            $saveRes  = \WebCareProScanner\Api\Controllers\SystemController::save_wizard_settings($saveReq);
+            $this->assertNotInstanceOf(\WP_Error::class, $saveRes);
+            $saveData = ($saveRes instanceof \WP_REST_Response) ? $saveRes->get_data() : $saveRes;
+
+            $this->assertTrue($saveData['success'] ?? false);
+            $this->assertTrue($saveData['is_whitelisted'] ?? false);
+
+            $savedIps = array_map(
+                static fn(string $line): string => trim($line),
+                explode("\n", (string) (\WebCareProScanner\System\SettingsManager::get_settings()['waf_whitelisted_ips'] ?? ''))
+            );
+            $savedIps = array_values(array_filter($savedIps, static fn(string $v): bool => $v !== ''));
+            $this->assertContains('198.51.100.42', $savedIps);
+            $this->assertContains('203.0.113.55', $savedIps);
+            $this->assertContains('192.0.2.0/24', $savedIps);
+
+            // Verify canonical FirewallController::get_firewall_whitelist() & FirewallEngine expose all three immediately
+            $fwReq  = new \WP_REST_Request('GET', '/webcare-pro-security/v1/firewall/whitelist');
+            $fwRes  = \WebCareProScanner\Api\Controllers\FirewallController::get_firewall_whitelist($fwReq);
+            $fwData = ($fwRes instanceof \WP_REST_Response) ? $fwRes->get_data() : $fwRes;
+            $fwIps  = array_column($fwData['whitelisted_ips'] ?? [], 'ip');
+            $this->assertContains('198.51.100.42', $fwIps);
+            $this->assertContains('203.0.113.55', $fwIps);
+            $this->assertContains('192.0.2.0/24', $fwIps);
+
+            $reasonsByIp = [];
+            foreach (($fwData['whitelisted_ips'] ?? []) as $entry) {
+                if (is_array($entry) && !empty($entry['ip'])) {
+                    $reasonsByIp[(string) $entry['ip']] = (string) ($entry['reason'] ?? '');
+                }
+            }
+            $this->assertSame('Lead Dev Office', $reasonsByIp['203.0.113.55'] ?? '');
+            $this->assertSame('Studio Subnet', $reasonsByIp['192.0.2.0/24'] ?? '');
+
+            // Verify wizard/status re-hydrates is_whitelisted + custom ip_whitelist without owner duplicate
+            $statusReq  = new \WP_REST_Request('GET', '/webcare-pro-security/v1/wizard/status');
+            $statusData = \WebCareProScanner\Api\Controllers\SystemController::get_wizard_status($statusReq)->get_data();
+            $this->assertSame('198.51.100.42', $statusData['client_ip'] ?? null);
+            $this->assertTrue($statusData['is_whitelisted'] ?? false);
+            $wizardCustomIps = array_column($statusData['ip_whitelist'] ?? [], 'ip');
+            $this->assertNotContains('198.51.100.42', $wizardCustomIps);
+            $this->assertContains('203.0.113.55', $wizardCustomIps);
+            $this->assertContains('192.0.2.0/24', $wizardCustomIps);
+
+            // 2. Remove one custom IP via wizard save -> disappears from SettingsManager & FirewallController immediately
+            $removeEntryReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/wizard/save');
+            $removeEntryReq->set_header('content-type', 'application/json');
+            $removeEntryReq->set_body((string) wp_json_encode([
+                'whitelist_only'       => true,
+                'is_intermediate_step' => true,
+                'whitelist_ip'         => true,
+                'ip_whitelist_entries' => [
+                    [
+                        'ip'    => '192.0.2.0/24',
+                        'label' => 'Studio Subnet',
+                    ],
+                ],
+            ]));
+            \WebCareProScanner\Api\Controllers\SystemController::save_wizard_settings($removeEntryReq);
+
+            $fwAfterRemove = \WebCareProScanner\Api\Controllers\FirewallController::get_firewall_whitelist($fwReq);
+            $fwIpsAfterRemove = array_column((($fwAfterRemove instanceof \WP_REST_Response) ? $fwAfterRemove->get_data() : $fwAfterRemove)['whitelisted_ips'] ?? [], 'ip');
+            $this->assertContains('198.51.100.42', $fwIpsAfterRemove);
+            $this->assertNotContains('203.0.113.55', $fwIpsAfterRemove);
+            $this->assertContains('192.0.2.0/24', $fwIpsAfterRemove);
+
+            // 3. Uncheck Owner IP -> removes only 198.51.100.42 while keeping custom CIDR intact
+            $uncheckOwnerReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/wizard/save');
+            $uncheckOwnerReq->set_header('content-type', 'application/json');
+            $uncheckOwnerReq->set_body((string) wp_json_encode([
+                'whitelist_only'       => true,
+                'is_intermediate_step' => true,
+                'whitelist_ip'         => false,
+                'ip_whitelist_entries' => [
+                    [
+                        'ip'    => '192.0.2.0/24',
+                        'label' => 'Studio Subnet',
+                    ],
+                ],
+            ]));
+            \WebCareProScanner\Api\Controllers\SystemController::save_wizard_settings($uncheckOwnerReq);
+
+            $statusAfterUncheck = \WebCareProScanner\Api\Controllers\SystemController::get_wizard_status($statusReq)->get_data();
+            $this->assertFalse($statusAfterUncheck['is_whitelisted'] ?? true);
+
+            $fwAfterUncheck = \WebCareProScanner\Api\Controllers\FirewallController::get_firewall_whitelist($fwReq);
+            $fwIpsAfterUncheck = array_column((($fwAfterUncheck instanceof \WP_REST_Response) ? $fwAfterUncheck->get_data() : $fwAfterUncheck)['whitelisted_ips'] ?? [], 'ip');
+            $this->assertNotContains('198.51.100.42', $fwIpsAfterUncheck);
+            $this->assertContains('192.0.2.0/24', $fwIpsAfterUncheck);
+        } finally {
+            \WebCareProScanner\System\SettingsManager::save_settings(['waf_whitelisted_ips' => '']);
+            delete_option('webcareproscan_waf_whitelisted_ips_meta');
+            \wp_set_current_user($prevUserId);
+            if ($prevUserCan === null) {
+                unset($GLOBALS['wp_mock_current_user_can']);
+            } else {
+                $GLOBALS['wp_mock_current_user_can'] = $prevUserCan;
+            }
+            if ($prevRemoteAddr === null) {
+                unset($_SERVER['REMOTE_ADDR']);
+            } else {
+                $_SERVER['REMOTE_ADDR'] = $prevRemoteAddr;
+            }
+            if ($prevCfConnecting === null) {
+                unset($_SERVER['HTTP_CF_CONNECTING_IP']);
+            } else {
+                $_SERVER['HTTP_CF_CONNECTING_IP'] = $prevCfConnecting;
+            }
+            if ($prevForwardedFor === null) {
+                unset($_SERVER['HTTP_X_FORWARDED_FOR']);
+            } else {
+                $_SERVER['HTTP_X_FORWARDED_FOR'] = $prevForwardedFor;
+            }
+            \WebCareProScanner\Firewall\FirewallEngine::reset_client_ip_cache();
+        }
+    }
 }
