@@ -704,6 +704,7 @@ final class ScanBackgroundWorker {
                 $audit_request->set_param('scan_id', $locked_id);
                 $audit_request->set_param('lease_token', $lease_token);
                 $audit_request->set_param('target', $scan_row['scan_target'] ?? 'full');
+                $audit_request->set_param('background_mode', true);
 
                 $audit_res = ScanController::run_deep_audit($audit_request);
                 self::unschedule_continuation();

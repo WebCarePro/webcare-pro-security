@@ -1394,4 +1394,34 @@ final class CustomerTrustAndAtomicLimitsTest extends TestCase {
         $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('C:47:"Laravel\\SerializableClosure\\SerializableClosure":10:{serialized}'));
         $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('O:55:"Laravel\\SerializableClosure\\UnsignedSerializableClosure":1:{s:1:"x";N;}'));
     }
+
+    public function test_enrich_issues_skips_eager_db_row_hydration_and_caps_snippet_memory(): void {
+        $huge_snippet = str_repeat('X', 65536);
+        $issues = [];
+        for ($i = 1; $i <= 50; $i++) {
+            $issues[] = [
+                'id'           => $i,
+                'scan_id'      => 99,
+                'engine'       => 'database-table',
+                'type'         => 'suspicious_option_value',
+                'severity'     => 'medium',
+                'status'       => 'open',
+                'file_path'    => "wp_options.option_value [ID: {$i}]",
+                'line_number'  => null,
+                'code_snippet' => $huge_snippet,
+                'evidence'     => 'Matched base64_decode pattern',
+                'description'  => 'Suspicious option payload',
+            ];
+        }
+
+        $mem_before = memory_get_usage(false);
+        $enriched   = \WebCareProScanner\Api\Controllers\ScanController::enrich_issues($issues);
+        $mem_after  = memory_get_usage(false);
+
+        $this->assertCount(50, $enriched);
+        $this->assertArrayNotHasKey('db_row', $enriched[0], 'enrich_issues() must never eagerly SELECT * entire DB rows in bulk.');
+        $this->assertTrue($enriched[0]['is_db_table'] ?? false);
+        $this->assertLessThanOrEqual(2100, strlen((string) ($enriched[0]['code_snippet'] ?? '')), 'code_snippet must be capped cleanly.');
+        $this->assertLessThan(8 * 1024 * 1024, max(0, $mem_after - $mem_before), 'Bulk enrichment must stay memory-safe.');
+    }
 }

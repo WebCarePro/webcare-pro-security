@@ -1371,18 +1371,17 @@ final class ScanController extends AbstractApiController {
             // Prune any duplicate issue rows to ensure clean database storage
             self::prune_duplicate_issues($scan_id);
 
-            // Calculate final risk score across all findings (decorating whitelist status)
-            $all_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d";
+            // Calculate final risk score across lightweight columns only (never load full row blobs or enrich inside scoring)
+            $all_iss_sql = "SELECT id, severity, status, type, file_path, SUBSTRING(description, 1, 255) AS description FROM `{$table_issues}` WHERE scan_id = %d";
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
             $all_scan_issues = $wpdb->get_results(
                 // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
                 $wpdb->prepare($all_iss_sql, $scan_id),
                 ARRAY_A
-            );
-            $enriched_issues = self::enrich_issues($all_scan_issues);
+            ) ?: [];
 
             $scorer = new RiskScorer();
-            $summary = $scorer->calculate($enriched_issues);
+            $summary = $scorer->calculate($all_scan_issues);
 
             $cnt_sql = "SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'";
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -1572,7 +1571,7 @@ final class ScanController extends AbstractApiController {
                 }
 
                 // Critical or High threats event
-                $critical_or_high = array_filter($enriched_issues, function($iss) {
+                $critical_or_high = array_filter($all_scan_issues, function($iss) {
                     $sev = is_array($iss) ? ($iss['severity'] ?? '') : ($iss->severity ?? '');
                     return in_array($sev, ['critical', 'high'], true);
                 });
@@ -1589,6 +1588,27 @@ final class ScanController extends AbstractApiController {
                     ]);
                 }
             }
+
+            $is_background_worker = !empty($request->get_param('background_mode'));
+            if ($is_background_worker) {
+                return rest_ensure_response([
+                    'success'     => true,
+                    'summary'     => $summary,
+                    'issues'      => [],
+                    'diagnostics' => $diagnostics,
+                    'status'      => 'completed'
+                ]);
+            }
+
+            // Enrich only bounded latest-view slice on foreground completion so massive finding sets never exhaust memory
+            $fg_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id ASC LIMIT 500";
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $fg_issues = $wpdb->get_results(
+                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                $wpdb->prepare($fg_iss_sql, $scan_id),
+                ARRAY_A
+            ) ?: [];
+            $enriched_issues = self::enrich_issues($fg_issues);
 
             return rest_ensure_response([
                 'success'     => true,
@@ -3670,9 +3690,22 @@ final class ScanController extends AbstractApiController {
      * @return array
      */
     public static function enrich_issues(array $issues) {
-        $norm_abspath = wp_normalize_path(ABSPATH);
+        if (empty($issues)) {
+            return $issues;
+        }
 
+        $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
+        $is_parent_wp_config_real = realpath(dirname(ABSPATH) . '/wp-config.php');
+        $db_mgr = null;
+        $pk_cache = [];
+        $admin_options_cache = null;
+        $prev_suspend_cache = function_exists('wp_suspend_cache_addition') ? wp_suspend_cache_addition(true) : null;
+
+        try {
         foreach ($issues as &$item) {
+            if (!empty($item['code_snippet']) && is_string($item['code_snippet']) && strlen($item['code_snippet']) > 2048) {
+                $item['code_snippet'] = substr($item['code_snippet'], 0, 2048) . "\n... [truncated]";
+            }
             $filePath = $item['file_path'] ?? '';
             $engine = $item['engine'] ?? '';
             $type = $item['type'] ?? '';
@@ -3795,9 +3828,11 @@ final class ScanController extends AbstractApiController {
                     $item['author_url'] = $comment->comment_author_url ?: '';
                     $item['author_ip'] = $comment->comment_author_IP ?: '';
                     $item['comment_date'] = $comment->comment_date ?: '';
-                    $item['comment_content'] = $comment->comment_content ?: '';
+                    $raw_comment = (string) ($comment->comment_content ?: '');
+                    $truncated_comment = strlen($raw_comment) > 2048 ? substr($raw_comment, 0, 2048) . "\n... [truncated]" : $raw_comment;
+                    $item['comment_content'] = $truncated_comment;
                     if (empty($item['code_snippet'])) {
-                        $item['code_snippet'] = $comment->comment_content ?: '';
+                        $item['code_snippet'] = $truncated_comment;
                     }
                     $postId = (int) $comment->comment_post_ID;
                     $item['post_id'] = $postId;
@@ -3975,23 +4010,25 @@ final class ScanController extends AbstractApiController {
                     $item['reassign_target_id'] = $currId;
                     $item['reassign_target_name'] = $currUser ? ($currUser->display_name ?: $currUser->user_login) : 'Administrator';
 
-                    $admin_users_raw = get_users([
-                        'role'    => 'administrator',
-                        'orderby' => 'display_name',
-                        'order'   => 'ASC',
-                        'fields'  => ['ID', 'user_login', 'display_name', 'user_email'],
-                    ]);
-                    $admin_options = [];
-                    foreach ($admin_users_raw as $adm) {
-                        $admin_options[] = [
-                            'id'           => (int) $adm->ID,
-                            'user_login'   => $adm->user_login,
-                            'display_name' => $adm->display_name ?: $adm->user_login,
-                            'user_email'   => $adm->user_email,
-                            'is_current'   => ((int) $adm->ID === $currId),
-                        ];
+                    if ($admin_options_cache === null) {
+                        $admin_users_raw = get_users([
+                            'role'    => 'administrator',
+                            'orderby' => 'display_name',
+                            'order'   => 'ASC',
+                            'fields'  => ['ID', 'user_login', 'display_name', 'user_email'],
+                        ]);
+                        $admin_options_cache = [];
+                        foreach ($admin_users_raw as $adm) {
+                            $admin_options_cache[] = [
+                                'id'           => (int) $adm->ID,
+                                'user_login'   => $adm->user_login,
+                                'display_name' => $adm->display_name ?: $adm->user_login,
+                                'user_email'   => $adm->user_email,
+                                'is_current'   => ((int) $adm->ID === $currId),
+                            ];
+                        }
                     }
-                    $item['admin_options'] = $admin_options;
+                    $item['admin_options'] = $admin_options_cache;
                 }
             } 
             // 4. Check if finding is a Database Table Row
@@ -4025,19 +4062,17 @@ final class ScanController extends AbstractApiController {
                 $item['row_id'] = $rowId;
                 $item['is_log_table'] = (bool) preg_match('/(log|logs|redirection|audit|history|stat|stats|traffic|404)/i', $tableName);
 
-                // Pre-load full row data if available
+                // Never eagerly SELECT * entire DB rows in bulk enrich_issues(); UI DbRowInspector fetches db_row on demand.
                 if ($tableName && $rowId) {
-                    $mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
-                    $dbRow = $mgr->get_row($tableName, $rowId);
-                    if ($dbRow) {
-                        $item['db_row'] = $dbRow;
-                        $item['db_primary_key'] = $mgr->get_primary_key($tableName);
-                        if (empty($item['code_snippet']) && isset($dbRow[$columnName])) {
-                            $item['code_snippet'] = (string) $dbRow[$columnName];
-                        }
+                    if ($db_mgr === null) {
+                        $db_mgr = new \WebCareProScanner\Database\DatabaseRemediationManager();
                     }
+                    if (!array_key_exists($tableName, $pk_cache)) {
+                        $pk_cache[$tableName] = $db_mgr->get_primary_key($tableName);
+                    }
+                    $item['db_primary_key'] = $pk_cache[$tableName];
 
-                    // Check if table is WordPress Posts table
+                    // Check if table is WordPress Posts table (lightweight metadata only)
                     if (preg_match('/(?:^|_)posts$/i', $tableName)) {
                         $post = get_post($rowId);
                         if ($post) {
@@ -4108,9 +4143,8 @@ final class ScanController extends AbstractApiController {
                 }
 
                 $realPath = realpath($fullPath);
-                $wpRoots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
-                $isParentWpConfig = (realpath(dirname(ABSPATH) . '/wp-config.php') && $realPath === realpath(dirname(ABSPATH) . '/wp-config.php'));
-                $isInsideRoot = $realPath && (\WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($realPath, $wpRoots) || $isParentWpConfig);
+                $isParentWpConfig = ($is_parent_wp_config_real && $realPath === $is_parent_wp_config_real);
+                $isInsideRoot = $realPath && (\WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($realPath, $wp_roots) || $isParentWpConfig);
 
                 $item['file_exists'] = $isInsideRoot && file_exists($realPath);
                 if (!isset($item['is_dir'])) {
@@ -4130,11 +4164,12 @@ final class ScanController extends AbstractApiController {
                         $expected_hash = strtolower($em[1]);
                         $current_hash = md5_file($realPath);
                         $is_now_clean = ($current_hash === $expected_hash);
-                        if (!$is_now_clean) {
+                        if (!$is_now_clean && @filesize($realPath) < 2097152) {
                             $raw_content = @file_get_contents($realPath);
                             if ($raw_content !== false && md5(str_replace("\r\n", "\n", $raw_content)) === $expected_hash) {
                                 $is_now_clean = true;
                             }
+                            unset($raw_content);
                         }
                         if ($is_now_clean) {
                             $item['status'] = 'repaired';
@@ -4470,8 +4505,14 @@ final class ScanController extends AbstractApiController {
             $seen_signatures[$sig] = true;
             $deduped[] = $entry;
         }
+        unset($issues, $seen_signatures);
 
         return $deduped;
+        } finally {
+            if ($prev_suspend_cache !== null && function_exists('wp_suspend_cache_addition')) {
+                wp_suspend_cache_addition($prev_suspend_cache);
+            }
+        }
     }
 
     /**
