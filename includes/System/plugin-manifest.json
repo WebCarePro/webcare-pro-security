@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-30T12:03:18.327Z",
+  "generated_at": "2026-11-30T12:22:04.649Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -884,8 +884,8 @@
       "size": 22929
     },
     "includes/Notifications/NotificationDispatcher.php": {
-      "sha256": "c8034fc399fad79d11bca0191be90e777bd295f5ebb5cb4da9e8c25bd695564d",
-      "size": 66980
+      "sha256": "b0684a896ce7f5e1ed4a998f714d1400203cf5d403e6772ee20e12ef6aaff96d",
+      "size": 67160
     },
     "includes/Notifications/WebhookService.php": {
       "sha256": "f5f49f7c09daa9bd86a644da906acf7908725ff3f0c7c7e54f25a8d3831b1129",
@@ -1100,8 +1100,8 @@
       "size": 24882
     },
     "includes/System/SettingsManager.php": {
-      "sha256": "00288a4e06cc15d0c62b163c5a2101983a162ebc3df87e5f77491b9541fcf21f",
-      "size": 214501
+      "sha256": "e34233c6cdbba335478b8ce26bdadcefbcc46ef16e235fc9e3465c554515580e",
+      "size": 215376
     },
     "includes/System/SystemDoctor.php": {
       "sha256": "ef0cd742361391142504b7c14564a81a216d153b35ebb25d454444397716990c",

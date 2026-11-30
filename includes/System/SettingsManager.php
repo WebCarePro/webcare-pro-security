@@ -1566,6 +1566,33 @@ class SettingsManager {
      * @param mixed $rules
      * @return array
      */
+    /**
+     * Parse comma-, semicolon-, or newline-separated alert recipient emails into a clean deduplicated list.
+     *
+     * @return string[]
+     */
+    public static function parse_alert_emails(string $raw_emails): array {
+        $raw_emails = sanitize_textarea_field($raw_emails);
+        if (trim($raw_emails) === '') {
+            return [];
+        }
+
+        $parts = preg_split('/[\r\n,;]+/', $raw_emails);
+        if (!is_array($parts)) {
+            return [];
+        }
+
+        $valid = [];
+        foreach ($parts as $part) {
+            $candidate = sanitize_email(trim($part));
+            if ($candidate !== '' && filter_var($candidate, FILTER_VALIDATE_EMAIL) !== false) {
+                $valid[] = $candidate;
+            }
+        }
+
+        return array_values(array_unique($valid));
+    }
+
     public static function sanitize_targeted_allowlist_rules(mixed $rules): array {
         if (is_string($rules)) {
             $parsed = json_decode($rules, true);
@@ -2029,7 +2056,8 @@ class SettingsManager {
             : 'plugins_themes';
 
         // 2. Email Notifications
-        $clean['alert_emails']            = sanitize_textarea_field($merged['alert_emails'] ?? '');
+        $parsed_emails = self::parse_alert_emails((string) ($merged['alert_emails'] ?? ''));
+        $clean['alert_emails'] = implode("\n", $parsed_emails);
 
         // 3. AI Threat Integration
         $clean['ai_enabled']               = !empty($merged['ai_enabled']);

@@ -1,4 +1,7 @@
 ﻿v:0.0.1 - 2026-11-30
+- Fixed Multi-Recipient `alert_emails` Notification Delivery (`SettingsManager.php`, `NotificationDispatcher.php`):
+  * Added `SettingsManager::parse_alert_emails()` to split comma-, semicolon-, and newline-separated `alert_emails` into a clean, deduplicated array of validated email addresses.
+  * Updated `NotificationDispatcher::dispatch_email()` to pass the parsed recipient array to `wp_mail()` instead of passing raw newline-delimited strings (which PHPMailer previously treated as a single malformed address).
 - Fixed Setup Studio Step 7 Preset Allowlist Stripping IPs, Hostnames, ASNs & Headers (`Step07BypassSeoBots.tsx`, `SystemController.php`):
   * Added `buildRuleFromPreset()` in `Step07BypassSeoBots.tsx` so toggling or bulk-enabling preset integrations (e.g., WooCommerce Mobile App, Google Shopping, Stripe, PayPal, Klarna, Klaviyo, Zapier) preserves `ip_addresses`, `hostnames`, `asns`, `required_headers`, `webhook_hmac_provider`, `webhook_replay_window_sec`, `allow_unpinned_headers`, and `log_payload` instead of saving rules as `Low Trust (Spoofable)` with `Any IP (Unrestricted)`.
   * Updated `SystemController::save_wizard_settings()` to sanitize `custom_scan_options` keys/values and forward `cf_*` toggles into `SettingsManager::save_settings()`.

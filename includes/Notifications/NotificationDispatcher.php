@@ -723,10 +723,14 @@ class NotificationDispatcher {
      */
     private static function dispatch_email(array $payload): bool {
         $settings = SettingsManager::get_settings();
-        $to = !empty($settings['alert_emails']) ? $settings['alert_emails'] : get_option('admin_email');
-        if (empty($to)) {
+        $recipients = SettingsManager::parse_alert_emails((string) ($settings['alert_emails'] ?? ''));
+        if (empty($recipients)) {
+            $recipients = SettingsManager::parse_alert_emails((string) get_option('admin_email', ''));
+        }
+        if (empty($recipients)) {
             return false;
         }
+        $to = $recipients;
 
         $site_name = $payload['site_name'];
         $severity  = strtoupper($payload['severity']);
