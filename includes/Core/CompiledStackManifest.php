@@ -628,18 +628,11 @@ final class CompiledStackManifest {
     }
 
     /**
-     * Align directory/artifact ownership to www-data when running under privileged CLI.
+     * Align directory/artifact ownership to the site's PHP execution owner via MicroWafCompiler when running as root.
      */
     private static function align_web_ownership(string $path): void {
-        if (!file_exists($path) || !function_exists('posix_getpwnam')) {
-            return;
-        }
-        $web_user = @posix_getpwnam('www-data');
-        if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
-            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chown, WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
-            @chown($path, (int) $web_user['uid']);
-            @chgrp($path, (int) $web_user['gid']);
-            // phpcs:enable
+        if (class_exists(MicroWafCompiler::class)) {
+            MicroWafCompiler::align_web_ownership($path);
         }
     }
 

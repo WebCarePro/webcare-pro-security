@@ -417,6 +417,7 @@ class MicroWafCompilerTest extends TestCase {
 
         $fresh = MicroWafCompiler::generate_ephemeral_bypass_url('198.51.100.77', 900);
         $this->assertTrue(\WebCareProScanner\Firewall\FirewallEngine::verify_waf_bypass_token((string) $fresh['signed_token'], '198.51.100.77'));
+        $this->assertTrue(method_exists(MicroWafCompiler::class, 'resolve_runtime_file_owner'));
     }
 
     public function testSystemDoctorDetectsExposedMicroWafHttp200AndRotatesCleanly(): void {

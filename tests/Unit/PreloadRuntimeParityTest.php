@@ -577,4 +577,94 @@ PHP;
             $this->assertSame('BOT-CRAWLER-MUTATION-BLOCKED', $runtime->ruleId);
         }
     }
+
+    public function testPreloadBodyInspectionCannotBeSkippedByGetMethodOverride(): void {
+        $settings = [
+            'waf_enabled' => true,
+            'waf_mode'    => 'enabled',
+        ];
+        update_option('webcareproscan_settings', $settings, false);
+        MicroWafCompiler::compile();
+        $compiledFile = MicroWafCompiler::get_compiled_file_path();
+
+        $env = [
+            'server' => [
+                'REMOTE_ADDR'                => '198.51.100.91',
+                'REQUEST_METHOD'             => 'POST',
+                'HTTP_X_HTTP_METHOD_OVERRIDE'=> 'GET',
+                'REQUEST_URI'                => '/wp-admin/admin-ajax.php?action=some_action',
+                'QUERY_STRING'               => 'action=some_action',
+                'PHP_SELF'                   => '/wp-admin/admin-ajax.php',
+                'CONTENT_TYPE'               => 'application/json',
+                'HTTP_USER_AGENT'            => 'Mozilla/5.0 ParityTest',
+            ],
+            'get'    => ['action' => 'some_action'],
+            'post'   => ['payload' => '1 UNION SELECT 1,user_pass,3 FROM wp_users--'],
+            'cookie' => [],
+            'files'  => [],
+        ];
+
+        $preload = $this->runPreloadInSubprocess($compiledFile, $env);
+        $this->assertTrue($preload['blocked'], 'Preload must still inspect body when wire method is POST even if X-HTTP-Method-Override: GET is sent.');
+        $this->assertSame('SQLI-CORE', $preload['rule_id']);
+    }
+
+    public function testPreloadSvgOversizeAndExcessFileCountFailSafely(): void {
+        $settings = [
+            'waf_enabled'                 => true,
+            'waf_mode'                    => 'enabled',
+            'waf_block_malicious_uploads' => true,
+        ];
+        update_option('webcareproscan_settings', $settings, false);
+        MicroWafCompiler::compile();
+        $compiledFile = MicroWafCompiler::get_compiled_file_path();
+
+        // 1. Oversized SVG (> 2 MiB) must fail explicitly instead of silently truncating
+        $hugeSvg = tempnam(sys_get_temp_dir(), 'wcp_huge_') . '.svg';
+        file_put_contents($hugeSvg, '<svg xmlns="http://www.w3.org/2000/svg">' . str_repeat(' ', 2097200) . '<script>alert(1)</script></svg>');
+        $this->tempFiles[] = $hugeSvg;
+
+        $oversizeEnv = [
+            'server' => [
+                'REMOTE_ADDR'    => '198.51.100.92',
+                'REQUEST_METHOD' => 'POST',
+                'REQUEST_URI'    => '/wp-admin/admin-ajax.php?action=upload_svg',
+                'QUERY_STRING'   => 'action=upload_svg',
+                'PHP_SELF'       => '/wp-admin/admin-ajax.php',
+                'HTTP_USER_AGENT'=> 'Mozilla/5.0 ParityTest',
+            ],
+            'get'    => ['action' => 'upload_svg'],
+            'post'   => [],
+            'cookie' => [],
+            'files'  => [
+                'file' => [
+                    'name'     => 'oversize.svg',
+                    'type'     => 'image/svg+xml',
+                    'tmp_name' => $hugeSvg,
+                    'error'    => 0,
+                    'size'     => (int) filesize($hugeSvg),
+                ],
+            ],
+        ];
+        $oversizeRes = $this->runPreloadInSubprocess($compiledFile, $oversizeEnv);
+        $this->assertTrue($oversizeRes['blocked']);
+        $this->assertSame('WAF-SVG-SIZE-LIMIT-EXCEEDED', $oversizeRes['rule_id']);
+
+        // 2. Excess multipart files (> 50) must fail explicitly instead of skipping remaining files
+        $manyFiles = [];
+        for ($i = 0; $i <= 51; $i++) {
+            $manyFiles['f_' . $i] = [
+                'name'     => "item_{$i}.txt",
+                'type'     => 'text/plain',
+                'tmp_name' => '',
+                'error'    => 0,
+                'size'     => 10,
+            ];
+        }
+        $overflowEnv = $oversizeEnv;
+        $overflowEnv['files'] = $manyFiles;
+        $overflowRes = $this->runPreloadInSubprocess($compiledFile, $overflowEnv);
+        $this->assertTrue($overflowRes['blocked']);
+        $this->assertSame('WAF-MULTIPART-FILE-COUNT-EXCEEDED', $overflowRes['rule_id']);
+    }
 }

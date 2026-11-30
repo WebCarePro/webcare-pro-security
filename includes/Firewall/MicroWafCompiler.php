@@ -156,19 +156,75 @@ class MicroWafCompiler {
     }
 
     /**
-     * Align directory/file ownership to www-data when running under privileged CLI.
+     * Resolve target filesystem UID/GID matching the active site / PHP-FPM execution owner.
+     * Returns null when already running unprivileged (PHP-FPM / cPanel user already owns files)
+     * or when no non-root owner can be safely determined.
+     *
+     * @param string $path Target file or directory path.
+     * @return array{uid: int, gid: int}|null
      */
-    private static function align_web_ownership(string $path): void {
-        if (!file_exists($path) || !function_exists('posix_getpwnam')) {
+    public static function resolve_runtime_file_owner(string $path = ''): ?array {
+        if (DIRECTORY_SEPARATOR === '\\') {
+            return null;
+        }
+        // Unprivileged PHP-FPM / per-pool workers already own newly created files
+        if (function_exists('posix_geteuid') && posix_geteuid() !== 0) {
+            return null;
+        }
+
+        if (defined('WEBCARE_WAF_FILE_OWNER') && is_string(WEBCARE_WAF_FILE_OWNER) && WEBCARE_WAF_FILE_OWNER !== '' && function_exists('posix_getpwnam')) {
+            $explicit = @posix_getpwnam(WEBCARE_WAF_FILE_OWNER);
+            if (is_array($explicit) && isset($explicit['uid'], $explicit['gid']) && (int) $explicit['uid'] > 0) {
+                return ['uid' => (int) $explicit['uid'], 'gid' => (int) $explicit['gid']];
+            }
+        }
+
+        $candidates = array_filter([
+            $path !== '' ? dirname($path) : '',
+            defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : '',
+            defined('ABSPATH') ? rtrim(ABSPATH, '/\\') . '/wp-config.php' : '',
+            defined('ABSPATH') ? rtrim(ABSPATH, '/\\') . '/index.php' : '',
+            defined('ABSPATH') ? rtrim(ABSPATH, '/\\') : '',
+        ]);
+
+        foreach ($candidates as $ref) {
+            if (!file_exists($ref)) {
+                continue;
+            }
+            $uid = @fileowner($ref);
+            $gid = @filegroup($ref);
+            if (is_int($uid) && $uid > 0 && is_int($gid) && $gid >= 0) {
+                return ['uid' => $uid, 'gid' => $gid];
+            }
+        }
+
+        if (function_exists('posix_getpwnam')) {
+            foreach (['www-data', 'nginx', 'apache', 'httpd', 'nobody'] as $fallback_user) {
+                $info = @posix_getpwnam($fallback_user);
+                if (is_array($info) && isset($info['uid'], $info['gid']) && (int) $info['uid'] > 0) {
+                    return ['uid' => (int) $info['uid'], 'gid' => (int) $info['gid']];
+                }
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Align directory/file ownership to the site's PHP execution owner only when running as root.
+     */
+    public static function align_web_ownership(string $path): void {
+        if (!file_exists($path)) {
             return;
         }
-        $web_user = @posix_getpwnam('www-data');
-        if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
-            // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chown, WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
-            @chown($path, (int) $web_user['uid']);
-            @chgrp($path, (int) $web_user['gid']);
-            // phpcs:enable
+        $owner = self::resolve_runtime_file_owner($path);
+        if ($owner === null) {
+            return;
         }
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chown, WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
+        @chown($path, $owner['uid']);
+        @chgrp($path, $owner['gid']);
+        // phpcs:enable
     }
 
     /**
@@ -913,7 +969,7 @@ class MicroWafCompiler {
         $out .= "        \$is_direct_script_target = (bool) preg_match('/\\.(?:php[3-8]?|phtml)$/i', \$mod_clean_uri) && !preg_match('#(?:^/index\\.php|/wp-admin/|wp-login\\.php|wp-cron\\.php|xmlrpc\\.php)#i', \$mod_clean_uri);\n";
         $out .= "        \$auth_bypass_body = \$mod_is_admin_user;\n";
         $out .= "        // Authenticated sessions defer POST/JSON body inspection to post-boot WordPress runtime WAF where editor capabilities are known\n";
-        $out .= "        if (!\$auth_bypass_body && in_array(\$mod_req_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {\n";
+        $out .= "        if (!\$auth_bypass_body && (in_array(\$mod_raw_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) || in_array(\$mod_req_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true))) {\n";
         $out .= "            \$post_fields_seen = 0;\n";
         $out .= "            \$collect_preload_post = static function (\$value, int \$depth = 0) use (&\$collect_preload_post, &\$preload_body_text, &\$preload_body_budget, &\$post_fields_seen, &\$preload_body_truncated): void {\n";
         $out .= "                if (\$post_fields_seen >= 256 || \$depth > 8) { return; }\n";
@@ -1378,7 +1434,10 @@ class MicroWafCompiler {
         $out .= "                    \$svg_queue[] = ['name' => \$f_entry['name'], 'tmp' => \$f_entry['tmp_name'] ?? ''];\n";
         $out .= "                }\n";
         $out .= "                \$svg_seen = 0;\n";
-        $out .= "                while (!empty(\$svg_queue) && \$svg_seen < 50) {\n";
+        $out .= "                while (!empty(\$svg_queue)) {\n";
+        $out .= "                    if (\$svg_seen >= 50) {\n";
+        $out .= "                        webcare_micro_waf_block(\$ip, 'WAF-MULTIPART-FILE-COUNT-EXCEEDED', 'Multipart upload exceeds safe pre-boot file inspection limit (50)', \$fail2ban_log);\n";
+        $out .= "                    }\n";
         $out .= "                    \$cur = array_shift(\$svg_queue);\n";
         $out .= "                    if (is_array(\$cur['name'])) {\n";
         $out .= "                        \$t_arr = is_array(\$cur['tmp']) ? \$cur['tmp'] : [];\n";
@@ -1395,7 +1454,14 @@ class MicroWafCompiler {
         $out .= "                    if (!in_array(\$s_ext, ['svg', 'svgz'], true)) { continue; }\n";
         $out .= "                    \$s_tmp = \$s_item['tmp'];\n";
         $out .= "                    if (\$s_tmp === '' || !file_exists(\$s_tmp) || !is_readable(\$s_tmp)) { continue; }\n";
-        $out .= "                    \$raw_svg = (string) @file_get_contents(\$s_tmp, false, null, 0, 2097152);\n";
+        $out .= "                    \$s_size = @filesize(\$s_tmp);\n";
+        $out .= "                    if (is_int(\$s_size) && \$s_size > 2097152) {\n";
+        $out .= "                        webcare_micro_waf_block(\$ip, 'WAF-SVG-SIZE-LIMIT-EXCEEDED', 'SVG/SVGZ upload exceeds maximum safe pre-boot inspection budget (2 MiB)', \$fail2ban_log);\n";
+        $out .= "                    }\n";
+        $out .= "                    \$raw_svg = (string) @file_get_contents(\$s_tmp, false, null, 0, 2097153);\n";
+        $out .= "                    if (strlen(\$raw_svg) > 2097152) {\n";
+        $out .= "                        webcare_micro_waf_block(\$ip, 'WAF-SVG-SIZE-LIMIT-EXCEEDED', 'SVG/SVGZ upload exceeds maximum safe pre-boot inspection budget (2 MiB)', \$fail2ban_log);\n";
+        $out .= "                    }\n";
         $out .= "                    if (\$s_ext === 'svgz') {\n";
         $out .= "                        if (!function_exists('gzdecode')) {\n";
         $out .= "                            webcare_micro_waf_block(\$ip, 'WAF-SVGZ-DECOMPRESSION-BOMB-OR-ERROR', 'SVGZ decompression unavailable at preload perimeter', \$fail2ban_log);\n";
@@ -2153,16 +2219,8 @@ class MicroWafCompiler {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($caf_file, 0600);
 
-        // When running under CLI, align ownership to web server user if available
-        if (function_exists('posix_getpwnam')) {
-            $web_user = @posix_getpwnam('www-data');
-            if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chown
-                @chown($caf_file, (int) $web_user['uid']);
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
-                @chgrp($caf_file, (int) $web_user['gid']);
-            }
-        }
+        // When running as root CLI, align ownership to the detected PHP-FPM execution owner
+        self::align_web_ownership($caf_file);
 
         // Detached HMAC-SHA256 signature wrapped in executable PHP protection
         $salt = self::get_caf_auth_key();
@@ -2174,16 +2232,7 @@ class MicroWafCompiler {
         file_put_contents($sig_file, $sig_code, LOCK_EX);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($sig_file, 0600);
-
-        if (function_exists('posix_getpwnam')) {
-            $web_user = @posix_getpwnam('www-data');
-            if (is_array($web_user) && isset($web_user['uid'], $web_user['gid'])) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chown
-                @chown($sig_file, (int) $web_user['uid']);
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chgrp
-                @chgrp($sig_file, (int) $web_user['gid']);
-            }
-        }
+        self::align_web_ownership($sig_file);
 
         if (function_exists('opcache_invalidate')) {
             opcache_invalidate($caf_file, true);

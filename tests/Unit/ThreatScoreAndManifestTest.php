@@ -192,5 +192,19 @@ final class ThreatScoreAndManifestTest extends TestCase {
         // 8. Authenticated admin remains exempt
         $GLOBALS['wp_mock_current_user_can'] = true;
         $this->assertNull(ThreatScoreTracker::evaluate_client_verdict(RequestContext::from_globals(), $settings));
+        $GLOBALS['wp_mock_current_user_can'] = false;
+
+        // 9. PoW registry pruning & cap in get_telemetry() + locked ThreatScore reset cleanup
+        $now = time();
+        $bloated = [
+            '198.51.100.1' => ['ip' => '198.51.100.1', 'marked_at' => $now - 7200, 'expires_at' => $now - 3600],
+            '198.51.100.2' => ['ip' => '198.51.100.2', 'marked_at' => $now - 60, 'expires_at' => $now + 3540],
+        ];
+        update_option('webcare_pow_enforced_ips', $bloated, false);
+        $telemetry = ThreatScoreTracker::get_telemetry();
+        $this->assertSame(1, $telemetry['pow_active_count'], 'Expired PoW entries must be excluded from active telemetry count.');
+
+        ThreatScoreTracker::reset_ip($attackerIp);
+        $this->assertSame(0.0, ThreatScoreTracker::get_current_score($attackerIp));
     }
 }

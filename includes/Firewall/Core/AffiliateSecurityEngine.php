@@ -100,20 +100,37 @@ class AffiliateSecurityEngine {
         'affwp_pay_referral_preview'         => ['manage_payouts'],
         'affwp_ajax_bulk_pay_drawer_preview' => ['manage_payouts'],
         'affwp_ajax_bulk_pay_create_batch'   => ['manage_payouts'],
+        'affwp_ajax_payout_eligibility'      => ['manage_payouts'],
+        'affwp_ajax_preview_payout_load_more'=> ['manage_payouts'],
         'affwp_ajax_set_affiliate_status'    => ['manage_affiliates'],
         'affwp_set_referral_status'          => ['manage_referrals'],
-        'affwp_process_batch_request'        => [
-            'manage_affiliate_options',
-            'manage_affiliates',
-            'manage_referrals',
-            'manage_payouts',
-            'export_affiliate_data',
-            'export_referral_data',
-            'export_payout_data',
-            'export_visit_data',
-            'import_affiliate_data',
-        ],
-        'affwp_process_batch_import'         => ['manage_affiliate_options', 'import_affiliate_data'],
+        'process_batch_request'              => ['manage_affiliate_options'],
+        'process_batch_import'               => ['manage_affiliate_options'],
+    ];
+
+    /**
+     * Exact per-batch-process capability requirements for AffiliateWP's
+     * wp_ajax_process_batch_request and wp_ajax_process_batch_import dispatchers.
+     *
+     * @var array<string, array<int, string>>
+     */
+    public const AFFWP_BATCH_PROCESS_CAPABILITIES = [
+        'generate-payouts'                   => ['manage_payouts'],
+        'export-payouts'                     => ['export_payout_data', 'manage_payouts'],
+        'export-referrals'                   => ['export_referral_data'],
+        'export-affiliates'                  => ['export_affiliate_data'],
+        'export-visits'                      => ['export_visit_data'],
+        'import-affiliates'                  => ['manage_affiliates', 'import_affiliate_data'],
+        'import-referrals'                   => ['manage_referrals'],
+        'recount-affiliate-stats'            => ['manage_affiliates'],
+        'recalculate-campaigns'              => ['manage_affiliates'],
+        'create-dynamic-coupons'             => ['manage_affiliates'],
+        'set-creative-type'                  => ['manage_creatives'],
+        'update-creative-names'              => ['manage_creatives'],
+        'migrate-users'                      => ['manage_affiliate_options'],
+        'migrate-wp-affiliate'               => ['manage_affiliate_options'],
+        'clean-empty-registration-form-meta' => ['manage_affiliate_options'],
+        'create-login-registration-pages'    => ['manage_affiliate_options'],
     ];
 
     /**
@@ -1287,6 +1304,29 @@ class AffiliateSecurityEngine {
     }
 
     /**
+     * Extract normalized AffiliateWP batch_id from AJAX request parameters or serialized form data.
+     */
+    private static function extract_affwp_batch_id(RequestContext $ctx): string {
+        $raw = $ctx->formParams['batch_id']
+            ?? $ctx->queryParams['batch_id']
+            ?? $ctx->params['batch_id']
+            ?? '';
+
+        if (!is_string($raw) || trim($raw) === '') {
+            $serialized_form = $ctx->formParams['form'] ?? $ctx->queryParams['form'] ?? '';
+            if (is_string($serialized_form) && $serialized_form !== '') {
+                $parsed = [];
+                parse_str($serialized_form, $parsed);
+                if (is_array($parsed) && isset($parsed['batch_id']) && is_string($parsed['batch_id'])) {
+                    $raw = $parsed['batch_id'];
+                }
+            }
+        }
+
+        return is_string($raw) ? sanitize_key($raw) : '';
+    }
+
+    /**
      * Guard high-risk affiliate payout and portal mutation endpoints against unauthorized callers or bursts.
      */
     public static function check_payout_and_portal_abuse(RequestContext $ctx): ?WafVerdict {
@@ -1314,7 +1354,16 @@ class AffiliateSecurityEngine {
                 );
             }
 
-            $required_caps = self::SENSITIVE_FINANCIAL_AJAX_ACTIONS[$ajax_action];
+            if ($ajax_action === 'process_batch_request' || $ajax_action === 'process_batch_import') {
+                $batch_id = self::extract_affwp_batch_id($ctx);
+                $required_caps = ($batch_id !== '' && isset(self::AFFWP_BATCH_PROCESS_CAPABILITIES[$batch_id]))
+                    ? self::AFFWP_BATCH_PROCESS_CAPABILITIES[$batch_id]
+                    : self::SENSITIVE_FINANCIAL_AJAX_ACTIONS[$ajax_action];
+            } else {
+                $batch_id      = '';
+                $required_caps = self::SENSITIVE_FINANCIAL_AJAX_ACTIONS[$ajax_action];
+            }
+
             $has_base_cap  = self::context_has_any_capability($ctx, $required_caps);
             $paid_missing_cap = false;
             if ($has_base_cap && $ajax_action === 'affwp_set_referral_status') {

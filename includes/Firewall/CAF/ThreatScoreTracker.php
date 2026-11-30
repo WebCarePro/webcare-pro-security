@@ -9,6 +9,7 @@ use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\Core\AllowlistManager;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
+use WebCareProScanner\Firewall\Core\WafVaultManager;
 use WebCareProScanner\Firewall\FirewallEngine;
 
 if (!defined('ABSPATH')) {
@@ -45,6 +46,8 @@ class ThreatScoreTracker {
 
     public const OPTION_HIGH_RISK_IPS = 'webcareproscan_caf_high_risk_ips';
     public const TRANSIENT_PREFIX     = 'webcareproscan_tscore_';
+    private const MAX_POW_ENTRIES     = 2000;
+    private const STATE_TTL_SECONDS   = 7200;
 
     // Exponential Decay Parameters
     public const HALF_LIFE_SECONDS    = 900;       // 15 minutes
@@ -105,26 +108,46 @@ class ThreatScoreTracker {
         // Determine score increment
         $delta = $custom_weight !== null ? $custom_weight : self::get_event_weight($event_type);
 
-        $now = time();
-        $state = self::get_ip_state($ip);
+        // Atomically execute read -> exponential decay -> weight addition -> write under per-shard flock(LOCK_EX)
+        $locked_state = self::with_locked_ip_state($ip, static function (?array $state, int $now) use ($delta, $event_type): array {
+            $last_score = (float) ($state['score'] ?? 0.0);
+            $last_time  = (int) ($state['time'] ?? $now);
 
-        $last_score = (float) ($state['score'] ?? 0.0);
-        $last_time  = (int) ($state['time'] ?? $now);
+            $time_diff     = max(0, $now - $last_time);
+            $decayed_score = $last_score * exp(-self::DECAY_LAMBDA * $time_diff);
+            $new_score     = round(min(100.0, max(0.0, $decayed_score + $delta)), 2);
 
-        // Apply exponential decay: T_{IP}(t_{last}) * e^{-\lambda * \Delta t}
-        $time_diff = max(0, $now - $last_time);
-        $decayed_score = $last_score * exp(-self::DECAY_LAMBDA * $time_diff);
+            return [
+                'score'       => $new_score,
+                'time'        => $now,
+                'last_event'  => $event_type,
+                'event_count' => (int) ($state['event_count'] ?? 0) + 1,
+            ];
+        });
 
-        // Add event weight and clamp between 0.0 and 100.0
-        $new_score = round(min(100.0, max(0.0, $decayed_score + $delta)), 2);
+        if (is_array($locked_state)) {
+            $new_score = (float) $locked_state['score'];
+            self::sync_ephemeral_mirrors($ip, $locked_state);
+        } else {
+            // Fallback when vault filesystem cannot be locked (preserves functional tracking)
+            $now   = time();
+            $state = self::get_ip_state($ip);
 
-        // Update state in transient / memory
-        self::save_ip_state($ip, [
-            'score'        => $new_score,
-            'time'         => $now,
-            'last_event'   => $event_type,
-            'event_count'  => (int) ($state['event_count'] ?? 0) + 1,
-        ]);
+            $last_score = (float) ($state['score'] ?? 0.0);
+            $last_time  = (int) ($state['time'] ?? $now);
+
+            $time_diff     = max(0, $now - $last_time);
+            $decayed_score = $last_score * exp(-self::DECAY_LAMBDA * $time_diff);
+            $new_score     = round(min(100.0, max(0.0, $decayed_score + $delta)), 2);
+
+            $fallback_state = [
+                'score'       => $new_score,
+                'time'        => $now,
+                'last_event'  => $event_type,
+                'event_count' => (int) ($state['event_count'] ?? 0) + 1,
+            ];
+            self::sync_ephemeral_mirrors($ip, $fallback_state);
+        }
 
         // Determine Action & Escalation:
         // Threat scores cannot authorize automated IP bans; they only apply temporary throttling or PoW challenges.
@@ -339,22 +362,47 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Mark IP in the PoW enforcement registry.
+     * Remove expired PoW entries and enforce upper capacity bound.
+     *
+     * @param array<string, mixed> $pow_ips
+     * @return array<string, array<string, mixed>>
+     */
+    private static function prune_pow_registry(array $pow_ips, int $now): array {
+        $active = [];
+        foreach ($pow_ips as $entry_ip => $data) {
+            if (!is_array($data)) {
+                continue;
+            }
+            if ((int) ($data['expires_at'] ?? 0) > $now) {
+                $active[(string) $entry_ip] = $data;
+            }
+        }
+        if (count($active) > self::MAX_POW_ENTRIES) {
+            uasort($active, static fn(array $a, array $b): int => ((int) ($a['expires_at'] ?? 0)) <=> ((int) ($b['expires_at'] ?? 0)));
+            $active = array_slice($active, -self::MAX_POW_ENTRIES, null, true);
+        }
+        return $active;
+    }
+
+    /**
+     * Mark IP in the PoW enforcement registry with pruning and strict retention cap.
      */
     private static function mark_for_pow_challenge(string $ip): void {
-        $pow_ips = get_option('webcare_pow_enforced_ips', []);
-        if (!is_array($pow_ips)) {
-            $pow_ips = [];
+        $raw = get_option('webcare_pow_enforced_ips', []);
+        $now = time();
+        $pow_ips = self::prune_pow_registry(is_array($raw) ? $raw : [], $now);
+
+        if (!isset($pow_ips[$ip]) && count($pow_ips) >= self::MAX_POW_ENTRIES) {
+            uasort($pow_ips, static fn(array $a, array $b): int => ((int) ($a['expires_at'] ?? 0)) <=> ((int) ($b['expires_at'] ?? 0)));
+            $pow_ips = array_slice($pow_ips, -(self::MAX_POW_ENTRIES - 1), null, true);
         }
 
-        if (!isset($pow_ips[$ip])) {
-            $pow_ips[$ip] = [
-                'ip'         => $ip,
-                'marked_at'  => time(),
-                'expires_at' => time() + 3600, // 1 hour PoW requirement
-            ];
-            update_option('webcare_pow_enforced_ips', $pow_ips, false);
-        }
+        $pow_ips[$ip] = [
+            'ip'         => $ip,
+            'marked_at'  => $now,
+            'expires_at' => $now + 3600, // 1 hour PoW requirement
+        ];
+        update_option('webcare_pow_enforced_ips', $pow_ips, false);
     }
 
     /**
@@ -384,6 +432,8 @@ class ThreatScoreTracker {
      * @return void
      */
     public static function reset_ip(string $ip): void {
+        self::with_locked_ip_state($ip, static fn(?array $state, int $now): ?array => null);
+
         $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
         if (function_exists('apcu_delete') && ini_get('apc.enabled')) {
             apcu_delete($key);
@@ -392,11 +442,163 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Read IP state from memory (APCu) or transient storage.
+     * Resolve locked vault shard file path for a given IP.
+     */
+    private static function get_shard_file_path(string $ip): string {
+        $base = class_exists(WafVaultManager::class)
+            ? WafVaultManager::get_vault_dir_readonly()
+            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf/vault');
+        $dir = wp_normalize_path(rtrim($base, '/\\') . '/tscore');
+        if (!is_dir($dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                @wp_mkdir_p($dir);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                @mkdir($dir, 0750, true);
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir, 0750);
+        }
+        $shard = substr(md5($ip), 0, 2);
+        return $dir . "/ts_{$shard}.php";
+    }
+
+    /**
+     * Atomically mutate one IP entry inside a locked JSON-PHP shard under flock(LOCK_EX).
+     *
+     * @param string $ip
+     * @param callable(array<string, mixed>|null, int): ?array<string, mixed> $mutator Returning null removes the entry.
+     * @return array<string, mixed>|null Returns written entry, null on deletion/lock failure.
+     */
+    private static function with_locked_ip_state(string $ip, callable $mutator): ?array {
+        $file = self::get_shard_file_path($ip);
+        $dir  = dirname($file);
+        if (!is_dir($dir) || !is_writable($dir)) {
+            return null;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fp = @fopen($file, 'c+');
+        if (!$fp) {
+            return null;
+        }
+
+        $locked = false;
+        for ($i = 0; $i < 10; $i++) {
+            if (@flock($fp, LOCK_EX | LOCK_NB)) {
+                $locked = true;
+                break;
+            }
+            usleep(5000); // 5ms backoff (up to 50ms total)
+        }
+        if (!$locked) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fp);
+            return null;
+        }
+
+        try {
+            $raw = '';
+            while (!feof($fp)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                $chunk = fread($fp, 8192);
+                if ($chunk === false) {
+                    return null;
+                }
+                $raw .= $chunk;
+            }
+
+            $store = [];
+            if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
+                $parsed = json_decode(substr($raw, 15), true);
+                if (is_array($parsed)) {
+                    $store = $parsed;
+                }
+            }
+
+            $now    = time();
+            $cutoff = $now - self::STATE_TTL_SECONDS;
+            foreach ($store as $k => $entry) {
+                if (!is_array($entry) || ((int) ($entry['time'] ?? 0)) < $cutoff) {
+                    unset($store[$k]);
+                }
+            }
+
+            $entry_key = substr(md5($ip), 0, 16);
+            $current   = isset($store[$entry_key]) && is_array($store[$entry_key]) ? $store[$entry_key] : null;
+            $updated   = $mutator($current, $now);
+
+            if ($updated === null) {
+                unset($store[$entry_key]);
+            } else {
+                $store[$entry_key] = $updated;
+            }
+
+            $encoded = json_encode($store);
+            if ($encoded === false) {
+                return null;
+            }
+
+            ftruncate($fp, 0);
+            rewind($fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+            fwrite($fp, "<?php exit; ?>\n" . $encoded);
+            fflush($fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($file, 0600);
+
+            return $updated;
+        } finally {
+            @flock($fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fp);
+        }
+    }
+
+    /**
+     * Synchronize secondary ephemeral cache mirrors after authoritative shard update.
+     */
+    private static function sync_ephemeral_mirrors(string $ip, array $state): void {
+        $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
+        if (function_exists('apcu_store') && ini_get('apc.enabled')) {
+            apcu_store($key, $state, self::STATE_TTL_SECONDS);
+        }
+        set_transient($key, $state, self::STATE_TTL_SECONDS);
+    }
+
+    /**
+     * Read IP state from authoritative locked shard, falling back to APCu or transient storage.
      */
     private static function get_ip_state(string $ip): array {
-        $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
+        $file = self::get_shard_file_path($ip);
+        if (file_exists($file) && is_readable($file)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $fp = @fopen($file, 'r');
+            if ($fp) {
+                $entry = null;
+                if (@flock($fp, LOCK_SH)) {
+                    $raw = (string) stream_get_contents($fp);
+                    @flock($fp, LOCK_UN);
+                    if (str_starts_with($raw, "<?php exit; ?>\n")) {
+                        $parsed = json_decode(substr($raw, 15), true);
+                        $entry_key = substr(md5($ip), 0, 16);
+                        if (is_array($parsed) && isset($parsed[$entry_key]) && is_array($parsed[$entry_key])) {
+                            $candidate = $parsed[$entry_key];
+                            if ((time() - (int) ($candidate['time'] ?? 0)) <= self::STATE_TTL_SECONDS) {
+                                $entry = $candidate;
+                            }
+                        }
+                    }
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($fp);
+                if (is_array($entry)) {
+                    return $entry;
+                }
+            }
+        }
 
+        $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
         if (function_exists('apcu_fetch') && ini_get('apc.enabled')) {
             $res = apcu_fetch($key);
             if (is_array($res)) {
@@ -409,30 +611,17 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Save IP state to memory (APCu) or transient storage.
-     */
-    private static function save_ip_state(string $ip, array $state): void {
-        $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
-        $ttl = 7200; // 2 hours
-
-        if (function_exists('apcu_store') && ini_get('apc.enabled')) {
-            apcu_store($key, $state, $ttl);
-        }
-
-        set_transient($key, $state, $ttl);
-    }
-
-    /**
-     * Get behavioral telemetry overview for administrative reporting.
+     * Get behavioral telemetry overview for administrative reporting (with expired PoW pruning).
      *
      * @return array
      */
     public static function get_telemetry(): array {
         $high_risk = get_option(self::OPTION_HIGH_RISK_IPS, []);
-        $pow_ips   = get_option('webcare_pow_enforced_ips', []);
+        $now = time();
+        $pow_ips_raw = get_option('webcare_pow_enforced_ips', []);
+        $pow_ips = self::prune_pow_registry(is_array($pow_ips_raw) ? $pow_ips_raw : [], $now);
 
         $active_high_risk = [];
-        $now = time();
 
         if (is_array($high_risk)) {
             foreach ($high_risk as $ip => $data) {
@@ -445,7 +634,7 @@ class ThreatScoreTracker {
         return [
             'high_risk_ips_count' => count($active_high_risk),
             'high_risk_ips'       => array_slice($active_high_risk, 0, 25),
-            'pow_active_count'    => is_array($pow_ips) ? count($pow_ips) : 0,
+            'pow_active_count'    => count($pow_ips),
             'threshold_pow'       => self::THRESHOLD_POW,
             'threshold_throttle'  => self::THRESHOLD_THROTTLE,
             'threshold_ban'       => self::THRESHOLD_THROTTLE,

@@ -394,6 +394,33 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $managerAjax = clone $affiliateAjax;
         $managerAjax->userCaps = ['manage_payouts'];
         $this->assertNull($evaluator->evaluate_runtime_request($managerAjax));
+
+        // Real AffiliateWP batch AJAX actions (process_batch_request / process_batch_import) require exact per-batch capability
+        $visitExporterPayoutBatch = new RequestContext(
+            ip: '198.51.100.73',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            formParams: ['action' => 'process_batch_request', 'batch_id' => 'generate-payouts']
+        );
+        $visitExporterPayoutBatch->isLoggedIn = true;
+        $visitExporterPayoutBatch->userRoles  = ['affiliate_manager'];
+        $visitExporterPayoutBatch->userCaps   = ['export_visit_data'];
+        $payoutBatchBlocked = $evaluator->evaluate_runtime_request($visitExporterPayoutBatch);
+        $this->assertNotNull($payoutBatchBlocked);
+        $this->assertSame(WafAction::Block, $payoutBatchBlocked->action);
+
+        // Authorized visit exporter running export-visits batch passes
+        $visitExportAllowed = clone $visitExporterPayoutBatch;
+        $visitExportAllowed->formParams = ['action' => 'process_batch_request', 'batch_id' => 'export-visits'];
+        $this->assertNull($evaluator->evaluate_runtime_request($visitExportAllowed));
+
+        // Unknown / extension batch_id requires manage_affiliate_options (blocked for export-only roles)
+        $unknownImportBatch = clone $visitExporterPayoutBatch;
+        $unknownImportBatch->formParams = ['action' => 'process_batch_import', 'batch_id' => 'custom-extension-import'];
+        $unknownBlocked = $evaluator->evaluate_runtime_request($unknownImportBatch);
+        $this->assertNotNull($unknownBlocked);
+        $this->assertSame(WafAction::Block, $unknownBlocked->action);
     }
 
     public function test_multi_alias_enumeration_bypass_prevention_atomic_sets_and_fail_closed_buckets(): void {
