@@ -1288,7 +1288,7 @@ final class SystemController extends AbstractApiController {
                 // Passthrough any explicit settings keys passed
                 foreach ($fs as $k => $v) {
                     $clean_k = sanitize_key($k);
-                    if (str_starts_with($clean_k, 'waf_') || str_starts_with($clean_k, 'form_') || str_starts_with($clean_k, 'login_')) {
+                    if (str_starts_with($clean_k, 'waf_') || str_starts_with($clean_k, 'form_') || str_starts_with($clean_k, 'login_') || str_starts_with($clean_k, 'cf_')) {
                         if (is_bool($v) || is_numeric($v)) {
                             $firewall_payload[$clean_k] = $v;
                         }
@@ -1423,7 +1423,19 @@ final class SystemController extends AbstractApiController {
             }
 
             if (isset($params['custom_scan_options']) && is_array($params['custom_scan_options'])) {
-                $advanced_payload['custom_scan_options'] = $params['custom_scan_options'];
+                $clean_scan_opts = [];
+                foreach ($params['custom_scan_options'] as $opt_key => $opt_val) {
+                    $safe_key = sanitize_key((string) $opt_key);
+                    if ($safe_key === '') {
+                        continue;
+                    }
+                    if (is_bool($opt_val) || is_int($opt_val) || is_float($opt_val)) {
+                        $clean_scan_opts[$safe_key] = $opt_val;
+                    } elseif (is_string($opt_val)) {
+                        $clean_scan_opts[$safe_key] = sanitize_text_field($opt_val);
+                    }
+                }
+                $advanced_payload['custom_scan_options'] = $clean_scan_opts;
             }
 
             if (isset($params['scan_batch_size'])) {

@@ -52,6 +52,28 @@ export const Step07BypassSeoBots: React.FC<Step07Props> = ({
     });
   };
 
+  const buildRuleFromPreset = (preset: PresetTemplate, idSuffix: string) => {
+    const uniqueSlug = (preset.plugin_slugs && preset.plugin_slugs[0]) || preset.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
+    return {
+      id: 'rule_' + uniqueSlug + '_' + idSuffix,
+      name: preset.rule.name,
+      enabled: true,
+      user_agents: preset.rule.user_agents || [],
+      endpoints: preset.rule.endpoints || [],
+      ip_addresses: preset.rule.ip_addresses || [],
+      hostnames: preset.rule.hostnames || [],
+      asns: preset.rule.asns || [],
+      required_headers: preset.rule.required_headers || [],
+      webhook_hmac_provider: preset.rule.webhook_hmac_provider || 'none',
+      webhook_replay_window_sec: preset.rule.webhook_replay_window_sec || 300,
+      allow_unpinned_headers: Boolean(preset.rule.allow_unpinned_headers),
+      log_payload: preset.rule.log_payload !== false,
+      methods: preset.rule.methods || ['ALL'],
+      description: preset.rule.description || '',
+      created_at: new Date().toISOString()
+    };
+  };
+
   const handleTogglePreset = (preset: PresetTemplate) => {
     if (isPresetRuleAdded(preset)) {
       const pName = (preset.name || '').toLowerCase();
@@ -61,18 +83,7 @@ export const Step07BypassSeoBots: React.FC<Step07Props> = ({
         return rName !== pRuleName && rName !== pName && !rName.includes(pName);
       }));
     } else {
-      const uniqueSlug = (preset.plugin_slugs && preset.plugin_slugs[0]) || preset.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
-      const newRule = {
-        id: 'rule_' + uniqueSlug + '_' + Date.now().toString(36),
-        name: preset.rule.name,
-        enabled: true,
-        user_agents: preset.rule.user_agents,
-        endpoints: preset.rule.endpoints,
-        methods: preset.rule.methods || ['ALL'],
-        description: preset.rule.description,
-        created_at: new Date().toISOString()
-      };
-      setTargetedRules([...targetedRules, newRule]);
+      setTargetedRules([...targetedRules, buildRuleFromPreset(preset, Date.now().toString(36))]);
     }
   };
 
@@ -80,17 +91,7 @@ export const Step07BypassSeoBots: React.FC<Step07Props> = ({
     const newlyAdded: any[] = [];
     detectedPresets.forEach((preset, idx) => {
       if (!isPresetRuleAdded(preset)) {
-        const uniqueSlug = (preset.plugin_slugs && preset.plugin_slugs[0]) || preset.name.toLowerCase().replace(/[^a-z0-9]/g, '_');
-        newlyAdded.push({
-          id: 'rule_' + uniqueSlug + '_' + (Date.now() + idx).toString(36),
-          name: preset.rule.name,
-          enabled: true,
-          user_agents: preset.rule.user_agents,
-          endpoints: preset.rule.endpoints,
-          methods: preset.rule.methods || ['ALL'],
-          description: preset.rule.description,
-          created_at: new Date().toISOString()
-        });
+        newlyAdded.push(buildRuleFromPreset(preset, (Date.now() + idx).toString(36)));
       }
     });
     if (newlyAdded.length > 0) {
