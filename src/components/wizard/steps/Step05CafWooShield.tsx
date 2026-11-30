@@ -516,10 +516,10 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
               />
               <div>
                 <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                  Direct Link Tracking Referer Integrity
+                  Direct Link Header &amp; Bot Hygiene
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                  Prevents fake commission credits from automated crawlers, HEAD probes, or missing/self Referer headers.
+                  Heuristic layer alongside AffiliateWP domain matching: drops crawler, HEAD/prefetch, Fetch Metadata, and unapproved Referer hits.
                 </div>
               </div>
             </label>
@@ -587,7 +587,7 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
                   Payout &amp; Portal Financial Abuse Guard
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                  Blocks unauthenticated financial AJAX probes and rate-limits affiliate payout API requests.
+                  Blocks unauthenticated or low-privilege financial AJAX calls and fail-closes affiliate payout API rate limits.
                 </div>
               </div>
             </label>

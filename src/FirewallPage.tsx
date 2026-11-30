@@ -5096,9 +5096,9 @@ export const FirewallPage = ({
                               style={{ marginTop: '2px', accentColor: '#10b981' }}
                             />
                             <div>
-                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Direct Link Tracking Referer Integrity</strong>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Direct Link Tracking Header &amp; Bot Hygiene</strong>
                               <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
-                                Drops fake commission credit when Direct Link Tracking visits arrive via automated crawlers, HEAD probes, or missing/self Referer headers.
+                                Heuristic layer on top of AffiliateWP&apos;s approved-domain check: drops fake commission credit from crawlers, HEAD/prefetch probes, Fetch Metadata mismatches, or self/unapproved Referer headers.
                               </div>
                             </div>
                           </label>
@@ -5155,7 +5155,7 @@ export const FirewallPage = ({
                             <div>
                               <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Payout &amp; Portal Financial Abuse Guard</strong>
                               <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
-                                Blocks unauthenticated probes on affiliate payout/batch AJAX handlers and rate-limits portal payout API mutations.
+                                Blocks unauthenticated or low-privilege callers on affiliate payout/batch AJAX handlers and fail-closes portal payout API rate limits.
                               </div>
                             </div>
                           </label>

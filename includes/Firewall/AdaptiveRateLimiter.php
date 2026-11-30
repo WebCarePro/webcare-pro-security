@@ -37,12 +37,31 @@ class AdaptiveRateLimiter {
     public const TRANSIENT_PREFIX     = 'webcareproscan_rl_';
 
     // Bucket Identifier Constants
-    public const BUCKET_AUTH          = 'auth';
-    public const BUCKET_CHECKOUT      = 'checkout';
-    public const BUCKET_CART_AJAX     = 'cart_ajax';
-    public const BUCKET_REST_WRITE    = 'rest_write';
-    public const BUCKET_SEARCH_PROBE  = 'search_probe';
-    public const BUCKET_GLOBAL        = 'global';
+    public const BUCKET_AUTH             = 'auth';
+    public const BUCKET_CHECKOUT         = 'checkout';
+    public const BUCKET_CART_AJAX        = 'cart_ajax';
+    public const BUCKET_REST_WRITE       = 'rest_write';
+    public const BUCKET_SEARCH_PROBE     = 'search_probe';
+    public const BUCKET_GLOBAL           = 'global';
+    public const BUCKET_AFFILIATE_REG    = 'affiliate_reg';
+    public const BUCKET_AFFILIATE_PAYOUT = 'affiliate_payout';
+    public const BUCKET_AFFILIATE_ENUM   = 'affiliate_enum';
+
+    /**
+     * Sensitive security and financial buckets that must fail closed under storage contention.
+     *
+     * @var array<int, string>
+     */
+    public const FAIL_CLOSED_BUCKETS = [
+        self::BUCKET_AUTH,
+        self::BUCKET_AFFILIATE_REG,
+        self::BUCKET_AFFILIATE_PAYOUT,
+    ];
+
+    /**
+     * Optional test hook to simulate rate-limit storage contention cleanly in PHPUnit.
+     */
+    public static bool $simulate_storage_contention_in_tests = false;
 
     // Bucket Default Thresholds
     public const LIMIT_AUTH           = 5;   // 5 hits per 300s (5 min)
@@ -166,7 +185,11 @@ class AdaptiveRateLimiter {
         $prev_key = $base_key . '_w' . ($current_window_idx - 1);
         $ttl = $window * 2;
 
-        $is_apcu = function_exists('apcu_inc') && function_exists('apcu_add') && ini_get('apc.enabled') && (php_sapi_name() !== 'cli' || ini_get('apc.enable_cli'));
+        $simulated_contention = self::$simulate_storage_contention_in_tests
+            && defined('WEBCAREPROSCAN_TESTING')
+            && WEBCAREPROSCAN_TESTING;
+
+        $is_apcu = !$simulated_contention && function_exists('apcu_inc') && function_exists('apcu_add') && ini_get('apc.enabled') && (php_sapi_name() !== 'cli' || ini_get('apc.enable_cli'));
 
         $counts = null;
 
@@ -192,7 +215,7 @@ class AdaptiveRateLimiter {
                 $prev_count = ($prev_raw !== false && is_numeric($prev_raw)) ? (int) $prev_raw : 0;
                 $counts = ['curr' => (int) $curr_count, 'prev' => $prev_count];
             }
-        } elseif (wp_using_ext_object_cache()) {
+        } elseif (!$simulated_contention && wp_using_ext_object_cache()) {
             // Atomic persistent object cache (Redis/Memcached) with retry
             wp_cache_add($curr_key, 0, 'webcareproscan_rl', $ttl);
             $curr_count = wp_cache_incr($curr_key, 1, 'webcareproscan_rl');
@@ -215,7 +238,7 @@ class AdaptiveRateLimiter {
         }
 
         // If in-memory atomic backend was not configured or failed to atomically increment, use atomic file transaction
-        if ($counts === null) {
+        if ($counts === null && !$simulated_contention) {
             $counts = self::file_atomic_window_increment($base_key, $current_window_idx, $ttl);
         }
 
@@ -223,7 +246,7 @@ class AdaptiveRateLimiter {
             $curr_count = $counts['curr'];
             $prev_count = $counts['prev'];
         } else {
-            // Controlled fail-safe policy under storage contention (P1)
+            // Controlled fail-safe policy under storage contention (P1/P2)
             // Never silently downgrade to a non-atomic transient counter.
             if (class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
                 \WebCareProScanner\System\WebCareActivityLogger::warning('rate_limit_lock_contention', 'firewall', [
@@ -233,8 +256,8 @@ class AdaptiveRateLimiter {
                 ]);
             }
 
-            // Sensitive authentication bucket fails closed (429) to prevent brute-force exploitation
-            if ($bucket === self::BUCKET_AUTH) {
+            // Sensitive auth, affiliate registration, and payout buckets fail closed (429) under contention
+            if (in_array($bucket, self::FAIL_CLOSED_BUCKETS, true)) {
                 return [
                     'allowed'     => false,
                     'remaining'   => 0,
@@ -683,16 +706,16 @@ class AdaptiveRateLimiter {
     }
 
     /**
-     * Atomically increment sliding-window counter in a single-transaction file lock.
-     *
-     * Holds ONE exclusive lock across fread -> decode -> increment -> rewind -> ftruncate -> fwrite -> fflush -> unlock.
+     * Execute a single-transaction locked JSON shard update under flock(LOCK_EX).
      *
      * @param string $base_key
-     * @param int $current_window_idx
-     * @param int $ttl
-     * @return array{curr: int, prev: int}|null
+     * @param callable(array<string, mixed>, int): array{store: array<string, mixed>, result: mixed} $mutator
+     * @return mixed|null Returns mutator result or null on I/O or lock contention failure.
      */
-    public static function file_atomic_window_increment(string $base_key, int $current_window_idx, int $ttl): ?array {
+    private static function with_locked_shard(string $base_key, callable $mutator): mixed {
+        if (self::$simulate_storage_contention_in_tests && defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
+            return null;
+        }
         if (!self::ensure_storage_dir()) {
             return null;
         }
@@ -744,15 +767,12 @@ class AdaptiveRateLimiter {
                 if (is_array($parsed)) {
                     $store = $parsed;
                 } else {
-                    // Strict data integrity defense: Corrupt JSON payload detected.
-                    // Fail explicitly instead of silently wiping all counters on this shard.
                     @flock($fp, LOCK_UN);
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                     @fclose($fp);
                     return null;
                 }
             } else {
-                // Unexpected format in non-empty file
                 @flock($fp, LOCK_UN);
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 @fclose($fp);
@@ -767,28 +787,11 @@ class AdaptiveRateLimiter {
             }
         }
 
-        $existing = $store[$base_key]['data'] ?? null;
-        $prev_count = 0;
-        $curr_count = 1;
+        $outcome = $mutator($store, $now);
+        $updated_store = $outcome['store'];
+        $result = $outcome['result'];
 
-        if (is_array($existing) && ($existing['window_idx'] ?? 0) === $current_window_idx) {
-            $prev_count = (int) ($existing['prev'] ?? 0);
-            $curr_count = (int) ($existing['curr'] ?? 0) + 1;
-        } elseif (is_array($existing) && ($existing['window_idx'] ?? 0) === ($current_window_idx - 1)) {
-            $prev_count = (int) ($existing['curr'] ?? 0);
-            $curr_count = 1;
-        }
-
-        $store[$base_key] = [
-            'data' => [
-                'window_idx' => $current_window_idx,
-                'prev'       => $prev_count,
-                'curr'       => $curr_count,
-            ],
-            'exp'  => $now + $ttl,
-        ];
-
-        $encoded_json = json_encode($store);
+        $encoded_json = json_encode($updated_store);
         if ($encoded_json === false) {
             @flock($fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
@@ -823,10 +826,117 @@ class AdaptiveRateLimiter {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
         @fclose($fp);
 
-        return [
-            'curr' => $curr_count,
-            'prev' => $prev_count,
-        ];
+        return $result;
+    }
+
+    /**
+     * Atomically record a bounded set of distinct keys inside a rolling TTL window under flock(LOCK_EX).
+     *
+     * @param string $bucket Bucket name.
+     * @param string $ip Client IP.
+     * @param array<int, string> $hashes Distinct candidate hashes from current request.
+     * @param int $window_sec Rolling window TTL in seconds.
+     * @param int $cap Hard cap on stored identifiers per IP.
+     * @return array{count: int, exp: int}|null Null on lock/storage contention.
+     */
+    public static function record_distinct_keys_atomic(string $bucket, string $ip, array $hashes, int $window_sec, int $cap): ?array {
+        $base_key = self::TRANSIENT_PREFIX . 'set_' . $bucket . '_' . substr(md5($ip), 0, 16);
+        $clean_hashes = [];
+        foreach ($hashes as $h) {
+            $h_str = trim((string) $h);
+            if ($h_str !== '') {
+                $clean_hashes[$h_str] = true;
+            }
+        }
+        if (empty($clean_hashes)) {
+            return ['count' => 0, 'exp' => time() + $window_sec];
+        }
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $clean_hashes, $window_sec, $cap): array {
+                $entry = $store[$base_key]['data'] ?? null;
+                $seen = [];
+                $exp = $now + $window_sec;
+
+                if (is_array($entry) && ($entry['exp'] ?? 0) > $now && is_array($entry['seen'] ?? null)) {
+                    $seen = $entry['seen'];
+                    $exp = (int) $entry['exp'];
+                }
+
+                foreach (array_keys($clean_hashes) as $h_str) {
+                    if (!isset($seen[$h_str]) && count($seen) < $cap) {
+                        $seen[$h_str] = $now;
+                    }
+                }
+
+                $store[$base_key] = [
+                    'data' => [
+                        'seen' => $seen,
+                        'exp'  => $exp,
+                    ],
+                    'exp' => $exp,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => [
+                        'count' => count($seen),
+                        'exp'   => $exp,
+                    ],
+                ];
+            }
+        );
+
+        return is_array($res) ? $res : null;
+    }
+
+    /**
+     * Atomically increment sliding-window counter in a single-transaction file lock.
+     *
+     * Holds ONE exclusive lock across fread -> decode -> increment -> rewind -> ftruncate -> fwrite -> fflush -> unlock.
+     *
+     * @param string $base_key
+     * @param int $current_window_idx
+     * @param int $ttl
+     * @return array{curr: int, prev: int}|null
+     */
+    public static function file_atomic_window_increment(string $base_key, int $current_window_idx, int $ttl): ?array {
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $current_window_idx, $ttl): array {
+                $existing = $store[$base_key]['data'] ?? null;
+                $prev_count = 0;
+                $curr_count = 1;
+
+                if (is_array($existing) && ($existing['window_idx'] ?? 0) === $current_window_idx) {
+                    $prev_count = (int) ($existing['prev'] ?? 0);
+                    $curr_count = (int) ($existing['curr'] ?? 0) + 1;
+                } elseif (is_array($existing) && ($existing['window_idx'] ?? 0) === ($current_window_idx - 1)) {
+                    $prev_count = (int) ($existing['curr'] ?? 0);
+                    $curr_count = 1;
+                }
+
+                $store[$base_key] = [
+                    'data' => [
+                        'window_idx' => $current_window_idx,
+                        'prev'       => $prev_count,
+                        'curr'       => $curr_count,
+                    ],
+                    'exp'  => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => [
+                        'curr' => $curr_count,
+                        'prev' => $prev_count,
+                    ],
+                ];
+            }
+        );
+
+        return is_array($res) ? $res : null;
     }
 
     /**
