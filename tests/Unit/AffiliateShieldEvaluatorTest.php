@@ -26,6 +26,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $GLOBALS['wp_mock_users'] = [];
         $GLOBALS['wp_mock_current_user'] = null;
         $GLOBALS['wp_mock_current_user_can'] = false;
+        SettingsManager::reset_settings_cache();
         AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
         self::purgeRateLimitShardFiles();
         FirewallEngine::reset_client_ip_cache();
@@ -47,10 +48,13 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $ref = new \ReflectionProperty(CompiledStackManifest::class, 'request_cache');
         $ref->setAccessible(true);
         $ref->setValue(null, null);
+        $GLOBALS['wp_mock_options'] = [];
+        $GLOBALS['wp_mock_transients'] = [];
         $GLOBALS['wp_mock_filters'] = [];
         $GLOBALS['wp_mock_users'] = [];
         $GLOBALS['wp_mock_current_user'] = null;
         $GLOBALS['wp_mock_current_user_can'] = false;
+        SettingsManager::reset_settings_cache();
         unset(
             $_SERVER['HTTP_USER_AGENT'],
             $_SERVER['HTTP_REFERER'],
@@ -507,5 +511,54 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         // Ordinary affiliate_click velocity stays shopper-safe (allowed) under contention
         $clickRes = AdaptiveRateLimiter::check_bucket_velocity('affiliate_click', '198.51.100.82', 10, 60);
         $this->assertTrue($clickRes['allowed']);
+    }
+
+    public function test_affiliatewp_nopriv_tracking_ajax_actions_including_get_affiliate_id_pass(): void {
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        CompiledStackManifest::compile();
+
+        foreach ([
+            'affwp_track_visit',
+            'affwp_get_affiliate_id',
+            'affwp_track_conversion',
+            'affwp_check_js',
+            'affwp_get_direct_link_affiliate',
+            'affwp_maybe_insert_paypal_referral',
+            'affwp_cf7_ajax',
+        ] as $affAction) {
+            $this->assertTrue(
+                AffiliateSecurityEngine::is_public_affiliate_ajax_action($affAction),
+                "Legitimate AffiliateWP nopriv AJAX action {$affAction} must be allowlisted."
+            );
+        }
+
+        $authEval = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
+        SettingsManager::save_settings([
+            'waf_enabled'           => true,
+            'waf_mode'              => 'enabled',
+            'waf_guest_ajax_policy' => 'block',
+        ]);
+
+        $ctx = new RequestContext(
+            ip: '198.51.100.88',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            headers: ['referer' => 'https://example.org/ref/partner/'],
+            formParams: ['action' => 'affwp_get_affiliate_id', 'affiliate' => 'partner']
+        );
+        $ctx->referer = 'https://example.org/ref/partner/';
+        $this->assertNull($authEval->evaluate_runtime_request($ctx), 'affwp_get_affiliate_id must not trigger WAF-GUEST-AJAX-PROBE.');
+
+        // Unregistered action still blocks cleanly in block mode
+        $probeCtx = new RequestContext(
+            ip: '198.51.100.88',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            formParams: ['action' => 'evil_unregistered_probe']
+        );
+        $probeVerdict = $authEval->evaluate_runtime_request($probeCtx);
+        $this->assertNotNull($probeVerdict);
+        $this->assertSame('WAF-GUEST-AJAX-PROBE', $probeVerdict->ruleId);
     }
 }

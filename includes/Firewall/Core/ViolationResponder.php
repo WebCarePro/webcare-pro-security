@@ -795,8 +795,11 @@ final class ViolationResponder {
         $is_admin_session = FirewallEngine::is_authenticated_administrator();
         $is_admin_context = $is_admin_session && str_starts_with($norm_rest_route, '/webcare-pro-security/v1/');
         if ($is_admin_context) {
+            // Control-plane admin endpoints (Cloudflare rule deploy, WAF rules, scanner diffs) legitimately carry
+            // rule signatures/code samples in JSON payloads; do not pollute WAF logs with self-inflicted bypassed alerts.
+            $is_control_plane_route = !str_starts_with($norm_rest_route, '/webcare-pro-security/v1/mcp');
             $log_telemetry = isset($settings['waf_whitelist_log_telemetry']) ? !empty($settings['waf_whitelist_log_telemetry']) : true;
-            if ($log_telemetry) {
+            if ($log_telemetry && !$is_control_plane_route) {
                 $bypass_rule = $rule;
                 $bypass_rule['description'] = ($rule['description'] ?? 'Firewall trigger') . ' [Bypassed via Authenticated Administrator Session]';
                 self::log_incident($bypass_rule, 'bypassed');

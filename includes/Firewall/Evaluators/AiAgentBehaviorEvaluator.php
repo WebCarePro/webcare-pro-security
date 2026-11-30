@@ -184,17 +184,30 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
         $has_sec_fetch = isset($ctx->headers['sec-fetch-site']) || isset($ctx->headers['sec-fetch-mode']) || isset($ctx->headers['sec-fetch-dest'])
             || isset($ctx->server['HTTP_SEC_FETCH_SITE']) || isset($ctx->server['HTTP_SEC_FETCH_MODE']) || isset($ctx->server['HTTP_SEC_FETCH_DEST']);
         if ($is_https && !$has_sec_fetch && $ua !== '') {
-            // Modern desktop & mobile browsers (Chrome, Edge, Safari, Firefox) support Fetch Metadata.
-            // Exclude common iOS & Android in-app WebViews and declared non-JS crawlers (governed by BotReconDefense / SubnetSwarmGuard).
-            $is_inapp_webview = preg_match('/\b(?:FBAN|FBAV|Instagram|BytedanceWebview|TikTok|Line\/|Snapchat|LinkedInApp|MicroMessenger|Pinterest)\b/i', $ua) === 1;
+            // Modern desktop & mobile browsers support Fetch Metadata, whereas in-app WebViews,
+            // iOS privacy browsers (Aloha, DuckDuckGo, Focus, GSA), Samsung/UC mobile browsers,
+            // and older browser milestones (Chrome/Firefox < 90, Safari < 16.4) legitimately omit Sec-Fetch-*.
+            $is_inapp_or_privacy_browser = preg_match('/\b(?:FBAN|FBAV|Instagram|BytedanceWebview|TikTok|Line\/|Snapchat|LinkedInApp|MicroMessenger|Pinterest|AlohaBrowser|Ddg|DuckDuckGo|GSA|FxiOS|CriOS|EdgiOS|Focus|Klar|UCBrowser|SamsungBrowser|Whale)\b/i', $ua) === 1;
             $is_declared_crawler = preg_match('/\b(?:PetalBot|Bytespider|Sogou|YandexBot|Baiduspider|SemrushBot|AhrefsBot|DotBot|MJ12bot|BLEXBot|AdsBot-Google|Mediapartners-Google|Google-InspectionTool|GoogleOther|Applebot|BingPreview|facebookexternalhit|meta-externalagent|Twitterbot|LinkedInBot|Slackbot|WhatsApp)\b/i', $ua) === 1;
 
+            $supports_sec_fetch = false;
+            if (preg_match('/Chrome\/(\d+)\./i', $ua, $cm)) {
+                $supports_sec_fetch = ((int) ($cm[1] ?? 0)) >= 90;
+            } elseif (preg_match('/Firefox\/(\d+)\./i', $ua, $fm)) {
+                $supports_sec_fetch = ((int) ($fm[1] ?? 0)) >= 90;
+            } elseif (str_contains($ua, 'Safari/') && preg_match('/Version\/(\d+)(?:\.(\d+))?/i', $ua, $sm)) {
+                $safari_maj = (int) ($sm[1] ?? 0);
+                $safari_min = (int) ($sm[2] ?? 0);
+                $supports_sec_fetch = $safari_maj > 16 || ($safari_maj === 16 && $safari_min >= 4);
+            }
+
             $is_desktop_or_mobile_ua = (
-                str_contains($ua, 'Mozilla/') &&
-                (str_contains($ua, 'Chrome/') || str_contains($ua, 'Safari/') || str_contains($ua, 'Firefox/'))
+                $supports_sec_fetch
+                && str_contains($ua, 'Mozilla/')
+                && (str_contains($ua, 'Chrome/') || str_contains($ua, 'Safari/') || str_contains($ua, 'Firefox/'))
             );
 
-            if ($is_desktop_or_mobile_ua && !$is_inapp_webview && !$is_declared_crawler) {
+            if ($is_desktop_or_mobile_ua && !$is_inapp_or_privacy_browser && !$is_declared_crawler) {
                 $risk_score += 35;
                 $signals[] = 'missing_sec_fetch_on_https';
             }
@@ -227,6 +240,18 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             if ($major_ver >= $max_plausible_chrome) {
                 $risk_score += 45;
                 $signals[] = 'impossible_browser_version_future';
+            }
+        }
+
+        // Heuristic 2d: Declared Shopping/Product Scrapers or Truncated/Malformed Chrome UA (+25 risk)
+        if ($ua !== '') {
+            $is_declared_product_scraper = preg_match('/\b(?:GeedoShopProductFinder|ShopProductFinder|PriceScraper|ProductScraper)\b/i', $ua) === 1;
+            $is_truncated_chrome_ua = str_contains($ua, 'Mozilla/')
+                && str_contains($ua, 'Chrome/')
+                && !str_contains($ua, 'AppleWebKit/');
+            if ($is_declared_product_scraper || $is_truncated_chrome_ua) {
+                $risk_score += 25;
+                $signals[] = 'declared_or_malformed_agent_ua';
             }
         }
 
@@ -323,14 +348,26 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
         }
 
         // Heuristic 4: Zero-Asset Crawl Pattern (+25 risk)
-        // High-frequency hits against PHP endpoints using fast APCu memory counter without hitting MySQL wp_options.
-        // Threshold raised to > 30 hits/60s (or > 15 if missing Accept-Language) to avoid false positives on CDN/Cloudflare-cached static stores.
-        $session_key = 'ai_hit_' . substr(hash('xxh128', $ctx->ip . ($ctx->userAgent ?: '')), 0, 16);
-        $hits = self::increment_session_hits($session_key, 60);
-        $has_accept_lang = !empty($ctx->headers['accept-language']) || !empty($ctx->server['HTTP_ACCEPT_LANGUAGE']);
-        if ($hits > 30 || (!$has_accept_lang && $hits > 15)) {
-            $risk_score += 25;
-            $signals[] = 'zero_asset_high_velocity';
+        // Track rapid page-navigation bursts in a time-bucketed 60s window while excluding background
+        // AJAX/REST/wc-ajax subrequests so multi-plugin WooCommerce storefronts behind CDNs never inflate hits.
+        $req_uri_lc = strtolower($ctx->uri);
+        $is_api_subrequest = str_contains($req_uri_lc, '/wp-json/')
+            || str_contains($req_uri_lc, 'rest_route=')
+            || str_contains($req_uri_lc, 'wc-ajax=')
+            || str_contains($req_uri_lc, 'admin-ajax.php')
+            || str_contains($req_uri_lc, 'admin-post.php')
+            || (function_exists('wp_doing_ajax') && wp_doing_ajax());
+
+        if (!$is_api_subrequest) {
+            $session_key = 'ai_hit_' . substr(hash('xxh128', $ctx->ip . ($ctx->userAgent ?: '')), 0, 16);
+            $hits = self::increment_session_hits($session_key, 60);
+            $has_accept_lang = !empty($ctx->headers['accept-language']) || !empty($ctx->server['HTTP_ACCEPT_LANGUAGE']);
+            $accept_hdr = strtolower((string) ($ctx->headers['accept'] ?? ($ctx->server['HTTP_ACCEPT'] ?? '')));
+            $has_html_accept = $accept_hdr !== '' && str_contains($accept_hdr, 'text/html');
+            if ($hits > 45 || (!$has_accept_lang && !$has_html_accept && $hits > 25)) {
+                $risk_score += 25;
+                $signals[] = 'zero_asset_high_velocity';
+            }
         }
 
         // Action Decision: If risk score >= 60, evaluate API-native 429 vs browser WebCrypto PoW
@@ -489,15 +526,18 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
      * @return int Current hit count.
      */
     private static function increment_session_hits(string $key, int $ttl = 60): int {
+        $window_seconds = max(1, $ttl);
+        $key = $key . '_' . (int) floor(time() / $window_seconds);
+
         // 1. Fast APCu in-memory counter
         if (function_exists('apcu_inc') && ini_get('apc.enabled') && (php_sapi_name() !== 'cli' || ini_get('apc.enable_cli'))) {
             $success = false;
-            $val = apcu_inc($key, 1, $success, $ttl);
+            $val = apcu_inc($key, 1, $success, $window_seconds);
             if ($success) {
                 return (int) $val;
             }
             if (function_exists('apcu_store')) {
-                apcu_store($key, 1, $ttl);
+                apcu_store($key, 1, $window_seconds);
                 return 1;
             }
         }
@@ -513,7 +553,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             $val = function_exists('wp_cache_get') ? wp_cache_get($key, 'webcare_ai_sess') : false;
             $count = ($val !== false) ? ((int) $val + 1) : 1;
             if (function_exists('wp_cache_set')) {
-                wp_cache_set($key, $count, 'webcare_ai_sess', $ttl);
+                wp_cache_set($key, $count, 'webcare_ai_sess', $window_seconds);
             }
             return $count;
         }
@@ -522,7 +562,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
         $transient_key = 'wc_ai_h_' . substr(hash('xxh128', $key), 0, 16);
         $val = get_transient($transient_key);
         $count = ($val !== false && is_numeric($val)) ? ((int) $val + 1) : 1;
-        set_transient($transient_key, $count, $ttl);
+        set_transient($transient_key, $count, $window_seconds);
         return $count;
     }
 }

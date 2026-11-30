@@ -3637,6 +3637,7 @@ class FirewallEngine {
             $tier1_actions = array_fill_keys([
                 // WordPress Core & Heartbeat
                 'heartbeat',
+                'rest-nonce',
                 // WooCommerce Customer & Cart Lifecycle (Always permitted for guests regardless of session)
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',

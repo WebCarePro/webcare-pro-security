@@ -201,6 +201,12 @@ class AffiliateSecurityEngine {
      */
     public const PUBLIC_AJAX_ACTIONS = [
         'affwp_track_visit',
+        'affwp_get_affiliate_id',
+        'affwp_track_conversion',
+        'affwp_check_js',
+        'affwp_get_direct_link_affiliate',
+        'affwp_maybe_insert_paypal_referral',
+        'affwp_cf7_ajax',
         'affwp_check_username',
         'affwp_generate_ref_url',
         'affwp_get_payout_methods',

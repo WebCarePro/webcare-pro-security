@@ -140,4 +140,65 @@ final class AiAgentBehaviorEvaluatorTest extends TestCase {
         $this->assertSame(WafAction::Challenge, $verdict->action);
         $this->assertSame('WAF-AI-AGENT-STEPUP', $verdict->ruleId);
     }
+
+    public function test_privacy_browsers_legacy_email_clients_and_api_subrequests_avoid_stepup_while_scrapers_are_challenged(): void {
+        $_SERVER['HTTPS'] = 'on';
+
+        // 1. Mobile privacy / Samsung / UC browsers without Sec-Fetch-* must pass cleanly
+        foreach ([
+            ['198.51.100.70', '/contact/', 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_6_2 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Version/26.6.2 Safari/605.1.15 AlohaBrowser/8.14.0'],
+            ['198.51.100.71', '/product/item/', 'Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) SamsungBrowser/31.0 Chrome/148.0.0.0 Mobile Safari/537.36'],
+            ['198.51.100.72', '/', 'Mozilla/5.0 (Linux; U; Android 4.4.2; en-US; HM NOTE 1W Build/KOT49H) AppleWebKit/534.30 (KHTML, like Gecko) Version/4.0 UCBrowser/11.0.5.850 U3/0.8.0 Mobile Safari/534.30'],
+            ['198.51.100.73', '/product/item/?utm_source=Klaviyo&utm_medium=email', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/80.0.3987.163 Safari/537.36'],
+        ] as [$ip, $uri, $ua]) {
+            $ctx = new RequestContext(
+                ip: $ip,
+                method: 'GET',
+                uri: $uri,
+                userAgent: $ua,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => $uri]
+            );
+            $this->assertNull($this->evaluator->evaluate_runtime_request($ctx), "Expected zero false positive for UA: {$ua}");
+        }
+
+        // 2. Background REST/AJAX calls must not inflate page-crawl zero_asset_high_velocity counter
+        $shopperIp = '198.51.100.74';
+        $chrome80Ua = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+        for ($i = 0; $i < 20; $i++) {
+            $ajaxCtx = new RequestContext(
+                ip: $shopperIp,
+                method: 'GET',
+                uri: '/wp-json/wc/store/v1/cart',
+                userAgent: $chrome80Ua,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/wp-json/wc/store/v1/cart']
+            );
+            $this->assertNull($this->evaluator->evaluate_runtime_request($ajaxCtx));
+        }
+        $pageCtx = new RequestContext(
+            ip: $shopperIp,
+            method: 'GET',
+            uri: '/shop/',
+            userAgent: $chrome80Ua,
+            server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/shop/']
+        );
+        $this->assertNull($this->evaluator->evaluate_runtime_request($pageCtx), 'Storefront AJAX/REST subrequests must not trigger zero_asset_high_velocity on normal navigation.');
+
+        // 3. Declared shopping scraper & malformed truncated Chrome UA without Sec-Fetch-* still trigger WAF-AI-AGENT-STEPUP
+        foreach ([
+            'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; GeedoShopProductFinder) Chrome/142.0.0.0 Safari/537.36',
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0',
+        ] as $idx => $botUa) {
+            $botCtx = new RequestContext(
+                ip: '198.51.100.7' . (8 + $idx),
+                method: 'GET',
+                uri: '/product/item/',
+                userAgent: $botUa,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/product/item/']
+            );
+            $verdict = $this->evaluator->evaluate_runtime_request($botCtx);
+            $this->assertNotNull($verdict, "Expected WAF-AI-AGENT-STEPUP challenge for agent UA: {$botUa}");
+            $this->assertSame(WafAction::Challenge, $verdict->action);
+            $this->assertSame('WAF-AI-AGENT-STEPUP', $verdict->ruleId);
+        }
+    }
 }

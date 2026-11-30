@@ -258,4 +258,24 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             'AuthAndAjaxSurfaceEvaluator must be registered for admin_ui routes'
         );
     }
+
+    public function test_core_rest_nonce_ajax_action_is_permitted_for_guests(): void {
+        $evaluator = new AuthAndAjaxSurfaceEvaluator();
+        $settings  = SettingsManager::get_settings();
+        $settings['waf_enabled']           = true;
+        $settings['waf_mode']              = 'enabled';
+        $settings['waf_guest_ajax_policy'] = 'block';
+        update_option('webcareproscan_settings', $settings);
+
+        $ctx = new RequestContext(
+            ip: '198.51.100.89',
+            method: 'GET',
+            uri: '/wp-admin/admin-ajax.php?action=rest-nonce',
+            queryParams: ['action' => 'rest-nonce']
+        );
+        $this->assertNull(
+            $evaluator->evaluate_runtime_request($ctx),
+            'Core wp.apiFetch rest-nonce action must not trigger WAF-GUEST-AJAX-PROBE.'
+        );
+    }
 }

@@ -489,10 +489,39 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
         $mob_logs_1 = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => $mob_ip], 10, 0);
         $this->assertCount(0, $mob_logs_1['logs'], 'Isolated single-hit mobile empty-action AJAX request must not clutter WAF logs.');
 
-        // Cleanup
-        \WebCareProScanner\Firewall\WafFileLogger::$custom_storage_dir = null;
-        BlocklistRepository::remove_blocked_ip($ws_ip);
-        delete_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_ACTIVE_EDGE_BANS);
-        delete_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_BAN_QUEUE);
+        // 5. Authenticated administrator on WebCare Pro control-plane Cloudflare route does not log self-trigger bypassed SQLi/LFI noise
+        $admin_user = new \WP_User(1, 'admin');
+        $admin_user->roles   = ['administrator'];
+        $admin_user->allcaps = ['manage_options' => true];
+        $GLOBALS['wp_mock_users'][1]     = $admin_user;
+        $GLOBALS['wp_mock_current_user'] = $admin_user;
+        $origServer = $_SERVER;
+        $ctrl_ip                         = '198.51.100.79';
+        $_SERVER['REMOTE_ADDR']          = $ctrl_ip;
+        $_SERVER['REQUEST_METHOD']       = 'POST';
+        $_SERVER['REQUEST_URI']          = '/wp-json/webcare-pro-security/v1/cloudflare/deploy-single-rule?_locale=user';
+        $_SERVER['HTTP_X_WP_NONCE']      = 'test_wp_rest_nonce';
+        FirewallEngine::reset_client_ip_cache();
+
+        try {
+            \WebCareProScanner\Firewall\Core\ViolationResponder::handle_rule_violation([
+                'id'          => 'WAF-SQLI-INJECTION',
+                'name'        => 'SQL Injection',
+                'category'    => 'SQL Injection',
+                'description' => 'Malicious SQL syntax exploitation pattern detected.',
+            ], SettingsManager::get_settings(), $ctrl_ip, 403);
+
+            $ctrl_logs = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => $ctrl_ip], 10, 0);
+            $this->assertCount(0, $ctrl_logs['logs'], 'Admin control-plane Cloudflare rule deployment must not log false-positive bypassed SQLi alerts.');
+        } finally {
+            $_SERVER = $origServer;
+            $GLOBALS['wp_mock_current_user'] = null;
+            unset($GLOBALS['wp_mock_users'][1]);
+            FirewallEngine::reset_client_ip_cache();
+            \WebCareProScanner\Firewall\WafFileLogger::$custom_storage_dir = null;
+            BlocklistRepository::remove_blocked_ip($ws_ip);
+            delete_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_ACTIVE_EDGE_BANS);
+            delete_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_BAN_QUEUE);
+        }
     }
 }

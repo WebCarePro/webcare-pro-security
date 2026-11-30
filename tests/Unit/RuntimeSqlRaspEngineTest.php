@@ -397,4 +397,62 @@ class RuntimeSqlRaspEngineTest extends TestCase {
         $taintedUnion = ['params' => ['q' => "1 UNION ALL SELECT option_name, option_value FROM wp_options"], 'surfaces' => []];
         $this->assertFalse(RuntimeSqlRaspEngine::is_verified_plugin_options_union_query($uapUnion, [['file' => $uapFile]], $taintedUnion));
     }
+
+    public function testPostLoginSignonActivationKeyClearIsAllowedOnlyForVerifiedCoreSignon(): void {
+        $abRoot          = rtrim(str_replace('\\', '/', (string) ABSPATH), '/');
+        $pluginRoot      = rtrim(str_replace('\\', '/', (string) WP_PLUGIN_DIR), '/');
+        $coreUserFile    = $this->createTempFile($abRoot . '/wp-includes/user.php');
+        $corePluggable   = $this->createTempFile($abRoot . '/wp-includes/pluggable.php');
+        $wcFormHandler   = $this->createTempFile($pluginRoot . '/woocommerce/includes/class-wc-form-handler.php');
+        $roguePluginFile = $this->createTempFile($pluginRoot . '/evil-plugin/exploit.php');
+
+        $uid = 4242;
+        $GLOBALS['wp_mock_users'][$uid] = new \WP_User($uid, 'shopper42');
+        $GLOBALS['wp_mock_current_user'] = null;
+
+        try {
+            $clearSql = "UPDATE `s3xDB_users` SET `user_activation_key` = '' WHERE `ID` = {$uid}";
+            $wpSignonFrames = [
+                ['file' => $coreUserFile, 'function' => 'wp_signon'],
+                ['file' => $wcFormHandler, 'function' => 'process_login'],
+            ];
+
+            // 1. Without in-request Core verification, wp_signon activation-key clear MUST fail closed
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($clearSql, $wpSignonFrames),
+                'Unverified wp_signon activation-key clearing must be rejected before authentication completes.'
+            );
+
+            // 2. Bind canonical set_auth_cookie observation from wp-includes/pluggable.php
+            file_put_contents(
+                $corePluggable,
+                "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\n"
+            );
+            require_once $corePluggable;
+            \wcp_test_emit_signon_cookie($uid);
+
+            $this->assertTrue(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($clearSql, $wpSignonFrames),
+                'Verified Core wp_signon clearing user_activation_key = \'\' after wp_set_auth_cookie must pass RASP.'
+            );
+
+            // 3. Adversarial checks: non-empty key overwrite or rogue non-Core caller MUST remain blocked
+            $hijackKeySql = "UPDATE `s3xDB_users` SET `user_activation_key` = '1796000000:evilhash' WHERE `ID` = {$uid}";
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($hijackKeySql, $wpSignonFrames),
+                'Writing a non-empty user_activation_key during signon clearing must never be permitted.'
+            );
+
+            $rogueFrames = [
+                ['file' => $roguePluginFile, 'function' => 'arbitrary_update'],
+            ];
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($clearSql, $rogueFrames),
+                'Third-party plugins clearing user_activation_key directly without wp_signon must remain blocked.'
+            );
+        } finally {
+            unset($GLOBALS['wp_mock_users'][$uid]);
+            RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        }
+    }
 }

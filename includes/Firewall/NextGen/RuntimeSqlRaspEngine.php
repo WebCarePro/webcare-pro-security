@@ -28,11 +28,15 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     /** @var array<int, array{hash: string, timestamp: int}> Bound authentication records for password rehash */
     private static array $verified_password_users = [];
 
+    /** @var array<int, int> Bound authentication records for verified password/signon cookie logins */
+    private static array $verified_login_users = [];
+
     /** @var array<int, array{activation_key: string, timestamp: int}> Bound authentication records for password reset */
     private static array $verified_reset_users = [];
 
     public static function reset_runtime_auth_state(): void {
         self::$verified_password_users = [];
+        self::$verified_login_users    = [];
         self::$verified_reset_users    = [];
         self::$internal_query_depth    = 0;
     }
@@ -88,7 +92,23 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     public function boot(): void {
         add_filter('query', [__CLASS__, 'inspect_guest_sql_query'], 1);
         add_filter('check_password', [__CLASS__, 'observe_verified_password_check'], 9999, 4);
+        add_action('set_auth_cookie', [__CLASS__, 'observe_verified_signon_cookie'], 1, 6);
         add_action('validate_password_reset', [__CLASS__, 'observe_verified_password_reset'], 1, 2);
+    }
+
+    /**
+     * Resolve normalized Core file path supporting realpath-resolved shared-host layouts.
+     */
+    private static function matches_core_file_path(string $frame_file, string $relative_wp_path): bool {
+        if ($frame_file === '' || !defined('ABSPATH')) {
+            return false;
+        }
+        $norm_frame      = wp_normalize_path(realpath($frame_file) ?: $frame_file);
+        $raw_target      = wp_normalize_path(rtrim((string) ABSPATH, '/\\') . '/' . ltrim($relative_wp_path, '/'));
+        $real_target_raw = realpath(rtrim((string) ABSPATH, '/\\') . '/' . ltrim($relative_wp_path, '/'));
+        $real_target     = $real_target_raw !== false ? wp_normalize_path($real_target_raw) : $raw_target;
+
+        return $norm_frame === $real_target || wp_normalize_path($frame_file) === $raw_target;
     }
 
     /**
@@ -108,21 +128,12 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         $uid = (int) $user_id;
 
-        // Password rehash is only performed by WordPress Core if the hash actually needs rehashing.
-        // In WordPress 6.8+, wp_password_needs_rehash($hash, $user_id) evaluates whether a hash needs migrating to modern bcrypt ($wp).
-        // If wp_password_needs_rehash does not exist or returns false, Core will never invoke wp_set_password. Fail closed.
-        if (!function_exists('wp_password_needs_rehash') || !wp_password_needs_rehash($hash, $uid)) {
-            return $check;
-        }
-
         // Verify caller provenance: MUST be invoked by WordPress Core's wp_check_password()
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Cryptographic caller verification
-        $frames              = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 8);
-        $own_file            = wp_normalize_path(__FILE__);
-        $canonical_pluggable = defined('ABSPATH') && defined('WPINC') ? wp_normalize_path(ABSPATH . WPINC . '/pluggable.php') : '';
-        $canonical_hook      = defined('ABSPATH') && defined('WPINC') ? wp_normalize_path(ABSPATH . WPINC . '/class-wp-hook.php') : '';
-        $canonical_plugin    = defined('ABSPATH') && defined('WPINC') ? wp_normalize_path(ABSPATH . WPINC . '/plugin.php') : '';
-        $is_core_caller      = false;
+        $frames         = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 8);
+        $own_file       = wp_normalize_path(__FILE__);
+        $wpinc_rel      = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+        $is_core_caller = false;
 
         for ($i = 0; $i < count($frames); $i++) {
             $file = isset($frames[$i]['file']) ? wp_normalize_path((string) $frames[$i]['file']) : '';
@@ -133,12 +144,15 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
 
             // Skip WordPress hook dispatcher frames
-            if ($file === $canonical_hook || $file === $canonical_plugin) {
+            if (
+                self::matches_core_file_path($file, $wpinc_rel . '/class-wp-hook.php')
+                || self::matches_core_file_path($file, $wpinc_rel . '/plugin.php')
+            ) {
                 continue;
             }
 
             // The direct caller invoking apply_filters('check_password', ...) must be exact canonical wp-includes/pluggable.php
-            if ($canonical_pluggable !== '' && $file === $canonical_pluggable) {
+            if (self::matches_core_file_path($file, $wpinc_rel . '/pluggable.php')) {
                 $is_core_caller = true;
                 break;
             }
@@ -153,7 +167,17 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // Verify target user exists and the authenticated hash matches current user_pass
         $target_user = function_exists('get_userdata') ? get_userdata($uid) : null;
-        if (!($target_user instanceof \WP_User) || !hash_equals((string) $target_user->user_pass, $hash)) {
+        if (!($target_user instanceof \WP_User) || !hash_equals((string) ($target_user->user_pass ?? ''), $hash)) {
+            return $check;
+        }
+
+        // Record verified password authentication so post-login wp_signon() activation-key cleanup is permitted
+        self::$verified_login_users[$uid] = time();
+
+        // Password rehash is only performed by WordPress Core if the hash actually needs rehashing.
+        // In WordPress 6.8+, wp_password_needs_rehash($hash, $user_id) evaluates whether a hash needs migrating to modern bcrypt ($wp).
+        // If wp_password_needs_rehash does not exist or returns false, Core will never invoke wp_set_password. Fail closed for user_pass writes.
+        if (!function_exists('wp_password_needs_rehash') || !wp_password_needs_rehash($hash, $uid)) {
             return $check;
         }
 
@@ -165,6 +189,45 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         ];
 
         return $check;
+    }
+
+    /**
+     * Record canonical WordPress auth cookie issuance inside wp_set_auth_cookie()
+     * so subsequent post-auth cleanup inside wp_signon() is permitted without opening plugin writes.
+     *
+     * @param string $auth_cookie
+     * @param int    $expire
+     * @param int    $expiration
+     * @param int    $user_id
+     * @param string $scheme
+     * @param string $token
+     * @return void
+     */
+    public static function observe_verified_signon_cookie($auth_cookie, $expire = 0, $expiration = 0, $user_id = 0, $scheme = '', $token = ''): void {
+        if (!is_numeric($user_id) || (int) $user_id <= 0) {
+            return;
+        }
+        $uid = (int) $user_id;
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Cryptographic caller verification
+        $frames    = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 10);
+        $own_file  = wp_normalize_path(__FILE__);
+        $wpinc_rel = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+
+        for ($i = 0; $i < count($frames); $i++) {
+            $file = isset($frames[$i]['file']) ? wp_normalize_path((string) $frames[$i]['file']) : '';
+            if (
+                $file === $own_file
+                || self::matches_core_file_path($file, $wpinc_rel . '/class-wp-hook.php')
+                || self::matches_core_file_path($file, $wpinc_rel . '/plugin.php')
+            ) {
+                continue;
+            }
+            if (self::matches_core_file_path($file, $wpinc_rel . '/pluggable.php')) {
+                self::$verified_login_users[$uid] = time();
+            }
+            break;
+        }
     }
 
     /**
@@ -1806,6 +1869,19 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                         }
                     }
 
+                    // 5A-bis. Post-login activation-key clearing inside Core wp_signon() (wp-includes/user.php):
+                    // Core wp_signon() (called both by wp-login.php and WooCommerce WC_Form_Handler::process_login)
+                    // clears user_activation_key = '' immediately after wp_set_auth_cookie() succeeds.
+                    if (
+                        $is_core_origin
+                        && $pred_col === 'id'
+                        && $mutated_cols === ['user_activation_key']
+                        && preg_match('/^\s*`?user_activation_key`?\s*=\s*(?:\'\'|"")\s*$/i', trim($set_clause_raw))
+                        && self::is_verified_signon_activation_clear_authorized($target_uid, $frames)
+                    ) {
+                        return true;
+                    }
+
                     // 5B. Password Rehash or Verified Password Reset (mutating user_pass and/or user_activation_key):
                     if (in_array('user_pass', $mutated_cols, true) || in_array('user_activation_key', $mutated_cols, true)) {
                         if ($is_core_origin && self::is_verified_password_mutation_authorized($target_user)) {
@@ -2021,6 +2097,51 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
 
             unset(self::$verified_password_users[$uid]);
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Authorize clearing user_activation_key = '' exclusively when executed inside canonical
+     * WordPress Core wp_signon() after an in-request password or auth-cookie verification.
+     *
+     * @param int   $uid
+     * @param array $frames
+     * @return bool
+     */
+    private static function is_verified_signon_activation_clear_authorized(int $uid, array $frames): bool {
+        if ($uid <= 0) {
+            return false;
+        }
+
+        $wpinc_rel   = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+        $has_core_fn = false;
+        foreach ($frames as $fr) {
+            $fn   = (string) ($fr['function'] ?? '');
+            $file = isset($fr['file']) ? (string) $fr['file'] : '';
+            if (
+                ($fn === 'wp_signon' || $fn === 'reset_password')
+                && self::matches_core_file_path($file, $wpinc_rel . '/user.php')
+            ) {
+                $has_core_fn = true;
+                break;
+            }
+        }
+
+        if (!$has_core_fn) {
+            return false;
+        }
+
+        $now = time();
+        if (!empty(self::$verified_login_users[$uid]) && ($now - (int) self::$verified_login_users[$uid]) <= 120) {
+            return true;
+        }
+        if (!empty(self::$verified_password_users[$uid]['timestamp']) && ($now - (int) self::$verified_password_users[$uid]['timestamp']) <= 120) {
+            return true;
+        }
+        if (!empty(self::$verified_reset_users[$uid]['timestamp']) && ($now - (int) self::$verified_reset_users[$uid]['timestamp']) <= 120) {
             return true;
         }
 

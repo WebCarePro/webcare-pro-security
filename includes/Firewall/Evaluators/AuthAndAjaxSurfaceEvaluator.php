@@ -323,6 +323,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         if ($tier1_actions === null) {
             $tier1_actions = array_fill_keys([
                 'heartbeat',
+                'rest-nonce',
                 'webcare_ast_bg_tick',
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',
