@@ -320,8 +320,13 @@ class AdminMenu {
      * @return array
      */
     public static function add_plugin_action_links(array $actions): array {
-        $settings_url = admin_url('admin.php?page=webcare-pro-settings');
+        $settings_url  = admin_url('admin.php?page=webcare-pro-settings');
+        $wizard_url    = admin_url('admin.php?page=webcare-pro-setup');
+        $docs_url      = 'https://webcarepro.dev/blog/docs/security';
+
         $settings_link = '<a href="' . esc_url($settings_url) . '">' . esc_html__('Settings', 'webcare-pro-security') . '</a>';
+        $wizard_link   = '<a href="' . esc_url($wizard_url) . '">' . esc_html__('Setup Wizard', 'webcare-pro-security') . '</a>';
+        $docs_link     = '<a href="' . esc_url($docs_url) . '" target="_blank" rel="noopener noreferrer">' . esc_html__('Docs', 'webcare-pro-security') . '</a>';
 
         $new_actions = [];
         $placed = false;
@@ -329,13 +334,17 @@ class AdminMenu {
         foreach ($actions as $key => $action) {
             $new_actions[$key] = $action;
             if ($key === 'deactivate' || $key === 'activate') {
-                $new_actions['settings'] = $settings_link;
+                $new_actions['settings']     = $settings_link;
+                $new_actions['setup_wizard'] = $wizard_link;
+                $new_actions['docs']         = $docs_link;
                 $placed = true;
             }
         }
 
         if (!$placed) {
-            $new_actions['settings'] = $settings_link;
+            $new_actions['settings']     = $settings_link;
+            $new_actions['setup_wizard'] = $wizard_link;
+            $new_actions['docs']         = $docs_link;
         }
 
         return $new_actions;

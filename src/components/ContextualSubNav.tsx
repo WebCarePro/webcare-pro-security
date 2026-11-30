@@ -1,5 +1,7 @@
 import React, { useRef, useState, useEffect } from 'react';
 import { LucideIcon, ArrowUpRight, ChevronLeft, ChevronRight } from 'lucide-react';
+import { DocHelpLink } from './ui/DocHelpLink';
+import { getDocsEntry } from '../utils/docsCatalog';
 
 export interface ContextualSubNavTab {
   id: string;
@@ -189,6 +191,23 @@ export const ContextualSubNav: React.FC<ContextualSubNavProps> = ({
               {actions}
             </div>
           )}
+
+          {(() => {
+            let currentPage = 'webcare-pro-security';
+            try {
+              const params = new URLSearchParams(window.location.search);
+              currentPage = params.get('page') || currentPage;
+            } catch {}
+            const activeTabId = tabs.find(t => t.isActive)?.id;
+            const docEntry = getDocsEntry(currentPage, activeTabId);
+            return (
+              <DocHelpLink
+                slug={docEntry.slug}
+                label={docEntry.label}
+                variant="pill"
+              />
+            );
+          })()}
         </div>
       </div>
     </div>

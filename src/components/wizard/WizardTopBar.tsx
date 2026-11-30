@@ -1,6 +1,7 @@
 import React from 'react';
 import { Sun, Moon, Zap, Sliders, Download, Upload } from 'lucide-react';
 import WebCareBrandLogo from '../WebCareBrandLogo';
+import { DocHelpLink } from '../ui/DocHelpLink';
 
 interface WizardTopBarProps {
   mode: 'calm' | 'express' | 'developer';
@@ -64,6 +65,11 @@ export const WizardTopBar: React.FC<WizardTopBarProps> = ({
             >
               v{((window as any).webcareScannerSettings?.version) || '2.12.0'}
             </span>
+            <DocHelpLink
+              slug="setup-studio-onboarding-modes"
+              label="Docs"
+              variant="pill"
+            />
           </div>
           <p
             style={{

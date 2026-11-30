@@ -1,4 +1,5 @@
 import { useState, useEffect } from '@wordpress/element';
+import { DocHelpLink } from './ui/DocHelpLink';
 import {
   Cpu,
   Database,
@@ -288,7 +289,12 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
             </div>
             <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: 'var(--webcare-text-secondary, #475569)', lineHeight: 1.5, maxWidth: '820px' }}>
               Defeats fileless, memory-resident WordPress attacks. Compares live in-memory options (<code>alloptions</code>, <code>siteurl</code>, <code>active_plugins</code>)
-              directly against MySQL disk truth to uncover stealth redirects, phantom plugin backdoors, and rogue privilege escalations persisting solely in RAM.
+              directly against MySQL disk truth to uncover stealth redirects, phantom plugin backdoors, and rogue privilege escalations persisting solely in RAM.{' '}
+              <DocHelpLink
+                slug="aes-256-gcm-secret-vault-and-object-cache-sentinel"
+                label="Learn more about Object Cache Sentinel"
+                variant="inline"
+              />
             </p>
           </div>
         </div>
