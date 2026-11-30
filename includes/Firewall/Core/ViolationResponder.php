@@ -98,16 +98,6 @@ final class ViolationResponder {
         }
         $incident_id = $logged_id;
 
-        // Dispatch DevSecOps Webhook on blocked attack
-        if ($action === 'blocked' && class_exists('\\WebCareProScanner\\Notifications\\WebhookService')) {
-            \WebCareProScanner\Notifications\WebhookService::send_waf_alert([
-                'category'   => $rule['category'],
-                'name'       => $rule['name'] ?? $rule['category'],
-                'ip_address' => $ip,
-                'incident_id'=> $incident_id,
-            ]);
-        }
-
         // Dispatch granular event notifications via NotificationDispatcher
         if ($action === 'blocked' && class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
             $is_virtual_patch = !empty($rule['is_virtual_patch']) || stripos($rule['category'] ?? '', 'Virtual Patch') !== false;

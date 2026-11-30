@@ -189,8 +189,11 @@ class Phase4RuntimeAndHardeningTest extends TestCase {
         $root = dirname(__DIR__, 2) . '/';
         $scheduler_src = (string) file_get_contents($root . 'includes/System/Scheduler.php');
         $this->assertStringNotContainsString('we keep your online presence', $scheduler_src);
-        $this->assertStringContainsString('Mir Alamin (WebCare Pro)', $scheduler_src);
-        $this->assertStringContainsString("esc_url(\$admin_url)", $scheduler_src);
+
+        $dispatcher_src = (string) file_get_contents($root . 'includes/Notifications/NotificationDispatcher.php');
+        $this->assertStringNotContainsString('we keep your online presence', $dispatcher_src);
+        $this->assertStringContainsString('Mir Alamin (WebCare Pro)', $dispatcher_src);
+        $this->assertStringContainsString("esc_url(\$dash_url)", $dispatcher_src);
 
         $export_src = (string) file_get_contents($root . 'src/exportUtils.ts');
         $this->assertStringNotContainsString('we keep your online presence', $export_src);

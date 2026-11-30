@@ -72,18 +72,13 @@ interface ScannerSettings {
   schedule_time: string;
   schedule_scan_type: string;
 
-  email_alerts_enabled: boolean;
+  notification_master_enabled?: boolean;
   alert_emails: string;
-  alert_min_severity: string;
-  email_digest_enabled: boolean;
-  email_on_scan_completed: boolean;
-  notify_on_cve_detected: boolean;
   threat_intel_enabled?: boolean;
   threat_intel_cisa_kev_enabled?: boolean;
   threat_intel_nvd_cve_enabled?: boolean;
   threat_intel_wpvulnerability_enabled?: boolean;
   threat_intel_public_cidr_enabled?: boolean;
-  email_report_items_limit?: number;
 
   slack_enabled?: boolean;
   slack_webhook_url?: string;
@@ -95,10 +90,6 @@ interface ScannerSettings {
   asana_webhook_url?: string;
   generic_webhook_enabled?: boolean;
   generic_webhook_url?: string;
-  webhook_notify_on_critical?: boolean;
-  webhook_notify_on_fim?: boolean;
-  webhook_notify_on_waf_block?: boolean;
-  webhook_notify_on_scan_finish?: boolean;
 
   ai_enabled: boolean;
   ai_provider: 'openai' | 'gemini' | 'claude' | 'wp_ai_connect';
@@ -360,16 +351,16 @@ const SETTINGS_CATEGORIES: SettingsCategoryGroup[] = [
       {
         id: 'email',
         label: 'Email Alerts',
-        shortDesc: 'Instant threat & digest notices',
+        shortDesc: 'Master switch & recipient inboxes',
         icon: Mail,
-        getBadge: (s) => (s?.email_alerts_enabled ? { text: 'Alerts On', bg: '#ecfdf5', color: '#059669' } : { text: 'Off', bg: '#f1f5f9', color: '#64748b' })
+        getBadge: (s) => (s?.notification_master_enabled !== false ? { text: 'Alerts On', bg: '#ecfdf5', color: '#059669' } : { text: 'Paused', bg: '#f1f5f9', color: '#64748b' })
       },
       {
         id: 'alerts',
         label: 'Security Notifications',
-        shortDesc: '60+ event notification matrix',
+        shortDesc: '68 event notification matrix',
         icon: ShieldAlert,
-        getBadge: () => ({ text: '60+ Events', bg: '#fef3c7', color: '#b45309' })
+        getBadge: () => ({ text: '68 Events', bg: '#fef3c7', color: '#b45309' })
       },
       {
         id: 'webhooks',
@@ -2501,132 +2492,53 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
             <div style={{ marginBottom: '20px' }}>
               <ToggleSwitch
-                checked={settings.email_alerts_enabled}
-                onChange={(val) => setSettings({ ...settings, email_alerts_enabled: val })}
-                label="Enable Security Email Notifications"
-                description="Sends automated diagnostic security alerts to administrator inboxes upon threat discovery."
-                badge={settings.email_alerts_enabled ? (
+                checked={settings.notification_master_enabled !== false}
+                onChange={(val) => setSettings({ ...settings, notification_master_enabled: val })}
+                label="Enable Security Notifications (Master Switch)"
+                description="Controls all automated email and webhook security alerts configured in the Notification Center."
+                badge={settings.notification_master_enabled !== false ? (
                   <span style={{ fontSize: '11px', background: '#ecfdf5', color: '#059669', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>Active</span>
                 ) : (
-                  <span style={{ fontSize: '11px', background: '#f1f5f9', color: '#64748b', padding: '2px 8px', borderRadius: '10px', fontWeight: 500 }}>Disabled</span>
+                  <span style={{ fontSize: '11px', background: '#f1f5f9', color: '#64748b', padding: '2px 8px', borderRadius: '10px', fontWeight: 500 }}>Paused</span>
                 )}
               />
             </div>
 
-            {settings.email_alerts_enabled && (
-              <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                    Alert Recipient Emails (comma or new-line separated)
-                  </label>
-                  <textarea
-                    rows={3}
-                    value={settings.alert_emails}
-                    onChange={(e) => setSettings({ ...settings, alert_emails: e.target.value })}
-                    placeholder="security@yourdomain.com, admin@yourdomain.com"
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', fontFamily: 'monospace', boxSizing: 'border-box' }}
-                  />
-                  <span style={{ fontSize: '12px', color: '#64748b', marginTop: '4px', display: 'block' }}>
-                    Multiple recipients can be notified simultaneously.
-                  </span>
-                </div>
-
-                <div>
-                  <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: '#334155', marginBottom: '6px' }}>
-                    Minimum Severity Trigger
-                  </label>
-                  <select
-                    value={settings.alert_min_severity}
-                    onChange={(e) => setSettings({ ...settings, alert_min_severity: e.target.value })}
-                    style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid #cbd5e1', fontSize: '13px', background: 'var(--webcare-bg-card, #ffffff)' }}
-                  >
-                    <option value="critical">Critical Only (Malware backdoors, webshells, severe exploits)</option>
-                    <option value="high">High &amp; Critical (Recommended)</option>
-                    <option value="medium">Medium, High &amp; Critical</option>
-                    <option value="all">All Findings (Including low severity hardening notices)</option>
-                  </select>
-                </div>
-
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', paddingTop: '10px', borderTop: '1px solid #f1f5f9' }}>
-                  <ToggleSwitch
-                    checked={settings.email_on_scan_completed}
-                    onChange={(val) => setSettings({ ...settings, email_on_scan_completed: val })}
-                    label="Routine Scan Completion Digest"
-                    description="Send email on every completed scan, even if site is completely clean."
-                  />
-
-                  <ToggleSwitch
-                    checked={settings.notify_on_cve_detected}
-                    onChange={(val) => setSettings({ ...settings, notify_on_cve_detected: val })}
-                    label="CVE Vulnerability Advisories"
-                    description="Include known software CVE vulnerability alerts for outdated plugins/themes."
-                  />
-                </div>
-
-                <div style={{ paddingTop: '14px', borderTop: '1px solid #f1f5f9' }}>
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '8px' }}>
-                    <label style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                      Max Findings in Scan Report Email (1–25)
-                    </label>
-                    <span style={{
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      padding: '2px 8px',
-                      borderRadius: '6px',
-                      fontSize: '12px',
-                      fontWeight: 700,
-                      background: 'rgba(79, 70, 229, 0.1)',
-                      color: '#4f46e5',
-                      border: '1px solid rgba(79, 70, 229, 0.2)'
-                    }}>
-                      {Math.max(1, Math.min(25, Number(settings.email_report_items_limit ?? 20)))} Items Max
-                    </span>
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                    <input
-                      type="range"
-                      min={1}
-                      max={25}
-                      step={1}
-                      value={Math.max(1, Math.min(25, Number(settings.email_report_items_limit ?? 20)))}
-                      onChange={(e) => setSettings({
-                        ...settings,
-                        email_report_items_limit: Math.max(1, Math.min(25, parseInt(e.target.value, 10) || 20))
-                      })}
-                      style={{ flex: 1, accentColor: '#4f46e5', cursor: 'pointer' }}
-                    />
-                    <input
-                      type="number"
-                      min={1}
-                      max={25}
-                      value={Math.max(1, Math.min(25, Number(settings.email_report_items_limit ?? 20)))}
-                      onChange={(e) => {
-                        const val = parseInt(e.target.value, 10);
-                        if (!isNaN(val)) {
-                          setSettings({
-                            ...settings,
-                            email_report_items_limit: Math.max(1, Math.min(25, val))
-                          });
-                        }
-                      }}
-                      className="webcare-input"
-                      style={{
-                        width: '68px',
-                        padding: '6px 8px',
-                        borderRadius: '6px',
-                        border: '1px solid #cbd5e1',
-                        fontSize: '13px',
-                        textAlign: 'center',
-                        fontWeight: 600
-                      }}
-                    />
-                  </div>
-                  <p style={{ margin: '6px 0 0 0', fontSize: '12px', color: '#64748b', lineHeight: 1.5 }}>
-                    Controls the maximum number of threat files detailed in each email alert (1–25). Findings are automatically priority-ranked by severity (critical backdoors first) to keep emails compact and prevent delivery rejections on massive malware infections.
-                  </p>
-                </div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
+              <div>
+                <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-secondary, #334155)', marginBottom: '6px' }}>
+                  Alert Recipient Emails (comma or new-line separated)
+                </label>
+                <textarea
+                  rows={3}
+                  value={settings.alert_emails}
+                  onChange={(e) => setSettings({ ...settings, alert_emails: e.target.value })}
+                  placeholder="security@yourdomain.com, admin@yourdomain.com"
+                  className="webcare-input"
+                  style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', fontSize: '13px', fontFamily: 'monospace', boxSizing: 'border-box' }}
+                />
+                <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
+                  Leave blank to fall back to the site&apos;s WordPress administrator email.
+                </span>
               </div>
-            )}
+
+              <div className="webcare-callout webcare-callout-info" style={{ padding: '14px 16px', borderRadius: '10px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', flexWrap: 'wrap' }}>
+                <div style={{ fontSize: '13px', lineHeight: 1.5 }}>
+                  <strong>Per-Event Email &amp; Webhook Routing (68 Events)</strong>
+                  <div style={{ fontSize: '12px', opacity: 0.9 }}>
+                    Choose exactly which scans, firewall attacks, FIM changes, supply-chain alerts, and Monday Peace-of-Mind digests send emails or webhooks.
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleTabSwitch('alerts')}
+                  className="webcare-btn webcare-btn-primary"
+                  style={{ padding: '8px 14px', fontSize: '12.5px', fontWeight: 600 }}
+                >
+                  Open Security Notifications Matrix &rarr;
+                </button>
+              </div>
+            </div>
           </div>
 
           {/* Email Preview & Best Practices */}
@@ -3330,46 +3242,26 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             </div>
           </div>
 
-          {/* 3. Event Notification Trigger Policies */}
+          {/* 3. Granular Event Routing Notice */}
           <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '14px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px', boxShadow: '0 1px 3px rgba(15, 23, 42, 0.04)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '16px' }}>
-              <div style={{ background: '#eff6ff', color: '#0284c7', padding: '10px', borderRadius: '10px', display: 'flex' }}>
-                <Sliders size={20} />
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+                <div style={{ background: 'var(--webcare-badge-info-bg, rgba(79, 70, 229, 0.1))', color: 'var(--webcare-primary, #4f46e5)', padding: '10px', borderRadius: '10px', display: 'flex' }}>
+                  <Sliders size={20} />
+                </div>
+                <div>
+                  <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>Per-Event Webhook Trigger Matrix (68 Events)</h3>
+                  <p style={{ margin: 0, fontSize: '13px', color: 'var(--webcare-text-secondary, #64748b)' }}>Choose individually which firewall, scan, FIM, auth, and supply-chain events trigger webhook notifications.</p>
+                </div>
               </div>
-              <div>
-                <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>Automated Dispatch Triggers &amp; Policies</h3>
-                <p style={{ margin: 0, fontSize: '13px', color: '#64748b' }}>Choose which security incidents automatically ping your team's chat channels</p>
-              </div>
-            </div>
-
-            <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-              <ToggleSwitch
-                checked={settings.webhook_notify_on_critical !== false}
-                onChange={(val) => setSettings({ ...settings, webhook_notify_on_critical: val })}
-                label="Critical Threats &amp; Webshells Found"
-                description="Dispatches immediate alert with malware classification, threat severity, and infected file path."
-              />
-
-              <ToggleSwitch
-                checked={settings.webhook_notify_on_fim !== false}
-                onChange={(val) => setSettings({ ...settings, webhook_notify_on_fim: val })}
-                label="File Integrity Monitoring (FIM) Modifications"
-                description="Dispatched when unauthorized WordPress core, plugin, or uploads modifications are recorded."
-              />
-
-              <ToggleSwitch
-                checked={settings.webhook_notify_on_scan_finish !== false}
-                onChange={(val) => setSettings({ ...settings, webhook_notify_on_scan_finish: val })}
-                label="Routine Security Scan Concluded"
-                description="Dispatches summary report with overall site risk score, scanned file counts, and findings total."
-              />
-
-              <ToggleSwitch
-                checked={!!settings.webhook_notify_on_waf_block}
-                onChange={(val) => setSettings({ ...settings, webhook_notify_on_waf_block: val })}
-                label="High-Severity WAF Lite Interceptions"
-                description="Notifies on blocked SQLi or XSS attacks (rate-limited to 1 alert per minute to avoid chat flood)."
-              />
+              <button
+                type="button"
+                onClick={() => handleTabSwitch('alerts')}
+                className="webcare-btn webcare-btn-primary"
+                style={{ padding: '9px 16px', fontSize: '13px', fontWeight: 600 }}
+              >
+                Configure Event Matrix &rarr;
+              </button>
             </div>
           </div>
         </div>

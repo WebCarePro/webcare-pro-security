@@ -15,12 +15,13 @@ Enterprise-grade WordPress security, malware detection, web application firewall
 WebCare Pro Security & Firewall gives you enterprise-grade malware detection, core integrity auditing, web application firewalling (WAF), session sentinel, rogue admin detection, and threat forensics inside an intuitive, modern React 18 single-page dashboard. Engineered by Mir Alamin (WebCare Pro) for high-performance WordPress sites, it provides deep visibility across your file system, WordPress core files, plugins, themes, database tables, cron jobs, active sessions, runtime hooks, and server configurations—without the performance bloat of traditional security tools.
 
 Key highlights:
-* **Deep Malware & Heuristic Scanner**: AST taint-flow analysis and heuristic scanning across PHP files, uploads, and database with nested-install awareness and low false positives.
-* **WordPress Core & Plugin Integrity**: Cryptographic validation against official WordPress.org checksums with 1-click Auto-Cure.
-* **Proactive Web Application Firewall (WAF)**: Zero-overhead request filtering, virtual patching, 404 rate-limiting, and instant Cloudflare Edge ban offloading (`CF Ban`).
-* **Shared-Hosting & cPanel Optimized**: Filesystem-first (`/webcare-waf/`) logging, deduplication, and lockout indexing minimize MySQL load and preserve memory headroom (`< 70%`).
-* **Pure AES-256-GCM Cryptographic Vault**: Encrypts sensitive secrets and TOTP 2FA keys at rest.
-* **100% On-Premise & Privacy First**: Zero third-party telemetry, zero external tracking, and zero data collection.
+* **Deep Malware & Heuristic Scanner**: Source-to-sink AST taint-flow analysis (`token_get_all()`), multi-layer static de-obfuscation, and streaming batch inspection (`O(1)` resumable cursor) across PHP files, uploads, and database tables.
+* **WordPress Core & Plugin Integrity**: Cryptographic validation against official WordPress.org checksums with 1-click Auto-Cure, pre-cure rollback vault, and PHP Myers/LCS visual code diffing.
+* **Context-Adaptive Firewall (CAF 2.0) & Runtime SQL RASP**: Capability-gated modular evaluators (`ProtocolAndBot`, `AuthAndAjaxSurface`, `CommerceAndUpload`, `AiAgentBehavior`, `AffiliateShield` Rule #43), Virtual Patching, Invisible WebCrypto PoW, comment-unwrapping Runtime SQL RASP, and Cloudflare "4 + 1" Edge offloading (`CF Ban`).
+* **Setup Studio, System Doctor & 1-Click Fixes**: Adaptive 3-mode onboarding (**60s Calm**, **Express**, **Pro**), instant Zero-Lockout Owner/CIDR IP Whitelist sync, plus Infrastructure Doctor and Plugin Compatibility Checker with per-item 1-click fixes and individual re-checks.
+* **68-Event Granular Notification Center**: Zero-orphan per-event routing for HTML emails, Monday Peace-of-Mind Digests, and SSRF-validated async webhooks (**Slack, Discord, ClickUp, Asana, Zapier/Make/n8n**).
+* **Shared-Hosting & cPanel Optimized**: Isolated filesystem-first `/webcare-waf/` storage (`0600`/`0750`), preload NOOP grace neutralization (zero post-uninstall 500 errors), and dual-mode developer control (`webcare-policy.php` + WP-CLI `wp webcare`).
+* **Pure AES-256-GCM Cryptographic Vault & Zero Telemetry**: Encrypts API tokens, webhook URLs, 2FA keys, and session forensics at rest — 100% on-premise with zero tracking or phone-home analytics.
 
 == Screenshots ==
 
@@ -91,9 +92,9 @@ This plugin can optionally connect to the following external third-party service
 * Terms of Service: https://wordpress.org/about/privacy/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
-3. Blocklist.de & FireHOL Threat Intelligence Feeds
-* Service: Blocklist.de (https://www.blocklist.de) and FireHOL (https://iplists.firehol.org).
-* Purpose: Synchronizes known hostile botnet IPs, brute-force scanners, and malicious probe nodes to populate the local WAF threat database.
+3. Blocklist.de & Tor Project Exit List Threat Feeds
+* Service: Blocklist.de (https://www.blocklist.de) and The Tor Project (https://check.torproject.org).
+* Purpose: Synchronizes known SSH/brute-force probe lists and Tor exit nodes to populate the local threat intelligence database when enabled.
 * Data Sent: None (outbound GET request to download public IP lists).
 * When: Triggered on-demand when clicking "Sync Threat Feeds" or during scheduled background threat intelligence refreshes.
 * Blocklist.de Terms: https://www.blocklist.de/en/tos.html
@@ -122,6 +123,14 @@ This plugin can optionally connect to the following external third-party service
 * When: Only on-demand when the administrator inputs their own Anthropic API key and clicks "Analyze with AI".
 * Terms of Service: https://www.anthropic.com/legal/consumer-terms
 * Privacy Policy: https://www.anthropic.com/legal/privacy
+
+7. DeepSeek & OpenRouter APIs (Optional)
+* Service: DeepSeek (https://platform.deepseek.com) and OpenRouter (https://openrouter.ai).
+* Purpose: Alternative AI code analysis providers for suspicious code snippets and threat explanations.
+* Data Sent: Sanitized code snippet, file path, threat signature, and administrator query.
+* When: Only on-demand when configured by the administrator as their active AI provider and triggered via "Analyze with AI".
+* DeepSeek Terms & Privacy: https://platform.deepseek.com/downloads/DeepSeek%20Privacy%20Policy.html
+* OpenRouter Terms & Privacy: https://openrouter.ai/privacy
 
 7. Slack Webhook API (Optional)
 * Service: Slack Technologies (https://slack.com).

@@ -525,13 +525,16 @@ final class IntegrityController extends AbstractApiController {
 
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
 
+        $ev = is_array($settings['notification_events'] ?? null) ? $settings['notification_events'] : [];
+        $notify_email_on = !empty($ev['plugin_file_tampered']['email']) || !empty($ev['plugin_file_missing']['email']);
+
         return rest_ensure_response([
             'success'  => true,
             'audit'    => $last_audit,
             'settings' => [
                 'watchdog_enabled' => !empty($settings['self_defense_watchdog_enabled']),
-                'notify_email'     => !empty($settings['self_defense_notify_email']),
-                'admin_email'      => get_option('admin_email', ''),
+                'notify_email'     => $notify_email_on,
+                'admin_email'      => !empty($settings['alert_emails']) ? $settings['alert_emails'] : get_option('admin_email', ''),
             ],
         ]);
     }

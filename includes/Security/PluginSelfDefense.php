@@ -328,64 +328,7 @@ class PluginSelfDefense {
                     ],
                 ]);
             }
-
-            // Legacy alert fallback if self_defense_notify_email is on
-            if (!empty($settings['self_defense_notify_email'])) {
-                self::send_alert_email($audit);
-            }
         }
-    }
-
-    /**
-     * Send email alert to administrator when files are missing or modified
-     *
-     * @param array $audit
-     */
-    private static function send_alert_email(array $audit) {
-        $to = get_option('admin_email');
-        if (empty($to)) {
-            return;
-        }
-
-        $site_name = wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES);
-        /* translators: %s: site name */
-        $subject = sprintf(__('[%s Security Alert] WebCare Pro Security File Integrity Anomaly Detected', 'webcare-pro-security'), $site_name);
-
-        $body  = "Hello Administrator,\n\n";
-        $body .= "The WebCare Pro Security Self-Defense & Anti-Tamper Engine has detected that one or more of its own core files have been modified or deleted on your server.\n\n";
-        $body .= "This commonly happens when:\n";
-        $body .= "1. A shared hosting auto-scanner or ModSecurity rule deleted legitimate plugin files (e.g. CloudflareService.php or REST handlers).\n";
-        $body .= "2. A plugin zip archive was partially extracted or corrupted during upload.\n";
-        $body .= "3. Unauthorized code modification or malware tampering occurred.\n\n";
-        $body .= "--- Audit Summary ---\n";
-        $body .= "Site: " . home_url() . "\n";
-        $body .= "Missing Files: " . $audit['missing_count'] . "\n";
-        $body .= "Modified Files: " . $audit['modified_count'] . "\n";
-        $body .= "Untracked Files: " . $audit['untracked_count'] . "\n\n";
-
-        if (!empty($audit['missing_files'])) {
-            $body .= "Missing Core Files:\n";
-            foreach (array_slice($audit['missing_files'], 0, 10) as $f) {
-                $body .= " - " . $f['path'] . "\n";
-            }
-            $body .= "\n";
-        }
-
-        if (!empty($audit['modified_files'])) {
-            $body .= "Modified / Tampered Files:\n";
-            foreach (array_slice($audit['modified_files'], 0, 10) as $f) {
-                $body .= " - " . $f['path'] . "\n";
-            }
-            $body .= "\n";
-        }
-
-        $body .= "Action Required:\n";
-        $body .= "Please re-upload or update the official plugin zip in WordPress Admin (Plugins > Add New > Upload Plugin) to restore full security scanner protection.\n\n";
-        $body .= "Best regards,\n";
-        $body .= "Mir Alamin (WebCare Pro)\n";
-        $body .= "WebCare Pro Security Self-Defense Engine\n";
-
-        @wp_mail($to, $subject, $body, ['Content-Type: text/plain; charset=UTF-8']);
     }
 
     /**

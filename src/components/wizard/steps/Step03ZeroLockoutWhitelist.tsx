@@ -163,7 +163,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
   };
 
   const handleCopyOverride = () => {
-    const snippet = `// WebCare Pro Emergency Firewall Rescue Override\ndefine( 'WEBCAREPROSCAN_FIREWALL_DISABLED', true );`;
+    const snippet = `// WebCare Pro Emergency Firewall Rescue Override\ndefine( 'WEBCAREPROSCAN_DISABLE_WAF', true );`;
     navigator.clipboard.writeText(snippet);
     setCopiedSnippet(true);
     setTimeout(() => setCopiedSnippet(false), 2500);
@@ -410,7 +410,7 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
             In the impossible event that all administrative credentials are lost, placing this constant in <code>wp-config.php</code> immediately mutes all WAF filters:
           </div>
           <div style={{ padding: '8px 12px', borderRadius: '6px', background: 'var(--webcare-bg-panel, #ffffff)', border: '1px solid var(--webcare-border, #cbd5e1)', fontFamily: 'monospace', fontSize: '11px', color: 'var(--webcare-text-title, #0f172a)' }}>
-            define('WEBCAREPROSCAN_FIREWALL_DISABLED', true);
+            define('WEBCAREPROSCAN_DISABLE_WAF', true);
           </div>
         </div>
       </div>

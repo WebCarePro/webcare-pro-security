@@ -320,6 +320,23 @@ export const SetupWizard = () => {
       setIpWhitelistEntries(res.ip_whitelist);
     }
 
+    // State Re-Hydration: Notification Settings (canonical SettingsManager derived)
+    if (res.notification_settings && typeof res.notification_settings === 'object') {
+      const ns = res.notification_settings;
+      if (typeof ns.email_recipient === 'string' && ns.email_recipient) {
+        setAlertEmail(ns.email_recipient);
+      }
+      setAlerts((prev: any) => ({
+        ...prev,
+        notify_critical: ns.notify_critical !== undefined ? !!ns.notify_critical : prev.notify_critical,
+        notify_logins: ns.notify_logins !== undefined ? !!ns.notify_logins : prev.notify_logins,
+        notify_panic: ns.notify_panic !== undefined ? !!ns.notify_panic : prev.notify_panic,
+        notify_waf_lockout_spike: ns.notify_waf_lockout_spike !== undefined ? !!ns.notify_waf_lockout_spike : prev.notify_waf_lockout_spike,
+        notify_plugin_vulns: ns.notify_plugin_vulns !== undefined ? !!ns.notify_plugin_vulns : prev.notify_plugin_vulns,
+        weekly_digest_enabled: ns.weekly_digest_enabled !== undefined ? !!ns.weekly_digest_enabled : prev.weekly_digest_enabled,
+      }));
+    }
+
     // State Re-Hydration: Cloudflare
     if (res.cloudflare_status) {
       if (res.cloudflare_status.has_saved_token) {

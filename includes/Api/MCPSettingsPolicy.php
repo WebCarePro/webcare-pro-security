@@ -90,7 +90,6 @@ class MCPSettingsPolicy {
         'scan_adaptive_throttling',
         'scan_memory_safety_envelope',
         'scan_uploads_mode',
-        'email_digest_enabled',
         'waf_log_retention_days',
         'cron_log_retention_days',
     ];

@@ -305,7 +305,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           enabled: Boolean(s.schedule_enabled),
           frequency: String(s.schedule_frequency || 'daily'),
           nextScheduledHuman: nextHuman,
-          alertsEnabled: Boolean(s.notification_master_enabled || s.email_alerts_enabled),
+          alertsEnabled: Boolean(s.notification_master_enabled),
           alertEmail: String(s.alert_emails || ''),
           threatIntelEnabled: Boolean(s.threat_intel_enabled),
           aiAgentName: resolvedAiAgent,

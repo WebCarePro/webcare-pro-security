@@ -778,10 +778,17 @@ final class SystemController extends AbstractApiController {
             }
         }
 
-        $notification_settings = get_option('webcareproscan_notification_settings', []);
-        if (!is_array($notification_settings)) {
-            $notification_settings = [];
-        }
+        $all_settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        $ev = is_array($all_settings['notification_events'] ?? null) ? $all_settings['notification_events'] : [];
+        $notification_settings = [
+            'email_recipient'         => $all_settings['alert_emails'] ?: get_option('admin_email', ''),
+            'notify_critical'         => !empty($ev['scan_threats_found']['email']) || !empty($ev['scan_threats_found']['webhook']),
+            'notify_logins'           => !empty($ev['auth_admin_login']['email']) || !empty($ev['auth_admin_login']['webhook']),
+            'notify_panic'            => !empty($ev['containment_mode_activated']['email']) || !empty($ev['containment_mode_activated']['webhook']),
+            'notify_waf_lockout_spike'=> !empty($ev['waf_block_surge']['email']) || !empty($ev['waf_block_surge']['webhook']),
+            'notify_plugin_vulns'     => !empty($ev['vuln_plugin_theme_cve']['email']) || !empty($ev['vuln_plugin_theme_cve']['webhook']),
+            'weekly_digest_enabled'   => !empty($ev['weekly_peace_of_mind_digest']['email']) || !empty($ev['weekly_peace_of_mind_digest']['webhook']),
+        ];
 
         // Strip all Vaulted credentials & secret tokens via centralized UI masker
         $safe_settings = \WebCareProScanner\System\SettingsManager::get_settings_for_ui($global_settings);
@@ -1591,37 +1598,63 @@ final class SystemController extends AbstractApiController {
                 }
             }
 
-            // 7. Security Alert Notifications & Webhooks
+            // 7. Security Alert Notifications & Webhooks (canonical SettingsManager event matrix)
             if (!empty($params['alerts'])) {
                 $alert_email = sanitize_email($params['alerts']['email'] ?? get_option('admin_email'));
-                $notif_settings = get_option('webcareproscan_notification_settings', []);
-                if (!is_array($notif_settings)) {
-                    $notif_settings = [];
-                }
-                $notif_settings['email_recipient'] = $alert_email;
-                $notif_settings['notify_critical'] = !empty($params['alerts']['notify_critical']);
-                $notif_settings['notify_logins']   = !empty($params['alerts']['notify_logins']);
-                $notif_settings['notify_panic']    = !empty($params['alerts']['notify_panic']);
-                update_option('webcareproscan_notification_settings', $notif_settings, false);
-
-                // Also save to SettingsManager for webhook dispatch
-                $webhook_updates = [
-                    'email_alerts_enabled' => true,
-                    'alert_emails'         => $alert_email,
-                ];
-                if (!empty($params['alerts']['slack_webhook_url'])) {
-                    $webhook_updates['slack_enabled']     = true;
-                    $webhook_updates['slack_webhook_url'] = esc_url_raw($params['alerts']['slack_webhook_url']);
-                }
-                if (!empty($params['alerts']['discord_webhook_url'])) {
-                    $webhook_updates['discord_enabled']     = true;
-                    $webhook_updates['discord_webhook_url'] = esc_url_raw($params['alerts']['discord_webhook_url']);
-                }
-                if (!empty($params['alerts']['generic_webhook_url'])) {
-                    $webhook_updates['generic_webhook_enabled'] = true;
-                    $webhook_updates['generic_webhook_url']     = esc_url_raw($params['alerts']['generic_webhook_url']);
-                }
                 if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+                    $cur_settings = \WebCareProScanner\System\SettingsManager::get_settings();
+                    $ev_matrix    = is_array($cur_settings['notification_events'] ?? null)
+                        ? $cur_settings['notification_events']
+                        : \WebCareProScanner\System\SettingsManager::get_default_notification_events();
+
+                    if (isset($params['alerts']['notify_critical'])) {
+                        $on = !empty($params['alerts']['notify_critical']);
+                        $ev_matrix['scan_threats_found']     = ['email' => $on, 'webhook' => $on];
+                        $ev_matrix['redirect_hack_detected'] = ['email' => $on, 'webhook' => $on];
+                    }
+                    if (isset($params['alerts']['notify_logins'])) {
+                        $on = !empty($params['alerts']['notify_logins']);
+                        $ev_matrix['auth_admin_login']         = ['email' => $on, 'webhook' => false];
+                        $ev_matrix['auth_rogue_admin_created'] = ['email' => $on, 'webhook' => $on];
+                    }
+                    if (isset($params['alerts']['notify_panic'])) {
+                        $on = !empty($params['alerts']['notify_panic']);
+                        $ev_matrix['containment_mode_activated']   = ['email' => $on, 'webhook' => $on];
+                        $ev_matrix['containment_mode_deactivated'] = ['email' => $on, 'webhook' => $on];
+                    }
+                    if (isset($params['alerts']['notify_waf_lockout_spike'])) {
+                        $on = !empty($params['alerts']['notify_waf_lockout_spike']);
+                        $ev_matrix['waf_block_surge']                = ['email' => $on, 'webhook' => $on];
+                        $ev_matrix['behavioral_rate_limit_exceeded'] = ['email' => $on, 'webhook' => $on];
+                    }
+                    if (isset($params['alerts']['notify_plugin_vulns'])) {
+                        $on = !empty($params['alerts']['notify_plugin_vulns']);
+                        $ev_matrix['vuln_core_cve_detected']      = ['email' => $on, 'webhook' => $on];
+                        $ev_matrix['vuln_plugin_theme_cve']       = ['email' => $on, 'webhook' => $on];
+                        $ev_matrix['cve_vulnerability_detected']  = ['email' => $on, 'webhook' => $on];
+                    }
+                    if (isset($params['alerts']['weekly_digest_enabled'])) {
+                        $on = !empty($params['alerts']['weekly_digest_enabled']);
+                        $ev_matrix['weekly_peace_of_mind_digest'] = ['email' => $on, 'webhook' => $on];
+                    }
+
+                    $webhook_updates = [
+                        'notification_master_enabled' => true,
+                        'alert_emails'                => $alert_email ?: get_option('admin_email', ''),
+                        'notification_events'         => $ev_matrix,
+                    ];
+                    if (!empty($params['alerts']['slack_webhook_url'])) {
+                        $webhook_updates['slack_enabled']     = true;
+                        $webhook_updates['slack_webhook_url'] = esc_url_raw($params['alerts']['slack_webhook_url']);
+                    }
+                    if (!empty($params['alerts']['discord_webhook_url'])) {
+                        $webhook_updates['discord_enabled']     = true;
+                        $webhook_updates['discord_webhook_url'] = esc_url_raw($params['alerts']['discord_webhook_url']);
+                    }
+                    if (!empty($params['alerts']['generic_webhook_url'])) {
+                        $webhook_updates['generic_webhook_enabled'] = true;
+                        $webhook_updates['generic_webhook_url']     = esc_url_raw($params['alerts']['generic_webhook_url']);
+                    }
                     \WebCareProScanner\System\SettingsManager::save_settings($webhook_updates);
                 }
             }

@@ -26,11 +26,11 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 16. [Inline Expandable User Session Forensics & Real IP Tracking](#16-inline-expandable-user-session-forensics--real-ip-tracking)
 17. [Multi-Factor Authentication (2FA) & Login Hardening](#17-multi-factor-authentication-2fa--login-hardening)
 18. [WebAuthn Passwordless Biometric Login & Native Windows Hello Ceremony](#18-webauthn-passwordless-biometric-login--native-windows-hello-ceremony)
-19. [Dedicated Notification Center & Granular 32+ Event Alert Matrix](#19-dedicated-notification-center--granular-32-event-alert-matrix)
+19. [Dedicated Notification Center & 68-Event Granular Alert Matrix](#19-dedicated-notification-center--68-event-granular-alert-matrix)
 20. [Enterprise HTTP Security Headers & 1-Click Site Hardening](#20-enterprise-http-security-headers--1-click-site-hardening)
 21. [1-Click WP_DEBUG & Sensitive Configuration Remediation Engine](#21-1-click-wp_debug--sensitive-configuration-remediation-engine)
 22. [Bot Recon Defense & AI Scraper Shield](#22-bot-recon-defense--ai-scraper-shield)
-23. [Multi-Provider AI Code Forensics (ChatGPT, Gemini, Claude)](#23-multi-provider-ai-code-forensics-chatgpt-gemini-claude)
+23. [Multi-Provider AI Code Forensics (Gemini, OpenAI, Claude, DeepSeek, OpenRouter)](#23-multi-provider-ai-code-forensics-gemini-openai-claude-deepseek-openrouter)
 24. [Model Context Protocol (MCP) Agentic Surface (AI SecOps Automation)](#24-model-context-protocol-mcp-agentic-surface-ai-secops-automation)
 25. [Cryptographic Secret Vault (Pure AES-256-GCM AEAD & Two-Phase Key Rotation)](#25-cryptographic-secret-vault-pure-aes-256-gcm-aead--two-phase-key-rotation)
 26. [Unified WebCare Vault Console (4 Consolidated Isolation & Recovery Facilities)](#26-unified-webcare-vault-console-4-consolidated-isolation--recovery-facilities)
@@ -59,7 +59,7 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 49. [CrashGuard Zero-Downtime Circuit Breaker & Safe Mode Self-Preservation](#49-crashguard-zero-downtime-circuit-breaker--safe-mode-self-preservation)
 50. [Pre-Install Supply-Chain Gatekeeper & Update Risk Advisor](#50-pre-install-supply-chain-gatekeeper--update-risk-advisor)
 51. [Zero-SQL Partitioned WAF Incident Filesystem Engine](#51-zero-sql-partitioned-waf-incident-filesystem-engine)
-52. [Enterprise Granular Notification Center & DevSecOps Webhooks](#52-enterprise-granular-notification-center--devsecops-webhooks)
+52. [System Doctor, Plugin Compatibility Checker & Per-Item 1-Click Fix Engine](#52-system-doctor-plugin-compatibility-checker--per-item-1-click-fix-engine)
 53. [Turbo Scan Engine Optimization, In-Memory Caching & Bulk Ingestion](#53-turbo-scan-engine-optimization-in-memory-caching--bulk-ingestion)
 54. [Cryptographic Plugin Activity & Tamper-Evident Forensic Audit Ledger](#54-cryptographic-plugin-activity--tamper-evident-forensic-audit-ledger)
 55. [Next-Gen WAF Track B: Guest admin-ajax.php / admin-post.php & REST Action Matrix Guard](#55-next-gen-waf-track-b-guest-admin-ajaxphp--admin-postphp--rest-action-matrix-guard)
@@ -79,7 +79,7 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 69. [Outbound Egress DNS Pinning & Anti-Rebinding SSRF Shield](#69-outbound-egress-dns-pinning--anti-rebinding-ssrf-shield)
 70. [AI Agent & MCP Plugin Governance with AES-256-GCM Secret Vaulting](#70-ai-agent--mcp-plugin-governance-with-aes-256-gcm-secret-vaulting)
 71. [Surgical In-File Remediation & Compressed Pristine Baseline Vaulting](#71-surgical-in-file-remediation--compressed-pristine-baseline-vaulting)
-72. [First-Time Protection Quickstart & 12-Step Calibration Wizard](#72-first-time-protection-quickstart--12-step-calibration-wizard)
+72. [Setup Studio: 3 Adaptive Onboarding Modes (Calm, Express & Pro) & Zero-Lockout Sync](#72-setup-studio-3-adaptive-onboarding-modes-calm-express--pro--zero-lockout-sync)
 73. [Cloudflare Edge 1-Click API Token Provisioning & Automatic Zone ID Detection](#73-cloudflare-edge-1-click-api-token-provisioning--automatic-zone-id-detection)
 74. [Firewall Sub-Tab Navigation Consolidation & Advanced Tools Dropdown](#74-firewall-sub-tab-navigation-consolidation--advanced-tools-dropdown)
 75. [2026 AI Threat Defense: Inbound AI Prompt-Injection & Indirect Jailbreak Firewall](#75-2026-ai-threat-defense-inbound-ai-prompt-injection--indirect-jailbreak-firewall)
@@ -88,27 +88,27 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 78. [2026 AI Threat Defense: Global Cross-IP Distributed Velocity Shield for Residential Botnets](#78-2026-ai-threat-defense-global-cross-ip-distributed-velocity-shield-for-residential-botnets)
 79. [2026 AI Threat Defense: Source-to-Sink AST Taint Flow Analyzer for Polymorphic Webshells](#79-2026-ai-threat-defense-source-to-sink-ast-taint-flow-analyzer-for-polymorphic-webshells)
 80. [2026 AI Threat Defense: /llms.txt, JSON-LD Schema & Invisible CSS Cloaking Shield (AI SEO & GEO Shield)](#80-2026-ai-threat-defense-llmstxt-json-ld-schema--invisible-css-cloaking-shield-ai-seo--geo-shield)
-81. [2026 AI Threat Defense: WordPress 6.5+ Interactivity API & Block Binding Firewall](#81-2026-ai-threat-defense-wordpress-65-interactivity-api--block-binding-firewall)
+81. [2026 AI Threat Defense: WordPress 7.0+ Interactivity API & Block Binding Firewall](#81-2026-ai-threat-defense-wordpress-70-interactivity-api--block-binding-firewall)
 82. [2026 AI Threat Defense: Database Canary Honey-Tokens & Ghost Admin User Tripwire](#82-2026-ai-threat-defense-database-canary-honey-tokens--ghost-admin-user-tripwire)
 83. [Context-Adaptive Firewall (CAF 2.0) & Dynamic Ecosystem Gating](#83-context-adaptive-firewall-caf-20--dynamic-ecosystem-gating)
 84. [ThreatScore First-Hit Critical Exploit Hard Banning & Instant Zero-Latency Cloudflare Edge Offload](#84-threatscore-first-hit-critical-exploit-hard-banning--instant-zero-latency-cloudflare-edge-offload)
 85. [Egress & SSRF Firewall Legitimate Webhook Whitelisting & Caller Attribution](#85-egress--ssrf-firewall-legitimate-webhook-whitelisting--caller-attribution)
-86. [Shared-Hosting Filesystem-First Zero-SQL Architecture & Cloudflare `CF Ban` Telemetry](#86-shared-hosting-filesystem-first-zero-sql-architecture--cloudflare-cf-ban-telemetry)
+86. [Runtime SQL RASP & Affiliate Ecosystem Shield (Rule #43)](#86-runtime-sql-rasp--affiliate-ecosystem-shield-rule-43)
 87. [Plugin Compatibility & Conflict Checker + Dedicated Threat Intel Tab](#87-plugin-compatibility--conflict-checker--dedicated-threat-intel-tab)
-86. [Zero-Day Redirect Hack Defense & .htaccess Vault Armor](#86-zero-day-redirect-hack-defense--htaccess-vault-armor)
-87. [Next-Gen Cryptographic Self-Defense & In-Memory Integrity Verification](#87-next-gen-cryptographic-self-defense--in-memory-integrity-verification)
-88. [Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System](#88-cloudflare-edge-waf-4--1-smart-consolidation--autonomous-auto-sync-system)
-89. [2026 Advanced Smart Rules Suite (Rules #48–#54) & In-Depth Perimeter Armor](#89-2026-advanced-smart-rules-suite-rules-4854--in-depth-perimeter-armor)
-90. [High-Traffic WooCommerce & E-Commerce Production Hardening](#90-high-traffic-woocommerce--e-commerce-production-hardening)
-91. [Production Telemetry Intelligence & Zero-False-Positive Refinements](#91-production-telemetry-intelligence--zero-false-positive-refinements)
-92. [Outbound Egress & SSRF Perimeter Shield with Verified Core Loopback Parity](#92-outbound-egress--ssrf-perimeter-shield-with-verified-core-loopback-parity)
-93. [Real-Time WP-Cron Control Center & Overdue Schedule Auto-Recovery](#93-real-time-wp-cron-control-center--overdue-schedule-auto-recovery)
-94. [Community Forum CAF Profile & Composable Hybrid Multi-Stack Portal (bbPress, BuddyPress, wpForo)](#94-community-forum-caf-profile--composable-hybrid-multi-stack-portal-bbpress-buddypress-wpforo)
-95. [Dual-Layer Database & Vault Session Encryption with 30-Day Forensic Retention Lock](#95-dual-layer-database--vault-session-encryption-with-30-day-forensic-retention-lock)
-96. [Package-Based Remediation & CRC-32 Archive-Entry Integrity Validation](#96-package-based-remediation--crc-32-archive-entry-integrity-validation)
-97. [Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)](#97-multisite-subsite-table-isolation--fail-closed-sandbox-detection-pcp-hardening)
-98. [Interactive Scan Options & Memory Governor Modal with Dynamic Cache Exclusions](#98-interactive-scan-options--memory-governor-modal-with-dynamic-cache-exclusions)
-99. [Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload](#99-origin-resource-shield--universal-cloudvps-architecture-agnostic-edge-offload)
+88. [Zero-Day Redirect Hack Defense & .htaccess Vault Armor](#88-zero-day-redirect-hack-defense--htaccess-vault-armor)
+89. [Next-Gen Cryptographic Self-Defense & In-Memory Integrity Verification](#89-next-gen-cryptographic-self-defense--in-memory-integrity-verification)
+90. [Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System](#90-cloudflare-edge-waf-4--1-smart-consolidation--autonomous-auto-sync-system)
+91. [2026 Advanced Smart Rules Suite (Rules #48–#54) & In-Depth Perimeter Armor](#91-2026-advanced-smart-rules-suite-rules-4854--in-depth-perimeter-armor)
+92. [High-Traffic WooCommerce & E-Commerce Production Hardening](#92-high-traffic-woocommerce--e-commerce-production-hardening)
+93. [Production Telemetry Intelligence & Zero-False-Positive Refinements](#93-production-telemetry-intelligence--zero-false-positive-refinements)
+94. [Outbound Egress & SSRF Perimeter Shield with Verified Core Loopback Parity](#94-outbound-egress--ssrf-perimeter-shield-with-verified-core-loopback-parity)
+95. [Real-Time WP-Cron Control Center (16 Tasks) & Overdue Schedule Auto-Recovery](#95-real-time-wp-cron-control-center-16-tasks--overdue-schedule-auto-recovery)
+96. [Community Forum CAF Profile & Composable Hybrid Multi-Stack Portal (bbPress, BuddyPress, wpForo)](#96-community-forum-caf-profile--composable-hybrid-multi-stack-portal-bbpress-buddypress-wpforo)
+97. [Dual-Layer Database & Vault Session Encryption with 30-Day Forensic Retention Lock](#97-dual-layer-database--vault-session-encryption-with-30-day-forensic-retention-lock)
+98. [Package-Based Remediation & CRC-32 Archive-Entry Integrity Validation](#98-package-based-remediation--crc-32-archive-entry-integrity-validation)
+99. [Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)](#99-multisite-subsite-table-isolation--fail-closed-sandbox-detection-pcp-hardening)
+100. [Interactive Scan Options & Memory Governor Modal with Dynamic Cache Exclusions](#100-interactive-scan-options--memory-governor-modal-with-dynamic-cache-exclusions)
+101. [Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload](#101-origin-resource-shield--universal-cloudvps-architecture-agnostic-edge-offload)
 
 ---
 
@@ -403,16 +403,15 @@ Imagine logging into your WordPress website the exact same way you unlock your s
 
 ---
 
-## 19. Dedicated Notification Center & Granular 32+ Event Alert Matrix
+## 19. Dedicated Notification Center & 68-Event Granular Alert Matrix
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-When something important happens—like malware is detected, a new administrator is created, or an attack is blocked—you need to know right away. The Notification Center lets you choose exactly how you want to be notified: by Email, Slack, Discord, Microsoft Teams, or custom webhooks. You have complete control over which alerts you receive, so your inbox is never spammed with unimportant messages.
+When something important happens—like malware is detected, a new administrator is created, or an attack is blocked—you need to know right away. The Notification Center lets you choose exactly how you want to be notified: by Email, Slack, Discord, ClickUp, Asana, or custom webhooks. You have complete control over 68 distinct security alerts across 11 categories, so your inbox stays calm and noise-free.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Granular 32+ Security Event Matrix:** Configurable alerts across Critical Malware Findings, Core File Alterations, Rogue Admin Account Injections, Brute-Force Lockouts, WAF Incursions, 2FA Status Changes, Database Injections, and Granular IP Allowlist Policy Changes.
-- **Multi-Channel Dispatch Engine:** Native integrations for transactional Email (`wp_mail`), Slack incoming webhooks, Discord webhooks, Telegram bot alerts, Microsoft Teams, and Generic JSON Webhooks (Zapier, Make, n8n).
-- **Asynchronous Non-Blocking Delivery:** Batches and queues outgoing notifications via background cron jobs to prevent slowing down admin page loads or user checkout flows.
-- **Payload Formatting & Rate-Limiting:** Formats messages with rich markdown, status embeds, and severity colors, with automatic deduplication rate-limiting to prevent alert storms during active attacks.
+- **Granular 68-Event Security Matrix (`NotificationDispatcher.php`, `NotificationsPage.tsx`):** Configurable Email + Webhook switches across 11 categories: Core Scans & Threats, Plugin Self-Defense, Supply-Chain & SBOM, Behavioral WAF & Traps, Cloudflare & WAF, Auth & 2FA Access, File Integrity Monitoring (FIM), Vulnerabilities & CVEs, Backups & Vault, DevSecOps & AI, and Executive Digests (`weekly_peace_of_mind_digest`).
+- **Multi-Channel Dispatch Engine (`WebhookService.php`):** Native SSRF-validated support for transactional HTML + Schema.org JSON-LD Email (`wp_mail`), Slack Block Kit webhooks, Discord Embeds, ClickUp tasks, Asana tasks, and Generic JSON Webhooks (Zapier, Make, n8n).
+- **Asynchronous Non-Blocking Delivery & Setup Studio Parity:** Queues live event webhooks via WordPress cron (`webcareproscan_dispatch_webhook_queue`) with AES-256-GCM secret vaulting and Response DLP redaction so live visitor/checkout flows are never delayed.
 
 ---
 
@@ -458,16 +457,16 @@ Unwanted bots, web scrapers, and aggressive AI crawlers constantly browse your w
 
 ---
 
-## 23. Multi-Provider AI Code Forensics (ChatGPT, Gemini, Claude)
+## 23. Multi-Provider AI Code Forensics (Gemini, OpenAI, Claude, DeepSeek, OpenRouter)
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-When the scanner finds suspicious code, you might not know whether it is safe or harmful. AI Code Forensics allows you to ask top AI models (OpenAI ChatGPT, Google Gemini, or Anthropic Claude) to analyze the suspicious code for you. The AI reviews the code in seconds and explains in simple English: "This code is a dangerous backdoor that lets attackers upload files to your server," along with recommended action steps.
+When the scanner finds suspicious code, you might not know whether it is safe or harmful. AI Code Forensics allows you to ask leading AI models (Google Gemini, OpenAI, Anthropic Claude, DeepSeek, OpenRouter, or a local WordPress Native AI client) to analyze suspicious findings in seconds and explain clearly what the code does and how to fix it.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Direct Multi-Provider SDK Integration (`AIService.php`):** Supports direct REST communication with OpenAI (`gpt-4o`, `gpt-4o-mini`), Google Gemini (`gemini-1.5-pro`, `gemini-1.5-flash`), and Anthropic Claude (`claude-3-5-sonnet`).
-- **Encrypted Key Storage:** All third-party AI API keys are encrypted at rest using AES-256-GCM AEAD encryption inside the Secret Vault.
-- **Privacy & Code Redaction:** Automatically scrubs database credentials, site URLs, salts, and private user information before sending code snippets to AI analysis endpoints.
-- **Structured Threat Output:** Formats AI forensic responses with vulnerability summaries, exploit severity scores, potential impact analysis, and exact remediation instructions.
+- **Direct Multi-Provider SDK Integration (`AIService.php`):** Supports Google Gemini (`gemini-3.5-flash-lite`, `gemini-3.8-flash`), OpenAI (`gpt-6.1-sol`, `gpt-6-astra`), Anthropic Claude (`claude-sonnet-5-5`, `claude-opus-5-5`), DeepSeek (`deepseek-chat`, `deepseek-reasoner`), OpenRouter, and WordPress Native AI Connect.
+- **Encrypted Key Storage & Prompt-Injection Defense:** Encrypts all provider API keys at rest with AES-256-GCM in the Secret Vault and sanitizes/fences untrusted code snippets before LLM inspection.
+- **Privacy & Code Redaction:** Scrubs database credentials, salts, and secrets before transmitting code context for analysis.
+- **Structured Threat Output:** Returns threat classification, severity, impact summary, and actionable remediation steps.
 
 ---
 
@@ -836,16 +835,15 @@ Under high-volume bot attacks or brute-force scans, writing thousands of inciden
 
 ---
 
-## 52. Enterprise Granular Notification Center & DevSecOps Webhooks
+## 52. System Doctor, Plugin Compatibility Checker & Per-Item 1-Click Fix Engine
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Stay informed about critical security events in real time without being spammed. The Notification Center lets you choose exactly which events trigger alerts—from blocked botnet attacks and rogue admin creation to FIDO2 passkey enrollment—and choose how you want to be notified (Email, Slack, Discord, ClickUp, Asana, or custom webhooks).
+Instead of forcing you to dig through server config files when something needs tuning, System Doctor checks PHP, database engines, OPcache, vault permissions, HTTP log protection, Cloudflare reverse-proxy IP restoration, and third-party plugin compatibility—giving you an individual **1-Click Fix** and **Re-check** button right next to every single diagnostic card.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Granular 59-Event Security Catalog (`NotificationDispatcher.php`):** Dispatches structured alerts across 10 security categories: Malware Findings, File Integrity (FIM), WAF Incidents, Supply-Chain & SBOM, Authentication & Sessions, WebAuthn Passkeys, System Forensics, Secrets Vault, and Emergency Containment.
-- **Multi-Channel Dispatch Matrix:** Independent toggles per event for WordPress Core Email (`wp_mail`), Slack Incoming Webhooks, Discord Webhook Embeds, ClickUp Automation API, Asana Task API, and Generic DevSecOps JSON Webhooks (Zapier, Make, n8n).
-- **Cryptographic Webhook Secret Isolation:** All webhook URLs and channel API keys are encrypted at rest with AES-256-GCM authenticated encryption in the WebCare Vault.
-- **Interactive UI with Instant Search & Test Triggers:** Dedicated full-page notification console (`?page=webcare-pro-notifications`) featuring category filtering, live channel status indicators, and 1-click test dispatches.
+- **Core Infrastructure Readiness (`SystemDoctor.php`, `DoctorRescueCenter.tsx`):** Audits PHP 8.3+, WordPress 7.0+, InnoDB table engine, Zend OPcache, `webcare-waf/vault` `0750`/`0600` isolation, `.logs`/HTTP deny guards, SecretVault key provenance, WP-Cron scheduling, Adaptive Evaluator Pipeline, and Cloudflare `proxy_ip_integrity` (recognizing `ngx_http_realip_module` / `mod_cloudflare` where `REMOTE_ADDR` matches `HTTP_CF_CONNECTING_IP`).
+- **Plugin Compatibility & Conflict Audit (`PluginConflictChecker.php`, `PluginConflictCheckerCard.tsx`):** Non-destructively detects dual-WAF, dual-2FA, caching/security conflicts, and misconfigured Cloudflare trust modes.
+- **Granular 1-Click Remediation & Re-Check API (`POST /system/doctor/fix`, `POST /system/doctor/check`, `POST /system/conflict-check/fix`):** Repairs vault permissions, log deny guards, degraded custom rules, manifest compilation, cron schedules, InnoDB conversions, standalone 2FA toggles, and Cloudflare Proxy Trust cleanly in-place with instant per-card status refresh.
 
 ---
 
@@ -1102,21 +1100,16 @@ When malware injects a small malicious snippet into an essential WordPress core 
 
 ---
 
-## 72. First-Time Protection Quickstart & 12-Step Calibration Wizard
+## 72. Setup Studio: 3 Adaptive Onboarding Modes (Calm, Express & Pro) & Zero-Lockout Sync
 
-### 👨‍🎓 Plain-English Overview (For Everyone & Non-Tech Users)
-Setting up an enterprise security plugin can feel overwhelming with dozens of unfamiliar technical settings. WebCare Pro Security features an interactive 12-Step Calibration Wizard that guides you step-by-step through configuring your site's defenses. It checks your server health and PHP requirements in real time, automatically protects your own computer's IP address from accidental lockouts, gives you a permanent 6-character emergency rescue code, discovers installed e-commerce and payment plugins to enable safe bypass rules in one click, and atomically configures your automated background scans—all explained in crystal-clear, non-technical language.
+### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
+Setting up an enterprise security plugin shouldn't feel overwhelming. Setup Studio adapts to your experience level with three guided modes—**60s Calm (3 Steps)**, **Express (6 Steps)**, and **Pro (14 Steps)**—verifying your server requirements, automatically protecting your current IP and office CIDRs inside live Firewall Rules, detecting e-commerce or affiliate plugins in one click, and configuring automated scans and alerts in plain English.
 
-### 🛠️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **12-Step Calibration Lifecycle (SetupWizard.tsx, wizard.tsx):** Built as an independent, lightweight React single-page onboarding application (uild/wizard.js, ~62 KB) that executes smoothly without loading or altering the locked main scanning engine.
-- **Step 2 - Live Server Requirements & PHP Extension Audit:** Performs live runtime environmental verification, checking PHP version (up to PHP 8.4), SAPI interface, memory limit, max execution time, and attesting 10 mission-critical PHP extensions (curl, openssl, zip, zlib, mbstring, json, sodium, opcache, intl, gd/imagick) with clear pass/fail status pills.
-- **Step 3 - Administrator Lockout Shield & Emergency Support Code:** Automatically detects the active client IP address (RemoteAddressDetector), provides a 1-click toggle to exempt it, and generates a permanent, cryptographically isolated 6-character emergency unblock Support Code (SettingsManager::get_support_code()) for terminal and URL-based rescue.
-- **Step 6 - Granular Threat Detection Options:** Allows fine-tuning of AST heuristic backdoor analysis, core/plugin/theme checksum verifications, unknown unbundled file flags, CVE advisory scanning, rogue administrator checks, and real-time disk monitors.
-- **Step 7 - Engine & Performance Envelope Optimization:** Configurable batch processing size (25 to 200 files per batch), memory limit envelope (strict 60%, balanced 70%, performance 80%), adaptive visitor throttling, and inter-batch execution delay to guarantee zero frontend performance degradation on budget shared hosting.
-- **Step 8 - Cleanup & Data Purge Governance:** Granular data retention controls ensuring full compliance with WordPress.org guidelines. Administrators can toggle whether to drop custom database tables, delete options, or purge quarantined files upon plugin uninstallation.
-- **Step 9 - Plugin Activity & Forensic Audit Logs:** Configurable audit trail retention intervals (14, 30, 60, or 90 days) and automated tamper alert webhook notification endpoints.
-- **Step 10 - Targeted Endpoint & User-Agent Bypass Library (33+ Integrations):** Surfaces the comprehensive library of 33+ verified enterprise bypass rules across E-Commerce (WooCommerce Webhooks, Stripe Webhooks, PayPal IPN, Mollie, Square), Shipping & Logistics (ShipStation, EasyPost, DHL), Marketing & CRM (HubSpot, Mailchimp, ActiveCampaign), and Automation (Zapier, Make/Integromat, WP Fusion). Features 1-click **Auto-Detect** that scans active plugins and lets administrators enable all detected integration rules simultaneously.
-- **Atomic Cron Schedule Synchronization:** Eliminates scheduling drift by atomically saving frequency parameters (schedule_enabled = true, schedule_frequency = 'weekly'), invoking SettingsManager::sync_cron_schedule(), and binding background WordPress cron schedules seamlessly across Settings and Dashboard.
+### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
+- **Multi-Mode Onboarding (`SetupWizard.tsx`, `build/wizard.js`):** Independent single-page React onboarding studio offering **60s Calm (3 steps)**, **Express (6 steps)**, and **Pro (14 steps)** with URL-synced navigation and Blueprint import/export.
+- **Server Gate & Telemetry Readiness (`Step02RuntimeTelemetry.tsx`):** Verifies PHP 8.3+, WordPress 7.0+, SAPI, memory headroom, execution limits, and critical PHP extensions (`curl`, `openssl`, `zip`, `zlib`, `mbstring`, `json`, `sodium`, `opcache`).
+- **Instant Canonical Zero-Lockout Whitelist Sync (`Step03ZeroLockoutWhitelist.tsx`, `SystemController::save_wizard_settings()`):** Toggling `Whitelist My Current IP` or adding custom IPv4/IPv6 CIDR blocks immediately persists via `POST /wizard/save` directly into canonical `SettingsManager` (`waf_whitelisted_ips`) and `FirewallEngine` metadata (`webcareproscan_waf_whitelisted_ips_meta`) so entries appear immediately in Firewall Rules.
+- **Live Stack Auto-Detection (`CompiledStackManifest`):** Auto-detects active E-Commerce, LMS, Community Forums, and Affiliate plugins (AffiliateWP, SliceWP, Solid Affiliate, Easy Affiliate, Ultimate Affiliate Pro, YITH) alongside canonical 68-event Notification Center mapping and dual-mode policy (`wp-content/webcare-policy.php` + `wp webcare` WP-CLI).
 
 ---
 
@@ -1233,10 +1226,10 @@ Search engines are evolving into AI answer engines (like ChatGPT Search, Perplex
 
 ---
 
-## 81. 2026 AI Threat Defense: WordPress 6.5+ Interactivity API & Block Binding Firewall
+## 81. 2026 AI Threat Defense: WordPress 7.0+ Interactivity API & Block Binding Firewall
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-WordPress 6.5 introduced powerful new features called the "Interactivity API" and "Block Bindings," allowing blocks in Gutenberg to handle user actions dynamically. However, attackers can weaponize these new block directives to hide prototype-pollution attacks or bind private website data to public blocks. Our Block Directive Firewall inspects all content before it gets saved into your database. It neutralizes unauthorized JavaScript handlers, prevents prototype-pollution in state contexts, and ensures your private security tokens and administrator passwords can never be exfiltrated through block bindings.
+Modern WordPress (7.0+) uses the "Interactivity API" and "Block Bindings" to power dynamic Gutenberg experiences. Attackers can attempt to weaponize block directives to hide prototype-pollution attacks or bind private website data to public blocks. Our Block Directive Firewall inspects content before it gets saved into your database, neutralizing unauthorized JavaScript handlers and preventing sensitive tokens from leaking via block bindings.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Runtime Directive Interception (`BlockDirectiveSanitizer.php`):** Multi-pipeline filters hooking `wp_insert_post_data` (content persistence) and `rest_pre_dispatch` (REST API post mutations) to inspect and neutralize hostile Gutenberg directives before storage in `wp_posts`.
@@ -1302,7 +1295,29 @@ Your security plugin sends instant alerts to your communication channels (like S
 
 ---
 
-## 86. Zero-Day Redirect Hack Defense & .htaccess Vault Armor
+## 86. Runtime SQL RASP & Affiliate Ecosystem Shield (Rule #43)
+
+### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
+WebCare Pro monitors database queries in real time to catch SQL injection attacks even if an attacker slips past request filters, while ensuring genuine plugin queries (such as metadata table checks and WordPress option lookups) never trigger false alarms. For sites running referral programs, the Affiliate Ecosystem Shield protects referral links from click-flood spam and fake registrations while staying completely dormant when no affiliate plugin is installed.
+
+### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
+- **Zero-False-Positive Runtime SQL RASP (`RuntimeSqlRaspEngine.php`):** Strips regular SQL comments and unwraps MySQL conditional comments (`/*!50000...*/`) before AST inspection, while verifying legitimate `realpath()`-backed WordPress Core/Plugin/Theme schema introspection (`INFORMATION_SCHEMA` table/column existence checks) and scoped `*_options` queries without taint.
+- **Capability-Gated Affiliate Ecosystem Shield (`AffiliateShieldEvaluator.php`, `AffiliateSecurityEngine.php`):** Activates strictly when `affiliate` ecosystem capability is present in `CompiledStackManifest`, guarding `?ref=` / `?aff=` / `?sld=` referral parameters, throttling referral click floods, validating Direct Link referers, and blocking disposable affiliate registration emails.
+
+---
+
+## 87. Plugin Compatibility & Conflict Checker + Dedicated Threat Intel Tab
+
+### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
+Runs automated read-only compatibility checks across your active plugins and server setup (such as Cloudflare real-IP restoration, dual-WAF conflicts, or secondary 2FA plugins) alongside dedicated Threat Intelligence feed controls.
+
+### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
+- **Proactive Compatibility Engine (`PluginConflictChecker.php`):** Evaluates active plugins non-destructively and surfaces plain-English remediation notes with per-item 1-click fixes (`Enable Cloudflare Proxy Trust`, `Use Standalone 2FA Only`) and individual Re-check actions.
+- **Multi-Feed Threat Intelligence (`ThreatIntelNetwork.php`, `CVEIntelligenceService.php`):** Integrates Stamparm Ipsum, Blocklist.de, Tor exit lists, NVD CVEs, CISA KEV, and WPVulnerability advisories inside the dedicated Threat Intel view.
+
+---
+
+## 88. Zero-Day Redirect Hack Defense & .htaccess Vault Armor
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 One of the most frustrating WordPress infections is the "hidden redirect hack"—where your website looks completely normal when you test it, but visitors arriving from Google, Bing, or mobile phones are redirected to dangerous scam or phishing sites. Even worse, malware often locks your `.htaccess` file so you can't remove the redirect rules. The Redirect Canary Engine runs automated 5-probe simulations testing Googlebot and mobile user-agents, protects your `.htaccess` with a 5-version rolling rollback vault, detects sneaky Web3 blockchain and clipboard-hijacking scripts, and heals your database URLs with 1 click.
@@ -1315,20 +1330,20 @@ One of the most frustrating WordPress infections is the "hidden redirect hack"�
 
 ---
 
-## 87. Next-Gen Cryptographic Self-Defense & In-Memory Integrity Verification
+## 89. Next-Gen Cryptographic Self-Defense & In-Memory Integrity Verification
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-How do you know that your security plugin itself hasn't been modified or disabled by malware? WebCare Pro Security includes built-in Cryptographic Self-Defense. The plugin maintains a cryptographically verified manifest of all 204 official files that make up its package. In real time, the plugin inspects its own files: if any file is missing, altered, or if a hacker drops an unknown rogue file into the plugin's folder, the scanner detects it instantly and alerts you with a 1-click self-repair option to keep your security 100% pristine.
+How do you know that your security plugin itself hasn't been modified or disabled by malware? WebCare Pro Security includes built-in Cryptographic Self-Defense. The plugin maintains a cryptographically verified manifest of all tracked production files (292+ manifest entries) that make up its package. In real time, the plugin inspects its own files: if any file is missing, altered, or if a hacker drops an unknown rogue file into the plugin's folder, the scanner detects it instantly and alerts you with a 1-click self-repair option to keep your security 100% pristine.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Cryptographic Baseline Manifest (`includes/System/plugin-manifest.json`):** Tracks exact SHA-256 cryptographic hashes for all 204 production plugin files compiled during packaging (`npm run package`), excluding development files and git caches.
+- **Cryptographic Baseline Manifest (`includes/System/plugin-manifest.json`):** Tracks exact SHA-256 cryptographic hashes for all tracked production plugin files compiled during packaging (`npm run package`), excluding development files and git caches.
 - **In-Memory Integrity Audit (`PluginSelfDefense.php`):** Computes real-time SHA-256 hashes of plugin files on disk and compares them against the embedded manifest. Detects modified files (`modified_files`), deleted components (`missing_files`), and untracked rogue files (`untracked_files`) dropped into the plugin tree.
 - **Zero-False-Positive Architecture:** Strictly ignores runtime cache directories and localized assets, achieving verified 100% pristine baseline audits (`status => 'pristine'`, `has_issues => false`).
 - **Interactive Self-Defense Badge:** Surfaces live self-defense integrity status directly in the Cyber Command Center and Settings header, providing instant visibility into plugin health and tamper resistance.
 
 ---
 
-## 88. Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System
+## 90. Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Cloudflare's Free Plan allows a maximum of 5 Custom Firewall Rules. If a security plugin uses all 5 rules, you can't create any custom rules of your own (like whitelisting your office IP or blocking specific countries). The WebCare Pro "4 + 1" Smart Cloudflare Engine consolidates enterprise edge protection into exactly 4 Master Rules, leaving 1 rule slot 100% free and permanently reserved for you. Even better, these rules update automatically in the background whenever you activate or deactivate plugins, and automatically escalate edge challenges if your website comes under a heavy brute-force or bot attack.
@@ -1352,7 +1367,7 @@ Cloudflare's Free Plan allows a maximum of 5 Custom Firewall Rules. If a securit
 
 ---
 
-## 89. 2026 Advanced Smart Rules Suite (Rules #48–#54) & In-Depth Perimeter Armor
+## 91. 2026 Advanced Smart Rules Suite (Rules #48–#54) & In-Depth Perimeter Armor
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Modern cyber threats in 2026 don't just rely on basic password guessing. Attackers use sophisticated evasions like disguising attacks as URL query parameters (`?rest_route=`), submitting PHP array structures into login and password-reset forms to crash servers, exploiting hidden template render gadgets, manipulating modern WordPress block bindings, forging fake Stripe or PayPal payment webhook notifications, stealing private `.env` files and logs, or hiding webshells inside compressed `.svgz` image files. The WebCare Pro Smart Rules suite (Rules #48 through #54) brings specialized, pinpoint defense against each of these cutting-edge attack vectors, stopping intruders cold on their very first attempt without generating false alarms for legitimate users.
@@ -1368,7 +1383,7 @@ Modern cyber threats in 2026 don't just rely on basic password guessing. Attacke
 
 ---
 
-## 90. High-Traffic WooCommerce & E-Commerce Production Hardening
+## 92. High-Traffic WooCommerce & E-Commerce Production Hardening
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Running security on a busy online store is very different from securing a personal blog. When payments fail because a shopper mistyped their credit card, or when a payment gateway notifies your store in the background, a dumb firewall might accidentally ban Stripe or PayPal's servers, or lock out customers who are simply trying different promo codes. WebCare Pro Security includes specialized e-commerce hardening: it always attributes payment failures to the actual shopper rather than the payment gateway, allows customers to test multiple coupon codes with extra leeway for active cart sessions, protects modern block checkouts, and eliminates false alarms on customer order notes.
@@ -1382,7 +1397,7 @@ Running security on a busy online store is very different from securing a person
 
 ---
 
-## 91. Production Telemetry Intelligence & Zero-False-Positive Refinements
+## 93. Production Telemetry Intelligence & Zero-False-Positive Refinements
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Real-world production environments introduce edge cases: modern smartphones and browsers automatically probe for web integration files (like Google First-Party Sets and Apple App Associations), speed testing tools (like WebPageTest and Google Lighthouse) run automated mobile tests in rapid bursts, and WordPress administrative check tools (Plugin Check) spin up temporary testing sandboxes. Based on real-world log telemetry across high-traffic production websites, WebCare Pro Security incorporates intelligent exemptions for standard browser integration paths, protects synthetic speed audit tools from 404 lockouts, routes Jetpack XML-RPC requests cleanly, and immunizes test runners from false privilege alerts.
@@ -1395,7 +1410,7 @@ Real-world production environments introduce edge cases: modern smartphones and 
 
 ---
 
-## 92. Outbound Egress & SSRF Perimeter Shield with Verified Core Loopback Parity
+## 94. Outbound Egress & SSRF Perimeter Shield with Verified Core Loopback Parity
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When a website is hacked or runs a vulnerable plugin, attackers often try to force the server to connect to malicious external computers (to download webshells or send stolen data) or probe internal private databases and cloud services (like AWS metadata). WebCare Pro's Outbound Egress Firewall blocks these unauthorized connections. Importantly, it automatically recognizes WordPress's own internal health checks (like Site Health HTTPS tests, caching diagnostics, and automated background jobs) so your website's built-in tools continue working smoothly without being blocked.
@@ -1408,7 +1423,7 @@ When a website is hacked or runs a vulnerable plugin, attackers often try to for
 
 ---
 
-## 93. Real-Time WP-Cron Control Center & Overdue Schedule Auto-Recovery
+## 95. Real-Time WP-Cron Control Center (16 Tasks) & Overdue Schedule Auto-Recovery
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 WordPress relies on an internal system called "WP-Cron" to perform scheduled tasks—like publishing scheduled blog posts, checking for plugin updates, sending WooCommerce customer emails, and running automated security scans. If your tasks become overdue or get stuck, your site can fall behind. The WP-Cron Control Center gives you a real-time view of your background tasks, tells you whether your site uses the built-in visitor cron or a true server crontab, and provides a 1-click "Reschedule Overdue" button to unstick tasks instantly.
@@ -1421,7 +1436,7 @@ WordPress relies on an internal system called "WP-Cron" to perform scheduled tas
 
 ---
 
-## 94. Community Forum CAF Profile & Composable Hybrid Multi-Stack Portal (bbPress, BuddyPress, wpForo)
+## 96. Community Forum CAF Profile & Composable Hybrid Multi-Stack Portal (bbPress, BuddyPress, wpForo)
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Community websites with user forums (like bbPress, BuddyPress, or wpForo) face unique security challenges: spammers use automated bots to flood discussion forums with thousands of junk replies and scrape member profiles. Normal firewalls often mistake legitimate member discussions or rich text formatting for hacker attacks. The Community Forum Smart Profile automatically protects member directories from scrapers, limits topic/reply spam velocity, and permits BBCode and rich-text discussion without false alarms.
@@ -1435,7 +1450,7 @@ Community websites with user forums (like bbPress, BuddyPress, or wpForo) face u
 
 ---
 
-## 95. Dual-Layer Database & Vault Session Encryption with 30-Day Forensic Retention Lock
+## 97. Dual-Layer Database & Vault Session Encryption with 30-Day Forensic Retention Lock
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When an administrator logs into WordPress, sensitive device information and IP addresses are recorded to help you spot unauthorized logins. Storing this information in plain text in the database exposes your security logs to anyone who accesses a database backup. WebCare Pro Security encrypts all session records twice using military-grade encryption: once inside the database and once inside a tamper-sealed backup file. Even better, it enforces a 30-day forensic lock so that recent session records cannot be deleted, ensuring an attacker cannot erase their tracks after breaking in.
@@ -1448,7 +1463,7 @@ When an administrator logs into WordPress, sensitive device information and IP a
 
 ---
 
-## 96. Package-Based Remediation & CRC-32 Archive-Entry Integrity Validation
+## 98. Package-Based Remediation & CRC-32 Archive-Entry Integrity Validation
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When a WordPress core file or popular plugin file is modified by malware, you need to restore the clean original file. Some plugins download unverified files from unknown mirrors. WebCare Pro Security restores files with extreme care: it first checks your local pristine vault, and if downloading is needed, it fetches official release packages directly from `downloads.wordpress.org` over encrypted HTTPS, verifies the zip archive's cryptographic CRC-32 checksums, protects against zip-bombs, and restores the pristine file surgically without breaking your site.
@@ -1461,7 +1476,7 @@ When a WordPress core file or popular plugin file is modified by malware, you ne
 
 ---
 
-## 97. Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)
+## 99. Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 WordPress Multisite networks run multiple websites from a single installation, with each site having its own database tables (like `wp_2_options`, `wp_3_options`). Additionally, compliance tools like WordPress Plugin Check (PCP) create temporary "sandbox" databases during testing. WebCare Pro's sandbox detector enforces strict table isolation: it verifies that test sandboxes only affect temporary test tables and never touch your live subsite data, and ensures normal Multisite subsite actions (like changing a site title) are never mistaken for test sandboxes.
@@ -1474,7 +1489,7 @@ WordPress Multisite networks run multiple websites from a single installation, w
 
 ---
 
-## 98. Interactive Scan Options & Memory Governor Modal with Dynamic Cache Exclusions
+## 100. Interactive Scan Options & Memory Governor Modal with Dynamic Cache Exclusions
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Every server is configured differently. Some shared hosting plans have strict memory and CPU limits, while dedicated servers have plenty of power. The Scan Options Modal allows you to optimize scanner speed with one click—choosing from Recommended Balanced, Shared Hosting (which reserves 40% RAM for website visitors), or Turbo VPS. You can also toggle the "Ignore Cache Folder" switch to instantly exclude 22 recognized caching and temporary folders, or add your own custom ignore patterns.
@@ -1490,7 +1505,7 @@ Every server is configured differently. Some shared hosting plans have strict me
 
 ---
 
-## 99. Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload
+## 101. Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When a massive bot swarm or hacker probe hits your website, processing thousands of malicious requests inside PHP and MySQL can exhaust your server's memory and CPU, causing slow load times or 503 errors for legitimate customers. The Origin Resource Shield connects your website to Cloudflare's free edge network. Threats are stopped and banned at Cloudflare's global edge servers before they ever reach your hosting server—protecting Cloud VPS, dedicated bare-metal, Docker containers, and managed WordPress hosts alike.

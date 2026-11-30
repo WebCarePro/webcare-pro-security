@@ -81,6 +81,7 @@ const CATEGORY_TABS = [
   { id: 'vulnerabilities', label: 'Vulnerabilities & CVE', icon: Layers },
   { id: 'backups_vault', label: 'Backups & Vault', icon: Database },
   { id: 'devsecops_ai', label: 'DevSecOps & AI', icon: Bot },
+  { id: 'executive_digests', label: 'Executive Digests', icon: Calendar },
 ];
 
 export const NotificationsPage = ({ apiRequest, onNavigateToSettings }: NotificationsPageProps) => {

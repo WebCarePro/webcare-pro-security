@@ -97,10 +97,9 @@ class CronControlCenter {
         }
 
         if ($setting_type === 'settings_digest') {
-            $digest_setting = !empty($settings['email_digest_enabled']);
-            $notif_events   = is_array($settings['notification_events'] ?? null) ? $settings['notification_events'] : [];
-            $digest_ev      = is_array($notif_events['weekly_peace_of_mind_digest'] ?? null) ? $notif_events['weekly_peace_of_mind_digest'] : [];
-            return $digest_setting || !empty($digest_ev['email']) || !empty($digest_ev['webhook']);
+            $notif_events = is_array($settings['notification_events'] ?? null) ? $settings['notification_events'] : [];
+            $digest_ev    = is_array($notif_events['weekly_peace_of_mind_digest'] ?? null) ? $notif_events['weekly_peace_of_mind_digest'] : [];
+            return !empty($digest_ev['email']) || !empty($digest_ev['webhook']);
         }
 
         if ($setting_key !== '') {
@@ -481,8 +480,7 @@ class CronControlCenter {
                 }
 
                 SettingsManager::save_settings([
-                    'email_digest_enabled' => $enabled,
-                    'notification_events'  => $events,
+                    'notification_events' => $events,
                 ]);
             } elseif ($setting_key !== '') {
                 SettingsManager::save_settings([

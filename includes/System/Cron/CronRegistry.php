@@ -315,10 +315,10 @@ class CronRegistry {
                 'default_recurrence'  => 'weekly',
                 'allowed_recurrences' => ['daily', 'weekly'],
                 'can_disable'         => true,
-                'setting_key'         => 'email_digest_enabled',
+                'setting_key'         => 'weekly_peace_of_mind_digest',
                 'setting_type'        => 'settings_digest',
-                'setting_location'    => did_action('init') ? __('Notifications -> Weekly Digest', 'webcare-pro-security') : 'Notifications -> Weekly Digest',
-                'deep_link'           => 'admin.php?page=webcare-pro-settings&tab=alerts',
+                'setting_location'    => did_action('init') ? __('Notifications -> Executive Digests', 'webcare-pro-security') : 'Notifications -> Executive Digests',
+                'deep_link'           => 'admin.php?page=webcare-pro-notifications',
                 'default_delay'       => 0,
             ],
             'webcareproscan_backup_step_worker' => [

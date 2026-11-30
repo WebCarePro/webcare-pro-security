@@ -1590,11 +1590,6 @@ final class ScanController extends AbstractApiController {
                 }
             }
 
-            // Dispatch DevSecOps Webhooks (Slack, Discord, ClickUp, Asana, Generic)
-            if (class_exists('\\WebCareProScanner\\Notifications\\WebhookService')) {
-                \WebCareProScanner\Notifications\WebhookService::send_scan_alert($scan_id, $open_issues_count, $summary['score'], $target, $enriched_issues);
-            }
-
             return rest_ensure_response([
                 'success'     => true,
                 'summary'     => $summary,

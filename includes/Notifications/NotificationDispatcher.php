@@ -88,6 +88,20 @@ class NotificationDispatcher {
                 'description' => __('Fires if a required plugin file was deleted by host scanners, mod_security, or an intruder.', 'webcare-pro-security'),
                 'severity'    => 'critical',
             ],
+            'plugin_deactivate_attempt' => [
+                'category'       => 'self_defense',
+                'category_label' => __('Plugin Self-Defense', 'webcare-pro-security'),
+                'title'          => __('Plugin Deactivation Intercepted / Logged', 'webcare-pro-security'),
+                'description'    => __('Alerts when WebCare Pro Security & Firewall is deactivated by an administrator or remote action.', 'webcare-pro-security'),
+                'severity'       => 'high',
+            ],
+            'plugin_uninstall' => [
+                'category'       => 'self_defense',
+                'category_label' => __('Plugin Self-Defense', 'webcare-pro-security'),
+                'title'          => __('Plugin Uninstall Triggered', 'webcare-pro-security'),
+                'description'    => __('Dispatches an immediate forensic alert before WebCare Pro Security & Firewall uninstalls.', 'webcare-pro-security'),
+                'severity'       => 'high',
+            ],
 
             // Category: Cloudflare & WAF
             'cf_firewall_updated' => [
@@ -397,6 +411,13 @@ class NotificationDispatcher {
                 'description' => __('Fires when an automated crawler, scraper, or scanner touches hidden ghost routes or deceptive canary endpoints.', 'webcare-pro-security'),
                 'severity'    => 'high',
             ],
+            'canary_honeytoken_triggered' => [
+                'category'       => 'behavioral',
+                'category_label' => __('Behavioral WAF & Active Traps', 'webcare-pro-security'),
+                'title'          => __('Canary Honeytoken C2 Callback Triggered', 'webcare-pro-security'),
+                'description'    => __('Critical alert when an attacker triggers an injected canary credential or honeytoken callback URL.', 'webcare-pro-security'),
+                'severity'       => 'critical',
+            ],
             'behavioral_rate_limit_exceeded' => [
                 'category'    => 'behavioral',
                 'category_label' => __('Behavioral WAF & Active Traps', 'webcare-pro-security'),
@@ -619,7 +640,7 @@ class NotificationDispatcher {
         $incoming_details = $payload['details'] ?? [];
 
         // 1. Triggered By (with Real Client IP)
-        $plugin_ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.7.1';
+        $plugin_ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
         $enhanced_details['Scanner Version'] = 'v' . $plugin_ver;
 
         if (!empty($admin_username)) {
@@ -908,7 +929,7 @@ class NotificationDispatcher {
         $html .= 'Mir Alamin (WebCare Pro) helps businesses build, secure, optimize, and manage high-performance websites and servers. From Linux &amp; cloud infrastructure to blazing-fast performance, website security, migrations, Cloudflare, DNS, managed hosting, and modern web development—keeping your online presence fast, secure, and always available.';
         $html .= '</p>';
         $html .= '<div style="border-top: 1px solid rgba(255, 255, 255, 0.08); padding-top: 14px; font-size: 12px; color: #94a3b8; text-align: left; line-height: 1.6;">';
-        $plugin_ver_str = defined('WEBCAREPROSCAN_VERSION') ? 'v' . WEBCAREPROSCAN_VERSION : 'v2.9.0';
+        $plugin_ver_str = defined('WEBCAREPROSCAN_VERSION') ? 'v' . WEBCAREPROSCAN_VERSION : 'v0.0.1';
         $html .= 'Dispatched by WebCare Pro Security &amp; Firewall <strong style="color: #38bdf8;">' . esc_html($plugin_ver_str) . '</strong> on <strong style="color: #ffffff;">' . esc_html($time) . '</strong>. You can manage granular notification preferences anytime under <strong>WebCare Pro &gt; <a href="' . esc_url($notif_url) . '" style="color: #38bdf8; text-decoration: underline;">Notifications</a></strong>.';
         $html .= '</div></td></tr></table></td></tr>';
 
@@ -1011,7 +1032,7 @@ class NotificationDispatcher {
                         'fields' => [
                             ['name' => 'Site', 'value' => $site_name, 'inline' => true],
                             ['name' => 'Severity', 'value' => strtoupper($payload['severity']), 'inline' => true],
-                            ['name' => 'Engine Version', 'value' => 'v' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.7.1'), 'inline' => true],
+                            ['name' => 'Engine Version', 'value' => 'v' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1'), 'inline' => true],
                             ['name' => 'Event Key', 'value' => $payload['event_key'], 'inline' => true],
                         ],
                         'footer' => ['text' => 'WebCare Pro Security Notifications'],

@@ -1126,14 +1126,8 @@ class SettingsManager {
             'schedule_time'            => '02:00', // 24hr HH:MM server time
             'schedule_scan_type'       => 'plugins_themes', // plugins_themes, full, core_integrity, suspicious_uploads
 
-            // 2. Email Notifications
-            'email_alerts_enabled'     => false,
+            // 2. Email Notifications (Routing controlled cleanly per-event via Notification Center)
             'alert_emails'             => get_option('admin_email', ''),
-            'alert_min_severity'       => 'high', // critical, high, medium, all
-            'email_digest_enabled'     => false,
-            'email_on_scan_completed'  => false,
-            'notify_on_cve_detected'   => true,
-            'email_report_items_limit' => 20, // Maximum threat items in scan email report (1 to 25, default 20)
 
             // 3. AI Threat & Code Analysis Integration
             'ai_enabled'               => false,
@@ -1356,10 +1350,6 @@ class SettingsManager {
             'asana_webhook_url'                  => '',
             'generic_webhook_enabled'            => false,
             'generic_webhook_url'                => '',
-            'webhook_notify_on_critical'         => true,
-            'webhook_notify_on_fim'              => true,
-            'webhook_notify_on_waf_block'        => false,
-            'webhook_notify_on_scan_finish'      => true,
 
             // 12. Cloudflare Edge Defense Integration
             'cloudflare_enabled'                 => false,
@@ -1390,7 +1380,6 @@ class SettingsManager {
 
             // 16. Plugin Self-Defense & Anti-Tamper Attestation
             'self_defense_watchdog_enabled'      => true,
-            'self_defense_notify_email'          => true,
 
             // 17. Granular Event Notifications Matrix
             'notification_master_enabled'        => true,
@@ -1433,6 +1422,8 @@ class SettingsManager {
             // Plugin Self-Defense
             'plugin_file_tampered'      => ['email' => false, 'webhook' => false],
             'plugin_file_missing'       => ['email' => false, 'webhook' => false],
+            'plugin_deactivate_attempt' => ['email' => true,  'webhook' => true],
+            'plugin_uninstall'          => ['email' => true,  'webhook' => true],
 
             // Cloudflare & WAF
             'cf_firewall_updated'       => ['email' => false, 'webhook' => false],
@@ -1451,18 +1442,21 @@ class SettingsManager {
             'auth_2fa_disabled'                 => ['email' => false, 'webhook' => false],
             'auth_bruteforce_lockout'   => ['email' => false, 'webhook' => false],
             'auth_cf_edge_ban_synced'   => ['email' => false, 'webhook' => false],
-            'auth_session_hijack_flag'  => ['email' => false, 'webhook' => false],
-            'auth_rogue_admin_created'  => ['email' => false, 'webhook' => false],
+            'auth_session_hijack_flag'          => ['email' => false, 'webhook' => false],
+            'auth_rogue_admin_created'          => ['email' => false, 'webhook' => false],
+            'auth_app_password_consent_trap'    => ['email' => true,  'webhook' => true],
 
             // File Integrity Monitoring (FIM)
-            'fim_core_file_modified'    => ['email' => false, 'webhook' => false],
-            'fim_plugin_theme_modified' => ['email' => false, 'webhook' => false],
-            'fim_suspicious_php_found'  => ['email' => false, 'webhook' => false],
-            'fim_auto_cure_applied'     => ['email' => false, 'webhook' => false],
-            'fim_baseline_refreshed'    => ['email' => false, 'webhook' => false],
+            'fim_core_file_modified'            => ['email' => false, 'webhook' => false],
+            'fim_plugin_theme_modified'         => ['email' => false, 'webhook' => false],
+            'fim_suspicious_php_found'          => ['email' => false, 'webhook' => false],
+            'fim_auto_cure_applied'             => ['email' => false, 'webhook' => false],
+            'fim_baseline_refreshed'            => ['email' => false, 'webhook' => false],
+            'object_cache_poisoning_detected'   => ['email' => true,  'webhook' => true],
 
             // Vulnerabilities & Updates (CVE)
-            'vuln_core_cve_detected'    => ['email' => false, 'webhook' => false],
+            'cve_vulnerability_detected'        => ['email' => true,  'webhook' => true],
+            'vuln_core_cve_detected'            => ['email' => false, 'webhook' => false],
             'vuln_plugin_theme_cve'     => ['email' => false, 'webhook' => false],
             'vuln_abandoned_extension'  => ['email' => false, 'webhook' => false],
             'vuln_feed_synced'          => ['email' => false, 'webhook' => false],
@@ -1488,10 +1482,13 @@ class SettingsManager {
             'supply_chain_script_drift'         => ['email' => false, 'webhook' => false],
 
             // Behavioral WAF & Active Traps
-            'behavioral_bot_trap_triggered'     => ['email' => false, 'webhook' => false],
-            'behavioral_rate_limit_exceeded'    => ['email' => false, 'webhook' => false],
-            'ai_defense_prompt_injection'       => ['email' => false, 'webhook' => true],
-            'attack_drill_completed'            => ['email' => false, 'webhook' => false],
+            'behavioral_bot_trap_triggered'      => ['email' => false, 'webhook' => false],
+            'canary_honeytoken_triggered'        => ['email' => true,  'webhook' => true],
+            'behavioral_rate_limit_exceeded'     => ['email' => false, 'webhook' => false],
+            'ai_defense_prompt_injection'        => ['email' => false, 'webhook' => true],
+            'distributed_botnet_attack_detected' => ['email' => true,  'webhook' => true],
+            'db_canary_tripwire_breach'          => ['email' => true,  'webhook' => true],
+            'attack_drill_completed'             => ['email' => false, 'webhook' => false],
 
             // Zero-Trust Identity & Session Forensics
             'auth_passkey_registered'           => ['email' => false, 'webhook' => false],
@@ -2032,16 +2029,7 @@ class SettingsManager {
             : 'plugins_themes';
 
         // 2. Email Notifications
-        $clean['email_alerts_enabled']    = !empty($merged['email_alerts_enabled']);
         $clean['alert_emails']            = sanitize_textarea_field($merged['alert_emails'] ?? '');
-        $valid_sev = ['critical', 'high', 'medium', 'all'];
-        $clean['alert_min_severity']      = in_array($merged['alert_min_severity'] ?? '', $valid_sev, true) 
-            ? $merged['alert_min_severity'] 
-            : 'high';
-        $clean['email_digest_enabled']    = !empty($merged['email_digest_enabled']);
-        $clean['email_on_scan_completed'] = !empty($merged['email_on_scan_completed']);
-        $clean['notify_on_cve_detected']  = !empty($merged['notify_on_cve_detected']);
-        $clean['email_report_items_limit'] = max(1, min(25, intval($merged['email_report_items_limit'] ?? 20)));
 
         // 3. AI Threat Integration
         $clean['ai_enabled']               = !empty($merged['ai_enabled']);
@@ -2421,11 +2409,6 @@ class SettingsManager {
             $clean['generic_webhook_url'] = $current['generic_webhook_url'] ?? '';
         }
 
-        $clean['webhook_notify_on_critical']    = !empty($merged['webhook_notify_on_critical']);
-        $clean['webhook_notify_on_fim']         = !empty($merged['webhook_notify_on_fim']);
-        $clean['webhook_notify_on_waf_block']   = !empty($merged['webhook_notify_on_waf_block']);
-        $clean['webhook_notify_on_scan_finish'] = !empty($merged['webhook_notify_on_scan_finish']);
-
         // 12. Cloudflare Edge Defense Integration (Encrypted with SecretVault)
         $clean['cloudflare_enabled']        = !empty($merged['cloudflare_enabled']);
         $in_cf_token                        = trim($input['cloudflare_api_token'] ?? '');
@@ -2540,7 +2523,6 @@ class SettingsManager {
 
         // 16. Plugin Self-Defense
         $clean['self_defense_watchdog_enabled'] = !empty($merged['self_defense_watchdog_enabled']);
-        $clean['self_defense_notify_email']     = !empty($merged['self_defense_notify_email']);
 
         // 17. Granular Event Notifications Matrix
         $clean['notification_master_enabled']   = !empty($merged['notification_master_enabled']);

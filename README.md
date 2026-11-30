@@ -17,7 +17,7 @@
   <a href="https://github.com/WebCarePro/webcare-pro-security"><img src="https://img.shields.io/badge/Release-v0.0.1-orange.svg" alt="Release Version"/></a>
   <a href="https://github.com/WebCarePro/webcare-pro-security"><img src="https://img.shields.io/badge/Status-Public%20Beta%20%7C%20Active%20Dev-blue?style=flat&logo=git" alt="Status"/></a>
   <a href="SECURITY.md"><img src="https://img.shields.io/badge/Security-Policy%20%26%20Disclosure-blue.svg?logo=securityscorecard" alt="Security Policy"/></a>
-  <a href="#22-model-context-protocol-mcp-agentic-surface-ai-secops-automation"><img src="https://img.shields.io/badge/Agentic-Model%20Context%20Protocol%20(MCP)-purple.svg?logo=anthropic" alt="MCP Ready"/></a>
+  <a href="#16-model-context-protocol-mcp-agentic-ai-secops-automation"><img src="https://img.shields.io/badge/Agentic-Model%20Context%20Protocol%20(MCP)-purple.svg?logo=anthropic" alt="MCP Ready"/></a>
   <a href="#-featured-spotlight-cryptographic-secret-vault--database-encryption-at-rest"><img src="https://img.shields.io/badge/Security-AES--256--GCM%20AEAD%20Vault-blueviolet.svg?logo=securityscorecard&logoColor=white" alt="Cryptographic Secret Vault"/></a>
 </p>
 
@@ -61,7 +61,7 @@ Unlike heavy, bloated security plugins that degrade server performance with back
 
 ## 🌟 Top Core Features & Architectural Highlights
 
-WebCare Pro Security & Firewall combines lightweight, memory-efficient PHP 8.3+ streaming engines with a modern React 18 single-page cockpit. While the plugin contains **99 specialized subsystems** (documented exhaustively in [features.md](features.md)), these 16 core pillars represent the heart of its enterprise defense model:
+WebCare Pro Security & Firewall combines lightweight, memory-efficient PHP 8.3+ streaming engines with a modern React 18 single-page cockpit. While the plugin spans **100+ specialized security subsystems** (documented exhaustively in [features.md](features.md)), these 18 core pillars represent the heart of its defense model:
 
 ### 1. 📊 Executive Cyber Command Center & React 18 SOC Cockpit
 - **Dynamic Security Health Score:** High-precision circular SVG meter displaying your live security posture (0–100%) and letter grade (A+ through F).
@@ -73,10 +73,12 @@ WebCare Pro Security & Firewall combines lightweight, memory-efficient PHP 8.3+ 
 - **Source-to-Sink AST Taint Flow Analyzer:** Token-level dataflow tracking (`token_get_all()`) that traces untrusted input from sources to execution sinks, catching 2026 AI-crafted polymorphic webshells that evade static signatures.
 - **Cryptographic Core Integrity:** Bit-for-bit validation against official WordPress.org MD5 checksum APIs for WordPress Core, themes, and plugins.
 
-### 3. 🛡️ Context-Adaptive Firewall (CAF 2.0) & ThreatScore First-Hit Shield
-- **Stack-Aware Dynamic Gating:** Automatically fingerprints your active plugins. E-commerce rules sleep on simple blogs, and page-builder rules sleep when builders are absent—zero unnecessary CPU overhead.
-- **Deterministic First-Hit Banning:** Critical exploits (SQL Injection, Code Injection, Path Traversal) trigger an immediate 85-point violation and 24-hour hard ban on hit #1.
-- **Pre-Calibrated Allowlist Library:** 33+ verified enterprise integrations (WooCommerce, Stripe, PayPal, Jetpack, Gutenberg, CRM webhooks) with zero false-positives.
+### 3. 🛡️ Context-Adaptive Firewall (CAF 2.0), Runtime SQL RASP & Modular Evaluators
+- **Stack-Aware Dynamic Gating & CompiledStackManifest:** Profiles active plugins/themes only on lifecycle hooks into OPcache-resident `site-manifest.php`, booting only the required evaluators (`ProtocolAndBotEvaluator`, `AuthAndAjaxSurfaceEvaluator`, `CommerceAndUploadEvaluator`, `AiAgentBehaviorEvaluator`, and `AffiliateShieldEvaluator`) per `RouteClass`.
+- **Affiliate Ecosystem Shield & Click-Fraud Armor (Rule #43):** Auto-detects AffiliateWP (and official add-ons), SliceWP, Solid Affiliate, Easy Affiliate, Ultimate Affiliate Pro, and YITH WooCommerce Affiliates — throttling referral click-floods, inspecting `?ref=` / `?aff=` / `?sld=` payloads, verifying Direct Link referers, and blocking disposable affiliate registration emails without loading when inactive.
+- **Zero-False-Positive Runtime SQL RASP:** Strips SQL comments and unwraps MySQL conditional comments (`/*!50000...*/`) before AST inspection, while verifying legitimate `realpath()`-backed WordPress Core/Plugin/Theme schema introspection and internal option reads so normal site operations never trigger false RASP alerts.
+- **Deterministic First-Hit Banning & Invisible PoW:** Critical exploits trigger instant bans on hit #1 while verified WooCommerce/EDD/Membership sessions and CGNAT traffic route gracefully through invisible WebCrypto Proof-of-Work before soft challenges.
+- **Pre-Calibrated Allowlist Library & Dual-Mode Governance:** Verified enterprise integrations (WooCommerce, Stripe, PayPal, Jetpack, Gutenberg, CRM webhooks) plus developer control via `wp-content/webcare-policy.php` and WP-CLI `wp webcare` commands.
 
 ### 4. 🧠 2026 Advanced Smart Rules Suite (Rules #48–#54) & Perimeter Armor
 - **Query Smuggling & Method Override Guard (Rule #48):** Normalizes `?rest_route=` query routing across WAF engines and blocks unauthenticated HTTP method overrides (`_method=DELETE`, `X-HTTP-Method-Override`).
@@ -137,24 +139,25 @@ WebCare Pro Security & Firewall combines lightweight, memory-efficient PHP 8.3+ 
 - **Deep Egress Filtering:** Intercepts outbound cURL and socket connections, blocking internal service ports (MySQL 3306, Redis 6379, Memcached 11211, Docker 2375) and cloud metadata (`169.254.169.254`).
 - **Verified Loopback Self-Communication Parity:** Automatically permits legitimate WordPress Core self-requests (Site Health HTTPS check, Page Cache test, REST query-string validation `index.php?rest_route=...`, and `wp-cron.php`) and internal diagnostics.
 
-### 14. ⏰ Real-Time WP-Cron Control Center & Overdue Auto-Recovery
-- **Live Engine Mode Display:** Clearly displays whether WP-Cron runs on visitor traffic (WordPress Native Engine) or via server crontab (`DISABLE_WP_CRON` constant active in `wp-config.php`).
-- **Overdue Task Auto-Recovery:** Detects stalled or past-timestamp tasks and automatically reschedules them fresh into the future with 1-click "Reschedule Overdue" controls and manual "Run Now" triggers.
+### 14. ⏰ Real-Time WP-Cron Control Center & System Doctor 1-Click Fix
+- **Live Engine Mode Display & 16 Managed Crons:** Displays live WP-Cron engine state (`Native` vs `DISABLE_WP_CRON`), automatically reschedules overdue jobs fresh into the future, and supports 1-click **Run Now** execution.
+- **System Doctor & Plugin Compatibility Checker:** Runs infrastructure readiness checks (`PHP 8.3+`, `WP 7.0+`, `InnoDB`, `OPcache`, `WAF Vault Isolation`, `Client IP & Proxy Attribution`) and active-plugin conflict audits — with per-item **1-Click Fix** actions (including vault permission hardening, Cloudflare Proxy Trust activation, log guard hardening, and standalone 2FA switching) plus individual **Re-check** buttons.
 
-### 15. 👥 Community Forum CAF Profile & Multi-Stack Shield
-- **Community Forum Ecosystem:** Tailored smart profile for bbPress, BuddyPress, BuddyBoss Platform, wpForo, Asgaros Forum, Simple:Press, and ForumWP with topic/reply spam velocity suppression and member directory anti-scraping shields.
-- **Composable Hybrid Profiles:** Harmonizes carding velocity limits, cart session immunity, student session concurrency, and forum anti-spam guards across multi-stack environments (e.g. WooCommerce + Forums + LMS).
+### 15. 🔔 68-Event Granular Notification Center & DevSecOps Webhooks
+- **Zero-Orphan Multi-Channel Matrix:** Configure per-event **Email** and **Webhook** delivery across **68 security events** organized in **11 categories** (Core Scans, Self-Defense, Supply-Chain, Behavioral Traps, Cloudflare & WAF, Auth & 2FA, FIM, CVEs, Backups & Vault, DevSecOps & AI, and Executive Digests).
+- **DevSecOps Integrations:** Native SSRF-validated async webhook delivery to **Slack**, **Discord**, **ClickUp**, **Asana**, and custom JSON endpoints (**Zapier, Make, n8n**), synchronized seamlessly with Setup Studio.
 
-### 16. 🧠 Model Context Protocol (MCP) Agentic AI SecOps Automation
-- **Native JSON-RPC 2.0 Surface:** Securely connect external AI developer agents (Claude Desktop, Cursor IDE, Antigravity) directly to WordPress security operations.
-- **Encrypted Bearer Authentication:** Secure AEAD-encrypted tokens, strict read-only default permissions, configurable rate limits, and an immutable 150-event ring-buffer execution log.
+### 16. 🧠 Model Context Protocol (MCP), Multi-Provider AI & Setup Studio
+- **Setup Studio (3 Adaptive Modes):** Configure your entire stack in **60s Calm (3 Steps)**, **Express (6 Steps)**, or **Pro (14 Steps)** with instant **Zero-Lockout Owner & CIDR Whitelist** saving straight to live Firewall Rules.
+- **Multi-Provider AI Code Forensics:** Analyze suspicious files on demand via **Google Gemini**, **OpenAI**, **Anthropic Claude**, **DeepSeek**, **OpenRouter**, or **WordPress Native AI Connect**, with AES-256-GCM key vaulting.
+- **Native JSON-RPC 2.0 MCP Surface:** Connect external AI agents (Claude Desktop, Cursor IDE, Antigravity) under AEAD-encrypted bearer tokens, read-only/staged governance policies, rate limits, and immutable audit logging.
 
 ---
 
 > [!TIP]
-> ### 📖 Looking for the Complete 99-Subsystem Catalog?
-> WebCare Pro Security & Firewall includes over **99 specialized security engines, behavioral monitors, and forensic subsystems**.
-> 
+> ### 📖 Looking for the Complete Subsystem Catalog?
+> WebCare Pro Security & Firewall includes over **100 specialized security engines, evaluators, behavioral monitors, and forensic subsystems**.
+>
 > 👉 **[Explore the Complete Features & Architecture Catalog in `features.md`](features.md)** for exhaustive dual-level documentation (plain-English summaries for site owners + deep technical architecture for systems engineers).
 ---
 
@@ -264,7 +267,7 @@ Open phpMyAdmin or your MySQL client, navigate to your site's `wp_options` table
 
 WebCare Pro Security & Firewall is strictly developed in adherence to the **WordPress.org Plugin Guidelines**:
 - **Non-Destructive Core Policy**: Does not blindly delete or modify core files. When core files are flagged as tampered, administrators can use 1-click Auto-Cure to restore clean, bit-for-bit official copies directly from WordPress.org with automated pre-restoration rollback backups, or leverage official WordPress update workflows (`update-core.php`) and WP-CLI (`wp core download --force`).
-- **Protected File Storage**: Quarantine vaults, audit logs, and compressed database backups are stored exclusively within `wp-content/uploads/webcare-pro-security/`, guarded by Apache/LiteSpeed `.htaccess` (`Require all denied`) and silent PHP index files.
+- **Protected File Storage:** Preload Micro-WAF artifacts, VAULT telemetry, and zero-SQL WAF logs are isolated inside `wp-content/webcare-waf/` (or `WEBCARE_WAF_STORAGE_DIR`) with `0600`/`0750` hardening and server deny guards; quarantine vaults and compressed database backups reside in `wp-content/uploads/webcare-pro-security/` protected by `.htaccess` and silent index files. Zero-downtime preload neutralization (`is_noop_stub()`) and full uninstall cleanup prevent HTTP 500 `auto_prepend_file` errors on deactivation or deletion.
 - **Directory Traversal Defense**: All quarantine, file inspection, and backup operations enforce strict path normalization and trailing-slash boundary checks against `ABSPATH`.
 - **Transparent Third-Party Services**: External API calls (official WordPress.org Checksum API, community threat feeds, and optional AI providers) are fully documented with explicit triggers, payload descriptions, and links to Terms of Service and Privacy Policies.
 
