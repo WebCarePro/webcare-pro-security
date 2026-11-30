@@ -1,0 +1,484 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use WebCareProScanner\Api\Controllers\SystemController;
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Contracts\RouteClass;
+use WebCareProScanner\Contracts\WafAction;
+use WebCareProScanner\Core\CompiledStackManifest;
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
+use WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor;
+use WebCareProScanner\Firewall\Core\AffiliateSecurityEngine;
+use WebCareProScanner\Firewall\Evaluators\AffiliateShieldEvaluator;
+use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\System\SettingsManager;
+
+final class AffiliateShieldEvaluatorTest extends TestCase {
+
+    protected function setUp(): void {
+        parent::setUp();
+        $GLOBALS['wp_mock_options'] = [];
+        $GLOBALS['wp_mock_transients'] = [];
+        $GLOBALS['wp_mock_filters'] = [];
+        $GLOBALS['wp_mock_users'] = [];
+        $GLOBALS['wp_mock_current_user'] = null;
+        $GLOBALS['wp_mock_current_user_can'] = false;
+        AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
+        self::purgeRateLimitShardFiles();
+        FirewallEngine::reset_client_ip_cache();
+        AffiliateSecurityEngine::reset_request_state();
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        AdaptiveFirewallAdvisor::reset_runtime_cache();
+        $ref = new \ReflectionProperty(CompiledStackManifest::class, 'request_cache');
+        $ref->setAccessible(true);
+        $ref->setValue(null, null);
+    }
+
+    protected function tearDown(): void {
+        AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
+        self::purgeRateLimitShardFiles();
+        FirewallEngine::reset_client_ip_cache();
+        AffiliateSecurityEngine::reset_request_state();
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        AdaptiveFirewallAdvisor::reset_runtime_cache();
+        $ref = new \ReflectionProperty(CompiledStackManifest::class, 'request_cache');
+        $ref->setAccessible(true);
+        $ref->setValue(null, null);
+        $GLOBALS['wp_mock_filters'] = [];
+        $GLOBALS['wp_mock_users'] = [];
+        $GLOBALS['wp_mock_current_user'] = null;
+        $GLOBALS['wp_mock_current_user_can'] = false;
+        unset(
+            $_SERVER['HTTP_USER_AGENT'],
+            $_SERVER['HTTP_REFERER'],
+            $_SERVER['REQUEST_METHOD'],
+            $_SERVER['REMOTE_ADDR'],
+            $_SERVER['HTTP_SEC_FETCH_DEST'],
+            $_SERVER['HTTP_SEC_FETCH_SITE'],
+            $_SERVER['HTTP_SEC_PURPOSE'],
+            $_POST['affwp_user_email'],
+            $_POST['user_email']
+        );
+        parent::tearDown();
+    }
+
+    private static function purgeRateLimitShardFiles(): void {
+        $dir = rtrim((string) ($GLOBALS['wp_mock_upload_dir'] ?? ''), '/\\') . '/webcare-pro-security/rate-limits';
+        if ($dir !== '/webcare-pro-security/rate-limits' && is_dir($dir)) {
+            foreach (glob($dir . '/rl_*.php') ?: [] as $shard) {
+                @unlink($shard);
+            }
+        }
+    }
+
+    public function test_detected_ecosystem_deduplicates_affiliate_plugin_names(): void {
+        update_option('active_plugins', [
+            'affiliate-wp/affiliate-wp.php',
+            'affiliate-wp-lifetime-commissions/affiliate-wp-lifetime-commissions.php',
+            'affiliatewp-affiliate-portal/affiliatewp-affiliate-portal.php',
+        ], false);
+
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        $eco = AffiliateSecurityEngine::get_detected_ecosystem();
+
+        $this->assertTrue($eco['is_active']);
+        $this->assertSame([
+            'AffiliateWP Core',
+            'AffiliateWP Lifetime Commissions',
+            'AffiliateWP Affiliate Portal',
+        ], $eco['plugins']);
+        $this->assertNotContains('Affiliate Wp Lifetime Commissions', $eco['plugins']);
+        $this->assertNotContains('AffiliateWP Core (Runtime)', $eco['plugins']);
+    }
+
+    public function test_compiled_manifest_unloads_affiliate_evaluator_when_absent_and_loads_when_present(): void {
+        update_option('active_plugins', ['woocommerce/woocommerce.php'], false);
+        CompiledStackManifest::compile();
+        $manifestNoAff = CompiledStackManifest::load();
+
+        $this->assertFalse($manifestNoAff['ecosystems']['affiliate']);
+        foreach ([
+            RouteClass::PublicGet->value,
+            RouteClass::PublicMutation->value,
+            RouteClass::Commerce->value,
+            RouteClass::RestApi->value,
+            RouteClass::AdminAjax->value,
+        ] as $rc) {
+            $this->assertNotContains(AffiliateShieldEvaluator::class, $manifestNoAff['routes'][$rc] ?? []);
+        }
+
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        CompiledStackManifest::compile();
+        $manifestWithAff = CompiledStackManifest::load();
+
+        $this->assertTrue($manifestWithAff['ecosystems']['affiliate']);
+        foreach ([
+            RouteClass::PublicGet->value,
+            RouteClass::PublicMutation->value,
+            RouteClass::Commerce->value,
+            RouteClass::RestApi->value,
+            RouteClass::AdminAjax->value,
+        ] as $rc) {
+            $this->assertContains(AffiliateShieldEvaluator::class, $manifestWithAff['routes'][$rc] ?? []);
+        }
+
+        $evalMeta = $manifestWithAff['evaluators'][AffiliateShieldEvaluator::class] ?? [];
+        $this->assertSame(['affiliate'], $evalMeta['capabilities'] ?? []);
+    }
+
+    public function test_evaluator_blocks_referral_injection_on_public_get_and_passes_clean_clicks(): void {
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        SettingsManager::update_setting('waf_affiliate_shield_enabled', true);
+        SettingsManager::update_setting('waf_affiliate_anti_injection', true);
+
+        $evaluator = new AffiliateShieldEvaluator();
+        $this->assertSame(['affiliate'], $evaluator->get_required_capabilities());
+        $this->assertContains(RouteClass::PublicGet, $evaluator->get_route_classes());
+
+        $cleanCtx = new RequestContext(
+            ip: '198.51.100.31',
+            method: 'GET',
+            uri: '/product/sample/?ref=179',
+            queryParams: ['ref' => '179']
+        );
+        $this->assertNull($evaluator->evaluate_runtime_request($cleanCtx));
+
+        $attackCtx = new RequestContext(
+            ip: '198.51.100.32',
+            method: 'GET',
+            uri: '/product/sample/?ref=1%27%20UNION%20SELECT%201,2,3--',
+            queryParams: ['ref' => "1' UNION SELECT 1,2,3--"]
+        );
+        $verdict = $evaluator->evaluate_runtime_request($attackCtx);
+        $this->assertNotNull($verdict);
+        $this->assertSame(WafAction::Block, $verdict->action);
+        $this->assertSame('WAF-AFFILIATE-INJECTION', $verdict->ruleId);
+    }
+
+    public function test_setup_wizard_auto_enables_affiliate_shield_when_detected_and_disables_when_absent(): void {
+        \wp_set_current_user(1);
+        $GLOBALS['wp_mock_current_user_can'] = true;
+
+        // 1. Without affiliate plugin -> Rule #43 stays disabled
+        update_option('active_plugins', ['woocommerce/woocommerce.php'], false);
+        $reqNoAff = new \WP_REST_Request('GET', '/webcare-pro-security/v1/wizard/status');
+        $resNoAff = SystemController::get_wizard_status($reqNoAff)->get_data();
+
+        $this->assertFalse($resNoAff['affiliate_telemetry']['is_active']);
+        $this->assertFalse($resNoAff['waf_settings']['waf_affiliate_shield_enabled']);
+
+        // 2. With affiliate plugin -> Wizard status detects it live & auto-enables Rule #43
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        $reqWithAff = new \WP_REST_Request('GET', '/webcare-pro-security/v1/wizard/status');
+        $resWithAff = SystemController::get_wizard_status($reqWithAff)->get_data();
+
+        $this->assertTrue($resWithAff['affiliate_telemetry']['is_active']);
+        $this->assertContains('affiliate', $resWithAff['stack_snapshot']['detected_ecosystems']);
+        $this->assertTrue($resWithAff['waf_settings']['waf_affiliate_shield_enabled']);
+        $this->assertTrue($resWithAff['settings']['waf_affiliate_shield_enabled']);
+
+        // 3. Explicit admin opt-out in Wizard save persists and is respected on reload
+        $saveReq = new \WP_REST_Request('POST', '/webcare-pro-security/v1/wizard/save');
+        $saveReq->set_header('content-type', 'application/json');
+        $saveReq->set_body((string) wp_json_encode([
+            'archetype'         => 'ecommerce',
+            'firewall_settings' => [
+                'waf_enabled'                     => true,
+                'waf_affiliate_shield_enabled'    => false,
+                'waf_affiliate_max_clicks_min'    => 15,
+                'waf_affiliate_anti_injection'    => true,
+                'waf_affiliate_reg_spam_protection' => false,
+                'waf_affiliate_direct_link_armor' => true,
+            ],
+        ]));
+        $saveRes = SystemController::save_wizard_settings($saveReq);
+        $this->assertNotInstanceOf(\WP_Error::class, $saveRes);
+
+        $resReloaded = SystemController::get_wizard_status($reqWithAff)->get_data();
+        $this->assertFalse($resReloaded['waf_settings']['waf_affiliate_shield_enabled']);
+        $this->assertSame(15, $resReloaded['waf_settings']['waf_affiliate_max_clicks_min']);
+        $this->assertFalse($resReloaded['waf_settings']['waf_affiliate_reg_spam_protection']);
+    }
+
+    public function test_cookie_stuffing_and_prefetch_suppress_visits_without_blocking_shoppers(): void {
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        SettingsManager::save_settings([
+            'waf_affiliate_shield_enabled'        => true,
+            'waf_affiliate_cookie_stuffing_armor' => true,
+            'waf_affiliate_enum_protection'       => false,
+        ]);
+
+        $evaluator = new AffiliateShieldEvaluator();
+
+        // 1. Normal browser navigation must NOT be suppressed
+        AffiliateSecurityEngine::reset_request_state();
+        $navCtx = new RequestContext(
+            ip: '198.51.100.41',
+            method: 'GET',
+            uri: '/shop/?ref=partner01',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            headers: ['sec-fetch-dest' => 'document', 'sec-fetch-mode' => 'navigate', 'sec-fetch-site' => 'cross-site'],
+            queryParams: ['ref' => 'partner01']
+        );
+        $this->assertNull($evaluator->evaluate_runtime_request($navCtx));
+        $this->assertFalse(AffiliateSecurityEngine::is_visit_suppressed());
+
+        // 2. Hidden image pixel (?ref=) suppresses DB visit attribution while allowing HTTP 200
+        AffiliateSecurityEngine::reset_request_state();
+        $pixelCtx = new RequestContext(
+            ip: '198.51.100.42',
+            method: 'GET',
+            uri: '/shop/?ref=999',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            headers: ['sec-fetch-dest' => 'image', 'sec-fetch-mode' => 'no-cors', 'sec-fetch-site' => 'cross-site'],
+            queryParams: ['ref' => '999']
+        );
+        $this->assertNull($evaluator->evaluate_runtime_request($pixelCtx));
+        $this->assertTrue(AffiliateSecurityEngine::is_visit_suppressed());
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 Chrome/130.0';
+        $this->assertFalse(AffiliateSecurityEngine::filter_affwp_is_valid_visit(true));
+        $this->assertFalse(AffiliateSecurityEngine::filter_generic_visit_suppression(true));
+
+        // 3. Speculative prefetch suppresses visit DB attribution cleanly
+        AffiliateSecurityEngine::reset_request_state();
+        $prefetchCtx = new RequestContext(
+            ip: '198.51.100.43',
+            method: 'GET',
+            uri: '/product/?ref=888',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            headers: ['sec-purpose' => 'prefetch'],
+            queryParams: ['ref' => '888']
+        );
+        $this->assertNull($evaluator->evaluate_runtime_request($prefetchCtx));
+        $this->assertTrue(AffiliateSecurityEngine::is_visit_suppressed());
+    }
+
+    public function test_referral_enumeration_challenges_scraping_bots_and_self_referral_suppresses_visits(): void {
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        SettingsManager::save_settings([
+            'waf_affiliate_shield_enabled'      => true,
+            'waf_affiliate_max_clicks_min'      => 100,
+            'waf_affiliate_enum_protection'     => true,
+            'waf_affiliate_enum_max_ids_min'    => 4,
+            'waf_affiliate_self_referral_guard' => true,
+        ]);
+
+        $evaluator = new AffiliateShieldEvaluator();
+        $ip        = '198.51.100.55';
+
+        // 1. Probing distinct affiliate IDs triggers WebCrypto PoW Challenge on the 4th distinct ID
+        for ($i = 1; $i <= 3; $i++) {
+            AffiliateSecurityEngine::reset_request_state();
+            $ctx = new RequestContext(
+                ip: $ip,
+                method: 'GET',
+                uri: "/?ref=partner{$i}",
+                userAgent: 'Mozilla/5.0 Chrome/130.0',
+                queryParams: ['ref' => "partner{$i}"]
+            );
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+        }
+
+        AffiliateSecurityEngine::reset_request_state();
+        $enumCtx = new RequestContext(
+            ip: $ip,
+            method: 'GET',
+            uri: '/?ref=partner4',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            queryParams: ['ref' => 'partner4']
+        );
+        $verdict = $evaluator->evaluate_runtime_request($enumCtx);
+        $this->assertNotNull($verdict);
+        $this->assertSame(WafAction::Challenge, $verdict->action);
+        $this->assertSame('WAF-AFFILIATE-ENUMERATION', $verdict->ruleId);
+        $this->assertTrue(AffiliateSecurityEngine::is_visit_suppressed());
+
+        // 2. Self-referral correlation via checkout email matching tracked cookie suppresses visit without blocking order
+        AffiliateSecurityEngine::reset_request_state();
+        $user             = new \WP_User(77, 'alice_partner');
+        $user->user_email = 'alice@partner.test';
+        $GLOBALS['wp_mock_users'][77] = $user;
+
+        $selfCheckoutCtx = new RequestContext(
+            ip: '198.51.100.56',
+            method: 'POST',
+            uri: '/checkout/',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            cookies: ['affwp_ref' => 'alice_partner'],
+            formParams: ['billing_email' => 'alice@partner.test']
+        );
+        $this->assertNull($evaluator->evaluate_runtime_request($selfCheckoutCtx));
+        $this->assertTrue(AffiliateSecurityEngine::is_visit_suppressed());
+    }
+
+    public function test_payout_abuse_and_direct_link_referer_armor(): void {
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        SettingsManager::save_settings([
+            'waf_affiliate_shield_enabled'    => true,
+            'waf_affiliate_payout_abuse_guard' => true,
+            'waf_affiliate_direct_link_armor' => true,
+        ]);
+
+        $evaluator = new AffiliateShieldEvaluator();
+
+        // 1. Unauthenticated guest invoking sensitive financial AJAX handler is blocked
+        $guestAjax = new RequestContext(
+            ip: '198.51.100.70',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            formParams: ['action' => 'affwp_pay_referral', 'referral_id' => '10']
+        );
+        $guestVerdict = $evaluator->evaluate_runtime_request($guestAjax);
+        $this->assertNotNull($guestVerdict);
+        $this->assertSame(WafAction::Block, $guestVerdict->action);
+        $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $guestVerdict->ruleId);
+
+        // 2. Direct link tracking rejects missing/self Referer, Fetch Metadata mismatches, and domain mismatches
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 Chrome/130.0';
+        $_SERVER['HTTP_REFERER'] = 'http://example.com/blog/';
+        $this->assertFalse(AffiliateSecurityEngine::filter_affwp_direct_link_visit(true));
+
+        $_SERVER['HTTP_REFERER'] = 'https://trusted-partner-blog.example/review/';
+        $this->assertTrue(AffiliateSecurityEngine::filter_affwp_direct_link_visit(true));
+
+        // Spoofed browser UA + external Referer but hidden pixel Fetch Metadata must drop attribution
+        $_SERVER['HTTP_SEC_FETCH_DEST'] = 'image';
+        $this->assertFalse(AffiliateSecurityEngine::filter_affwp_direct_link_visit(true));
+        unset($_SERVER['HTTP_SEC_FETCH_DEST']);
+
+        // Referer differing from registered affiliate domain in $args must be dropped
+        $this->assertFalse(AffiliateSecurityEngine::filter_affwp_direct_link_visit(true, ['domain' => 'other-partner.example']));
+        $this->assertTrue(AffiliateSecurityEngine::filter_affwp_direct_link_visit(true, ['domain' => 'trusted-partner-blog.example']));
+
+        // 3. Logged-in subscriber and low-privilege affiliate MUST be blocked on financial AJAX actions
+        $subscriberAjax = new RequestContext(
+            ip: '198.51.100.71',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            formParams: ['action' => 'affwp_pay_referral', 'referral_id' => '10']
+        );
+        $subscriberAjax->isLoggedIn = true;
+        $subscriberAjax->userRoles  = ['subscriber'];
+        $subscriberAjax->userCaps   = ['read'];
+        $subVerdict = $evaluator->evaluate_runtime_request($subscriberAjax);
+        $this->assertNotNull($subVerdict);
+        $this->assertSame(WafAction::Block, $subVerdict->action);
+        $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $subVerdict->ruleId);
+
+        // Regular affiliate user calling bulk payout creation MUST also be blocked
+        $affiliateAjax = new RequestContext(
+            ip: '198.51.100.72',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            formParams: ['action' => 'affwp_ajax_bulk_pay_create_batch']
+        );
+        $affiliateAjax->isLoggedIn = true;
+        $affiliateAjax->userRoles  = ['subscriber'];
+        $affiliateAjax->userCaps   = ['read', 'affwp_view_portal'];
+        $affVerdict = $evaluator->evaluate_runtime_request($affiliateAjax);
+        $this->assertNotNull($affVerdict);
+        $this->assertSame(WafAction::Block, $affVerdict->action);
+
+        // Authorized payout manager (manage_payouts) passes WAF capability boundary cleanly
+        $managerAjax = clone $affiliateAjax;
+        $managerAjax->userCaps = ['manage_payouts'];
+        $this->assertNull($evaluator->evaluate_runtime_request($managerAjax));
+    }
+
+    public function test_multi_alias_enumeration_bypass_prevention_atomic_sets_and_fail_closed_buckets(): void {
+        update_option('active_plugins', ['slicewp/slicewp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        SettingsManager::save_settings([
+            'waf_affiliate_shield_enabled'        => true,
+            'waf_affiliate_max_clicks_min'        => 100,
+            'waf_affiliate_enum_protection'       => true,
+            'waf_affiliate_enum_max_ids_min'      => 4,
+            'waf_affiliate_reg_spam_protection'   => true,
+            'waf_affiliate_payout_abuse_guard'    => true,
+        ]);
+
+        $evaluator = new AffiliateShieldEvaluator();
+
+        // 1. Pre-registration SliceWP filter hook check (never post-creation slicewp_register_affiliate)
+        AffiliateSecurityEngine::init();
+        $this->assertTrue((bool) has_filter('slicewp_allow_affiliate_registration'));
+        $this->assertFalse((bool) has_action('slicewp_register_affiliate'));
+
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 Chrome/130.0';
+        $_SERVER['REMOTE_ADDR']     = '198.51.100.80';
+        FirewallEngine::reset_client_ip_cache();
+        $blockedSliceWp = AffiliateSecurityEngine::filter_slicewp_allow_registration(true, ['email' => 'spammer@mailinator.com']);
+        $this->assertFalse($blockedSliceWp);
+
+        $allowedSliceWp = AffiliateSecurityEngine::filter_slicewp_allow_registration(true, ['email' => 'legit.partner@example.org']);
+        $this->assertTrue($allowedSliceWp);
+
+        // 2. Multi-alias decoy bypass prevented: constant ?ref=decoy + changing ?aff=s1..s3 triggers challenge!
+        $ip = '198.51.100.81';
+        for ($i = 1; $i <= 2; $i++) {
+            AffiliateSecurityEngine::reset_request_state();
+            $ctx = new RequestContext(
+                ip: $ip,
+                method: 'GET',
+                uri: "/?ref=decoy&aff=s{$i}",
+                userAgent: 'Mozilla/5.0 Chrome/130.0',
+                queryParams: ['ref' => 'decoy', 'aff' => "s{$i}"]
+            );
+            // Request 1 records (ref:decoy, aff:s1) = 2; Request 2 adds (aff:s2) = 3 (< 4)
+            $this->assertNull($evaluator->evaluate_runtime_request($ctx));
+        }
+
+        AffiliateSecurityEngine::reset_request_state();
+        $decoyEnumCtx = new RequestContext(
+            ip: $ip,
+            method: 'GET',
+            uri: '/?ref=decoy&aff=s3',
+            userAgent: 'Mozilla/5.0 Chrome/130.0',
+            queryParams: ['ref' => 'decoy', 'aff' => 's3']
+        );
+        // Adds aff:s3 -> total unique hashes = 4 (>= max_distinct 4) despite constant first param ?ref=decoy!
+        $decoyVerdict = $evaluator->evaluate_runtime_request($decoyEnumCtx);
+        $this->assertNotNull($decoyVerdict);
+        $this->assertSame(WafAction::Challenge, $decoyVerdict->action);
+        $this->assertSame('WAF-AFFILIATE-ENUMERATION', $decoyVerdict->ruleId);
+
+        // 3. Simulated rate-limit storage contention: sensitive affiliate buckets MUST fail closed
+        AdaptiveRateLimiter::$simulate_storage_contention_in_tests = true;
+
+        $regRes = AdaptiveRateLimiter::check_bucket_velocity(AdaptiveRateLimiter::BUCKET_AFFILIATE_REG, '198.51.100.82', 3, 3600);
+        $this->assertFalse($regRes['allowed']);
+
+        $payoutRes = AdaptiveRateLimiter::check_bucket_velocity(AdaptiveRateLimiter::BUCKET_AFFILIATE_PAYOUT, '198.51.100.82', 5, 600);
+        $this->assertFalse($payoutRes['allowed']);
+
+        // SliceWP registration & Payout portal REST mutation both enforce fail-closed under contention
+        $this->assertFalse(AffiliateSecurityEngine::filter_slicewp_allow_registration(true, ['email' => 'clean.applicant@example.org']));
+
+        $portalCtx = new RequestContext(
+            ip: '198.51.100.82',
+            method: 'POST',
+            uri: '/wp-json/affwp-portal/v1/payouts/request',
+            userAgent: 'Mozilla/5.0 Chrome/130.0'
+        );
+        $portalCtx->isLoggedIn = true;
+        $portalVerdict = $evaluator->evaluate_runtime_request($portalCtx);
+        $this->assertNotNull($portalVerdict);
+        $this->assertSame(WafAction::RateLimit, $portalVerdict->action);
+        $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $portalVerdict->ruleId);
+
+        // Ordinary affiliate_click velocity stays shopper-safe (allowed) under contention
+        $clickRes = AdaptiveRateLimiter::check_bucket_velocity('affiliate_click', '198.51.100.82', 10, 60);
+        $this->assertTrue($clickRes['allowed']);
+    }
+}

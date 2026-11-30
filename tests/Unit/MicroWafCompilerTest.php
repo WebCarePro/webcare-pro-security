@@ -370,4 +370,107 @@ class MicroWafCompilerTest extends TestCase {
             }
         }
     }
+
+    public function testCompiledArtifactsAreHardenedAndStatusNeverExposesSecrets(): void {
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_enabled' => true,
+            'waf_mode'    => 'enabled',
+        ];
+        $res = MicroWafCompiler::compile();
+        $this->assertTrue($res['success'] ?? false);
+
+        $compiledFile = MicroWafCompiler::get_compiled_file_path();
+        $cafFile      = MicroWafCompiler::get_caf_compiled_file_path();
+        $sigFile      = MicroWafCompiler::get_caf_compiled_sig_path();
+
+        $compiledBody = (string) file_get_contents($compiledFile);
+        $this->assertStringContainsString('SCRIPT_FILENAME', $compiledBody, 'Compiled preload script must self-guard against direct HTTP execution.');
+
+        if (DIRECTORY_SEPARATOR !== '\\') {
+            $this->assertSame(0600, fileperms($compiledFile) & 0777);
+            $this->assertSame(0600, fileperms($cafFile) & 0777);
+            $this->assertSame(0600, fileperms($sigFile) & 0777);
+        }
+
+        $status = MicroWafCompiler::get_status();
+        $this->assertArrayNotHasKey('bypass_token', $status, 'GET status must never expose raw bypass secret.');
+        $this->assertArrayNotHasKey('signed_bypass_token', $status, 'GET status must never auto-mint signed bypass token.');
+        $this->assertTrue($status['bypass_configured'] ?? false);
+        $this->assertArrayHasKey('above_docroot_wp_config_snippet', $status);
+        $this->assertStringContainsString('WEBCARE_WAF_STORAGE_DIR', (string) ($status['above_docroot_wp_config_snippet'] ?? ''));
+
+        // Explicit admin-triggered ephemeral bypass URL minting + rotation invalidation
+        $minted = MicroWafCompiler::generate_ephemeral_bypass_url('198.51.100.77', 900);
+        $this->assertTrue($minted['success'] ?? false);
+        $token = (string) ($minted['signed_token'] ?? '');
+        $this->assertNotEmpty($token);
+        $this->assertStringContainsString('webcare_waf_bypass=' . $token, (string) ($minted['bypass_url'] ?? ''));
+        $this->assertTrue(\WebCareProScanner\Firewall\FirewallEngine::verify_waf_bypass_token($token, '198.51.100.77'));
+        $this->assertFalse(\WebCareProScanner\Firewall\FirewallEngine::verify_waf_bypass_token($token, '203.0.113.9'));
+
+        // Rotate secrets: previous bypass token and preload auth cookie key must immediately become invalid
+        $oldKey = MicroWafCompiler::get_preload_auth_key();
+        $rotated = MicroWafCompiler::rotate_bypass_secrets();
+        $this->assertTrue($rotated['success'] ?? false);
+        $this->assertFalse(\WebCareProScanner\Firewall\FirewallEngine::verify_waf_bypass_token($token, '198.51.100.77'));
+        $this->assertNotSame($oldKey, MicroWafCompiler::get_preload_auth_key());
+
+        $fresh = MicroWafCompiler::generate_ephemeral_bypass_url('198.51.100.77', 900);
+        $this->assertTrue(\WebCareProScanner\Firewall\FirewallEngine::verify_waf_bypass_token((string) $fresh['signed_token'], '198.51.100.77'));
+    }
+
+    public function testSystemDoctorDetectsExposedMicroWafHttp200AndRotatesCleanly(): void {
+        $origCan = $GLOBALS['wp_mock_current_user_can'] ?? null;
+        $GLOBALS['wp_mock_current_user_can'] = true;
+
+        MicroWafCompiler::compile();
+        $beforeRotate = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+
+        $mockCode = 200;
+        $origHttpCb = $GLOBALS['wp_mock_http_callback'] ?? null;
+        $GLOBALS['wp_mock_http_callback'] = static function (string $url, array $args) use (&$mockCode): array {
+            if (str_contains($url, 'micro-waf-compiled.php')) {
+                return [
+                    'headers'  => [],
+                    'body'     => '<?php // exposed',
+                    'response' => ['code' => $mockCode, 'message' => $mockCode === 200 ? 'OK' : 'Forbidden'],
+                    'cookies'  => [],
+                    'filename' => null,
+                ];
+            }
+            return [
+                'headers'  => [],
+                'body'     => '',
+                'response' => ['code' => 404, 'message' => 'Not Found'],
+                'cookies'  => [],
+                'filename' => null,
+            ];
+        };
+
+        try {
+            $exposed = \WebCareProScanner\System\SystemDoctor::run_single_check('micro_waf_exposure');
+            $this->assertSame('fail', $exposed['check']['status'] ?? null);
+            $this->assertSame('critical', $exposed['check']['severity'] ?? null);
+            $this->assertSame('rotate_micro_waf_secrets', $exposed['check']['fix_action'] ?? null);
+
+            $fix = \WebCareProScanner\System\SystemDoctor::apply_fix('rotate_micro_waf_secrets');
+            $this->assertTrue($fix['success'] ?? false);
+            $this->assertNotSame($beforeRotate, (string) get_option('webcareproscan_micro_waf_bypass_token', ''));
+
+            $mockCode = 403;
+            $protected = \WebCareProScanner\System\SystemDoctor::run_single_check('micro_waf_exposure');
+            $this->assertSame('pass', $protected['check']['status'] ?? null);
+        } finally {
+            if ($origHttpCb === null) {
+                unset($GLOBALS['wp_mock_http_callback']);
+            } else {
+                $GLOBALS['wp_mock_http_callback'] = $origHttpCb;
+            }
+            if ($origCan === null) {
+                unset($GLOBALS['wp_mock_current_user_can']);
+            } else {
+                $GLOBALS['wp_mock_current_user_can'] = $origCan;
+            }
+        }
+    }
 }
