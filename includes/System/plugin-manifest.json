@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-30T12:40:29.410Z",
+  "generated_at": "2026-11-30T12:52:53.117Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -168,12 +168,12 @@
       "size": 743079
     },
     "build/wizard.asset.php": {
-      "sha256": "fa2e37625850b3df3be93107f53ff8a2c87495d9260daca2b44ff68ded344cf8",
+      "sha256": "c67084d71dc0c171ff4b33f01ed83fac7a44d81c99a9f385fb636e21f7b87964",
       "size": 163
     },
     "build/wizard.js": {
-      "sha256": "8969a3094caa4770376dcb66f2f5b0b938e8b377a6db7de8f1189f8b5beaae8e",
-      "size": 321293
+      "sha256": "3ea208455d35abd689468f9b573b0d2c225595b87995627b53b2c9edd18bf10d",
+      "size": 323478
     },
     "includes/Admin/AdminMenu.php": {
       "sha256": "5a3a7bae2f194a2380b0773c30bd8c856e6bd2f1643373343fd9f105c04a5172",
@@ -240,8 +240,8 @@
       "size": 370497
     },
     "includes/Api/Controllers/SystemController.php": {
-      "sha256": "f6139cd9858260f8ad69a6446be567d9200d7c0de6ddc9244489ff5040740ded",
-      "size": 139880
+      "sha256": "c165cc1d4b97d72fa7cb919592e39e978b010c0c7f38b7fa5bf9a94901315958",
+      "size": 140449
     },
     "includes/Api/CronRoutes.php": {
       "sha256": "6235e1c35a4a7eb1193b3bafb04dbab636661dcf5094ab9245a694fa367dbc60",

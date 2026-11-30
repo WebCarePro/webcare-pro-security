@@ -1262,6 +1262,13 @@ final class SystemController extends AbstractApiController {
                         $firewall_payload['waf_affiliate_shield_enabled'] = false;
                     }
                 }
+                // Disable Form Spam Protection during wizard save when no form plugin is installed unless explicitly enabled
+                if (!isset($fs['form_spam_protection_enabled']) && class_exists('\\WebCareProScanner\\Advisor\\SiteCapabilityProfiler')) {
+                    $cap_profile = \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile();
+                    if (empty($cap_profile['capabilities']['forms']['detected'])) {
+                        $firewall_payload['form_spam_protection_enabled'] = false;
+                    }
+                }
                 update_option('webcareproscan_waf_settings', $waf_settings, false);
 
                 // Map high-level wizard switches to exact SettingsManager keys

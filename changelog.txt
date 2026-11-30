@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-11-30
+- Gated Form Spam Protection & Brochure Profile Behind Active Form Detection (`Step05CafWooShield.tsx`, `SetupWizard.tsx`, `SystemController.php`):
+  * Hidden the Form Anti-Spam & Honeypot Shield card and `Corporate / Brochure` (Contact Forms) profile in Setup Studio Step 5 when no form/builder plugin is installed, and ensured `form_spam_protection_enabled` is not auto-selected during wizard onboarding when `forms` capability is absent.
 - Synchronized Plugin With A–Z Security Docs (`https://webcarepro.dev/blog/docs/security`) (`AdminMenu.php`, `docsCatalog.ts`, `DocHelpLink.tsx`, `ContextualSubNav.tsx`, `WizardTopBar.tsx`, `ObjectCacheSentinelCard.tsx`):
   * Added **Setup Wizard** and **Docs** action links right after `Deactivate | Settings` on the WordPress Plugins page (`AdminMenu::add_plugin_action_links()`).
   * Created `src/utils/docsCatalog.ts` and `src/components/ui/DocHelpLink.tsx` mapping every plugin page & tab to its matching `https://webcarepro.dev/blog/docs/security/<slug>` guide and rendering contextual *"Learn more about ..."* links automatically in `ContextualSubNav`, `WizardTopBar`, and `ObjectCacheSentinelCard`.

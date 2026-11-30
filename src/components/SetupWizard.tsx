@@ -122,6 +122,7 @@ export const SetupWizard = () => {
     waf_caf_lock_dormant_rest: true,
     waf_caf_strict_guest_admin_ajax: true,
     waf_ecommerce_safe_mode: false,
+    form_spam_protection_enabled: false,
     waf_woo_carding_protection: true,
     waf_woo_coupon_protection: true,
     waf_woo_registration_protection: true,
@@ -371,6 +372,11 @@ export const SetupWizard = () => {
         res.stack_snapshot?.detected_ecosystems?.includes('affiliate')
       );
 
+      const isFormsStack = Boolean(
+        res.capability_profile?.capabilities?.forms?.detected ||
+        res.stack_snapshot?.detected_ecosystems?.includes('forms')
+      );
+
       setFirewallToggles((prev) => ({
         ...prev,
         block_malicious_uploads: res.waf_settings.waf_block_uploads_exec !== undefined ? !!res.waf_settings.waf_block_uploads_exec : prev.block_malicious_uploads,
@@ -387,6 +393,9 @@ export const SetupWizard = () => {
           : isShopStack,
         waf_affiliate_shield_enabled: isAffiliateStack
           ? (res.waf_settings.waf_affiliate_shield_enabled !== undefined ? !!res.waf_settings.waf_affiliate_shield_enabled : true)
+          : false,
+        form_spam_protection_enabled: isFormsStack
+          ? (res.settings?.form_spam_protection_enabled !== undefined ? !!res.settings.form_spam_protection_enabled : true)
           : false,
         waf_affiliate_max_clicks_min: res.waf_settings.waf_affiliate_max_clicks_min ?? prev.waf_affiliate_max_clicks_min ?? 10,
         waf_affiliate_anti_injection: res.waf_settings.waf_affiliate_anti_injection !== undefined ? !!res.waf_settings.waf_affiliate_anti_injection : true,
@@ -620,6 +629,10 @@ export const SetupWizard = () => {
       waf_caf_lock_dormant_rest: !!wafAdvanced.waf_caf_lock_dormant_rest,
       waf_caf_strict_guest_admin_ajax: !!wafAdvanced.waf_caf_strict_guest_admin_ajax,
       waf_ecommerce_safe_mode: !!wafAdvanced.waf_ecommerce_safe_mode,
+      form_spam_protection_enabled: !!(
+        wafAdvanced.form_spam_protection_enabled &&
+        (status?.capability_profile?.capabilities?.forms?.detected || status?.stack_snapshot?.detected_ecosystems?.includes('forms'))
+      ),
       waf_woo_carding_protection: !!wafAdvanced.waf_woo_carding_protection,
       waf_woo_coupon_protection: !!wafAdvanced.waf_woo_coupon_protection,
       waf_woo_registration_protection: !!wafAdvanced.waf_woo_registration_protection,

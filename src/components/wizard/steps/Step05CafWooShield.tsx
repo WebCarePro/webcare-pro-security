@@ -35,6 +35,14 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
   setCafProfile,
 }) => {
   const isWooDetected = (status?.stack_snapshot?.detected_ecosystems || []).includes('woocommerce') || archetype === 'ecommerce';
+  const isFormsDetected = Boolean(
+    status?.capability_profile?.capabilities?.forms?.detected ||
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('forms')
+  );
+  const isBuilderDetected = Boolean(
+    status?.capability_profile?.capabilities?.builder?.detected ||
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('builder')
+  );
   const affiliateTelemetry = status?.affiliate_telemetry || status?.stack_snapshot?.affiliate_telemetry || null;
   const isAffiliateDetected = Boolean(
     affiliateTelemetry?.is_active ||
@@ -66,12 +74,14 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
       icon: <ShoppingBag size={16} color="#10b981" />,
       desc: 'High-velocity checkout shielding, anti-carding bot traps, and automatic payment webhook immunity.',
     },
-    {
-      id: 'corporate_brochure',
-      name: 'Corporate / Brochure',
-      icon: <FileText size={16} color="#0284c7" />,
-      desc: 'Elementor, Divi & Contact Forms. Page-builder compatibility with strict perimeter probe defense.',
-    },
+    ...(isFormsDetected || isBuilderDetected || cafProfile === 'corporate_brochure'
+      ? [{
+          id: 'corporate_brochure',
+          name: 'Corporate / Brochure',
+          icon: <FileText size={16} color="#0284c7" />,
+          desc: 'Elementor, Divi & Contact Forms. Page-builder compatibility with strict perimeter probe defense.',
+        }]
+      : []),
     {
       id: 'membership_lms',
       name: 'Membership & LMS',
@@ -294,6 +304,36 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
           ))}
         </div>
       </div>
+
+      {/* Form Anti-Spam & Honeypot Shield (Only shown when a form plugin is installed) */}
+      {isFormsDetected && (
+        <div style={{ padding: '20px', borderRadius: '12px', background: 'var(--webcare-bg-panel, #ffffff)', border: '2px solid rgba(2, 132, 199, 0.3)' }}>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+              <div style={{ width: '32px', height: '32px', borderRadius: '8px', background: 'rgba(2, 132, 199, 0.1)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: '#0284c7' }}>
+                <FileText size={18} />
+              </div>
+              <div>
+                <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Form Anti-Spam &amp; Honeypot Shield
+                </h4>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)' }}>
+                  Active form plugin detected — blocks automated bot submissions and headless form spam.
+                </div>
+              </div>
+            </div>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: '8px', fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={!!wafAdvanced.form_spam_protection_enabled}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, form_spam_protection_enabled: e.target.checked }))}
+                style={{ accentColor: '#0284c7' }}
+              />
+              <span>Enable Form Shield</span>
+            </label>
+          </div>
+        </div>
+      )}
 
       {/* WooCommerce Revenue Armor (Auto-Expanded for E-Commerce) */}
       {isWooDetected && (
