@@ -1861,8 +1861,7 @@ class AffiliateSecurityEngine {
         }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Registration firewall gate runs alongside plugin form validation.
-        $raw_email = $explicit_email !== '' ? $explicit_email : (isset($_POST[$email_field]) ? wp_unslash($_POST[$email_field]) : '');
-        $email = is_string($raw_email) ? sanitize_email($raw_email) : '';
+        $email = $explicit_email !== '' ? sanitize_email($explicit_email) : (isset($_POST[$email_field]) && is_string($_POST[$email_field]) ? sanitize_email(wp_unslash($_POST[$email_field])) : '');
         if ($email !== '' && str_contains($email, '@')) {
             $domain = strtolower((string) substr((string) strrchr($email, '@'), 1));
             if (in_array($domain, FirewallEngine::DISPOSABLE_EMAIL_DOMAINS, true)) {

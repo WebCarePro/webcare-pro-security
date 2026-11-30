@@ -479,7 +479,7 @@ class ThreatScoreTracker {
 
         $file = self::get_shard_file_path($ip);
         $dir  = dirname($file);
-        if (!is_dir($dir) || !is_writable($dir)) {
+        if (!is_dir($dir) || !wp_is_writable($dir)) {
             return ['ok' => false, 'state' => null, 'reason' => 'shard_dir_unwritable'];
         }
 

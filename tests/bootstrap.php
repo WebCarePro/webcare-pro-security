@@ -1618,6 +1618,12 @@ if (!function_exists('network_site_url')) {
     }
 }
 
+if (!function_exists('plugins_url')) {
+    function plugins_url(string $path = '', string $plugin = ''): string {
+        return 'https://example.com/wp-content/plugins/webcare-pro-security/' . ltrim($path, '/');
+    }
+}
+
 if (!function_exists('wp_mail')) {
     function wp_mail(string|array $to, string $subject, string $message, string|array $headers = '', string|array $attachments = []): bool {
         $GLOBALS['wp_mock_mails'][] = ['to' => $to, 'subject' => $subject, 'message' => $message];

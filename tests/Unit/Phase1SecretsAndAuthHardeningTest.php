@@ -7,6 +7,7 @@ use PHPUnit\Framework\TestCase;
 use WebCareProScanner\Api\Controllers\AuthController;
 use WebCareProScanner\Api\Controllers\SystemController;
 use WebCareProScanner\Auth\ApplicationPasswordSentinel;
+use WebCareProScanner\Auth\LoginHardening;
 use WebCareProScanner\Auth\SessionSentinel;
 use WebCareProScanner\Auth\TwoFactorAuth;
 use WebCareProScanner\Auth\WebAuthnManager;
@@ -260,5 +261,33 @@ final class Phase1SecretsAndAuthHardeningTest extends TestCase
         $this->assertFalse(SessionSentinel::is_ip_match_or_subnet('198.51.10.5', '198.51.20.9', $meta, 'Mozilla/5.0 SameAgent'));
         $this->assertFalse(SessionSentinel::is_ip_match_or_subnet('198.51.10.5', '2001:4860:4860::8888', $meta, 'Mozilla/5.0 SameAgent'));
         $this->assertTrue(SessionSentinel::is_ip_match_or_subnet('198.51.10.5', '198.51.10.99', $meta, 'Mozilla/5.0 SameAgent'));
+    }
+
+    public function testNonAdminPasswordResetDoesNotTriggerAdminPasswordResetAlert(): void
+    {
+        $GLOBALS['wp_mock_mails'] = [];
+        update_option(SettingsManager::OPTION_KEY, array_merge(SettingsManager::get_defaults(), [
+            'notification_master_enabled' => true,
+            'alert_emails'                => 'security@example.com',
+        ]), false);
+        SettingsManager::reset_settings_cache();
+
+        $customer = new \WP_User(7001, 'customer_user');
+        $customer->roles = ['customer', 'subscriber'];
+        update_user_meta(7001, TwoFactorAuth::META_TRUSTED_DEVICES, ['dev1' => ['expires' => time() + 3600]]);
+
+        TwoFactorAuth::on_password_reset($customer, 'NewCustPass#2026!');
+        LoginHardening::on_password_reset($customer, 'NewCustPass#2026!');
+
+        $this->assertEmpty(get_user_meta(7001, TwoFactorAuth::META_TRUSTED_DEVICES, true), 'Trusted 2FA devices must still be revoked on password reset.');
+        $this->assertCount(0, $GLOBALS['wp_mock_mails'], 'Customer/non-admin password resets must never trigger Admin Password Changed / Reset email alerts.');
+
+        $admin = new \WP_User(7002, 'site_admin');
+        $admin->roles = ['administrator'];
+
+        TwoFactorAuth::on_password_reset($admin, 'NewAdminPass#2026!');
+        LoginHardening::on_password_reset($admin, 'NewAdminPass#2026!');
+
+        $this->assertCount(1, $GLOBALS['wp_mock_mails'], 'Real administrator password resets must dispatch exactly one Admin Password Changed / Reset alert.');
     }
 }

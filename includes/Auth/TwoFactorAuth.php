@@ -801,30 +801,12 @@ class TwoFactorAuth {
     }
 
     /**
-     * Hook: On user password reset, purge all trusted devices
+     * Hook: On user password reset, purge all trusted 2FA devices.
+     * Admin password reset notifications are handled exclusively by LoginHardening::on_password_reset().
      */
     public static function on_password_reset($user, $new_pass = '') {
         if ($user instanceof \WP_User) {
             self::revoke_all_trusted_devices($user->ID);
-
-            if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                $is_admin = in_array('administrator', (array) $user->roles, true);
-                \WebCareProScanner\Notifications\NotificationDispatcher::trigger('auth_admin_password_reset', [
-                    'severity' => $is_admin ? 'high' : 'info',
-                    'message'  => sprintf(
-                        /* translators: 1: username, 2: role description or empty */
-                        __('Password was reset for user "%1$s"%2$s.', 'webcare-pro-security'),
-                        $user->user_login,
-                        $is_admin ? ' (Administrator account)' : ''
-                    ),
-                    'details'  => [
-                        'user_id'    => $user->ID,
-                        'user_login' => $user->user_login,
-                        'user_roles' => implode(', ', $user->roles),
-                        'ip_address' => class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip() : (!empty($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : 'unknown'),
-                    ],
-                ]);
-            }
         }
     }
 
@@ -951,12 +933,12 @@ class TwoFactorAuth {
         update_user_meta($user_id, self::META_TRUSTED_DEVICES, $active_list);
 
         // Set hardened cookie: HttpOnly, Secure, SameSite=Lax
-        $cookie_value = $user_id . ':' . $token;
-        $cookie_path  = COOKIEPATH ?: '/';
-        $cookie_domain = COOKIE_DOMAIN ?: '';
-        $is_ssl       = is_ssl();
+        $cookie_value  = $user_id . ':' . $token;
+        $cookie_path   = defined('COOKIEPATH') && COOKIEPATH ? COOKIEPATH : '/';
+        $cookie_domain = defined('COOKIE_DOMAIN') && COOKIE_DOMAIN ? COOKIE_DOMAIN : '';
+        $is_ssl        = is_ssl();
 
-        if (PHP_VERSION_ID >= 70300) {
+        if (!headers_sent()) {
             setcookie(self::COOKIE_DEVICE, $cookie_value, [
                 'expires'  => $expires_at,
                 'path'     => $cookie_path,
@@ -965,8 +947,6 @@ class TwoFactorAuth {
                 'httponly' => true,
                 'samesite' => 'Lax',
             ]);
-        } else {
-            setcookie(self::COOKIE_DEVICE, $cookie_value, $expires_at, $cookie_path, $cookie_domain, $is_ssl, true);
         }
 
         return true;
@@ -976,9 +956,9 @@ class TwoFactorAuth {
      * Clear the trusted device cookie from the browser
      */
     public static function clear_trusted_device_cookie() {
-        $cookie_path   = COOKIEPATH ?: '/';
-        $cookie_domain = COOKIE_DOMAIN ?: '';
-        if (PHP_VERSION_ID >= 70300) {
+        $cookie_path   = defined('COOKIEPATH') && COOKIEPATH ? COOKIEPATH : '/';
+        $cookie_domain = defined('COOKIE_DOMAIN') && COOKIE_DOMAIN ? COOKIE_DOMAIN : '';
+        if (!headers_sent()) {
             setcookie(self::COOKIE_DEVICE, '', [
                 'expires'  => time() - 3600,
                 'path'     => $cookie_path,
@@ -987,8 +967,6 @@ class TwoFactorAuth {
                 'httponly' => true,
                 'samesite' => 'Lax',
             ]);
-        } else {
-            setcookie(self::COOKIE_DEVICE, '', time() - 3600, $cookie_path, $cookie_domain, is_ssl(), true);
         }
     }
 
