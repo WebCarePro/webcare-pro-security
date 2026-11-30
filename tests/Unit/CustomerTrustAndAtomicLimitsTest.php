@@ -1424,4 +1424,53 @@ final class CustomerTrustAndAtomicLimitsTest extends TestCase {
         $this->assertLessThanOrEqual(2100, strlen((string) ($enriched[0]['code_snippet'] ?? '')), 'code_snippet must be capped cleanly.');
         $this->assertLessThan(8 * 1024 * 1024, max(0, $mem_after - $mem_before), 'Bulk enrichment must stay memory-safe.');
     }
+
+    public function test_cloudflare_rule2_never_emits_invalid_http_request_body_identifier(): void {
+        // 1. Built-in virtual patch catalog must be 100% free of unsupported http.request.body* identifiers
+        foreach (\WebCareProScanner\Firewall\VirtualPatchManager::get_patch_catalog() as $patch) {
+            $cf_expr = (string) ($patch['cf_expression'] ?? '');
+            $this->assertStringNotContainsString('http.request.body', $cf_expr);
+        }
+
+        // 2. Synthesized patches across all vector types must also never emit http.request.body
+        foreach (['sqli', 'rce', 'file_upload', 'auth_bypass', 'path_traversal', 'ssrf'] as $vec) {
+            $synth = \WebCareProScanner\Firewall\VirtualPatchSynthesizer::synthesize_patch([
+                'component'   => 'test-plugin',
+                'cve_id'      => 'CVE-2026-99999',
+                'vector_type' => $vec,
+                'target_uris' => ['/wp-admin/admin-ajax.php'],
+                'parameters'  => 'evil_payload',
+            ]);
+            $this->assertStringNotContainsString('http.request.body', (string) ($synth['cf_expression'] ?? ''));
+        }
+
+        // 3. CloudflareSlotOptimizer Rule 2 compiler must sanitize legacy stored DB patches that contain http.request.body*
+        $snapshot = new \WebCareProScanner\Firewall\CAF\StackSnapshot(
+            wp_version: '7.1',
+            php_version: '8.3',
+            active_plugins: ['woocommerce' => ['version' => '9.0', 'file' => 'woocommerce/woocommerce.php', 'name' => 'WooCommerce']],
+            inactive_plugins: ['wordfence' => ['slug' => 'wordfence', 'version' => '8.0', 'file' => 'wordfence/wordfence.php', 'name' => 'Wordfence']],
+            active_themes: ['active' => ['storefront', '4.6']],
+            inactive_themes: [],
+            rest_namespaces: ['wp/v2', 'wc/v3'],
+            detected_ecosystems: ['woocommerce'],
+            generated_at: time(),
+            snapshot_hash: str_repeat('a', 64)
+        );
+        $stale_patches = [
+            [
+                'patch_id'      => 'LEGACY-UPLOAD',
+                'stage'         => \WebCareProScanner\Firewall\DeclarativePatchVerifier::STAGE_ACTIVE,
+                'action'        => 'block',
+                'priority'      => 100,
+                'cf_expression' => '(http.request.uri.path contains "wp-json") and (http.request.body contains ".php" or http.request.body.raw contains "union select")',
+            ],
+        ];
+        $optimizer = new \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer();
+        $rule2_expr = $optimizer->compile_rule2_stackguard_expression($snapshot, $stale_patches);
+
+        $this->assertStringContainsString('wp-content/plugins/wordfence/', $rule2_expr);
+        $this->assertStringNotContainsString('http.request.body', $rule2_expr);
+        $this->assertStringContainsString('http.request.uri.query contains ".php"', $rule2_expr);
+    }
 }

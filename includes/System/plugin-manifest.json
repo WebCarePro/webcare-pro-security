@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-30T01:01:16.254Z",
+  "generated_at": "2026-11-30T01:08:15.116Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -520,8 +520,8 @@
       "size": 101214
     },
     "includes/Firewall/CAF/CloudflareSlotOptimizer.php": {
-      "sha256": "a444bd89bac7c51e9f4a20ead437790b660fbfa91275a441c7a9fd9046234d09",
-      "size": 35720
+      "sha256": "e8e85a37e7ec33fd3973c4df83da0487a8c3d6a62b7b8715fca3fb623821d3df",
+      "size": 36216
     },
     "includes/Firewall/CAF/ConflictAvoidanceEngine.php": {
       "sha256": "ef0c3adb3cb5a4938a142b9bbde17d7387fa94767994790ee2180935e0b0eb92",
@@ -768,12 +768,12 @@
       "size": 24893
     },
     "includes/Firewall/VirtualPatchManager.php": {
-      "sha256": "081ab15779768601db584925358afb28e14afce7225864570c3aecf14c0a0436",
-      "size": 57461
+      "sha256": "6e8961a727720bd1975d5ed53151f1703b00a16a7d30858bd6f51eb701dae498",
+      "size": 57921
     },
     "includes/Firewall/VirtualPatchSynthesizer.php": {
-      "sha256": "0d2dbb9e7b3558c92d48b9a76cd3ec53986934f028f5c049e3d953416e9e3981",
-      "size": 21084
+      "sha256": "a32098c22c20af8617a8c550567d842fd4251143dff5af268afb67a6e139a1b9",
+      "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
       "sha256": "073f3e4369a31018423c48825a2ee981ec0f6bcda029876df3ded5642e56f454",

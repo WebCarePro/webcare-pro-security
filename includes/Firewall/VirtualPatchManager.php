@@ -58,7 +58,7 @@ class VirtualPatchManager {
                     'target_uris' => ['/wp-admin/post.php', '/wp-admin/admin-ajax.php'],
                     'regex'       => '/(\.\.\/|\.\.\\\\|\%2e\%2e|\%252e)/i',
                 ],
-                'cf_expression' => '(http.request.uri.path contains "wp-admin/post.php" or http.request.uri.path contains "wp-admin/admin-ajax.php") and (http.request.uri.query contains ".." or http.request.body contains "..")',
+                'cf_expression' => '(http.request.uri.path contains "wp-admin/post.php" or http.request.uri.path contains "wp-admin/admin-ajax.php") and (http.request.uri.query contains ".." or http.request.uri.query contains "%2e%2e")',
             ],
             'CVE-2024-5654' => [
                 'patch_id'     => 'CVE-2024-5654',
@@ -71,7 +71,7 @@ class VirtualPatchManager {
                     'target_uris' => ['give_action', 'give-donation'],
                     'regex'       => '/(O:[0-9]+:"[a-zA-Z0-9_\\\\]+":|a:[0-9]+:\{|give_title)/i',
                 ],
-                'cf_expression' => '(http.request.uri.path contains "give" or http.request.uri.query contains "give") and (http.request.body contains "O:" or http.request.uri.query contains "O:")',
+                'cf_expression' => '(http.request.uri.path contains "give" or http.request.uri.query contains "give") and http.request.uri.query contains "O:"',
             ],
             'CVE-2023-38000' => [
                 'patch_id'     => 'CVE-2023-38000',
@@ -84,7 +84,7 @@ class VirtualPatchManager {
                     'target_uris' => ['wpr_addons_upload_file', 'royal_elementor'],
                     'regex'       => '/(\.php|\.phtml|\.php5|\.sh|\.cgi)/i',
                 ],
-                'cf_expression' => '(http.request.uri.query contains "wpr_addons_upload_file" or http.request.body contains "wpr_addons_upload_file") and (http.request.body contains ".php" or http.request.uri.query contains ".php")',
+                'cf_expression' => 'http.request.uri.query contains "wpr_addons_upload_file" and http.request.uri.query contains ".php"',
             ],
             'CVE-2023-28121' => [
                 'patch_id'     => 'CVE-2023-28121',
@@ -112,7 +112,7 @@ class VirtualPatchManager {
                     'methods'     => ['POST'],
                     'regex'       => '/(?:filename=[\'"][^\'"]+\.(php[0-9]?|phar|phtml|pht|sh|bash|cgi|exe|htaccess|user\.ini)(?:[\'"]|\.)|application\/x-php|text\/x-php)/i',
                 ],
-                'cf_expression' => '(http.request.uri.path contains "admin-ajax.php" or http.request.uri.path contains "wp-json") and http.request.method eq "POST" and (http.request.body contains ".php" or http.request.body contains "application/x-php")',
+                'cf_expression' => '(http.request.uri.path contains "admin-ajax.php" or http.request.uri.path contains "wp-json") and http.request.method eq "POST" and (http.request.uri.query contains ".php" or http.request.uri.query contains ".phtml")',
             ],
             'VPATCH-SQLI-DEEP' => [
                 'patch_id'     => 'VPATCH-SQLI-DEEP',
@@ -125,7 +125,7 @@ class VirtualPatchManager {
                     'target_uris' => ['/'],
                     'regex'       => '/(union\s+all\s+select|select\s+sleep\s*\(|waitfor\s+delay\s+|extractvalue\s*\(|updatexml\s*\()/i',
                 ],
-                'cf_expression' => 'http.request.uri.query contains "union select" or http.request.uri.query contains "sleep(" or http.request.body contains "union select"',
+                'cf_expression' => 'http.request.uri.query contains "union select" or http.request.uri.query contains "sleep("',
             ],
         ];
     }
@@ -140,6 +140,21 @@ class VirtualPatchManager {
         if (!is_array($patches)) {
             $patches = [];
         }
+
+        // Upgrade stale stored built-in Wirefilter expressions that referenced invalid http.request.body
+        $builtin = self::get_patch_catalog();
+        foreach ($patches as $pid => &$p_row) {
+            if (
+                is_array($p_row)
+                && !empty($p_row['cf_expression'])
+                && is_string($p_row['cf_expression'])
+                && str_contains($p_row['cf_expression'], 'http.request.body')
+                && isset($builtin[$pid]['cf_expression'])
+            ) {
+                $p_row['cf_expression'] = $builtin[$pid]['cf_expression'];
+            }
+        }
+        unset($p_row);
 
         // Merge active synthesized virtual hotpatches
         $synthesized = get_option(VirtualPatchSynthesizer::OPTION_SYNTHESIZED_PATCHES, []);

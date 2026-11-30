@@ -640,7 +640,7 @@ class CloudflareSlotOptimizer {
                     continue;
                 }
 
-                $expr = trim((string) ($patch['cf_expression'] ?? ''));
+                $expr = self::sanitize_cf_patch_expression(trim((string) ($patch['cf_expression'] ?? '')));
                 if ($expr === '') {
                     continue;
                 }
@@ -663,6 +663,17 @@ class CloudflareSlotOptimizer {
         }
 
         return implode(' or ', $clauses);
+    }
+
+    /**
+     * Normalize legacy or stored patch Wirefilter expressions so Free-Plan Cloudflare rules
+     * never fail parsing due to unsupported `http.request.body*` field identifiers.
+     */
+    public static function sanitize_cf_patch_expression(string $expr): string {
+        if ($expr === '') {
+            return '';
+        }
+        return (string) preg_replace('/\bhttp\.request\.body(?:\.[a-z0-9_]+)?\b/i', 'http.request.uri.query', $expr);
     }
 
     /**

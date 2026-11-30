@@ -137,22 +137,22 @@ class VirtualPatchSynthesizer {
 
         switch ($vector_type) {
             case 'sqli':
-                $cf_payload = '(http.request.uri.query contains "union select" or http.request.uri.query contains "sleep(" or http.request.body contains "union select" or http.request.uri.query contains "benchmark(")';
+                $cf_payload = '(http.request.uri.query contains "union select" or http.request.uri.query contains "sleep(" or http.request.uri.query contains "benchmark(")';
                 break;
             case 'rce':
-                $cf_payload = '(http.request.uri.query contains "eval(" or http.request.body contains "eval(" or http.request.body contains "base64_decode(" or http.request.uri.query contains "system(")';
+                $cf_payload = '(http.request.uri.query contains "eval(" or http.request.uri.query contains "base64_decode(" or http.request.uri.query contains "system(")';
                 break;
             case 'file_upload':
-                $cf_payload = '(http.request.method eq "POST" and (http.request.body contains ".php" or http.request.body contains "application/x-php"))';
+                $cf_payload = '(http.request.method eq "POST" and (http.request.uri.query contains ".php" or http.request.uri.query contains ".phtml" or http.request.uri.path contains ".php"))';
                 break;
             case 'auth_bypass':
-                $cf_payload = '(http.request.uri.query contains "user_id=1" or http.request.body contains "user_id=1" or http.request.uri.query contains "role=administrator")';
+                $cf_payload = '(http.request.uri.query contains "user_id=1" or http.request.uri.query contains "role=administrator")';
                 break;
             case 'path_traversal':
                 $cf_payload = '(http.request.uri.query contains ".." or http.request.uri.path contains ".." or http.request.uri.query contains "%2e%2e")';
                 break;
             case 'ssrf':
-                $cf_payload = '(http.request.uri.query contains "169.254.169.254" or http.request.body contains "169.254.169.254" or http.request.uri.query contains "metadata.google")';
+                $cf_payload = '(http.request.uri.query contains "169.254.169.254" or http.request.uri.query contains "metadata.google")';
                 break;
             default:
                 $cf_payload = '(http.request.uri.query contains "union select" or http.request.uri.query contains "..")';
