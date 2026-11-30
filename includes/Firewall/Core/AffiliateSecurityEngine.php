@@ -1443,13 +1443,26 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Independently verify affwp_track_conversion AJAX authenticity against server-secret HMAC-SHA256
-     * (rejecting legacy 32-char client-computable MD5 checksums, unauthenticated paid-referral forgery,
-     * and unverified conversion calls).
+     * Independently verify affwp_track_conversion AJAX authenticity against AffiliateWP >= 2.35.3:
+     * requires version floor >= 2.35.3, signed visit cookie provenance, absence of URL status/amount
+     * tampering, server-keyed 64-char HMAC-SHA256 signature verification, and single-use replay protection.
      */
     private static function verify_conversion_ajax_authenticity(RequestContext $ctx): ?WafVerdict {
         if (strtoupper($ctx->method) !== 'POST') {
             return self::conversion_block_verdict($ctx, 'Non-POST affwp_track_conversion request rejected.');
+        }
+
+        // Block URL/Referer parameter injection targeting legacy status=paid / amount overrides
+        if (isset($ctx->queryParams['status']) || isset($ctx->queryParams['amount'])) {
+            return self::conversion_block_verdict($ctx, 'Conversion status/amount URL parameter override rejected.');
+        }
+        $referer_query = $ctx->referer !== '' ? parse_url($ctx->referer, PHP_URL_QUERY) : '';
+        if (is_string($referer_query) && $referer_query !== '') {
+            $ref_params = [];
+            parse_str($referer_query, $ref_params);
+            if (is_array($ref_params) && (isset($ref_params['status']) || isset($ref_params['amount']))) {
+                return self::conversion_block_verdict($ctx, 'Conversion status/amount Referer query override rejected.');
+            }
         }
 
         $posted_hash = isset($ctx->formParams['md5']) && is_scalar($ctx->formParams['md5'])
@@ -1467,8 +1480,23 @@ class AffiliateSecurityEngine {
 
         try {
             $affwp = affiliate_wp();
-            if (!is_object($affwp) || !isset($affwp->tracking) || !is_object($affwp->tracking) || !method_exists($affwp->tracking, 'get_conversion_hash')) {
-                return self::conversion_block_verdict($ctx, 'AffiliateWP installation lacks server-keyed HMAC conversion verification.');
+            $affwp_version = defined('AFFILIATEWP_VERSION')
+                ? (string) AFFILIATEWP_VERSION
+                : (is_object($affwp) && isset($affwp->version) && is_string($affwp->version) ? $affwp->version : '');
+
+            if ($affwp_version === '' || version_compare($affwp_version, '2.35.3', '<')) {
+                return self::conversion_block_verdict($ctx, 'AffiliateWP >= 2.35.3 is required for signed conversion and visit-cookie verification.');
+            }
+
+            if (
+                !is_object($affwp)
+                || !isset($affwp->tracking)
+                || !is_object($affwp->tracking)
+                || !method_exists($affwp->tracking, 'get_conversion_hash')
+                || !method_exists($affwp->tracking, 'get_visit_id')
+                || !method_exists($affwp->tracking, 'visit_id_is_signed')
+            ) {
+                return self::conversion_block_verdict($ctx, 'AffiliateWP installation lacks server-keyed HMAC conversion and signed-visit verification.');
             }
 
             $fields = [];
@@ -1491,6 +1519,24 @@ class AffiliateSecurityEngine {
             ));
             if ($expected === '' || !hash_equals($expected, $posted_hash)) {
                 return self::conversion_block_verdict($ctx, 'Invalid or forged AffiliateWP HMAC conversion signature.');
+            }
+
+            // Verify upstream AffiliateWP 2.35.3+ signed visit cookie bound to a valid positive visit ID
+            $visit_id = (int) $affwp->tracking->get_visit_id();
+            if ($visit_id <= 0 || !$affwp->tracking->visit_id_is_signed($visit_id)) {
+                return self::conversion_block_verdict($ctx, 'Missing or forged AffiliateWP signed visit cookie.');
+            }
+
+            // Single-use replay protection over both the conversion HMAC and visit ID
+            $hash_replay_key  = 'webcare_affwp_chash_' . substr(hash('sha256', $posted_hash), 0, 24);
+            $visit_replay_key = 'webcare_affwp_cvisit_' . $visit_id;
+            if (function_exists('get_transient') && (get_transient($hash_replay_key) !== false || get_transient($visit_replay_key) !== false)) {
+                return self::conversion_block_verdict($ctx, 'Replayed conversion signature or previously converted visit rejected.');
+            }
+            if (function_exists('set_transient')) {
+                $ttl = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
+                set_transient($hash_replay_key, 1, $ttl);
+                set_transient($visit_replay_key, 1, $ttl);
             }
         } catch (\Throwable $e) {
             return self::conversion_block_verdict($ctx, 'AffiliateWP conversion signature verification failed closed.');

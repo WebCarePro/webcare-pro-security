@@ -45,6 +45,7 @@ final class ThreatScoreAndManifestTest extends TestCase {
         ThreatScoreTracker::$simulate_short_write_in_tests    = false;
         ThreatScoreTracker::$simulate_flush_failure_in_tests  = false;
         ThreatScoreTracker::$simulate_rename_failure_in_tests = false;
+        ThreatScoreTracker::$simulate_chmod_failure_in_tests  = false;
         CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
@@ -68,6 +69,7 @@ final class ThreatScoreAndManifestTest extends TestCase {
         ThreatScoreTracker::$simulate_short_write_in_tests    = false;
         ThreatScoreTracker::$simulate_flush_failure_in_tests  = false;
         ThreatScoreTracker::$simulate_rename_failure_in_tests = false;
+        ThreatScoreTracker::$simulate_chmod_failure_in_tests  = false;
         CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
@@ -344,12 +346,71 @@ final class ThreatScoreAndManifestTest extends TestCase {
         ThreatScoreTracker::reset_ip($targetIp);
         ThreatScoreTracker::reset_ip($peerIp);
 
-        // 4. CompiledStackManifest::load(false) must bypass request cache to reflect live disk state
+        // 4. Chmod failure must fail closed and preserve prior shard data
+        $this->assertTrue(ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0)['persisted'] ?? false);
+        $beforeChmod = (string) file_get_contents($shardPath);
+        ThreatScoreTracker::$simulate_chmod_failure_in_tests = true;
+        try {
+            $res = ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0);
+            $this->assertFalse($res['persisted'] ?? true);
+            $this->assertSame('shard_chmod_failed', $res['reason'] ?? null);
+        } finally {
+            ThreatScoreTracker::$simulate_chmod_failure_in_tests = false;
+        }
+        $this->assertSame($beforeChmod, (string) file_get_contents($shardPath));
+        $this->assertSame([], glob($shardPath . '.tmp.*') ?: []);
+
+        // 5. Corrupt shards (empty file, missing header, invalid JSON, malformed entries) must report unavailable and NEVER be overwritten
+        $corruptCases = [
+            'shard_corrupt_empty'     => '',
+            'shard_corrupt_header'    => json_encode([substr(md5($peerIp), 0, 16) => ['score' => 50.0, 'time' => time()]]),
+            'shard_corrupt_json'      => "<?php exit; ?>\n{truncated-json",
+            'shard_corrupt_structure' => "<?php exit; ?>\n" . json_encode(['bad_entry' => 'not-an-array']),
+        ];
+        foreach ($corruptCases as $expectedReason => $corruptBytes) {
+            file_put_contents($shardPath, $corruptBytes);
+
+            $readRes = ThreatScoreTracker::get_ip_state_with_status($targetIp);
+            $this->assertFalse($readRes['available'], "Corrupt shard ({$expectedReason}) must report available=false.");
+            $this->assertSame($expectedReason, $readRes['reason']);
+
+            $scoreRes = ThreatScoreTracker::get_current_score_with_status($targetIp);
+            $this->assertFalse($scoreRes['available']);
+            $this->assertNull($scoreRes['score']);
+
+            $verdict = ThreatScoreTracker::evaluate_client_verdict(new RequestContext(ip: $targetIp, method: 'GET', uri: '/blog/'), ['caf_threat_score_enabled' => true]);
+            $this->assertNotNull($verdict, "Corrupt shard ({$expectedReason}) must not evaluate as 0.0 allow.");
+            $this->assertSame('WAF-THREAT-SCORE-UNAVAILABLE', $verdict->ruleId);
+
+            // Attempted mutation must fail closed without overwriting corrupt bytes on disk
+            $writeRes = ThreatScoreTracker::record_event($peerIp, 'probe_404', 10.0);
+            $this->assertFalse($writeRes['persisted'] ?? true);
+            $this->assertSame($expectedReason, $writeRes['reason'] ?? null);
+            $this->assertSame($corruptBytes, (string) file_get_contents($shardPath));
+        }
+
+        wp_delete_file($shardPath);
+        ThreatScoreTracker::reset_ip($targetIp);
+        ThreatScoreTracker::reset_ip($peerIp);
+
+        // 6. CompiledStackManifest::load(false) must reflect modified same-path disk contents & deletions without stale cache
         $compiled = CompiledStackManifest::compile();
         $this->assertTrue($compiled['success'] ?? false);
         $cachedLoad = CompiledStackManifest::load();
         $this->assertNotEmpty($cachedLoad);
-        wp_delete_file(CompiledStackManifest::get_manifest_path());
+
+        $manifestPath = CompiledStackManifest::get_manifest_path();
+        $modifiedData = $cachedLoad;
+        $modifiedData['plugin_version'] = '0.0.1-disk-modified';
+        $modifiedPhp = "<?php\nreturn " . var_export($modifiedData, true) . ";\n";
+        file_put_contents($manifestPath, $modifiedPhp);
+        $secretKey = \WebCareProScanner\Security\SecretVault::get_key();
+        update_option(CompiledStackManifest::OPTION_MANIFEST_HMAC, hash_hmac('sha256', $modifiedPhp, $secretKey), false);
+
+        $liveReload = CompiledStackManifest::load(false);
+        $this->assertSame('0.0.1-disk-modified', $liveReload['plugin_version'] ?? null, 'Diagnostic load(false) must read updated manifest contents at the same path.');
+
+        wp_delete_file($manifestPath);
         $this->assertSame([], CompiledStackManifest::load(false), 'Diagnostic read-only load(false) must re-inspect disk instead of returning stale static cache.');
     }
 

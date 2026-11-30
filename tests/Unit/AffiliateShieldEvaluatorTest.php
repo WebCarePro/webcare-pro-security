@@ -26,6 +26,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $GLOBALS['wp_mock_users'] = [];
         $GLOBALS['wp_mock_current_user'] = null;
         $GLOBALS['wp_mock_current_user_can'] = false;
+        $GLOBALS['wp_mock_affiliate_wp'] = null;
         SettingsManager::reset_settings_cache();
         AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
         self::purgeRateLimitShardFiles();
@@ -54,6 +55,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $GLOBALS['wp_mock_users'] = [];
         $GLOBALS['wp_mock_current_user'] = null;
         $GLOBALS['wp_mock_current_user_can'] = false;
+        $GLOBALS['wp_mock_affiliate_wp'] = null;
         SettingsManager::reset_settings_cache();
         unset(
             $_SERVER['HTTP_USER_AGENT'],
@@ -601,5 +603,108 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $probeVerdict = $authEval->evaluate_runtime_request($probeCtx);
         $this->assertNotNull($probeVerdict);
         $this->assertSame('WAF-GUEST-AJAX-PROBE', $probeVerdict->ruleId);
+
+        // Conversion verification against mock AffiliateWP installs (< 2.35.3 vs 2.36.4+ signed visits, replay, URL status)
+        $trackingHelper = new class {
+            public int $visitId = 42;
+            public bool $signedVisit = true;
+            public string $salt = 'unit-test-affwp-auth-salt';
+
+            public function get_conversion_hash($amount, $description, $reference, $context, $status, $campaign, $type = 'sale'): string {
+                $data = '';
+                foreach ([(string) $amount, (string) $description, (string) $reference, (string) $context, (string) $status, (string) $campaign, (string) $type] as $val) {
+                    $data .= strlen($val) . ':' . $val . '|';
+                }
+                return hash_hmac('sha256', $data, $this->salt);
+            }
+
+            public function get_visit_id(): int {
+                return $this->visitId;
+            }
+
+            public function visit_id_is_signed($visit_id): bool {
+                return $this->signedVisit && (int) $visit_id === $this->visitId;
+            }
+        };
+
+        $validHmac = $trackingHelper->get_conversion_hash('49.00', 'Order #1001', '1001', 'woocommerce', 'unpaid', 'spring', 'sale');
+        $baseForm = [
+            'action'      => 'affwp_track_conversion',
+            'amount'      => '49.00',
+            'description' => 'Order #1001',
+            'reference'   => '1001',
+            'context'     => 'woocommerce',
+            'status'      => 'unpaid',
+            'campaign'    => 'spring',
+            'type'        => 'sale',
+            'md5'         => $validHmac,
+        ];
+
+        try {
+            // 1) AffiliateWP < 2.35.3 (e.g. 2.35.1) must be rejected even with 64-char HMAC
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.35.1', 'tracking' => $trackingHelper];
+            $oldVerVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: $baseForm
+            ));
+            $this->assertNotNull($oldVerVerdict, 'AffiliateWP < 2.35.3 must fail closed on guest conversions.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $oldVerVerdict->ruleId);
+
+            // 2) AffiliateWP 2.36.4 with forged/unsigned visit cookie must be rejected even with valid 64-char HMAC
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper];
+            $trackingHelper->signedVisit = false;
+            $forgedVisitVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: $baseForm
+            ));
+            $this->assertNotNull($forgedVisitVerdict, 'Valid HMAC without signed visit cookie must be rejected.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $forgedVisitVerdict->ruleId);
+
+            // 3) URL query/referer status=paid parameter override must be rejected even with valid HMAC & signed visit
+            $trackingHelper->signedVisit = true;
+            $urlStatusVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php?status=paid',
+                queryParams: ['status' => 'paid'],
+                formParams: $baseForm
+            ));
+            $this->assertNotNull($urlStatusVerdict, 'URL query status=paid override must be rejected.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $urlStatusVerdict->ruleId);
+
+            $refStatusCtx = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: $baseForm
+            );
+            $refStatusCtx->referer = 'https://example.com/checkout/order-received/?status=paid';
+            $refStatusVerdict = $affiliateEval->evaluate_runtime_request($refStatusCtx);
+            $this->assertNotNull($refStatusVerdict, 'Referer query status=paid override must be rejected.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $refStatusVerdict->ruleId);
+
+            // 4) Genuine AffiliateWP 2.36.4+ conversion with valid HMAC + signed visit + clean URL passes ONCE, then replay blocks
+            $cleanCtx = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: $baseForm
+            );
+            $cleanCtx->referer = 'https://example.com/checkout/order-received/';
+            $this->assertNull(
+                $affiliateEval->evaluate_runtime_request($cleanCtx),
+                'Verified AffiliateWP >= 2.35.3 conversion with valid 64-char HMAC and signed visit must pass.'
+            );
+
+            $replayVerdict = $affiliateEval->evaluate_runtime_request($cleanCtx);
+            $this->assertNotNull($replayVerdict, 'Replaying an already-submitted valid conversion HMAC/visit must be blocked.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $replayVerdict->ruleId);
+        } finally {
+            $GLOBALS['wp_mock_affiliate_wp'] = null;
+        }
     }
 }

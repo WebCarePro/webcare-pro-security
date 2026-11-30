@@ -613,6 +613,10 @@ final class CompiledStackManifest {
             }
         }
 
+        if (!$auto_compile && function_exists('opcache_invalidate')) {
+            @opcache_invalidate($path, true);
+        }
+
         $data = @include $path;
         $result = is_array($data) ? $data : [];
 

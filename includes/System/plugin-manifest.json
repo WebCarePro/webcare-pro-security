@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-30T23:42:43.602Z",
+  "generated_at": "2026-11-30T23:55:11.779Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -388,8 +388,8 @@
       "size": 6855
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "d7fb66189f59a9a37eac3fc607c8465ca304340ec041a5cd19379ffc7d88badd",
-      "size": 32617
+      "sha256": "cb91e05020badb2504b51863567125c49c98f783deaadd66ad0b36397d59b177",
+      "size": 32745
     },
     "includes/Core/ModuleRegistry.php": {
       "sha256": "0ecddd5325ff7b92d552f29054ef2d549181a8cfa00f175864e1c7494a5ff828",
@@ -548,16 +548,16 @@
       "size": 3084
     },
     "includes/Firewall/CAF/ThreatScoreTracker.php": {
-      "sha256": "54caedad3830bea90351555e215840fdc4c6ab78dceda842660235ccda5739e2",
-      "size": 42313
+      "sha256": "0f8c31bb433403aca664fc6208d8c6cb22da439154006953295bc57fa87e1a56",
+      "size": 44711
     },
     "includes/Firewall/CentralThreatControlPlane.php": {
       "sha256": "0921e36615ddc2eb8e8462627bf7e1c0b2d2a1e7071b7e7ae308e1a175a537c1",
       "size": 25826
     },
     "includes/Firewall/Core/AffiliateSecurityEngine.php": {
-      "sha256": "ec186ba93059d409b0d22ed3bbf7aa0fff4e21f1a63c23787cdf69a149de12ec",
-      "size": 91494
+      "sha256": "c84ca58eb42217cf79142ed04b12e068c63499c23a6ea8db6feb7ca79c4b4a81",
+      "size": 94281
     },
     "includes/Firewall/Core/AllowlistManager.php": {
       "sha256": "a19080512978185646ee2eb8872f7ff3223df5aac2460da85400703dcf9744d0",

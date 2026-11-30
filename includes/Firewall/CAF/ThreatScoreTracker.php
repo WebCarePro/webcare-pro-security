@@ -63,6 +63,9 @@ class ThreatScoreTracker {
     /** @var bool Deterministic atomic-rename failure test hook */
     public static bool $simulate_rename_failure_in_tests = false;
 
+    /** @var bool Deterministic chmod failure test hook */
+    public static bool $simulate_chmod_failure_in_tests = false;
+
     // Exponential Decay Parameters
     public const HALF_LIFE_SECONDS    = 900;       // 15 minutes
     public const DECAY_LAMBDA         = 0.0007701635; // ln(2) / 900
@@ -628,20 +631,12 @@ class ThreatScoreTracker {
         try {
             $store = [];
             if (is_file($file)) {
-                if (!is_readable($file)) {
-                    return ['ok' => false, 'state' => null, 'reason' => 'shard_unreadable'];
+                $parsed_shard = self::parse_shard_contents($file);
+                if (!$parsed_shard['valid']) {
+                    // Fail closed on corrupt/unreadable shard rather than discarding other IPs in the shard
+                    return ['ok' => false, 'state' => null, 'reason' => $parsed_shard['reason']];
                 }
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-                $raw = @file_get_contents($file);
-                if (!is_string($raw)) {
-                    return ['ok' => false, 'state' => null, 'reason' => 'shard_read_failed'];
-                }
-                if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
-                    $parsed = json_decode(substr($raw, 15), true);
-                    if (is_array($parsed)) {
-                        $store = $parsed;
-                    }
-                }
+                $store = $parsed_shard['entries'];
             }
 
             $now       = time();
@@ -704,7 +699,11 @@ class ThreatScoreTracker {
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($tmp_file, 0600);
+            $tmp_chmod_ok = self::$simulate_chmod_failure_in_tests ? false : @chmod($tmp_file, 0600);
+            if (!$tmp_chmod_ok) {
+                wp_delete_file($tmp_file);
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_chmod_failed'];
+            }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
             $renamed = self::$simulate_rename_failure_in_tests ? false : @rename($tmp_file, $file);
@@ -714,7 +713,10 @@ class ThreatScoreTracker {
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($file, 0600);
+            $final_chmod_ok = self::$simulate_chmod_failure_in_tests ? false : @chmod($file, 0600);
+            if (!$final_chmod_ok) {
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_chmod_failed'];
+            }
 
             return ['ok' => true, 'state' => $updated, 'reason' => 'persisted'];
         } finally {
@@ -850,18 +852,20 @@ class ThreatScoreTracker {
                 return ['available' => false, 'state' => [], 'reason' => 'lock_contention'];
             }
 
+            $file_present = false;
+            $raw          = '';
             try {
-                if (!is_file($file)) {
-                    $raw = '';
-                } else {
+                if (is_file($file)) {
+                    $file_present = true;
                     if (!is_readable($file)) {
                         return ['available' => false, 'state' => [], 'reason' => 'shard_unreadable'];
                     }
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-                    $raw = @file_get_contents($file);
-                    if (!is_string($raw)) {
+                    $read_raw = @file_get_contents($file);
+                    if (!is_string($read_raw)) {
                         return ['available' => false, 'state' => [], 'reason' => 'shard_read_failed'];
                     }
+                    $raw = $read_raw;
                 }
             } finally {
                 @flock($lock_fp, LOCK_UN);
@@ -869,17 +873,20 @@ class ThreatScoreTracker {
                 @fclose($lock_fp);
             }
 
-            if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
-                $parsed    = json_decode(substr($raw, 15), true);
+            if ($file_present) {
+                $parsed_shard = self::parse_shard_raw($raw);
+                if (!$parsed_shard['valid']) {
+                    return ['available' => false, 'state' => [], 'reason' => $parsed_shard['reason']];
+                }
+
                 $entry_key = substr(md5($ip), 0, 16);
-                if (is_array($parsed) && isset($parsed[$entry_key]) && is_array($parsed[$entry_key])) {
-                    $candidate = $parsed[$entry_key];
+                $entries   = $parsed_shard['entries'];
+                if (isset($entries[$entry_key]) && is_array($entries[$entry_key])) {
+                    $candidate = $entries[$entry_key];
                     if ((time() - (int) ($candidate['time'] ?? 0)) <= self::STATE_TTL_SECONDS) {
                         return ['available' => true, 'state' => $candidate, 'reason' => 'shard'];
                     }
                 }
-            }
-            if (is_file($file)) {
                 return ['available' => true, 'state' => [], 'reason' => 'shard_miss'];
             }
         }
@@ -902,6 +909,48 @@ class ThreatScoreTracker {
     private static function get_ip_state(string $ip): array {
         $res = self::get_ip_state_with_status($ip);
         return !empty($res['available']) ? $res['state'] : [];
+    }
+
+    /**
+     * Read and strictly validate an existing ThreatScore shard file.
+     *
+     * @return array{valid: bool, entries: array<string, mixed>, reason: string}
+     */
+    private static function parse_shard_contents(string $file): array {
+        if (!is_readable($file)) {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_unreadable'];
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $raw = @file_get_contents($file);
+        if (!is_string($raw)) {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_read_failed'];
+        }
+        return self::parse_shard_raw($raw);
+    }
+
+    /**
+     * Validate shard file guard header, JSON integrity, and per-entry schema.
+     * Never silently collapses empty or malformed shards into a clean empty map.
+     *
+     * @return array{valid: bool, entries: array<string, mixed>, reason: string}
+     */
+    private static function parse_shard_raw(string $raw): array {
+        if ($raw === '') {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_empty'];
+        }
+        if (!str_starts_with($raw, "<?php exit; ?>\n")) {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_header'];
+        }
+        $parsed = json_decode(substr($raw, 15), true);
+        if (json_last_error() !== JSON_ERROR_NONE || !is_array($parsed)) {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_json'];
+        }
+        foreach ($parsed as $k => $v) {
+            if (!is_string($k) || $k === '' || !is_array($v) || !isset($v['score'], $v['time']) || !is_numeric($v['score']) || !is_numeric($v['time'])) {
+                return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_structure'];
+            }
+        }
+        return ['valid' => true, 'entries' => $parsed, 'reason' => 'shard_ok'];
     }
 
     /**

@@ -1624,6 +1624,12 @@ if (!function_exists('plugins_url')) {
     }
 }
 
+if (!function_exists('affiliate_wp')) {
+    function affiliate_wp(): mixed {
+        return $GLOBALS['wp_mock_affiliate_wp'] ?? null;
+    }
+}
+
 if (!function_exists('wp_mail')) {
     function wp_mail(string|array $to, string $subject, string $message, string|array $headers = '', string|array $attachments = []): bool {
         $GLOBALS['wp_mock_mails'][] = ['to' => $to, 'subject' => $subject, 'message' => $message];
