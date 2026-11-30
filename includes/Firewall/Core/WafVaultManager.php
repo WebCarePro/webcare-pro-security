@@ -530,9 +530,24 @@ final class WafVaultManager {
         $log_files  = @glob($logs_dir . '/*.{json,jsonl}', GLOB_BRACE) ?: [];
         $targets    = array_merge($root_files, $log_files);
 
-        $legacy_micro_waf = dirname($dir) . '/webcare-micro-waf.php';
-        if (file_exists($legacy_micro_waf)) {
-            $targets[] = $legacy_micro_waf;
+        $waf_base_dir = dirname($dir);
+        if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+            $preload_targets = [
+                \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path(),
+                \WebCareProScanner\Firewall\MicroWafCompiler::get_caf_compiled_file_path(),
+                \WebCareProScanner\Firewall\MicroWafCompiler::get_caf_compiled_sig_path(),
+            ];
+        } else {
+            $preload_targets = [
+                $waf_base_dir . '/micro-waf-compiled.php',
+                $waf_base_dir . '/webcare-caf-compiled-rules.php',
+                $waf_base_dir . '/webcare-caf-compiled-rules.sig.php',
+            ];
+        }
+        foreach (array_unique($preload_targets) as $preload_file) {
+            if (is_string($preload_file) && $preload_file !== '' && file_exists($preload_file)) {
+                $targets[] = $preload_file;
+            }
         }
 
         $hardened = 0;

@@ -109,52 +109,9 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
         // 1. Differential Threat Score & Behavioral Pre-Flight (CAF Phase 3)
         if (!empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
-            // Verified active WooCommerce shoppers are exempt from threat scoring
-            $is_shopper = class_exists(CommerceSessionGuard::class) && CommerceSessionGuard::has_active_shopper_session();
-            if (!$is_shopper) {
-                $score = ThreatScoreTracker::get_current_score($client_ip);
-                if ($score > 0.0) {
-                    if ($score >= ThreatScoreTracker::THRESHOLD_THROTTLE) {
-                        return WafVerdict::rate_limit(
-                            'WAF-BEHAVIORAL-THREAT-SCORE',
-                            self::translatable_string('Behavioral threat score threshold exceeded. Temporary rate limit enforced.'),
-                            [
-                                'category'    => 'Behavioral Threat Defense',
-                                'status_code' => 429,
-                                'threat_score'=> $score,
-                            ]
-                        );
-                    }
-                    if ($score >= ThreatScoreTracker::THRESHOLD_POW) {
-                        $is_json = wp_is_json_request()
-                            || (defined('REST_REQUEST') && REST_REQUEST)
-                            || (function_exists('wp_doing_ajax') && wp_doing_ajax())
-                            || str_contains($request_uri, '/wp-json/')
-                            || str_contains($request_uri, 'rest_route=')
-                            || str_contains($request_uri, 'wc-ajax=');
-
-                        if ($is_json) {
-                            return WafVerdict::rate_limit(
-                                'WAF-THREAT-SCORE-JSON-RATELIMIT',
-                                self::translatable_string('Suspicious threat velocity detected. Please retry with solved PoW token.'),
-                                [
-                                    'category'    => 'Behavioral Threat Defense',
-                                    'status_code' => 429,
-                                    'threat_score'=> $score,
-                                ]
-                            );
-                        }
-
-                        return WafVerdict::challenge(
-                            'WAF-THREAT-SCORE-POW-CHALLENGE',
-                            self::translatable_string('Suspicious behavioral threat velocity detected. WebCrypto PoW challenge required.'),
-                            [
-                                'category'    => 'Behavioral Threat Defense',
-                                'threat_score'=> $score,
-                            ]
-                        );
-                    }
-                }
+            $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings);
+            if ($threat_verdict instanceof WafVerdict) {
+                return $threat_verdict;
             }
         }
 

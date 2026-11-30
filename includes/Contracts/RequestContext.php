@@ -18,8 +18,11 @@ class RequestContext {
     /** @var string Immutable raw TCP connecting peer IP before any reverse-proxy normalization */
     public string $connectingPeerIp = '';
 
-    /** @var string */
+    /** @var string Raw HTTP wire method */
     public string $method = 'GET';
+
+    /** @var string Effective HTTP method normalized for method-override headers/_method params */
+    public string $effectiveMethod = 'GET';
 
     /** @var string */
     public string $uri = '';
@@ -190,6 +193,13 @@ class RequestContext {
         $this->rawBodyMetadata = [];
 
         $this->params = !empty($params) ? $params : array_merge($this->queryParams, $this->formParams, $this->jsonParams);
+        $this->effectiveMethod = self::resolve_effective_method(
+            $this->method,
+            $this->headers,
+            !empty($this->queryParams) ? $this->queryParams : $this->params,
+            $this->formParams,
+            $this->server
+        );
     }
 
     /**
@@ -429,6 +439,59 @@ class RequestContext {
             }
         }
 
+        // Canonical effective method resolution matching Preload Micro-WAF & REST method-override semantics
+        $ctx->effectiveMethod = self::resolve_effective_method($ctx->method, $ctx->headers, $ctx->queryParams, $ctx->formParams, $ctx->server);
+
         return $ctx;
+    }
+
+    /**
+     * Resolve effective HTTP method honoring standard method override headers and _method parameters.
+     *
+     * @param string               $rawMethod
+     * @param array<string, mixed> $headers
+     * @param array<string, mixed> $queryParams
+     * @param array<string, mixed> $formParams
+     * @param array<string, mixed> $server
+     * @return string
+     */
+    public static function resolve_effective_method(
+        string $rawMethod,
+        array $headers = [],
+        array $queryParams = [],
+        array $formParams = [],
+        array $server = []
+    ): string {
+        $base = strtoupper(trim($rawMethod));
+        if ($base === '') {
+            $base = 'GET';
+        }
+        $override = '';
+        foreach (['x-http-method-override', 'x-method-override', 'x-http-method'] as $hdrKey) {
+            if (!empty($headers[$hdrKey]) && is_string($headers[$hdrKey])) {
+                $override = strtoupper(trim($headers[$hdrKey]));
+                break;
+            }
+        }
+        if ($override === '') {
+            foreach (['HTTP_X_HTTP_METHOD_OVERRIDE', 'HTTP_X_METHOD_OVERRIDE', 'HTTP_X_HTTP_METHOD'] as $srvKey) {
+                if (!empty($server[$srvKey]) && is_string($server[$srvKey])) {
+                    $override = strtoupper(trim($server[$srvKey]));
+                    break;
+                }
+            }
+        }
+        if ($override === '' && !empty($queryParams['_method']) && is_string($queryParams['_method'])) {
+            $override = strtoupper(trim($queryParams['_method']));
+        }
+        if ($override === '' && !empty($formParams['_method']) && is_string($formParams['_method'])) {
+            $override = strtoupper(trim($formParams['_method']));
+        }
+
+        $allowedVerbs = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'TRACK', 'CONNECT', 'DEBUG'];
+        if ($override !== '' && in_array($override, $allowedVerbs, true)) {
+            return $override;
+        }
+        return $base;
     }
 }

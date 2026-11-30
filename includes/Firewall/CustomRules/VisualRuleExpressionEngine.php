@@ -176,9 +176,10 @@ class VisualRuleExpressionEngine {
      * @param array<int, array<string, mixed>> $groups
      * @param RequestContext $ctx
      * @param string $group_logic 'OR' (default) or 'AND'
+     * @param bool $strictWireMethod When true (Allow rules), refuse spoofed method overrides and match raw wire method only.
      * @return bool
      */
-    public static function evaluate_groups(array $groups, RequestContext $ctx, string $group_logic = 'OR'): bool {
+    public static function evaluate_groups(array $groups, RequestContext $ctx, string $group_logic = 'OR', bool $strictWireMethod = false): bool {
         if (empty($groups)) {
             return false;
         }
@@ -196,7 +197,7 @@ class VisualRuleExpressionEngine {
             $group_match = !$grp_or;
 
             foreach ($rules as $cond) {
-                $hit = self::evaluate_single_condition($cond, $ctx);
+                $hit = self::evaluate_single_condition($cond, $ctx, $strictWireMethod);
                 if ($grp_or && $hit) {
                     $group_match = true;
                     break;
@@ -223,9 +224,10 @@ class VisualRuleExpressionEngine {
      *
      * @param array<string, mixed> $cond
      * @param RequestContext $ctx
+     * @param bool $strictWireMethod
      * @return bool
      */
-    public static function evaluate_single_condition(array $cond, RequestContext $ctx): bool {
+    public static function evaluate_single_condition(array $cond, RequestContext $ctx, bool $strictWireMethod = false): bool {
         $field = (string) ($cond['field'] ?? '');
         $key   = (string) ($cond['key'] ?? '');
         $op    = (string) ($cond['op'] ?? 'eq');
@@ -326,7 +328,21 @@ class VisualRuleExpressionEngine {
                 $subject = $ctx->query;
                 break;
             case 'http.request.method':
-                $subject = strtoupper($ctx->method);
+                $wire_m = strtoupper($ctx->method);
+                $eff_m  = $ctx->effectiveMethod !== '' ? strtoupper($ctx->effectiveMethod) : $wire_m;
+                if ($strictWireMethod) {
+                    if ($eff_m !== $wire_m) {
+                        return false;
+                    }
+                    $subject = $wire_m;
+                } elseif ($eff_m !== $wire_m) {
+                    if ($op === 'ne' || $op === 'not_in') {
+                        return self::match_string_operator($wire_m, $op, $want) && self::match_string_operator($eff_m, $op, $want);
+                    }
+                    return self::match_string_operator($wire_m, $op, $want) || self::match_string_operator($eff_m, $op, $want);
+                } else {
+                    $subject = $wire_m;
+                }
                 break;
             case 'http.user_agent':
                 $subject = $ctx->userAgent;

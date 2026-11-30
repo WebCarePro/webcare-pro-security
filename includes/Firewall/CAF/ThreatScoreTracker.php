@@ -3,8 +3,13 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\CAF;
 
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\BotReconDefense;
+use WebCareProScanner\Firewall\Core\AllowlistManager;
+use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
+use WebCareProScanner\Firewall\FirewallEngine;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -221,6 +226,116 @@ class ThreatScoreTracker {
                 BotReconDefense::verify_or_challenge_client();
             }
         }
+    }
+
+    /**
+     * Evaluate current client's decayed ThreatScore into a pipeline-safe WafVerdict.
+     * Exempts loopback, allowlisted IPs, administrators/builders, active Woo/EDD shoppers,
+     * and clients holding a valid solved WebCrypto PoW clearance cookie/header (below throttle ceiling).
+     *
+     * @param RequestContext       $ctx
+     * @param array<string, mixed> $settings
+     * @return WafVerdict|null
+     */
+    public static function evaluate_client_verdict(RequestContext $ctx, array $settings = []): ?WafVerdict {
+        $ip = $ctx->ip;
+        if ($ip === '' || $ip === '127.0.0.1' || $ip === '::1') {
+            return null;
+        }
+
+        if (empty($settings)) {
+            $settings = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
+        }
+        if (array_key_exists('caf_threat_score_enabled', $settings) && empty($settings['caf_threat_score_enabled'])) {
+            return null;
+        }
+
+        // 1. Respect admin/builder and IP allowlist exemptions
+        if (
+            (function_exists('current_user_can') && current_user_can('manage_options'))
+            || (class_exists(FirewallEngine::class) && (FirewallEngine::is_authenticated_administrator() || FirewallEngine::is_authenticated_editor_or_builder()))
+        ) {
+            return null;
+        }
+        if (class_exists(AllowlistManager::class)) {
+            $wl = AllowlistManager::check_ip_whitelist_context($ip, $settings);
+            if (!empty($wl['is_whitelisted'])) {
+                return null;
+            }
+        }
+
+        // 2. Zero-Ban Commerce Policy: Active shoppers are never throttled by behavioral threat score
+        if (class_exists(CommerceSessionGuard::class) && CommerceSessionGuard::has_active_shopper_session()) {
+            return null;
+        }
+
+        $score = self::get_current_score($ip);
+        if ($score <= 0.0) {
+            return null;
+        }
+
+        // Tier 1: Severe cumulative behavioral anomaly (score >= 85) -> Self-healing 429 throttle
+        if ($score >= self::THRESHOLD_THROTTLE) {
+            return WafVerdict::rate_limit(
+                'WAF-BEHAVIORAL-THREAT-SCORE',
+                function_exists('did_action') && did_action('init')
+                    ? __('Behavioral threat score threshold exceeded. Temporary rate limit enforced.', 'webcare-pro-security')
+                    : 'Behavioral threat score threshold exceeded. Temporary rate limit enforced.',
+                [
+                    'category'     => 'Behavioral Threat Defense',
+                    'status_code'  => 429,
+                    'retry_after'  => 60,
+                    'threat_score' => $score,
+                ]
+            );
+        }
+
+        // Tier 2: Suspicious behavioral velocity (40 <= score < 85) -> Step-up invisible WebCrypto PoW (or 429 on JSON APIs)
+        if ($score >= self::THRESHOLD_POW) {
+            if (class_exists(BotReconDefense::class)) {
+                $cleared = BotReconDefense::has_valid_clearance_cookie($ip, $ctx->userAgent)
+                    || BotReconDefense::verify_and_clear_pow_header($ip, $ctx->userAgent);
+                if ($cleared) {
+                    return null;
+                }
+            }
+
+            $request_uri = $ctx->uri;
+            $is_json = (function_exists('wp_is_json_request') && wp_is_json_request())
+                || (defined('REST_REQUEST') && REST_REQUEST)
+                || (function_exists('wp_doing_ajax') && wp_doing_ajax())
+                || str_contains($request_uri, '/wp-json/')
+                || str_contains($request_uri, 'rest_route=')
+                || str_contains($request_uri, 'wc-ajax=');
+
+            if ($is_json) {
+                return WafVerdict::rate_limit(
+                    'WAF-THREAT-SCORE-JSON-RATELIMIT',
+                    function_exists('did_action') && did_action('init')
+                        ? __('Suspicious threat velocity detected. Please retry with solved PoW token.', 'webcare-pro-security')
+                        : 'Suspicious threat velocity detected. Please retry with solved PoW token.',
+                    [
+                        'category'     => 'Behavioral Threat Defense',
+                        'status_code'  => 429,
+                        'retry_after'  => 30,
+                        'threat_score' => $score,
+                    ]
+                );
+            }
+
+            return WafVerdict::challenge(
+                'WAF-THREAT-SCORE-POW-CHALLENGE',
+                function_exists('did_action') && did_action('init')
+                    ? __('Suspicious behavioral threat velocity detected. WebCrypto PoW challenge required.', 'webcare-pro-security')
+                    : 'Suspicious behavioral threat velocity detected. WebCrypto PoW challenge required.',
+                [
+                    'category'     => 'Behavioral Threat Defense',
+                    'threat_score' => $score,
+                ]
+            );
+        }
+
+        return null;
     }
 
     /**

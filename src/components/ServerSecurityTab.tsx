@@ -124,6 +124,10 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
   const [microWafLoading, setMicroWafLoading] = useState<boolean>(false);
   const [microWafCompiling, setMicroWafCompiling] = useState<boolean>(false);
   const [microWafInstalling, setMicroWafInstalling] = useState<boolean>(false);
+  const [microWafGeneratingBypass, setMicroWafGeneratingBypass] = useState<boolean>(false);
+  const [microWafRotatingSecrets, setMicroWafRotatingSecrets] = useState<boolean>(false);
+  const [ephemeralBypass, setEphemeralBypass] = useState<{ signed_token: string; bypass_url: string; header_name: string; bound_ip: string; expires_in: number; expires_at: string } | null>(null);
+  const [showStorageHardening, setShowStorageHardening] = useState<boolean>(false);
   const [showLogModal, setShowLogModal] = useState<boolean>(false);
 
   // Real-time generator for Nginx server {} configuration (never places limit_req_zone inside server {})
@@ -590,6 +594,71 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
     }
   };
 
+  const handleGenerateMicroWafBypass = async () => {
+    setMicroWafGeneratingBypass(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest({
+        path: '/firewall/micro-waf/generate-bypass',
+        method: 'POST',
+        data: { ttl: 900 }
+      });
+      if (res?.success && res?.bypass_url) {
+        setEphemeralBypass({
+          signed_token: res.signed_token || '',
+          bypass_url: res.bypass_url || '',
+          header_name: res.header_name || 'X-WebCare-Waf-Bypass',
+          bound_ip: res.bound_ip || '',
+          expires_in: Number(res.expires_in || 900),
+          expires_at: res.expires_at || ''
+        });
+        setFeedback({ type: 'success', message: 'Minted short-lived 15-minute emergency bypass URL bound to your current IP.' });
+      } else {
+        setFeedback({ type: 'error', message: res?.message || 'Failed to generate emergency bypass token.' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Server error while generating bypass URL.' });
+    } finally {
+      setMicroWafGeneratingBypass(false);
+    }
+  };
+
+  const handleRotateMicroWafSecrets = async () => {
+    const confirmed = await showConfirm({
+      title: 'Rotate Preload & Bypass Secrets',
+      message: 'This immediately invalidates all previously issued emergency bypass URLs, preload auth cookies, and compiled secrets, then recompiles micro-waf-compiled.php. Continue?',
+      confirmLabel: 'Rotate Secrets',
+      variant: 'warning',
+    });
+    if (!confirmed) {
+      return;
+    }
+    setMicroWafRotatingSecrets(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest({
+        path: '/firewall/micro-waf/rotate-secrets',
+        method: 'POST',
+        data: {}
+      });
+      if (res?.success) {
+        setEphemeralBypass(null);
+        setFeedback({ type: 'success', message: res.message || 'Preload bypass and signing secrets rotated successfully.' });
+        if (res.status) {
+          setMicroWafStatus(res.status);
+        } else {
+          await fetchMicroWafStatus();
+        }
+      } else {
+        setFeedback({ type: 'error', message: res?.message || 'Failed to rotate preload secrets.' });
+      }
+    } catch (err: any) {
+      setFeedback({ type: 'error', message: err?.message || 'Server error while rotating preload secrets.' });
+    } finally {
+      setMicroWafRotatingSecrets(false);
+    }
+  };
+
   useEffect(() => {
     fetchConfig();
     fetchMicroWafStatus();
@@ -932,6 +1001,41 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 <button
                   type="button"
                   className="webcare-btn"
+                  style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  onClick={handleGenerateMicroWafBypass}
+                  disabled={microWafGeneratingBypass || !isCompiled}
+                  title="Mint a signed 15-minute emergency bypass link bound to your IP"
+                >
+                  <Shield size={13} />
+                  <span>{microWafGeneratingBypass ? 'Minting...' : '15m Bypass URL'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="webcare-btn"
+                  style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  onClick={handleRotateMicroWafSecrets}
+                  disabled={microWafRotatingSecrets}
+                  title="Invalidate all old bypass tokens and preload cookies immediately"
+                >
+                  <RefreshCw size={13} className={microWafRotatingSecrets ? 'webcare-spin' : ''} />
+                  <span>{microWafRotatingSecrets ? 'Rotating...' : 'Rotate Secrets'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="webcare-btn"
+                  style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+                  onClick={() => setShowStorageHardening(prev => !prev)}
+                  title="Configure above-docroot WEBCARE_WAF_STORAGE_DIR isolation"
+                >
+                  <Server size={13} />
+                  <span>{microWafStatus?.storage_outside_docroot ? 'Isolated' : 'Storage Guide'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  className="webcare-btn"
                   style={{ fontSize: '12px', padding: '6px 12px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                   onClick={() => setShowLogModal(prev => !prev)}
                 >
@@ -951,6 +1055,96 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 </button>
               </div>
             </div>
+
+            {ephemeralBypass && (
+              <div
+                className="webcare-firewall-rule-card"
+                style={{
+                  marginTop: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--webcare-border-subtle, #e2e8f0)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <strong style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                    Ephemeral Emergency Bypass URL (Bound to {ephemeralBypass.bound_ip} &bull; {Math.round(ephemeralBypass.expires_in / 60)}m TTL)
+                  </strong>
+                  <button
+                    type="button"
+                    className="webcare-mini-copy-btn"
+                    onClick={() => setEphemeralBypass(null)}
+                    title="Dismiss token preview"
+                  >
+                    <XCircle size={13} />
+                  </button>
+                </div>
+                <div className="webcare-include-box" style={{ marginBottom: '6px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                    <span className="webcare-include-label">Signed Recovery URL:</span>
+                    <button
+                      type="button"
+                      className="webcare-mini-copy-btn"
+                      onClick={() => handleCopy(ephemeralBypass.bypass_url, 'mw_bypass_url')}
+                    >
+                      {copiedKey === 'mw_bypass_url' ? <Check size={12} /> : <Copy size={12} />}
+                    </button>
+                  </div>
+                  <code className="webcare-include-code" style={{ wordBreak: 'break-all' }}>{ephemeralBypass.bypass_url}</code>
+                </div>
+                <div className="webcare-filepath-box" style={{ justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: '11.5px' }}>
+                    Header alternative: <code>{ephemeralBypass.header_name}: {ephemeralBypass.signed_token}</code>
+                  </span>
+                  <button
+                    type="button"
+                    className="webcare-mini-copy-btn"
+                    onClick={() => handleCopy(`${ephemeralBypass.header_name}: ${ephemeralBypass.signed_token}`, 'mw_bypass_hdr')}
+                  >
+                    {copiedKey === 'mw_bypass_hdr' ? <Check size={12} /> : <Copy size={12} />}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {showStorageHardening && (
+              <div
+                className="webcare-firewall-rule-card"
+                style={{
+                  marginTop: '12px',
+                  padding: '12px 14px',
+                  borderRadius: '8px',
+                  border: '1px solid var(--webcare-border-subtle, #e2e8f0)',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
+                  <strong style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                    Storage Isolation: {microWafStatus?.storage_outside_docroot ? 'Above Public Document Root (Hardened)' : 'Inside wp-content (0600 Owner-Only)'}
+                  </strong>
+                  <span className={`webcare-telemetry-badge ${microWafStatus?.storage_outside_docroot ? 'webcare-badge-success' : 'webcare-badge-info'}`}>
+                    {microWafStatus?.storage_outside_docroot ? 'Zero Web Exposure' : 'Optional Move Above Docroot'}
+                  </span>
+                </div>
+                <p style={{ margin: '0 0 8px', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
+                  Compiled secrets use <code>0600</code> permissions. For defense-in-depth on shared hosting or Nginx, define <code>WEBCARE_WAF_STORAGE_DIR</code> in <code>wp-config.php</code> above your public webroot before re-compiling:
+                </p>
+                {microWafStatus?.above_docroot_wp_config_snippet && (
+                  <div className="webcare-include-box">
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                      <span className="webcare-include-label">wp-config.php Hardening Constant:</span>
+                      <button
+                        type="button"
+                        className="webcare-mini-copy-btn"
+                        onClick={() => handleCopy(microWafStatus.above_docroot_wp_config_snippet, 'mw_storage_dir')}
+                      >
+                        {copiedKey === 'mw_storage_dir' ? <Check size={12} /> : <Copy size={12} />}
+                      </button>
+                    </div>
+                    <code className="webcare-include-code" style={{ whiteSpace: 'pre-wrap' }}>{microWafStatus.above_docroot_wp_config_snippet}</code>
+                  </div>
+                )}
+              </div>
+            )}
 
             {isNginxServer && (nginxFastcgiSnippet || nginxSecuritySnippet) && (
               <div className="webcare-nginx-guide-card" style={{ marginTop: '14px' }}>

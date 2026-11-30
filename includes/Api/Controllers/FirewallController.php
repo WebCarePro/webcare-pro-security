@@ -321,6 +321,18 @@ final class FirewallController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/firewall/micro-waf/generate-bypass', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'generate_micro_waf_bypass'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/firewall/micro-waf/rotate-secrets', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'rotate_micro_waf_secrets'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/whitelist/rules', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_whitelist_rules'],
@@ -1862,6 +1874,54 @@ final class FirewallController extends AbstractApiController {
                 'success' => false,
                 'code'    => 'micro_waf_uninstall_exception',
                 'message' => $e->getMessage() ?: __('Unexpected server error while uninstalling Micro-WAF.', 'webcare-pro-security'),
+            ], 500);
+        }
+    }
+
+    public static function generate_micro_waf_bypass(\WP_REST_Request $request) {
+        if (is_multisite() && !current_user_can('manage_network')) {
+            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        try {
+            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
+                if (file_exists($f)) {
+                    require_once $f;
+                }
+            }
+            $params = $request->get_json_params() ?: $request->get_params();
+            $ttl    = isset($params['ttl']) ? (int) $params['ttl'] : 900;
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::generate_ephemeral_bypass_url(null, $ttl);
+            $status_code = !empty($result['success']) ? 200 : 500;
+            return new \WP_REST_Response($result, $status_code);
+        } catch (\Throwable $e) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'micro_waf_bypass_exception',
+                'message' => $e->getMessage() ?: __('Unexpected server error while generating Micro-WAF bypass URL.', 'webcare-pro-security'),
+            ], 500);
+        }
+    }
+
+    public static function rotate_micro_waf_secrets(\WP_REST_Request $request) {
+        if (is_multisite() && !current_user_can('manage_network')) {
+            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
+        }
+        try {
+            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
+                if (file_exists($f)) {
+                    require_once $f;
+                }
+            }
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::rotate_bypass_secrets();
+            $status_code = !empty($result['success']) ? 200 : 500;
+            return new \WP_REST_Response($result, $status_code);
+        } catch (\Throwable $e) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'code'    => 'micro_waf_rotate_exception',
+                'message' => $e->getMessage() ?: __('Unexpected server error while rotating Micro-WAF secrets.', 'webcare-pro-security'),
             ], 500);
         }
     }

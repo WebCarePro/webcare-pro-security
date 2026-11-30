@@ -54,7 +54,9 @@ class MicroWafCompiler {
      */
     public static function get_preload_auth_key(): string {
         $master_key = class_exists(SecretVault::class) ? SecretVault::get_key() : (defined('AUTH_KEY') ? AUTH_KEY : 'webcare-preload-auth-salt');
-        return hash_hmac('sha256', 'webcare_preload_auth_token_v3', $master_key);
+        $preload_salt = function_exists('get_option') ? (string) get_option('webcareproscan_preload_auth_salt', '') : '';
+        $ctx_label    = $preload_salt !== '' ? 'webcare_preload_auth_token_v3|' . $preload_salt : 'webcare_preload_auth_token_v3';
+        return hash_hmac('sha256', $ctx_label, $master_key);
     }
 
     /**
@@ -332,7 +334,21 @@ class MicroWafCompiler {
         }
 
         try {
-            return self::compile_internal($chained_file);
+            $res = self::compile_internal($chained_file);
+            if (empty($res['success']) && function_exists('update_option')) {
+                $compiled_path = self::get_compiled_file_path();
+                if (
+                    self::is_directive_installed()
+                    || self::is_active_in_runtime()
+                    || (file_exists($compiled_path) && !self::is_noop_stub($compiled_path))
+                ) {
+                    update_option('webcareproscan_preload_stale', [
+                        'time'   => time(),
+                        'reason' => (string) ($res['message'] ?? __('Preload Micro-WAF recompilation failed.', 'webcare-pro-security')),
+                    ], false);
+                }
+            }
+            return $res;
         } finally {
             if ($switched_to_main && function_exists('restore_current_blog')) {
                 restore_current_blog();
@@ -426,10 +442,10 @@ class MicroWafCompiler {
             ],
         ];
 
-        // 3. Generate emergency bypass token
+        // 3. Generate CSPRNG emergency bypass secret (never auto-exposed over GET /status)
         $bypass_token = get_option('webcareproscan_micro_waf_bypass_token', '');
         if (empty($bypass_token)) {
-            $bypass_token = wp_generate_password(32, false, false);
+            $bypass_token = bin2hex(random_bytes(32));
             update_option('webcareproscan_micro_waf_bypass_token', $bypass_token, false);
         }
 
@@ -536,9 +552,12 @@ class MicroWafCompiler {
         }
         // phpcs:enable
 
-        // Ensure web-server readable permissions (0644) so PHP-FPM / Apache can execute auto_prepend_file without permission errors
+        // Restrict compiled preload artifact (contains HMAC & bypass secrets) to owner-only 0600 permissions
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($compiled_file, 0644);
+        @chmod($compiled_file, 0600);
+        if (function_exists('delete_option')) {
+            delete_option('webcareproscan_preload_stale');
+        }
 
         // When running under CLI (e.g. root or CI), align ownership to web server user if available
         if (function_exists('posix_getpwnam')) {
@@ -624,6 +643,12 @@ class MicroWafCompiler {
         $out .= " * Executed via PHP auto_prepend_file before WordPress bootstrap.\n";
         $out .= " */\n\n";
 
+        $out .= "\$s_file = isset(\$_SERVER['SCRIPT_FILENAME']) ? (realpath(\$_SERVER['SCRIPT_FILENAME']) ?: \$_SERVER['SCRIPT_FILENAME']) : '';\n";
+        $out .= "\$this_file = realpath(__FILE__) ?: __FILE__;\n";
+        $out .= "if (\$s_file !== '' && PHP_SAPI !== 'cli' && (\$s_file === \$this_file || str_replace('\\\\', '/', \$s_file) === str_replace('\\\\', '/', \$this_file))) {\n";
+        $out .= "    if (!headers_sent()) { http_response_code(403); header('Cache-Control: no-store'); }\n";
+        $out .= "    exit;\n";
+        $out .= "}\n";
         $out .= "if (!defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE')) {\n";
         $out .= "    define('WEBCAREPRO_PRELOAD_WAF_ACTIVE', true);\n";
         $out .= "}\n\n";
@@ -839,7 +864,22 @@ class MicroWafCompiler {
         $out .= "        // 3. Inspect URI and Query String & Global URL Allowlist parity\n";
         $out .= "        \$uri = isset(\$_SERVER['REQUEST_URI']) ? (string) \$_SERVER['REQUEST_URI'] : '';\n";
         $out .= "        \$query = isset(\$_SERVER['QUERY_STRING']) ? (string) \$_SERVER['QUERY_STRING'] : '';\n";
-        $out .= "        \$mod_req_method = isset(\$_SERVER['REQUEST_METHOD']) ? strtoupper((string) \$_SERVER['REQUEST_METHOD']) : 'GET';\n";
+        $out .= "        \$mod_raw_method = isset(\$_SERVER['REQUEST_METHOD']) ? strtoupper(trim((string) \$_SERVER['REQUEST_METHOD'])) : 'GET';\n";
+        $out .= "        \$mod_override_raw = '';\n";
+        $out .= "        foreach (['HTTP_X_HTTP_METHOD_OVERRIDE', 'HTTP_X_METHOD_OVERRIDE', 'HTTP_X_HTTP_METHOD'] as \$ov_hdr) {\n";
+        $out .= "            if (!empty(\$_SERVER[\$ov_hdr]) && is_string(\$_SERVER[\$ov_hdr])) {\n";
+        $out .= "                \$mod_override_raw = strtoupper(trim((string) \$_SERVER[\$ov_hdr]));\n";
+        $out .= "                break;\n";
+        $out .= "            }\n";
+        $out .= "        }\n";
+        $out .= "        if (\$mod_override_raw === '' && isset(\$_GET['_method']) && is_string(\$_GET['_method'])) {\n";
+        $out .= "            \$mod_override_raw = strtoupper(trim((string) \$_GET['_method']));\n";
+        $out .= "        }\n";
+        $out .= "        if (\$mod_override_raw === '' && isset(\$_POST['_method']) && is_string(\$_POST['_method'])) {\n";
+        $out .= "            \$mod_override_raw = strtoupper(trim((string) \$_POST['_method']));\n";
+        $out .= "        }\n";
+        $out .= "        \$mod_valid_verbs = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS', 'TRACE', 'TRACK', 'CONNECT', 'DEBUG'];\n";
+        $out .= "        \$mod_req_method = (\$mod_override_raw !== '' && in_array(\$mod_override_raw, \$mod_valid_verbs, true)) ? \$mod_override_raw : \$mod_raw_method;\n";
         $out .= "        \$request_path_candidates = [];\n";
         $out .= "        \$normalize_preload_path = static function (\$value): string {\n";
         $out .= "            \$clean_val = str_replace([\"\\0\", \"\\r\", \"\\n\"], '', (string) \$value);\n";
@@ -1070,11 +1110,25 @@ class MicroWafCompiler {
         $out .= "                        } elseif (\$vf === 'ip.src') {\n";
         $out .= "                            if (\$vo === 'eq' || \$vo === 'ne') { \$vc_ok = (\$vo === 'eq') ? (strtolower(\$ip) === strtolower(trim(\$vw))) : (strtolower(\$ip) !== strtolower(trim(\$vw))); }\n";
         $out .= "                            else { \$cs = array_filter(preg_split('/[\\s,{}]+/', \$vw, -1, PREG_SPLIT_NO_EMPTY) ?: []); \$in_c = false; foreach (\$cs as \$ci) { if (\$vis_cidr_fn(\$ip, \$ci)) { \$in_c = true; break; } } \$vc_ok = (\$vo === 'not_in_cidr') ? !\$in_c : \$in_c; }\n";
+        $out .= "                        } elseif (\$vf === 'http.request.method') {\n";
+        $out .= "                            if (\$v_action === 'allow') {\n";
+        $out .= "                                \$vc_ok = (\$mod_raw_method === \$mod_req_method) && \$vis_match_op(\$mod_raw_method, \$vo, \$vw);\n";
+        $out .= "                            } elseif (\$mod_raw_method !== \$mod_req_method) {\n";
+        $out .= "                                if (\$vo === 'ne' || \$vo === 'not_in') {\n";
+        $out .= "                                    \$vc_ok = \$vis_match_op(\$mod_raw_method, \$vo, \$vw) && \$vis_match_op(\$mod_req_method, \$vo, \$vw);\n";
+        $out .= "                                } else {\n";
+        $out .= "                                    \$vc_ok = \$vis_match_op(\$mod_raw_method, \$vo, \$vw) || \$vis_match_op(\$mod_req_method, \$vo, \$vw);\n";
+        $out .= "                                }\n";
+        $out .= "                            } else {\n";
+        $out .= "                                \$vc_ok = \$vis_match_op(\$mod_req_method, \$vo, \$vw);\n";
+        $out .= "                            }\n";
+        $out .= "                            if (\$v_op === 'OR' && \$vc_ok) { \$v_all = true; break; }\n";
+        $out .= "                            if (\$v_op === 'AND' && !\$vc_ok) { \$v_all = false; break; }\n";
+        $out .= "                            continue;\n";
         $out .= "                        } else {\n";
         $out .= "                            \$subj = '';\n";
         $out .= "                            if (\$vf === 'http.request.uri.path') \$subj = \$mod_clean_uri;\n";
         $out .= "                            elseif (\$vf === 'http.request.uri.query') \$subj = \$vis_query;\n";
-        $out .= "                            elseif (\$vf === 'http.request.method') \$subj = \$mod_req_method;\n";
         $out .= "                            elseif (\$vf === 'http.user_agent') \$subj = \$vis_ua;\n";
         $out .= "                            elseif (\$vf === 'http.referer') \$subj = \$vis_ref;\n";
         $out .= "                            elseif (\$vf === 'http.cookie') \$subj = \$vis_ck;\n";
@@ -1245,7 +1299,7 @@ class MicroWafCompiler {
         $out .= "                    \$c_rest_norm = (\$mod_rest_q_match !== '') ? '/wp-json/' . ltrim(\$mod_rest_q_match, '/') : '';\n";
         $out .= "                    \$c_uri_match = (\$c_uri === '') || (stripos(\$mod_clean_uri, \$c_uri) !== false) || (\$mod_rest_q_match !== '' && (stripos(\$mod_rest_q_match, \$c_uri) !== false || stripos(\$c_rest_norm, \$c_uri) !== false));\n";
         $out .= "                    \$c_methods = is_array(\$c_rule['methods'] ?? null) ? array_map('strtoupper', \$c_rule['methods']) : [];\n";
-        $out .= "                    \$c_method_match = empty(\$c_methods) || in_array(\$mod_req_method, \$c_methods, true);\n";
+        $out .= "                    \$c_method_match = empty(\$c_methods) || in_array(\$mod_req_method, \$c_methods, true) || in_array(\$mod_raw_method, \$c_methods, true);\n";
         $out .= "                    \$c_param_match = true;\n";
         $out .= "                    if (\$c_param !== '') {\n";
         $out .= "                        \$c_pv = isset(\$_REQUEST[\$c_param]) && is_string(\$_REQUEST[\$c_param]) ? strtolower(trim((string) \$_REQUEST[\$c_param])) : '';\n";
@@ -1303,9 +1357,83 @@ class MicroWafCompiler {
         $out .= "                    \$matches_route = (strpos(\$mod_clean_uri_lc, '/wp-json' . \$r_route_lc) !== false) || (\$rest_q !== '' && strpos(strtolower(\$rest_q), \$r_route_lc) === 0);\n";
         $out .= "                    if (\$matches_route) {\n";
         $out .= "                        \$r_methods = is_array(\$r_spec['methods'] ?? null) ? array_map('strtoupper', \$r_spec['methods']) : ['POST', 'PUT', 'DELETE'];\n";
-        $out .= "                        if (empty(\$r_methods) || in_array(\$mod_req_method, \$r_methods, true)) {\n";
+        $out .= "                        if (empty(\$r_methods) || in_array(\$mod_req_method, \$r_methods, true) || in_array(\$mod_raw_method, \$r_methods, true)) {\n";
         $out .= "                            webcare_micro_waf_block(\$ip, \$r_rid, 'Unauthenticated ' . \$mod_req_method . ' request to permissive REST route (' . htmlspecialchars(\$r_route_lc, ENT_QUOTES, 'UTF-8') . ') blocked by Custom Rules', \$fail2ban_log);\n";
         $out .= "                        }\n";
+        $out .= "                    }\n";
+        $out .= "                }\n";
+        $out .= "            }\n";
+        $out .= "        }\n\n";
+
+        // 5D. Unauthenticated SVG/SVGZ Upload XSS/Polyglot Guard & Claimed Crawler Mutation Jail
+        $fw_upload_settings = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
+        $preload_block_uploads = !array_key_exists('waf_block_malicious_uploads', $fw_upload_settings) || !empty($fw_upload_settings['waf_block_malicious_uploads']);
+        $preload_block_uploads_lit = $preload_block_uploads ? 'true' : 'false';
+        $out .= "        if (!\$mod_rescue_paused && !\$mod_is_admin_user && !\$url_whitelisted && !\$vis_allow_all_custom) {\n";
+        $out .= "            if ({$preload_block_uploads_lit} && !empty(\$_FILES) && is_array(\$_FILES)) {\n";
+        $out .= "                \$svg_items = [];\n";
+        $out .= "                \$svg_queue = [];\n";
+        $out .= "                foreach (\$_FILES as \$f_entry) {\n";
+        $out .= "                    if (!is_array(\$f_entry) || !isset(\$f_entry['name'])) { continue; }\n";
+        $out .= "                    \$svg_queue[] = ['name' => \$f_entry['name'], 'tmp' => \$f_entry['tmp_name'] ?? ''];\n";
+        $out .= "                }\n";
+        $out .= "                \$svg_seen = 0;\n";
+        $out .= "                while (!empty(\$svg_queue) && \$svg_seen < 50) {\n";
+        $out .= "                    \$cur = array_shift(\$svg_queue);\n";
+        $out .= "                    if (is_array(\$cur['name'])) {\n";
+        $out .= "                        \$t_arr = is_array(\$cur['tmp']) ? \$cur['tmp'] : [];\n";
+        $out .= "                        foreach (\$cur['name'] as \$ik => \$iv) {\n";
+        $out .= "                            \$svg_queue[] = ['name' => \$iv, 'tmp' => \$t_arr[\$ik] ?? ''];\n";
+        $out .= "                        }\n";
+        $out .= "                        continue;\n";
+        $out .= "                    }\n";
+        $out .= "                    \$svg_seen++;\n";
+        $out .= "                    \$svg_items[] = ['name' => (string) \$cur['name'], 'tmp' => is_string(\$cur['tmp']) ? \$cur['tmp'] : ''];\n";
+        $out .= "                }\n";
+        $out .= "                foreach (\$svg_items as \$s_item) {\n";
+        $out .= "                    \$s_ext = strtolower(pathinfo(\$s_item['name'], PATHINFO_EXTENSION));\n";
+        $out .= "                    if (!in_array(\$s_ext, ['svg', 'svgz'], true)) { continue; }\n";
+        $out .= "                    \$s_tmp = \$s_item['tmp'];\n";
+        $out .= "                    if (\$s_tmp === '' || !file_exists(\$s_tmp) || !is_readable(\$s_tmp)) { continue; }\n";
+        $out .= "                    \$raw_svg = (string) @file_get_contents(\$s_tmp, false, null, 0, 2097152);\n";
+        $out .= "                    if (\$s_ext === 'svgz') {\n";
+        $out .= "                        if (!function_exists('gzdecode')) {\n";
+        $out .= "                            webcare_micro_waf_block(\$ip, 'WAF-SVGZ-DECOMPRESSION-BOMB-OR-ERROR', 'SVGZ decompression unavailable at preload perimeter', \$fail2ban_log);\n";
+        $out .= "                        }\n";
+        $out .= "                        \$decoded_svgz = @gzdecode(\$raw_svg, 5242880);\n";
+        $out .= "                        if (!is_string(\$decoded_svgz) || \$decoded_svgz === '') {\n";
+        $out .= "                            webcare_micro_waf_block(\$ip, 'WAF-SVGZ-DECOMPRESSION-BOMB-OR-ERROR', 'Corrupt SVGZ archive or decompression bomb detected in upload', \$fail2ban_log);\n";
+        $out .= "                        }\n";
+        $out .= "                        \$raw_svg = \$decoded_svgz;\n";
+        $out .= "                    }\n";
+        $out .= "                    \$svg_decoded = html_entity_decode(\$raw_svg, ENT_QUOTES | ENT_HTML5, 'UTF-8');\n";
+        $out .= "                    \$svg_buf = (\$svg_decoded !== \$raw_svg) ? (\$raw_svg . \"\\n\" . \$svg_decoded) : \$raw_svg;\n";
+        $out .= "                    if (stripos(\$svg_buf, '__HALT_COMPILER()') !== false || preg_match('/(<\\\\?php|<\\\\?=\\\\s*|<script\\\\b|javascript\\\\s*:|vbscript\\\\s*:|\\\\bon[a-z][a-z0-9_-]*\\\\s*=|<(?:handler|foreignObject|iframe|embed|object|animate|animateTransform|set)\\\\b|<use\\\\b[^>]*\\\\b(?:href|xlink:href)\\\\s*=\\\\s*[\\x27\\x22]?\\\\s*(?:data:|javascript:|vbscript:))/i', \$svg_buf)) {\n";
+        $out .= "                        webcare_micro_waf_block(\$ip, 'WAF-POLYGLOT-UPLOAD-TRAP', 'Malicious SVG/SVGZ XSS or PHP/Phar polyglot upload intercepted', \$fail2ban_log);\n";
+        $out .= "                    }\n";
+        $out .= "                }\n";
+        $out .= "            }\n\n";
+        $out .= "            \$mod_ua_lc = strtolower((string) (\$_SERVER['HTTP_USER_AGENT'] ?? ''));\n";
+        $out .= "            if (\$mod_ua_lc !== '') {\n";
+        $out .= "                \$claimed_crawl_ua = false;\n";
+        $out .= "                foreach (['googlebot', 'adsbot-google', 'mediapartners-google', 'apis-google', 'google-inspectiontool', 'googleother', 'storebot-google', 'bingbot', 'adidxbot', 'applebot', 'slurp', 'duckduckbot', 'yandex', 'baiduspider', 'oai-searchbot', 'perplexitybot', 'claude-searchbot', 'ahrefsbot', 'semrushbot', 'siteauditbot', 'dotbot', 'rogerbot', 'mj12bot', 'seokicks', 'screaming frog', 'sitebulb'] as \$c_sig) {\n";
+        $out .= "                    if (strpos(\$mod_ua_lc, \$c_sig) !== false) {\n";
+        $out .= "                        \$claimed_crawl_ua = true;\n";
+        $out .= "                        break;\n";
+        $out .= "                    }\n";
+        $out .= "                }\n";
+        $out .= "                if (\$claimed_crawl_ua) {\n";
+        $out .= "                    \$ro_method = in_array(\$mod_raw_method, ['GET', 'HEAD', 'OPTIONS'], true) && in_array(\$mod_req_method, ['GET', 'HEAD', 'OPTIONS'], true);\n";
+        $out .= "                    \$is_crawler_forbidden = !\$ro_method\n";
+        $out .= "                        || \$mod_clean_uri_lc === '/wp-admin'\n";
+        $out .= "                        || strpos(\$mod_clean_uri_lc, '/wp-admin/') !== false\n";
+        $out .= "                        || (bool) preg_match('#/(?:wp-login|wp-register|wp-signup|wp-activate|xmlrpc|wp-comments-post|wp-trackback)\\\\.php\$#i', \$mod_clean_uri_lc)\n";
+        $out .= "                        || (strpos(\$mod_clean_uri_lc, '/checkout') !== false && (!\$ro_method || \$query !== ''))\n";
+        $out .= "                        || (strpos(\$mod_clean_uri_lc, '/cart') !== false && (!\$ro_method || \$query !== ''))\n";
+        $out .= "                        || (strpos(\$mod_clean_uri_lc, '/my-account') !== false && (!\$ro_method || \$query !== ''))\n";
+        $out .= "                        || (bool) preg_match('/(?:^|&)(?:action=(?:register|lostpassword|retrievepassword|resetpass|rp|login|logout)|wc-ajax=|add-to-cart=|remove_item=)/i', \$query);\n";
+        $out .= "                    if (\$is_crawler_forbidden) {\n";
+        $out .= "                        webcare_micro_waf_block(\$ip, 'BOT-CRAWLER-MUTATION-BLOCKED', 'Crawler restricted to read-only public URLs; state-mutating or login/checkout request blocked', \$fail2ban_log);\n";
         $out .= "                    }\n";
         $out .= "                }\n";
         $out .= "            }\n";
@@ -1669,7 +1797,7 @@ class MicroWafCompiler {
         // phpcs:enable
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($compiled_file, 0644);
+        @chmod($compiled_file, 0600);
         self::align_web_ownership($compiled_file);
         if (function_exists('opcache_invalidate')) {
             opcache_invalidate($compiled_file, true);
@@ -1822,10 +1950,9 @@ class MicroWafCompiler {
             $saved_status['runtime_observed'] = true;
             update_option(self::OPTION_STATUS, $saved_status, false);
         }
-        $bypass_token  = get_option('webcareproscan_micro_waf_bypass_token', '');
-        $signed_bypass = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            ? \WebCareProScanner\Firewall\FirewallEngine::generate_waf_bypass_token()
-            : '';
+        $bypass_token       = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+        $is_outside_docroot = self::is_storage_outside_docroot();
+        $recommended_dir    = self::get_recommended_storage_dir();
         $fail2ban_log_path = self::get_fail2ban_log_path();
 
         $recent_drops = [];
@@ -1892,8 +2019,11 @@ class MicroWafCompiler {
             'file_size_bytes'     => $file_size,
             'target_info'         => $target_info,
             'saved_status'        => $saved_status,
-            'bypass_token'        => $bypass_token,
-            'signed_bypass_token' => $signed_bypass,
+            'bypass_configured'               => $bypass_token !== '',
+            'storage_outside_docroot'         => $is_outside_docroot,
+            'recommended_storage_dir'         => $recommended_dir,
+            'above_docroot_wp_config_snippet' => self::get_above_docroot_wp_config_snippet(),
+            'preload_stale'                   => (bool) get_option('webcareproscan_preload_stale', false),
             'fail2ban_log_path'   => $fail2ban_log_path,
             'recent_drops'        => $recent_drops,
             'recent_drop_count'   => count($recent_drops),
@@ -2021,7 +2151,7 @@ class MicroWafCompiler {
         // phpcs:enable
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($caf_file, 0644);
+        @chmod($caf_file, 0600);
 
         // When running under CLI, align ownership to web server user if available
         if (function_exists('posix_getpwnam')) {
@@ -2043,7 +2173,7 @@ class MicroWafCompiler {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
         file_put_contents($sig_file, $sig_code, LOCK_EX);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($sig_file, 0644);
+        @chmod($sig_file, 0600);
 
         if (function_exists('posix_getpwnam')) {
             $web_user = @posix_getpwnam('www-data');
@@ -2060,6 +2190,151 @@ class MicroWafCompiler {
         }
 
         return true;
+    }
+
+    /**
+     * Determine whether the compiled Micro-WAF storage directory resides outside public ABSPATH docroot.
+     */
+    public static function is_storage_outside_docroot(?string $dir = null): bool {
+        $target_dir = ($dir !== null && $dir !== '') ? $dir : self::get_compiled_dir();
+        if (!defined('ABSPATH')) {
+            return false;
+        }
+        $real_dir     = @realpath($target_dir) ?: $target_dir;
+        $real_abspath = @realpath(ABSPATH) ?: ABSPATH;
+        $norm_dir     = rtrim(str_replace('\\', '/', $real_dir), '/');
+        $norm_abspath = rtrim(str_replace('\\', '/', $real_abspath), '/');
+        return $norm_dir !== '' && $norm_abspath !== '' && !str_starts_with($norm_dir . '/', $norm_abspath . '/');
+    }
+
+    /**
+     * Resolve recommended above-docroot directory path for WEBCARE_WAF_STORAGE_DIR hardening.
+     */
+    public static function get_recommended_storage_dir(): string {
+        $abspath_clean = defined('ABSPATH') ? rtrim(str_replace('\\', '/', ABSPATH), '/') : '/var/www/html';
+        $parent = str_replace('\\', '/', dirname($abspath_clean));
+        if ($parent === '' || $parent === '.' || $parent === '/') {
+            return '/var/webcare-waf';
+        }
+        return rtrim($parent, '/') . '/webcare-waf';
+    }
+
+    /**
+     * Build copy-ready wp-config.php constant snippet to relocate Preload Micro-WAF artifacts above docroot.
+     */
+    public static function get_above_docroot_wp_config_snippet(): string {
+        $path = self::get_recommended_storage_dir();
+        return "define( 'WEBCARE_WAF_STORAGE_DIR', '" . addslashes($path) . "' );";
+    }
+
+    /**
+     * Explicitly mint a short-lived, IP-bound emergency WAF bypass token and URL for administrators.
+     * Never called automatically on read-only status checks.
+     *
+     * @param string|null $ip  Optional client IP override.
+     * @param int         $ttl Token lifetime in seconds (clamped 60..3600, default 900).
+     * @return array<string, mixed>
+     */
+    public static function generate_ephemeral_bypass_url(?string $ip = null, int $ttl = 900): array {
+        $ttl = max(60, min(3600, $ttl));
+        $secret = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+        $recompiled = false;
+        if ($secret === '') {
+            $secret = bin2hex(random_bytes(32));
+            update_option('webcareproscan_micro_waf_bypass_token', $secret, false);
+            $compiled_file = self::get_compiled_file_path();
+            if (!self::is_noop_stub($compiled_file)) {
+                self::compile();
+                $recompiled = true;
+            }
+        }
+
+        $target_ip = ($ip !== null && $ip !== '')
+            ? trim($ip)
+            : (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
+                ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
+                : '127.0.0.1');
+
+        $signed_token = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
+            ? \WebCareProScanner\Firewall\FirewallEngine::generate_waf_bypass_token($target_ip, $ttl)
+            : '';
+
+        if ($signed_token === '') {
+            return [
+                'success' => false,
+                'message' => __('Unable to mint signed WAF bypass token.', 'webcare-pro-security'),
+            ];
+        }
+
+        $base_url = function_exists('home_url') ? home_url('/') : '/';
+        $bypass_url = function_exists('add_query_arg')
+            ? add_query_arg(['webcare_waf_bypass' => $signed_token], $base_url)
+            : rtrim($base_url, '/') . '/?webcare_waf_bypass=' . rawurlencode($signed_token);
+
+        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+            \WebCareProScanner\System\AuditLogger::log_operational('micro_waf_bypass_minted', [
+                'bound_ip'   => $target_ip,
+                'ttl_sec'    => $ttl,
+                'expires_at' => gmdate('c', time() + $ttl),
+                'recompiled' => $recompiled,
+            ]);
+        }
+
+        return [
+            'success'      => true,
+            'signed_token' => $signed_token,
+            'bypass_url'   => $bypass_url,
+            'header_name'  => 'X-WebCare-Waf-Bypass',
+            'bound_ip'     => $target_ip,
+            'expires_in'   => $ttl,
+            'expires_at'   => gmdate('c', time() + $ttl),
+        ];
+    }
+
+    /**
+     * Rotate emergency WAF bypass secret and preload cookie signing salt, then recompile disk artifacts.
+     * Immediately invalidates all previously issued bypass tokens, preload auth cookies, and leaked compiled secrets.
+     *
+     * @return array<string, mixed>
+     */
+    public static function rotate_bypass_secrets(): array {
+        $new_bypass_secret = bin2hex(random_bytes(32));
+        $new_preload_salt  = bin2hex(random_bytes(32));
+
+        update_option('webcareproscan_micro_waf_bypass_token', $new_bypass_secret, false);
+        update_option('webcareproscan_preload_auth_salt', $new_preload_salt, false);
+
+        $compiled_file = self::get_compiled_file_path();
+        $recompiled = false;
+        if (!self::is_noop_stub($compiled_file)) {
+            $compile_res = self::compile();
+            $recompiled = !empty($compile_res['success']);
+            if (!$recompiled) {
+                return [
+                    'success' => false,
+                    'message' => (string) ($compile_res['message'] ?? __('Rotated secrets in database, but Micro-WAF recompilation failed.', 'webcare-pro-security')),
+                    'status'  => self::get_status(),
+                ];
+            }
+        }
+
+        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && method_exists('\\WebCareProScanner\\Firewall\\FirewallEngine', 'clear_preload_auth_cookie')) {
+            \WebCareProScanner\Firewall\FirewallEngine::clear_preload_auth_cookie();
+        }
+
+        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+            \WebCareProScanner\System\AuditLogger::log_operational('micro_waf_secrets_rotated', [
+                'recompiled' => $recompiled,
+                'rotated_at' => gmdate('c'),
+            ]);
+        }
+
+        return [
+            'success'    => true,
+            'recompiled' => $recompiled,
+            'message'    => __('Preload Micro-WAF bypass and signing secrets rotated cleanly. Previous tokens are now void.', 'webcare-pro-security'),
+            'status'     => self::get_status(),
+        ];
     }
 
     /**

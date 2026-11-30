@@ -501,7 +501,8 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             ?? $ctx->params['_method']
             ?? $ctx->headers['x-http-method-override']
             ?? $ctx->headers['x-method-override']
-            ?? ($ctx->server['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? '');
+            ?? $ctx->headers['x-http-method']
+            ?? ($ctx->server['HTTP_X_HTTP_METHOD_OVERRIDE'] ?? ($ctx->server['HTTP_X_METHOD_OVERRIDE'] ?? ($ctx->server['HTTP_X_HTTP_METHOD'] ?? '')));
 
         if (!empty($override_method)) {
             $override_clean = strtoupper(is_string($override_method) ? sanitize_text_field(wp_unslash($override_method)) : 'ARRAY');

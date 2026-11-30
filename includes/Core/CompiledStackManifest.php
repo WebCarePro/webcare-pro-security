@@ -27,8 +27,9 @@ if (!defined('ABSPATH')) {
  */
 final class CompiledStackManifest {
 
-    public const MANIFEST_FILENAME = 'site-manifest.php';
-    public const OPTION_MANIFEST_HMAC = 'webcareproscan_manifest_hmac';
+    public const MANIFEST_FILENAME        = 'site-manifest.php';
+    public const OPTION_MANIFEST_HMAC     = 'webcareproscan_manifest_hmac';
+    public const OPTION_MANIFEST_DEGRADED = 'webcareproscan_manifest_degraded';
 
     /**
      * Authoritative static registry of required evaluators.
@@ -79,6 +80,51 @@ final class CompiledStackManifest {
      * @return array{success: bool, path: string, message: string}
      */
     public static function compile(): array {
+        $result = self::compile_internal();
+        if (!empty($result['success'])) {
+            if (function_exists('delete_option')) {
+                delete_option(self::OPTION_MANIFEST_DEGRADED);
+            }
+        } else {
+            self::record_degraded((string) ($result['message'] ?? 'Stack manifest compilation failed.'), true);
+        }
+        return $result;
+    }
+
+    /**
+     * Persist a manifest degradation alert and emit an operational audit log entry when warranted.
+     */
+    private static function record_degraded(string $reason, bool $emit_audit = false): void {
+        if (!function_exists('update_option')) {
+            return;
+        }
+        $clean_reason = function_exists('sanitize_text_field') ? sanitize_text_field($reason) : $reason;
+        $existing     = function_exists('get_option') ? get_option(self::OPTION_MANIFEST_DEGRADED, null) : null;
+        $recent_same  = is_array($existing)
+            && ($existing['reason'] ?? '') === $clean_reason
+            && (time() - (int) ($existing['time'] ?? 0)) < 60;
+
+        if (!$recent_same) {
+            update_option(self::OPTION_MANIFEST_DEGRADED, [
+                'time'   => time(),
+                'reason' => $clean_reason,
+            ], false);
+        }
+
+        if ($emit_audit && class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+            \WebCareProScanner\System\AuditLogger::log_operational('manifest_compile_failed', [
+                'reason' => $clean_reason,
+                'path'   => self::get_manifest_path(),
+            ]);
+        }
+    }
+
+    /**
+     * Internal manifest compiler implementation.
+     *
+     * @return array{success: bool, path: string, message: string}
+     */
+    private static function compile_internal(): array {
         self::$request_cache = null;
         $storage_dir = class_exists(MicroWafCompiler::class)
             ? MicroWafCompiler::get_compiled_dir()
@@ -509,6 +555,7 @@ final class CompiledStackManifest {
 
         $content = (string) @file_get_contents($path);
         if ($content === '') {
+            self::record_degraded('Compiled stack manifest file is unreadable or empty.');
             self::$request_cache = [];
             return [];
         }
@@ -516,6 +563,7 @@ final class CompiledStackManifest {
         $stored_hmac = (string) get_option(self::OPTION_MANIFEST_HMAC, '');
         $secret_key = class_exists(SecretVault::class) ? SecretVault::get_key() : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
         if ($secret_key === '') {
+            self::record_degraded('Secret key unavailable for verifying compiled stack manifest HMAC.');
             self::$request_cache = [];
             return [];
         }

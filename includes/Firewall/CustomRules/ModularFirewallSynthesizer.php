@@ -1464,6 +1464,17 @@ class ModularFirewallSynthesizer {
 
         $uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
         $method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+        $effective_method = class_exists('\\WebCareProScanner\\Contracts\\RequestContext')
+            ? \WebCareProScanner\Contracts\RequestContext::resolve_effective_method(
+                $method,
+                [],
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch method-override resolution
+                isset($_GET) && is_array($_GET) ? wp_unslash($_GET) : [],
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Pre-dispatch method-override resolution
+                isset($_POST) && is_array($_POST) ? wp_unslash($_POST) : [],
+                isset($_SERVER) && is_array($_SERVER) ? wp_unslash($_SERVER) : []
+            )
+            : $method;
         $ip     = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
             : '127.0.0.1';
@@ -1508,7 +1519,7 @@ class ModularFirewallSynthesizer {
 
         // Read raw body once via RequestBodyReader bounded stream up to 64KB
         $raw_body = '';
-        if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+        if (in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) || in_array($effective_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
             if (class_exists(\WebCareProScanner\Firewall\Core\RequestBodyReader::class)) {
                 $raw_body = \WebCareProScanner\Firewall\Core\RequestBodyReader::get_bounded_body(65536);
             } else {
@@ -1598,7 +1609,9 @@ class ModularFirewallSynthesizer {
                     $uri_match   = ($target_uri_l === '')
                         || str_contains($clean_uri, $target_uri_l)
                         || ($rest_query !== '' && (str_contains($rest_query, $target_uri_l) || str_contains($norm_rest_q, $target_uri_l)));
-                    $method_match = empty($methods) || in_array($method, $methods, true);
+                    $method_match = empty($methods)
+                        || in_array($method, $methods, true)
+                        || in_array($effective_method, $methods, true);
                     $param_match  = true;
 
                     if ($tp !== '') {
@@ -1816,7 +1829,7 @@ class ModularFirewallSynthesizer {
                     }
                     if ($visual_ctx !== null) {
                         $grp_logic      = strtoupper((string) ($r['group_logic'] ?? 'OR')) === 'AND' ? 'AND' : 'OR';
-                        $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $visual_ctx, $grp_logic);
+                        $matched_custom = VisualRuleExpressionEngine::evaluate_groups($r['conditions'], $visual_ctx, $grp_logic, true);
                     }
                 } else {
                     $target_uri_l = strtolower(trim((string) ($r['target_uri'] ?? '')));
@@ -1833,7 +1846,8 @@ class ModularFirewallSynthesizer {
                         || str_contains($clean_uri, $target_uri_l)
                         || ($rest_query !== '' && (str_contains($rest_query, $target_uri_l) || str_contains($norm_rest_q, $target_uri_l)));
                     $methods      = is_array($r['http_methods'] ?? null) ? array_map('strtoupper', $r['http_methods']) : [];
-                    $method_match = empty($methods) || in_array($method, $methods, true);
+                    $method_match = empty($methods)
+                        || ($effective_method === $method && in_array($method, $methods, true));
                     $param_match  = true;
 
                     if ($tp !== '') {
@@ -1992,7 +2006,7 @@ class ModularFirewallSynthesizer {
             if ($cat === 'rest_guard' && !$is_logged_in && !empty($r['target_uri'])) {
                 $target_route = strtolower(rtrim((string) $r['target_uri'], '/'));
                 if (($target_route !== '' && str_contains($clean_uri, '/wp-json' . $target_route)) || ($rest_query !== '' && str_starts_with($rest_query, $target_route))) {
-                    if (empty($methods) || in_array($method, $methods, true)) {
+                    if (empty($methods) || in_array($method, $methods, true) || in_array($effective_method, $methods, true)) {
                         if ($is_smart) {
                             // In 48h Smart Learning mode, permit clean requests while enforcing SQLi/XSS & rate limits
                             if ($has_malicious_payload) {

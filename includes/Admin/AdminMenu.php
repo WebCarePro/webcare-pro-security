@@ -13,7 +13,9 @@ class AdminMenu {
         add_filter('plugin_action_links_' . plugin_basename(WEBCAREPROSCAN_FILE), [__CLASS__, 'add_plugin_action_links']);
         add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_brand_styles']);
         add_action('admin_notices', [__CLASS__, 'render_user_recovery_notice']);
+        add_action('admin_notices', [__CLASS__, 'render_manifest_staleness_notice']);
         add_action('admin_init', [__CLASS__, 'handle_user_recovery_action']);
+        add_action('admin_post_webcareproscan_recompile_manifests', [__CLASS__, 'handle_recompile_manifests_action']);
         add_action('admin_init', [__CLASS__, 'handle_wizard_activation_redirect']);
         add_action('admin_init', [__CLASS__, 'ensure_admin_screen_title']);
         add_action('current_screen', [__CLASS__, 'ensure_admin_screen_title']);
@@ -396,6 +398,94 @@ class AdminMenu {
         wp_register_style('webcare-admin-brand', false, [], defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.0.0');
         wp_enqueue_style('webcare-admin-brand');
         wp_add_inline_style('webcare-admin-brand', $custom_css);
+    }
+
+    /**
+     * Render admin notice when CompiledStackManifest is degraded or Preload Micro-WAF is stale.
+     */
+    public static function render_manifest_staleness_notice() {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- UI status feedback query flag after verified POST redirect
+        if (!empty($_GET['webcareproscan_manifests_recompiled'])) {
+            echo '<div class="notice notice-success is-dismissible"><p><strong>'
+                . esc_html__('WebCare Pro Security:', 'webcare-pro-security')
+                . '</strong> '
+                . esc_html__('Firewall Stack Manifest and Preload Micro-WAF were recompiled cleanly.', 'webcare-pro-security')
+                . '</p></div>';
+            return;
+        }
+
+        $manifest_degraded = get_option('webcareproscan_manifest_degraded', false);
+        $preload_stale     = get_option('webcareproscan_preload_stale', false);
+        $has_manifest_err  = !empty($manifest_degraded) && is_array($manifest_degraded);
+        $has_preload_err   = !empty($preload_stale) && is_array($preload_stale);
+
+        if (!$has_manifest_err && !$has_preload_err) {
+            return;
+        }
+
+        $reasons = [];
+        if ($has_manifest_err) {
+            $reasons[] = sprintf(
+                /* translators: %s: Stack manifest compile error reason */
+                __('Stack Manifest degraded: %s', 'webcare-pro-security'),
+                (string) ($manifest_degraded['reason'] ?? __('Compilation failed.', 'webcare-pro-security'))
+            );
+        }
+        if ($has_preload_err) {
+            $reasons[] = sprintf(
+                /* translators: %s: Preload Micro-WAF staleness reason */
+                __('Preload Micro-WAF stale: %s', 'webcare-pro-security'),
+                (string) ($preload_stale['reason'] ?? __('Out of sync with settings.', 'webcare-pro-security'))
+            );
+        }
+
+        $action_url = admin_url('admin-post.php');
+        echo '<div class="notice notice-warning"><div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;padding:8px 0;">';
+        echo '<div><strong>' . esc_html__('WebCare Pro Security:', 'webcare-pro-security') . '</strong> ' . esc_html(implode(' | ', $reasons)) . '</div>';
+        echo '<form method="post" action="' . esc_url($action_url) . '" style="margin:0;">';
+        echo '<input type="hidden" name="action" value="webcareproscan_recompile_manifests" />';
+        if (function_exists('wp_nonce_field')) {
+            wp_nonce_field('webcareproscan_recompile_manifests_nonce');
+        } else {
+            $nonce_val = function_exists('wp_create_nonce') ? wp_create_nonce('webcareproscan_recompile_manifests_nonce') : '';
+            echo '<input type="hidden" name="_wpnonce" value="' . esc_attr($nonce_val) . '" />';
+        }
+        echo '<button type="submit" class="button button-primary">' . esc_html__('Recompile Manifest & Micro-WAF', 'webcare-pro-security') . '</button>';
+        echo '</form></div></div>';
+    }
+
+    /**
+     * Handle 1-click admin POST recompile of Stack Manifest and Preload Micro-WAF.
+     */
+    public static function handle_recompile_manifests_action() {
+        if (!current_user_can('manage_options')) {
+            wp_die(esc_html__('Unauthorized access.', 'webcare-pro-security'), 403);
+        }
+        check_admin_referer('webcareproscan_recompile_manifests_nonce');
+
+        if (class_exists('\\WebCareProScanner\\Core\\CompiledStackManifest')) {
+            \WebCareProScanner\Core\CompiledStackManifest::compile();
+        }
+        if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+            $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
+            if (!\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path)) {
+                \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+            } else {
+                delete_option('webcareproscan_preload_stale');
+            }
+        }
+
+        $redirect = add_query_arg(
+            'webcareproscan_manifests_recompiled',
+            '1',
+            admin_url('admin.php?page=webcare-pro-security')
+        );
+        wp_safe_redirect($redirect);
+        exit;
     }
 
     /**

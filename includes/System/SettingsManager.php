@@ -1225,7 +1225,7 @@ class SettingsManager {
             'waf_404_lockout_duration' => 30,   // Lockout duration in minutes (default 30 mins)
             'waf_allow_uptime_monitors'        => false, // Allow verified Uptime Monitoring services (UptimeRobot, Pingdom, StatusCake, BetterUptime)
             'waf_allow_central_management'     => false, // Allow central WordPress management workers (ManageWP, MainWP, InfiniteWP) via cryptographic handshake
-            'caf_threat_score_enabled'         => false, // Differential Threat Score & Behavioral Pre-Flight Sentinel (CAF Phase 3)
+            'caf_threat_score_enabled'         => true, // Differential Threat Score & Behavioral Pre-Flight Sentinel (CAF Phase 3)
 
             // Enhanced Perimeter & Identity Protection Rules
             'waf_forms_safe_mode'               => true,
@@ -2814,7 +2814,14 @@ class SettingsManager {
                     || (file_exists(\WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path())
                         && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub()))
             ) {
-                \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+                $mw_sync_res = \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+                if (empty($mw_sync_res['success'])) {
+                    update_option('webcareproscan_preload_stale', [
+                        'time'   => time(),
+                        'reason' => (string) ($mw_sync_res['message'] ?? __('Preload Micro-WAF recompilation failed after settings update.', 'webcare-pro-security')),
+                        'keys'   => array_values(array_intersect(array_keys($diff), $preload_sync_keys)),
+                    ], false);
+                }
             }
             if (!empty(array_intersect(array_keys($diff), ['cloudflare_enabled', 'cloudflare_api_token', 'cloudflare_zone_id']))) {
                 delete_transient('webcareproscan_cf_zone_meta_' . md5((string) ($current['cloudflare_zone_id'] ?? '')));
