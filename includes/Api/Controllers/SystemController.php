@@ -772,6 +772,11 @@ final class SystemController extends AbstractApiController {
             'waf_affiliate_anti_injection',
             'waf_affiliate_reg_spam_protection',
             'waf_affiliate_direct_link_armor',
+            'waf_affiliate_cookie_stuffing_armor',
+            'waf_affiliate_enum_protection',
+            'waf_affiliate_enum_max_ids_min',
+            'waf_affiliate_self_referral_guard',
+            'waf_affiliate_payout_abuse_guard',
         ] as $aff_ui_key) {
             if (isset($global_settings[$aff_ui_key])) {
                 $waf_settings[$aff_ui_key] = $global_settings[$aff_ui_key];
@@ -1212,6 +1217,8 @@ final class SystemController extends AbstractApiController {
                     'waf_woo_scraping_protection',
                     'waf_affiliate_shield_enabled', 'waf_affiliate_anti_injection',
                     'waf_affiliate_reg_spam_protection', 'waf_affiliate_direct_link_armor',
+                    'waf_affiliate_cookie_stuffing_armor', 'waf_affiliate_enum_protection',
+                    'waf_affiliate_self_referral_guard', 'waf_affiliate_payout_abuse_guard',
                     'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
                     'waf_smart_rule_48', 'waf_smart_rule_49', 'waf_smart_rule_50',
                     'waf_smart_rule_51', 'waf_smart_rule_52', 'waf_smart_rule_53', 'waf_smart_rule_54',
@@ -1232,6 +1239,7 @@ final class SystemController extends AbstractApiController {
                     'waf_woo_reg_max_per_hour'          => [1, 100],
                     'waf_woo_scraping_max_reqs_per_min' => [10, 600],
                     'waf_affiliate_max_clicks_min'      => [3, 300],
+                    'waf_affiliate_enum_max_ids_min'    => [3, 50],
                     'cf_ddos_threshold'                 => [20, 5000],
                 ];
                 foreach ($int_waf_keys as $k => $bounds) {

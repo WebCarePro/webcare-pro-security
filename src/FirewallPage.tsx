@@ -407,6 +407,11 @@ export const FirewallPage = ({
     waf_affiliate_anti_injection: boolean;
     waf_affiliate_reg_spam_protection: boolean;
     waf_affiliate_direct_link_armor: boolean;
+    waf_affiliate_cookie_stuffing_armor: boolean;
+    waf_affiliate_enum_protection: boolean;
+    waf_affiliate_enum_max_ids_min: number;
+    waf_affiliate_self_referral_guard: boolean;
+    waf_affiliate_payout_abuse_guard: boolean;
     waf_forms_safe_mode: boolean;
     form_spam_protection_enabled: boolean;
     form_block_headless_browsers: boolean;
@@ -505,6 +510,11 @@ export const FirewallPage = ({
     waf_affiliate_anti_injection: true,
     waf_affiliate_reg_spam_protection: true,
     waf_affiliate_direct_link_armor: true,
+    waf_affiliate_cookie_stuffing_armor: true,
+    waf_affiliate_enum_protection: true,
+    waf_affiliate_enum_max_ids_min: 8,
+    waf_affiliate_self_referral_guard: true,
+    waf_affiliate_payout_abuse_guard: true,
     waf_forms_safe_mode: true,
     form_spam_protection_enabled: true,
     form_block_headless_browsers: true,
@@ -4987,6 +4997,11 @@ export const FirewallPage = ({
                           handleSaveSingleRule('waf_affiliate_anti_injection', wafSettings.waf_affiliate_anti_injection);
                           handleSaveSingleRule('waf_affiliate_reg_spam_protection', wafSettings.waf_affiliate_reg_spam_protection);
                           handleSaveSingleRule('waf_affiliate_direct_link_armor', wafSettings.waf_affiliate_direct_link_armor);
+                          handleSaveSingleRule('waf_affiliate_cookie_stuffing_armor', wafSettings.waf_affiliate_cookie_stuffing_armor);
+                          handleSaveSingleRule('waf_affiliate_enum_protection', wafSettings.waf_affiliate_enum_protection);
+                          handleSaveSingleRule('waf_affiliate_enum_max_ids_min', wafSettings.waf_affiliate_enum_max_ids_min);
+                          handleSaveSingleRule('waf_affiliate_self_referral_guard', wafSettings.waf_affiliate_self_referral_guard);
+                          handleSaveSingleRule('waf_affiliate_payout_abuse_guard', wafSettings.waf_affiliate_payout_abuse_guard);
                         }}
                         disabled={savingSingleRuleKey === 'waf_affiliate_shield_enabled'}
                         title="Save settings for Affiliate Ecosystem Shield"
@@ -5083,10 +5098,102 @@ export const FirewallPage = ({
                             <div>
                               <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Direct Link Tracking Referer Integrity</strong>
                               <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
-                                Drops fake commission credit when Direct Link Tracking visits arrive via automated curl probes or missing browser User-Agents.
+                                Drops fake commission credit when Direct Link Tracking visits arrive via automated crawlers, HEAD probes, or missing/self Referer headers.
                               </div>
                             </div>
                           </label>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={wafSettings.waf_affiliate_cookie_stuffing_armor !== false}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, waf_affiliate_cookie_stuffing_armor: val });
+                                handleSaveSingleRule('waf_affiliate_cookie_stuffing_armor', val);
+                              }}
+                              style={{ marginTop: '2px', accentColor: '#10b981' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Cookie-Stuffing &amp; Prefetch Visit Shield</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
+                                Uses Fetch Metadata &amp; prefetch headers to drop hidden pixel/iframe/prerender referral planting without ever blocking real shoppers.
+                              </div>
+                            </div>
+                          </label>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={wafSettings.waf_affiliate_self_referral_guard !== false}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, waf_affiliate_self_referral_guard: val });
+                                handleSaveSingleRule('waf_affiliate_self_referral_guard', val);
+                              }}
+                              style={{ marginTop: '2px', accentColor: '#10b981' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Self-Referral Commission Fraud Guard</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
+                                Suppresses affiliate attribution when a logged-in user or checkout billing email matches the referenced affiliate account.
+                              </div>
+                            </div>
+                          </label>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={wafSettings.waf_affiliate_payout_abuse_guard !== false}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, waf_affiliate_payout_abuse_guard: val });
+                                handleSaveSingleRule('waf_affiliate_payout_abuse_guard', val);
+                              }}
+                              style={{ marginTop: '2px', accentColor: '#10b981' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Payout &amp; Portal Financial Abuse Guard</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
+                                Blocks unauthenticated probes on affiliate payout/batch AJAX handlers and rate-limits portal payout API mutations.
+                              </div>
+                            </div>
+                          </label>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
+                            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                              <input
+                                type="checkbox"
+                                checked={wafSettings.waf_affiliate_enum_protection !== false}
+                                onChange={(e) => {
+                                  const val = e.target.checked;
+                                  setWafSettings({ ...wafSettings, waf_affiliate_enum_protection: val });
+                                  handleSaveSingleRule('waf_affiliate_enum_protection', val);
+                                }}
+                                style={{ marginTop: '2px', accentColor: '#10b981' }}
+                              />
+                              <div>
+                                <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Referral ID Enumeration Shield (WebCrypto PoW)</strong>
+                                <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
+                                  Detects bots cycling through distinct referral IDs/slugs and challenges them with invisible Proof-of-Work.
+                                </div>
+                              </div>
+                            </label>
+                            {wafSettings.waf_affiliate_enum_protection !== false && (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', marginLeft: '22px', marginTop: '2px' }}>
+                                <span style={{ fontSize: '10px', fontWeight: 600, color: 'var(--webcare-text-secondary, #475569)' }}>Max Distinct IDs / min:</span>
+                                <input
+                                  type="number"
+                                  min={3}
+                                  max={50}
+                                  value={wafSettings.waf_affiliate_enum_max_ids_min ?? 8}
+                                  onChange={(e) => setWafSettings({ ...wafSettings, waf_affiliate_enum_max_ids_min: Math.max(3, Math.min(50, parseInt(e.target.value, 10) || 8)) })}
+                                  className="webcare-input"
+                                  style={{ width: '52px', padding: '2px 6px', fontSize: '11px', height: '24px' }}
+                                />
+                              </div>
+                            )}
+                          </div>
                         </div>
                       </div>
                     )}

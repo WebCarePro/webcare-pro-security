@@ -53,6 +53,74 @@ class AffiliateSecurityEngine {
     public const TRANSIENT_CLICK_PREFIX = 'webcareproscan_aff_clk_';
 
     /**
+     * Transient prefix for distinct referral ID enumeration tracking per IP.
+     */
+    public const TRANSIENT_ENUM_PREFIX = 'webcareproscan_aff_enum_';
+
+    /**
+     * Transient prefix for affiliate registration velocity tracking per IP.
+     */
+    public const TRANSIENT_REG_PREFIX = 'webcareproscan_aff_reg_';
+
+    /**
+     * Transient prefix for payout/portal request rate limiting per IP.
+     */
+    public const TRANSIENT_PAYOUT_PREFIX = 'webcareproscan_aff_pay_';
+
+    /**
+     * Non-navigation Fetch Destinations indicative of hidden cookie-stuffing pixels/frames.
+     *
+     * @var array<int, string>
+     */
+    private const COOKIE_STUFFING_DESTS = [
+        'image',
+        'iframe',
+        'frame',
+        'script',
+        'style',
+        'audio',
+        'video',
+        'object',
+        'embed',
+        'font',
+        'track',
+        'worker',
+        'sharedworker',
+        'serviceworker',
+    ];
+
+    /**
+     * Sensitive affiliate financial/payout admin AJAX actions.
+     *
+     * @var array<int, string>
+     */
+    public const SENSITIVE_FINANCIAL_AJAX_ACTIONS = [
+        'affwp_pay_referral',
+        'affwp_pay_referral_preview',
+        'affwp_ajax_bulk_pay_drawer_preview',
+        'affwp_ajax_bulk_pay_create_batch',
+        'affwp_ajax_set_affiliate_status',
+        'affwp_set_referral_status',
+        'affwp_process_batch_request',
+        'affwp_process_batch_import',
+    ];
+
+    /**
+     * Affiliate referral tracking cookies checked during checkout self-referral correlation.
+     *
+     * @var array<int, string>
+     */
+    public const REFERRAL_COOKIE_KEYS = [
+        'affwp_ref',
+        'affwp_campaign',
+        'slicewp_aff',
+        'solid_affiliate_ref',
+        'yith_wcaf_referral_token',
+        'uap_referral',
+        'waf_aff_ref',
+    ];
+
+    /**
      * Known referral query parameters used across major affiliate suites.
      */
     public const REFERRAL_PARAM_KEYS = [
@@ -118,6 +186,28 @@ class AffiliateSecurityEngine {
     private static bool $early_json_inspected = false;
 
     /**
+     * Request-scoped flag tracking visit suppression (resettable in synthetic test suites).
+     */
+    private static bool $request_visit_suppressed = false;
+
+    /**
+     * Check whether affiliate visit persistence has been suppressed for the current request.
+     */
+    public static function is_visit_suppressed(): bool {
+        return self::$request_visit_suppressed
+            || (!defined('WEBCAREPROSCAN_TESTING') && defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT') && WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT)
+            || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING && defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT') && WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT);
+    }
+
+    /**
+     * Reset request-scoped state between synthetic unit tests.
+     */
+    public static function reset_request_state(): void {
+        self::$request_visit_suppressed = false;
+        self::$early_json_inspected = false;
+    }
+
+    /**
      * Check whether early firewall inspection has processed a JSON body on the current request.
      */
     public static function is_early_json_inspected(): bool {
@@ -169,8 +259,13 @@ class AffiliateSecurityEngine {
         // Hook into SliceWP visit validation filter
         add_filter('slicewp_is_valid_visit', [__CLASS__, 'filter_slicewp_is_valid_visit'], 10, 2);
 
-        // Hook into AffiliateWP registration anti-spam validation
+        // Hook into Solid Affiliate & YITH WooCommerce Affiliates visit validation filters
+        add_filter('solid_affiliate/is_valid_visit', [__CLASS__, 'filter_generic_visit_suppression'], 10, 2);
+        add_filter('yith_wcaf_is_valid_visit', [__CLASS__, 'filter_generic_visit_suppression'], 10, 2);
+
+        // Hook into AffiliateWP & SliceWP registration anti-spam validation
         add_action('affwp_process_register_form', [__CLASS__, 'validate_affwp_registration'], 5);
+        add_action('slicewp_register_affiliate', [__CLASS__, 'validate_slicewp_registration'], 5);
     }
 
     /**
@@ -311,6 +406,7 @@ class AffiliateSecurityEngine {
     public static function invalidate_detection_cache(): void {
         delete_transient(self::TRANSIENT_AFFILIATE_STACK);
         self::$detected_ecosystem = null;
+        self::$request_visit_suppressed = false;
         $fresh = self::get_detected_ecosystem();
         self::sync_auto_activation_with_stack(!empty($fresh['is_active']));
     }
@@ -347,7 +443,8 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Evaluate referral parameter anti-injection and click-flood throttling for modular RequestPipeline evaluators.
+     * Evaluate referral parameter anti-injection, cookie-stuffing, self-referral, enumeration,
+     * click-flood throttling, and payout abuse for modular RequestPipeline evaluators.
      */
     public static function evaluate_request_verdict(RequestContext $ctx, array $settings): ?WafVerdict {
         if (empty($settings['waf_affiliate_shield_enabled'])) {
@@ -359,13 +456,37 @@ class AffiliateSecurityEngine {
             return null;
         }
 
+        // 0. Payout & Portal Financial Abuse Guard (applies even when referral query/form params are absent)
+        if ($settings['waf_affiliate_payout_abuse_guard'] ?? true) {
+            $payout_verdict = self::check_payout_and_portal_abuse($ctx);
+            if ($payout_verdict !== null) {
+                return $payout_verdict;
+            }
+        }
+
         $found_params = self::collect_referral_parameters(
             (array) $ctx->queryParams,
             (array) $ctx->formParams,
             (array) $ctx->jsonParams
         );
 
+        // Even without URL referral params, correlate checkout emails against affiliate referral cookies
         if (empty($found_params)) {
+            if (($settings['waf_affiliate_self_referral_guard'] ?? true) && self::detect_self_referral_context($ctx, [])) {
+                self::suppress_visit_recording_if_flooding(true);
+                self::log_affiliate_incident(
+                    'WAF-AFFILIATE-SELF-REFERRAL',
+                    'Affiliate Self-Referral Commission Fraud Shield (Rule #43)',
+                    self::translate_or_fallback(
+                        'Self-referral checkout attempt detected from IP %1$s matching affiliate cookie/account. Visit tracking suppressed cleanly without disrupting checkout.',
+                        [$ctx->ip]
+                    ),
+                    'Self-Referral Checkout Correlation',
+                    $ctx->ip,
+                    "IP: {$ctx->ip} URI: {$ctx->uri}",
+                    'throttled'
+                );
+            }
             return null;
         }
 
@@ -377,38 +498,158 @@ class AffiliateSecurityEngine {
                     WafAction::Block,
                     $injection_violation['id'] ?? 'WAF-AFFILIATE-INJECTION',
                     $injection_violation['description'] ?? 'Malicious payload detected in referral parameter.',
-                    array_merge($injection_violation, ['status_code' => 403])
+                    array_merge($injection_violation, ['category' => 'Affiliate Defense', 'status_code' => 403])
                 );
             }
         }
 
-        // 2. Click-Fraud & High-Velocity Visit Rate Limiter
+        // 2. Cookie-Stuffing & Prefetch Visit Suppression (Zero-False-Positive: never blocks normal navigation)
+        if (($settings['waf_affiliate_cookie_stuffing_armor'] ?? true) && ($stuff_reason = self::detect_cookie_stuffing_or_prefetch($ctx)) !== null) {
+            self::suppress_visit_recording_if_flooding(true);
+            $first_key = (string) array_key_first($found_params);
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-COOKIE-STUFF',
+                'Affiliate Cookie-Stuffing & Prefetch Visit Shield (Rule #43)',
+                self::translate_or_fallback(
+                    'Suppressed non-navigation affiliate referral tracking (%1$s) from IP %2$s to block cookie-stuffing pixels and speculative prefetches.',
+                    [$stuff_reason, $ctx->ip]
+                ),
+                'Fetch Metadata / Prefetch Cookie-Stuffing',
+                $stuff_reason,
+                "IP: {$ctx->ip} Param: {$first_key} Signal: {$stuff_reason}",
+                'throttled'
+            );
+            return null;
+        }
+
+        // 3. Self-Referral Attribution Guard
+        if (($settings['waf_affiliate_self_referral_guard'] ?? true) && self::detect_self_referral_context($ctx, $found_params)) {
+            self::suppress_visit_recording_if_flooding(true);
+            $first_key = (string) array_key_first($found_params);
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-SELF-REFERRAL',
+                'Affiliate Self-Referral Commission Fraud Shield (Rule #43)',
+                self::translate_or_fallback(
+                    'Self-referral click or signup correlation detected from IP %1$s on parameter %2$s. Affiliate visit attribution suppressed.',
+                    [$ctx->ip, $first_key]
+                ),
+                'Self-Referral Attribution Correlation',
+                $first_key,
+                "IP: {$ctx->ip} Param: {$first_key}",
+                'throttled'
+            );
+            return null;
+        }
+
+        // 4. Referral ID / Slug Enumeration Guard (distinct affiliate targets probed per IP in 60s)
+        if ($settings['waf_affiliate_enum_protection'] ?? true) {
+            $max_enum_ids = max(3, min(50, (int) ($settings['waf_affiliate_enum_max_ids_min'] ?? 8)));
+            $first_ref    = (string) reset($found_params);
+            if (self::track_referral_enumeration($ctx->ip, $first_ref, $max_enum_ids)) {
+                self::suppress_visit_recording_if_flooding(true);
+                $is_api_surface = $ctx->restRoute !== '' || $ctx->ajaxAction !== ''
+                    || str_contains($ctx->cleanUri, '/wp-json/')
+                    || str_contains($ctx->cleanUri, 'admin-ajax.php');
+
+                $desc = self::translate_or_fallback(
+                    'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Challenged suspicious bot and suppressed visit attribution.',
+                    [$ctx->ip, $max_enum_ids]
+                );
+
+                if ($is_api_surface) {
+                    return WafVerdict::rate_limit(
+                        'WAF-AFFILIATE-ENUMERATION',
+                        $desc,
+                        [
+                            'category'    => 'Affiliate Defense',
+                            'status_code' => 429,
+                            'rule'        => [
+                                'name'        => 'Affiliate Referral ID Enumeration Shield (Rule #43)',
+                                'match_type'  => 'Distinct Referral ID Burst',
+                                'match_value' => $ctx->ip,
+                                'payload'     => "IP: {$ctx->ip} Distinct IDs: >{$max_enum_ids}/min",
+                            ],
+                        ]
+                    );
+                }
+
+                return WafVerdict::challenge(
+                    'WAF-AFFILIATE-ENUMERATION',
+                    $desc,
+                    [
+                        'category'    => 'Affiliate Defense',
+                        'status_code' => 429,
+                        'rule'        => [
+                            'name'        => 'Affiliate Referral ID Enumeration Shield (Rule #43)',
+                            'match_type'  => 'Distinct Referral ID Burst',
+                            'match_value' => $ctx->ip,
+                            'payload'     => "IP: {$ctx->ip} Distinct IDs: >{$max_enum_ids}/min",
+                        ],
+                    ]
+                );
+            }
+        }
+
+        // 5. Click-Fraud & High-Velocity Visit Rate Limiter
         $max_clicks  = max(3, min(300, (int) ($settings['waf_affiliate_max_clicks_min'] ?? 10)));
         $is_flooding = self::track_referral_click_velocity($ctx->ip, $max_clicks);
 
         if (self::suppress_visit_recording_if_flooding($is_flooding)) {
-            $first_key     = array_key_first($found_params);
-            $can_translate = function_exists('did_action') && did_action('init');
-            /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
-            $desc_fmt = $can_translate
-                /* translators: 1: Client IP address, 2: Max allowed clicks per minute */
-                ? __('High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.', 'webcare-pro-security')
-                : 'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.';
-
-            $rule_triggered = [
-                'id'          => 'WAF-AFFILIATE-CLICK-FLOOD',
-                'name'        => 'Affiliate Referral Click-Flood & Database Bloat Shield (Rule #43)',
-                'category'    => 'Affiliate Defense',
-                'description' => sprintf($desc_fmt, $ctx->ip, $max_clicks),
-                'match_type'  => 'Referral Velocity Limit',
-                'match_value' => $ctx->ip,
-                'payload'     => "IP: {$ctx->ip} Param: {$first_key} Clicks: >{$max_clicks}/min",
-            ];
-
-            FirewallEngine::log_incident($rule_triggered, 'throttled');
+            $first_key = (string) array_key_first($found_params);
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-CLICK-FLOOD',
+                'Affiliate Referral Click-Flood & Database Bloat Shield (Rule #43)',
+                self::translate_or_fallback(
+                    'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.',
+                    [$ctx->ip, $max_clicks]
+                ),
+                'Referral Velocity Limit',
+                $ctx->ip,
+                "IP: {$ctx->ip} Param: {$first_key} Clicks: >{$max_clicks}/min",
+                'throttled'
+            );
         }
 
         return null;
+    }
+
+    /**
+     * Format a message safely with WordPress translation when init has fired, or raw English early in boot.
+     *
+     * @param string $template
+     * @param array<int, scalar> $args
+     */
+    private static function translate_or_fallback(string $template, array $args): string {
+        $can_translate = function_exists('did_action') && did_action('init') && function_exists('__');
+        // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText -- Centralized internal formatter for pre-init firewall messages.
+        $msg = $can_translate ? __($template, 'webcare-pro-security') : $template;
+        return vsprintf($msg, $args);
+    }
+
+    /**
+     * Record an affiliate defense incident cleanly into WAF logs.
+     */
+    private static function log_affiliate_incident(
+        string $id,
+        string $name,
+        string $description,
+        string $match_type,
+        string $match_value,
+        string $payload,
+        string $action = 'throttled'
+    ): void {
+        if (!class_exists(FirewallEngine::class) || !method_exists(FirewallEngine::class, 'log_incident')) {
+            return;
+        }
+        FirewallEngine::log_incident([
+            'id'          => $id,
+            'name'        => $name,
+            'category'    => 'Affiliate Defense',
+            'description' => $description,
+            'match_type'  => $match_type,
+            'match_value' => $match_value,
+            'payload'     => $payload,
+        ], $action);
     }
 
     /**
@@ -432,7 +673,14 @@ class AffiliateSecurityEngine {
 
         $content_type = isset($_SERVER['CONTENT_TYPE']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['CONTENT_TYPE']))) : '';
         $json_values  = [];
-        if (str_contains($content_type, 'application/json') && (str_contains($request_uri, 'affwp') || str_contains($request_uri, 'slicewp') || str_contains($request_uri, 'solid-affiliate'))) {
+        $uri_lower    = strtolower($request_uri);
+        $is_aff_json  = str_contains($uri_lower, 'affwp')
+            || str_contains($uri_lower, 'slicewp')
+            || str_contains($uri_lower, 'solid-affiliate')
+            || str_contains($uri_lower, 'yith-wcaf')
+            || str_contains($uri_lower, 'easy-affiliate')
+            || str_contains($uri_lower, '/uap/');
+        if (str_contains($content_type, 'application/json') && $is_aff_json) {
             $raw_json = @file_get_contents('php://input');
             if (is_string($raw_json) && $raw_json !== '' && strlen($raw_json) <= 131072) {
                 $decoded = json_decode($raw_json, true);
@@ -593,7 +841,29 @@ class AffiliateSecurityEngine {
             }
         }
 
-        // 2. Click-Fraud & High-Velocity Visit Rate Limiter (Default: 10 referral clicks/min per IP)
+        // 2. Referral ID / Slug Enumeration Guard for REST JSON visit submissions
+        if (($settings['waf_affiliate_enum_protection'] ?? true) && $track_click_velocity) {
+            $max_enum_ids = max(3, min(50, (int) ($settings['waf_affiliate_enum_max_ids_min'] ?? 8)));
+            $first_ref    = (string) reset($found_params);
+            if (self::track_referral_enumeration($client_ip, $first_ref, $max_enum_ids)) {
+                self::suppress_visit_recording_if_flooding(true);
+                self::log_affiliate_incident(
+                    'WAF-AFFILIATE-ENUMERATION',
+                    'Affiliate Referral ID Enumeration Shield (Rule #43)',
+                    self::translate_or_fallback(
+                        'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Suppressed visit attribution.',
+                        [$client_ip, $max_enum_ids]
+                    ),
+                    'Distinct Referral ID Burst',
+                    $client_ip,
+                    "IP: {$client_ip} Distinct IDs: >{$max_enum_ids}/min",
+                    'throttled'
+                );
+                return;
+            }
+        }
+
+        // 3. Click-Fraud & High-Velocity Visit Rate Limiter (Default: 10 referral clicks/min per IP)
         // Gated on waf_affiliate_shield_enabled (active whenever Rule #43 is enabled)
         if (!$track_click_velocity) {
             return;
@@ -671,11 +941,14 @@ class AffiliateSecurityEngine {
             return false;
         }
 
-        if (!defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT')) {
-            define('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT', true);
+        self::$request_visit_suppressed = true;
+        if (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) {
+            if (!defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT')) {
+                define('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT', true);
+            }
         }
 
-        return defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT') && WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT;
+        return true;
     }
 
     /**
@@ -802,6 +1075,295 @@ class AffiliateSecurityEngine {
     }
 
     /**
+     * Retrieve a normalized HTTP header value from RequestContext or superglobals.
+     */
+    private static function get_request_header(RequestContext $ctx, string $header_name): string {
+        $lower = strtolower($header_name);
+        if (isset($ctx->headers[$lower]) && is_string($ctx->headers[$lower])) {
+            return trim(sanitize_text_field($ctx->headers[$lower]));
+        }
+
+        $server_key = 'HTTP_' . strtoupper(str_replace('-', '_', $lower));
+        if (isset($ctx->server[$server_key]) && is_string($ctx->server[$server_key])) {
+            return trim(sanitize_text_field($ctx->server[$server_key]));
+        }
+
+        if (isset($_SERVER[$server_key]) && is_string($_SERVER[$server_key])) {
+            return trim(sanitize_text_field(wp_unslash($_SERVER[$server_key])));
+        }
+
+        return '';
+    }
+
+    /**
+     * Detect invisible cookie-stuffing pixels/iframes (Fetch Metadata) and speculative prefetches.
+     */
+    public static function detect_cookie_stuffing_or_prefetch(RequestContext $ctx): ?string {
+        $sec_dest = strtolower(self::get_request_header($ctx, 'sec-fetch-dest'));
+        $sec_site = strtolower(self::get_request_header($ctx, 'sec-fetch-site'));
+
+        $clean_route = trim(strtolower($ctx->restRoute !== '' ? $ctx->restRoute : $ctx->cleanUri), '/');
+        if (str_starts_with($clean_route, 'wp-json/')) {
+            $clean_route = substr($clean_route, 8);
+        }
+        $is_api_route = str_contains($clean_route, 'admin-ajax.php')
+            || self::is_public_affiliate_rest_route($clean_route, $ctx->method);
+
+        if (!$is_api_route) {
+            if ($sec_dest !== '' && in_array($sec_dest, self::COOKIE_STUFFING_DESTS, true)) {
+                return 'sec-fetch-dest:' . $sec_dest;
+            }
+            if ($sec_dest === 'empty' && $sec_site === 'cross-site') {
+                return 'cross-site-background-fetch';
+            }
+        }
+
+        foreach (['sec-purpose', 'purpose', 'x-moz'] as $prefetch_hdr) {
+            $val = strtolower(self::get_request_header($ctx, $prefetch_hdr));
+            if ($val !== '' && (str_contains($val, 'prefetch') || str_contains($val, 'prerender'))) {
+                return $prefetch_hdr . ':' . $val;
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Detect self-referral attempts across logged-in sessions or checkout billing emails matching affiliate cookies/params.
+     *
+     * @param RequestContext $ctx
+     * @param array<string, mixed> $found_params
+     */
+    public static function detect_self_referral_context(RequestContext $ctx, array $found_params): bool {
+        $candidate_refs = [];
+        foreach ($found_params as $val) {
+            if (is_scalar($val) && trim((string) $val) !== '') {
+                $candidate_refs[] = trim((string) $val);
+            }
+        }
+        foreach (self::REFERRAL_COOKIE_KEYS as $cookie_key) {
+            if (!empty($ctx->cookies[$cookie_key]) && is_scalar($ctx->cookies[$cookie_key])) {
+                $candidate_refs[] = trim((string) $ctx->cookies[$cookie_key]);
+            }
+        }
+
+        if (empty($candidate_refs)) {
+            return false;
+        }
+        $candidate_refs = array_values(array_unique($candidate_refs));
+
+        // 1. Check current logged-in user against referenced affiliate
+        $logged_in_uid = 0;
+        if (($ctx->isLoggedIn || (function_exists('is_user_logged_in') && is_user_logged_in())) && function_exists('get_current_user_id')) {
+            $logged_in_uid = (int) get_current_user_id();
+        }
+        if ($logged_in_uid > 0 && self::user_matches_any_affiliate_ref($logged_in_uid, $candidate_refs)) {
+            return true;
+        }
+
+        // 2. Correlate guest checkout email (WooCommerce / EDD / forms) against tracked affiliate cookies/params
+        $checkout_email = '';
+        foreach (['billing_email', 'edd_email', 'email', 'user_email'] as $email_key) {
+            if (!empty($ctx->formParams[$email_key]) && is_string($ctx->formParams[$email_key])) {
+                $checkout_email = sanitize_email($ctx->formParams[$email_key]);
+                break;
+            }
+            if (!empty($ctx->jsonParams[$email_key]) && is_string($ctx->jsonParams[$email_key])) {
+                $checkout_email = sanitize_email($ctx->jsonParams[$email_key]);
+                break;
+            }
+        }
+        if ($checkout_email === '' && !empty($ctx->jsonParams['billing_address']['email']) && is_string($ctx->jsonParams['billing_address']['email'])) {
+            $checkout_email = sanitize_email($ctx->jsonParams['billing_address']['email']);
+        }
+
+        if ($checkout_email !== '' && function_exists('get_user_by')) {
+            $checkout_user = get_user_by('email', $checkout_email);
+            if ($checkout_user && !empty($checkout_user->ID) && self::user_matches_any_affiliate_ref((int) $checkout_user->ID, $candidate_refs)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve whether a WordPress user ID owns or corresponds to any supplied affiliate reference.
+     *
+     * @param int $user_id
+     * @param array<int, string> $refs
+     */
+    private static function user_matches_any_affiliate_ref(int $user_id, array $refs): bool {
+        if ($user_id <= 0 || empty($refs)) {
+            return false;
+        }
+
+        if (function_exists('affwp_get_affiliate_by')) {
+            $aff = affwp_get_affiliate_by('user_id', $user_id);
+            if ($aff && is_object($aff)) {
+                $aff_id = (string) ($aff->affiliate_id ?? $aff->ID ?? '');
+                foreach ($refs as $ref) {
+                    if ($aff_id !== '' && strcasecmp($ref, $aff_id) === 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (function_exists('slicewp_get_affiliate_by_user_id')) {
+            $slice_aff = slicewp_get_affiliate_by_user_id($user_id);
+            if ($slice_aff && is_object($slice_aff) && method_exists($slice_aff, 'get')) {
+                $slice_id = (string) $slice_aff->get('id');
+                foreach ($refs as $ref) {
+                    if ($slice_id !== '' && strcasecmp($ref, $slice_id) === 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (function_exists('get_userdata')) {
+            $user = get_userdata($user_id);
+            if ($user && !empty($user->user_login)) {
+                foreach ($refs as $ref) {
+                    if (strcasecmp($ref, (string) $user->user_login) === 0) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Guard high-risk affiliate payout and portal mutation endpoints against unauthenticated calls or bursts.
+     */
+    public static function check_payout_and_portal_abuse(RequestContext $ctx): ?WafVerdict {
+        $ajax_action = strtolower(trim($ctx->ajaxAction !== '' ? $ctx->ajaxAction : (string) ($ctx->formParams['action'] ?? $ctx->queryParams['action'] ?? '')));
+        $is_logged_in = $ctx->isLoggedIn || (function_exists('is_user_logged_in') && is_user_logged_in());
+
+        if ($ajax_action !== '' && in_array($ajax_action, self::SENSITIVE_FINANCIAL_AJAX_ACTIONS, true)) {
+            if (!$is_logged_in) {
+                return WafVerdict::block(
+                    'WAF-AFFILIATE-PAYOUT-ABUSE',
+                    self::translate_or_fallback(
+                        'Unauthenticated request to privileged affiliate payout or batch AJAX handler (%1$s) blocked.',
+                        [$ajax_action]
+                    ),
+                    [
+                        'category'    => 'Affiliate Defense',
+                        'status_code' => 403,
+                        'rule'        => [
+                            'name'        => 'Affiliate Payout & Batch Financial Guard (Rule #43)',
+                            'match_type'  => 'Unauthenticated Financial AJAX Probe',
+                            'match_value' => $ajax_action,
+                            'payload'     => "IP: {$ctx->ip} AJAX: {$ajax_action}",
+                        ],
+                    ]
+                );
+            }
+        }
+
+        $clean_route = trim(strtolower($ctx->restRoute !== '' ? $ctx->restRoute : $ctx->cleanUri), '/');
+        if (str_starts_with($clean_route, 'wp-json/')) {
+            $clean_route = substr($clean_route, 8);
+        }
+
+        $is_payout_portal_route = str_starts_with($clean_route, 'affwp-portal/v1/payouts/request')
+            || str_starts_with($clean_route, 'affwp/v1/payouts');
+        $method = strtoupper($ctx->method);
+
+        if ($is_payout_portal_route && in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            $exceeded = self::track_scoped_velocity(self::TRANSIENT_PAYOUT_PREFIX, 'affiliate_payout', $ctx->ip, 5, 600);
+            if ($exceeded) {
+                return WafVerdict::rate_limit(
+                    'WAF-AFFILIATE-PAYOUT-ABUSE',
+                    self::translate_or_fallback(
+                        'Excessive affiliate payout mutation velocity from IP %1$s (%2$s). Request throttled for financial safety.',
+                        [$ctx->ip, $clean_route]
+                    ),
+                    [
+                        'category'    => 'Affiliate Defense',
+                        'status_code' => 429,
+                        'rule'        => [
+                            'name'        => 'Affiliate Payout & Portal Velocity Shield (Rule #43)',
+                            'match_type'  => 'Payout API Velocity Limit',
+                            'match_value' => $ctx->ip,
+                            'payload'     => "IP: {$ctx->ip} Route: {$clean_route}",
+                        ],
+                    ]
+                );
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Track distinct affiliate referral IDs/slugs probed by one IP within a 60s sliding window.
+     */
+    public static function track_referral_enumeration(string $client_ip, string $ref_value, int $max_distinct = 8): bool {
+        if ($client_ip === '' || $client_ip === '127.0.0.1' || $client_ip === '::1') {
+            return false;
+        }
+        $normalized = strtolower(trim($ref_value));
+        if ($normalized === '') {
+            return false;
+        }
+
+        $transient_key = self::TRANSIENT_ENUM_PREFIX . md5($client_ip);
+        $entry         = get_transient($transient_key);
+        $now           = time();
+
+        if (!is_array($entry) || empty($entry['seen']) || !is_array($entry['seen']) || (($entry['expires_at'] ?? 0) <= $now)) {
+            $entry = [
+                'seen'       => [],
+                'expires_at' => $now + 60,
+            ];
+        }
+
+        $ref_hash = substr(hash('sha256', $normalized), 0, 12);
+        if (!isset($entry['seen'][$ref_hash])) {
+            if (count($entry['seen']) < ($max_distinct + 5)) {
+                $entry['seen'][$ref_hash] = $now;
+                set_transient($transient_key, $entry, 60);
+            }
+        }
+
+        return count($entry['seen']) >= $max_distinct;
+    }
+
+    /**
+     * Shared IP-scoped velocity helper backed by AdaptiveRateLimiter or WordPress transients.
+     */
+    private static function track_scoped_velocity(string $transient_prefix, string $bucket, string $client_ip, int $limit, int $window_sec): bool {
+        if ($client_ip === '' || $client_ip === '127.0.0.1' || $client_ip === '::1') {
+            return false;
+        }
+
+        if (class_exists('\\WebCareProScanner\\Firewall\\AdaptiveRateLimiter')) {
+            $res = \WebCareProScanner\Firewall\AdaptiveRateLimiter::check_bucket_velocity(
+                $bucket,
+                $client_ip,
+                $limit,
+                $window_sec
+            );
+            return empty($res['allowed']);
+        }
+
+        $transient_key = $transient_prefix . md5($client_ip);
+        $current_hits  = (int) get_transient($transient_key);
+
+        if ($current_hits >= $limit) {
+            return true;
+        }
+
+        set_transient($transient_key, $current_hits + 1, $window_sec);
+        return false;
+    }
+
+    /**
      * Track client IP referral clicks in a sliding 60-second window.
      *
      * @param string $client_ip
@@ -809,29 +1371,7 @@ class AffiliateSecurityEngine {
      * @return bool True if client exceeded velocity limit, false if allowed.
      */
     public static function track_referral_click_velocity(string $client_ip, int $max_clicks): bool {
-        if ($client_ip === '' || $client_ip === '127.0.0.1' || $client_ip === '::1') {
-            return false;
-        }
-
-        if (class_exists('\\WebCareProScanner\\Firewall\\AdaptiveRateLimiter')) {
-            $bucket = \WebCareProScanner\Firewall\AdaptiveRateLimiter::check_bucket_velocity(
-                'affiliate_click',
-                $client_ip,
-                $max_clicks,
-                60
-            );
-            return empty($bucket['allowed']);
-        }
-
-        $transient_key = self::TRANSIENT_CLICK_PREFIX . md5($client_ip);
-        $current_hits  = (int) get_transient($transient_key);
-
-        if ($current_hits >= $max_clicks) {
-            return true;
-        }
-
-        set_transient($transient_key, $current_hits + 1, 60);
-        return false;
+        return self::track_scoped_velocity(self::TRANSIENT_CLICK_PREFIX, 'affiliate_click', $client_ip, $max_clicks, 60);
     }
 
     /**
@@ -865,6 +1405,8 @@ class AffiliateSecurityEngine {
             'sqlmap',
             'nikto',
             'nmap',
+            'puppeteer',
+            'playwright',
         ];
 
         foreach ($headless_signatures as $sig) {
@@ -877,26 +1419,42 @@ class AffiliateSecurityEngine {
     }
 
     /**
+     * Shared runtime check for visit-tracking filters across AffiliateWP, SliceWP, Solid Affiliate, and YITH.
+     */
+    private static function should_suppress_visit_hook($visit_data = null): bool {
+        if (self::is_visit_suppressed()) {
+            return true;
+        }
+
+        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
+        if (self::is_headless_or_scraping_agent($ua)) {
+            return true;
+        }
+
+        $settings = SettingsManager::get_settings();
+        if (($settings['waf_affiliate_self_referral_guard'] ?? true) && is_array($visit_data) && function_exists('get_current_user_id')) {
+            $uid = (int) get_current_user_id();
+            $aff_ref = (string) ($visit_data['affiliate_id'] ?? $visit_data['affiliate'] ?? '');
+            if ($uid > 0 && $aff_ref !== '' && self::user_matches_any_affiliate_ref($uid, [$aff_ref])) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Filter AffiliateWP visit logging (`affwp_tracking_is_valid_visit`).
-     *
-     * If click-flooding was detected for this connection, return false so AffiliateWP
-     * skips the database INSERT, preventing database bloat and fake analytics.
      *
      * @param bool $is_valid
      * @param array|null $visit_data
      * @return bool
      */
     public static function filter_affwp_is_valid_visit($is_valid, $visit_data = null): bool {
-        if (defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT') && WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT) {
+        if (!$is_valid || self::should_suppress_visit_hook($visit_data)) {
             return false;
         }
-
-        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-        if (self::is_headless_or_scraping_agent($ua)) {
-            return false;
-        }
-
-        return (bool) $is_valid;
+        return true;
     }
 
     /**
@@ -907,23 +1465,31 @@ class AffiliateSecurityEngine {
      * @return bool
      */
     public static function filter_slicewp_is_valid_visit($is_valid, $data = null): bool {
-        if (defined('WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT') && WEBCAREPROSCAN_SUPPRESS_AFFILIATE_VISIT) {
+        if (!$is_valid || self::should_suppress_visit_hook($data)) {
             return false;
         }
+        return true;
+    }
 
-        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-        if (self::is_headless_or_scraping_agent($ua)) {
+    /**
+     * Generic visit validation filter for Solid Affiliate & YITH WooCommerce Affiliates.
+     *
+     * @param bool $is_valid
+     * @param mixed $data
+     * @return bool
+     */
+    public static function filter_generic_visit_suppression($is_valid, $data = null): bool {
+        if (!$is_valid || self::should_suppress_visit_hook($data)) {
             return false;
         }
-
-        return (bool) $is_valid;
+        return true;
     }
 
     /**
      * Validate AffiliateWP Direct Link Tracking referer integrity.
      *
-     * Drops attribution if a direct link visit arrives with an empty User-Agent
-     * or known automated crawler signature.
+     * Drops attribution if a direct link visit arrives via headless/scraper UA,
+     * HEAD/prefetch probe, or missing/non-external Referer domain.
      *
      * @param bool $is_valid
      * @param array $args
@@ -939,43 +1505,150 @@ class AffiliateSecurityEngine {
             return (bool) $is_valid;
         }
 
-        // Headless requests with no User-Agent or curl probes cannot be genuine browser referrals
-        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT']))) : '';
-        if ($ua === '' || str_starts_with(strtolower($ua), 'curl/') || str_starts_with(strtolower($ua), 'python-requests')) {
+        $method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+        $ua     = isset($_SERVER['HTTP_USER_AGENT']) ? trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT']))) : '';
+
+        if ($method === 'HEAD' || self::is_headless_or_scraping_agent($ua)) {
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-SPOOF',
+                'Affiliate Direct Link Tracking Referer Integrity Armor (Rule #43)',
+                self::translate_or_fallback(
+                    'Blocked direct link attribution from automated or HEAD probe (%1$s).',
+                    [$ua !== '' ? substr($ua, 0, 80) : 'empty-ua']
+                ),
+                'Direct Link Headless / Prefetch Spoof',
+                substr($ua !== '' ? $ua : 'empty-ua', 0, 60),
+                "Method: {$method} UA: " . substr($ua, 0, 80),
+                'throttled'
+            );
             return false;
         }
 
-        return (bool) $is_valid;
+        $referer      = isset($_SERVER['HTTP_REFERER']) ? trim(esc_url_raw(wp_unslash($_SERVER['HTTP_REFERER']))) : '';
+        $referer_host = $referer !== '' ? strtolower((string) wp_parse_url($referer, PHP_URL_HOST)) : '';
+        $home_host    = function_exists('home_url') ? strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST)) : '';
+
+        if ($referer_host === '' || ($home_host !== '' && $referer_host === $home_host)) {
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-SPOOF',
+                'Affiliate Direct Link Tracking Referer Integrity Armor (Rule #43)',
+                self::translate_or_fallback(
+                    'Dropped direct link attribution with missing or self-loopback Referer (%1$s).',
+                    [$referer_host !== '' ? $referer_host : 'missing']
+                ),
+                'Direct Link Invalid Referer Domain',
+                $referer_host !== '' ? $referer_host : 'missing',
+                'Referer: ' . ($referer !== '' ? $referer : 'none'),
+                'throttled'
+            );
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Validate an affiliate registration request across email, UA, and IP velocity.
+     *
+     * @return string|null Error message when rejected, null if clean.
+     */
+    private static function inspect_affiliate_registration(string $email_field): ?string {
+        $settings = SettingsManager::get_settings();
+        if (empty($settings['waf_affiliate_reg_spam_protection'])) {
+            return null;
+        }
+
+        $client_ip = class_exists(FirewallEngine::class) && method_exists(FirewallEngine::class, 'get_client_ip')
+            ? FirewallEngine::get_client_ip()
+            : '127.0.0.1';
+        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT']))) : '';
+
+        if (self::is_headless_or_scraping_agent($ua)) {
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-SPAM-REG',
+                'Affiliate Registration Anti-Spam Gate (Rule #43)',
+                self::translate_or_fallback(
+                    'Blocked automated affiliate signup from headless/CLI client (%1$s) on IP %2$s.',
+                    [$ua !== '' ? substr($ua, 0, 60) : 'empty-ua', $client_ip]
+                ),
+                'Headless Bot Signup',
+                substr($ua !== '' ? $ua : 'empty-ua', 0, 60),
+                "IP: {$client_ip} UA: " . substr($ua, 0, 80),
+                'blocked'
+            );
+            return self::translate_or_fallback('Automated affiliate registration attempts are not permitted.', []);
+        }
+
+        if (self::track_scoped_velocity(self::TRANSIENT_REG_PREFIX, 'affiliate_reg', $client_ip, 3, 3600)) {
+            self::log_affiliate_incident(
+                'WAF-AFFILIATE-SPAM-REG',
+                'Affiliate Registration Anti-Spam Gate (Rule #43)',
+                self::translate_or_fallback(
+                    'Affiliate registration rate limit exceeded from IP %1$s (max 3/hour).',
+                    [$client_ip]
+                ),
+                'Affiliate Signup Velocity Limit',
+                $client_ip,
+                "IP: {$client_ip}",
+                'blocked'
+            );
+            return self::translate_or_fallback('Too many affiliate registration attempts from your IP. Please try again later.', []);
+        }
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Registration firewall gate runs alongside plugin form validation.
+        $email = isset($_POST[$email_field]) ? sanitize_email(wp_unslash($_POST[$email_field])) : '';
+        if ($email !== '' && str_contains($email, '@')) {
+            $domain = strtolower((string) substr((string) strrchr($email, '@'), 1));
+            if (in_array($domain, FirewallEngine::DISPOSABLE_EMAIL_DOMAINS, true)) {
+                self::log_affiliate_incident(
+                    'WAF-AFFILIATE-SPAM-REG',
+                    'Affiliate Registration Anti-Spam Gate (Rule #43)',
+                    self::translate_or_fallback(
+                        'Blocked affiliate registration using disposable email domain (%1$s) from IP %2$s.',
+                        [$domain, $client_ip]
+                    ),
+                    'Disposable Email Provider',
+                    $domain,
+                    "IP: {$client_ip} Domain: {$domain}",
+                    'blocked'
+                );
+                return self::translate_or_fallback('Disposable or temporary email addresses are not permitted for affiliate registration.', []);
+            }
+        }
+
+        return null;
     }
 
     /**
      * Anti-Spam Gate for AffiliateWP Registration (`affwp_process_register_form`).
      *
-     * Checks for bot velocity, honeypots, and disposable throwaway email addresses.
-     *
      * @param array $data
      * @return void
      */
     public static function validate_affwp_registration($data): void {
-        $settings = SettingsManager::get_settings();
-        if (empty($settings['waf_affiliate_reg_spam_protection'])) {
+        $err_msg = self::inspect_affiliate_registration('affwp_user_email');
+        if ($err_msg === null || !function_exists('affiliate_wp')) {
             return;
         }
 
-        // Check for disposable throwaway email domains
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing
-        $email = isset($_POST['affwp_user_email']) ? sanitize_email(wp_unslash($_POST['affwp_user_email'])) : '';
-        if (!empty($email) && str_contains($email, '@')) {
-            $domain = strtolower(substr(strrchr($email, '@'), 1));
-            if (in_array($domain, FirewallEngine::DISPOSABLE_EMAIL_DOMAINS, true) && function_exists('affiliate_wp')) {
-                $affwp = affiliate_wp();
-                $err_msg = __('Disposable or temporary email addresses are not permitted for affiliate registration.', 'webcare-pro-security');
-                if (isset($affwp->register->errors) && is_object($affwp->register->errors) && method_exists($affwp->register->errors, 'add')) {
-                    $affwp->register->errors->add('webcare_disposable_email', $err_msg);
-                } elseif (isset($affwp->login->errors) && is_object($affwp->login->errors) && method_exists($affwp->login->errors, 'add')) {
-                    $affwp->login->errors->add('webcare_disposable_email', $err_msg);
-                }
-            }
+        $affwp = affiliate_wp();
+        if (isset($affwp->register->errors) && is_object($affwp->register->errors) && method_exists($affwp->register->errors, 'add')) {
+            $affwp->register->errors->add('webcare_spam_reg', $err_msg);
+        } elseif (isset($affwp->login->errors) && is_object($affwp->login->errors) && method_exists($affwp->login->errors, 'add')) {
+            $affwp->login->errors->add('webcare_spam_reg', $err_msg);
+        }
+    }
+
+    /**
+     * Anti-Spam Gate for SliceWP Registration (`slicewp_register_affiliate`).
+     *
+     * @param mixed $data
+     * @return void
+     */
+    public static function validate_slicewp_registration($data = null): void {
+        $err_msg = self::inspect_affiliate_registration('user_email');
+        if ($err_msg !== null && function_exists('slicewp_add_user_notices') && function_exists('wp_die')) {
+            wp_die(esc_html($err_msg), esc_html__('Registration Blocked', 'webcare-pro-security'), ['response' => 403]);
         }
     }
 

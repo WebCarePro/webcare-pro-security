@@ -519,7 +519,75 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
                   Direct Link Tracking Referer Integrity
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                  Prevents fake commission credits from automated curl probes or missing browser User-Agents.
+                  Prevents fake commission credits from automated crawlers, HEAD probes, or missing/self Referer headers.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_cookie_stuffing_armor !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_cookie_stuffing_armor: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Cookie-Stuffing &amp; Prefetch Shield
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Silently drops hidden pixel, iframe, and speculative prefetch referral tracking without interrupting shoppers.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_self_referral_guard !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_self_referral_guard: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Self-Referral Commission Fraud Guard
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Neutralizes self-referral tracking when a logged-in user or checkout email belongs to the referenced affiliate.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_enum_protection !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_enum_protection: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Referral ID Enumeration Shield (PoW)
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Challenges bots cycling multiple distinct referral codes per minute with invisible WebCrypto Proof-of-Work.
+                </div>
+              </div>
+            </label>
+
+            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', padding: '12px', borderRadius: '8px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={wafAdvanced.waf_affiliate_payout_abuse_guard !== false}
+                onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_affiliate_payout_abuse_guard: e.target.checked }))}
+                style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
+              />
+              <div>
+                <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                  Payout &amp; Portal Financial Abuse Guard
+                </div>
+                <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  Blocks unauthenticated financial AJAX probes and rate-limits affiliate payout API requests.
                 </div>
               </div>
             </label>
