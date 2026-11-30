@@ -54,6 +54,15 @@ class ThreatScoreTracker {
     /** @var bool Deterministic lock-contention test hook */
     public static bool $simulate_lock_failure_in_tests = false;
 
+    /** @var bool Deterministic short-write test hook */
+    public static bool $simulate_short_write_in_tests = false;
+
+    /** @var bool Deterministic flush-failure test hook */
+    public static bool $simulate_flush_failure_in_tests = false;
+
+    /** @var bool Deterministic atomic-rename failure test hook */
+    public static bool $simulate_rename_failure_in_tests = false;
+
     // Exponential Decay Parameters
     public const HALF_LIFE_SECONDS    = 900;       // 15 minutes
     public const DECAY_LAMBDA         = 0.0007701635; // ln(2) / 900
@@ -175,81 +184,136 @@ class ThreatScoreTracker {
     }
 
     /**
+     * Get current decayed threat score with explicit availability metadata.
+     *
+     * @return array{available: bool, score: ?float, reason: string}
+     */
+    public static function get_current_score_with_status(string $ip): array {
+        if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
+            return ['available' => true, 'score' => 0.0, 'reason' => 'loopback'];
+        }
+
+        // Whitelisted IPs and active shoppers always return 0.0 effective score
+        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($ip)) {
+            return ['available' => true, 'score' => 0.0, 'reason' => 'whitelisted'];
+        }
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session()) {
+            return ['available' => true, 'score' => 0.0, 'reason' => 'shopper'];
+        }
+
+        $res = self::get_ip_state_with_status($ip);
+        if (empty($res['available'])) {
+            return ['available' => false, 'score' => null, 'reason' => $res['reason']];
+        }
+
+        $state = $res['state'];
+        if (empty($state['score'])) {
+            return ['available' => true, 'score' => 0.0, 'reason' => $res['reason']];
+        }
+
+        $now = time();
+        $time_diff = max(0, $now - (int) ($state['time'] ?? $now));
+        $decayed = (float) $state['score'] * exp(-self::DECAY_LAMBDA * $time_diff);
+        return ['available' => true, 'score' => round(max(0.0, $decayed), 2), 'reason' => $res['reason']];
+    }
+
+    /**
      * Get current decayed threat score for an IP without adding a new event.
      *
      * @param string $ip
      * @return float
      */
     public static function get_current_score(string $ip): float {
+        $res = self::get_current_score_with_status($ip);
+        return (float) ($res['score'] ?? 0.0);
+    }
+
+    /**
+     * Resolve deterministic pre-flight enforcement action for an IP, propagating shard unavailability
+     * explicitly rather than silently collapsing unavailable state to 0.0.
+     *
+     * @return array{action: string, score: ?float, available: bool, status_code: int, reason: string}
+     */
+    public static function inspect_client_threat_decision(string $ip, string $request_uri = '', string $user_agent = ''): array {
         if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
-            return 0.0;
+            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'loopback'];
         }
 
-        // Whitelisted IPs and active shoppers always return 0.0 effective score
+        // 1. Respect IP Whitelist before evaluating score or issuing any block/challenge
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($ip)) {
-            return 0.0;
+            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'whitelisted'];
+        }
+
+        // 2. Exempt logged-in administrators and active WooCommerce shoppers
+        if (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can') && current_user_can('manage_options')) {
+            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'administrator'];
         }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session()) {
-            return 0.0;
+            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'shopper'];
         }
 
-        $state = self::get_ip_state($ip);
-        if (empty($state['score'])) {
-            return 0.0;
+        $score_res = self::get_current_score_with_status($ip);
+        if (empty($score_res['available'])) {
+            if (self::has_solved_pow_clearance($ip, $user_agent)) {
+                return ['action' => 'allow', 'score' => null, 'available' => false, 'status_code' => 200, 'reason' => 'pow_cleared_under_contention'];
+            }
+            if (self::is_api_or_ajax_request($request_uri)) {
+                return ['action' => 'throttle', 'score' => null, 'available' => false, 'status_code' => 429, 'reason' => $score_res['reason']];
+            }
+            return ['action' => 'challenge', 'score' => null, 'available' => false, 'status_code' => 403, 'reason' => $score_res['reason']];
         }
 
-        $now = time();
-        $time_diff = max(0, $now - (int) ($state['time'] ?? $now));
-        $decayed = (float) $state['score'] * exp(-self::DECAY_LAMBDA * $time_diff);
-        return round(max(0.0, $decayed), 2);
+        $score = (float) ($score_res['score'] ?? 0.0);
+        if ($score >= self::THRESHOLD_THROTTLE) {
+            return ['action' => 'throttle', 'score' => $score, 'available' => true, 'status_code' => 429, 'reason' => 'threshold_throttle'];
+        }
+        if ($score >= self::THRESHOLD_POW) {
+            if (self::has_solved_pow_clearance($ip, $user_agent)) {
+                return ['action' => 'allow', 'score' => $score, 'available' => true, 'status_code' => 200, 'reason' => 'pow_cleared'];
+            }
+            return ['action' => 'challenge', 'score' => $score, 'available' => true, 'status_code' => 403, 'reason' => 'threshold_pow'];
+        }
+
+        return ['action' => 'allow', 'score' => $score, 'available' => true, 'status_code' => 200, 'reason' => 'below_threshold'];
     }
 
     /**
      * Pre-flight check: evaluate client on early request entry.
-     * If score >= 85, drops connection immediately.
-     * If score >= 40, invokes WebCrypto PoW challenge.
+     * If score >= 85 (or API request under state unavailability without PoW clearance), rate limits with HTTP 429.
+     * If score >= 40 (or document request under state unavailability without PoW clearance), invokes WebCrypto PoW challenge.
      *
      * @param string $ip
      * @return void
      */
     public static function inspect_client_threat(string $ip): void {
-        if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+        $ua  = isset($_SERVER['HTTP_USER_AGENT']) && is_string($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
+
+        $decision = self::inspect_client_threat_decision($ip, $uri, $ua);
+        if ($decision['action'] === 'allow') {
             return;
         }
 
-        // 1. Respect IP Whitelist before evaluating score or issuing any block/challenge
-        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($ip)) {
-            return;
-        }
-
-        // 2. Exempt logged-in administrators and active WooCommerce shoppers
-        if (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can') && current_user_can('manage_options')) {
-            return;
-        }
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session()) {
-            return;
-        }
-
-        $score = self::get_current_score($ip);
-        if ($score <= 0.0) {
-            return;
-        }
-
-        // Tier 1: Severe threat (score >= 85) -> Temporary HTTP 429 Throttle (self-healing via decay)
-        if ($score >= self::THRESHOLD_THROTTLE) {
+        if ($decision['action'] === 'throttle') {
             status_header(429);
-            header('Retry-After: 60');
-            header('Content-Type: text/plain; charset=utf-8');
-            header('X-WebCare-Threat-Score: ' . $score);
-            echo 'Too Many Requests: Behavioral threat score threshold exceeded. Please wait 60 seconds and try again.';
+            if (!$decision['available']) {
+                header('Retry-After: 15');
+                header('Content-Type: text/plain; charset=utf-8');
+                header('X-WebCare-Threat-State: unavailable');
+                echo 'Too Many Requests: Threat state temporarily unavailable under lock contention. Please retry shortly or include a solved PoW token.';
+            } else {
+                header('Retry-After: 60');
+                header('Content-Type: text/plain; charset=utf-8');
+                header('X-WebCare-Threat-Score: ' . (string) $decision['score']);
+                echo 'Too Many Requests: Behavioral threat score threshold exceeded. Please wait 60 seconds and try again.';
+            }
             exit;
         }
 
-        // Tier 2: Suspicious probe velocity (40 <= score < 85) -> WebCrypto PoW Challenge
-        if ($score >= self::THRESHOLD_POW) {
-            if (class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
-                BotReconDefense::verify_or_challenge_client();
-            }
+        if ($decision['action'] === 'challenge' && class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
+            BotReconDefense::verify_or_challenge_client();
         }
     }
 
@@ -294,7 +358,42 @@ class ThreatScoreTracker {
             return null;
         }
 
-        $score = self::get_current_score($ip);
+        $score_res = self::get_current_score_with_status($ip);
+        if (empty($score_res['available'])) {
+            if (self::has_solved_pow_clearance($ip, $ctx->userAgent)) {
+                return null;
+            }
+
+            if (self::is_api_or_ajax_request($ctx->uri)) {
+                return WafVerdict::rate_limit(
+                    'WAF-THREAT-SCORE-UNAVAILABLE',
+                    function_exists('did_action') && did_action('init')
+                        ? __('Behavioral threat state is temporarily unavailable under contention. Retry shortly or present solved PoW clearance.', 'webcare-pro-security')
+                        : 'Behavioral threat state is temporarily unavailable under contention. Retry shortly or present solved PoW clearance.',
+                    [
+                        'category'          => 'Behavioral Threat Defense',
+                        'status_code'       => 429,
+                        'retry_after'       => 15,
+                        'state_unavailable' => true,
+                        'reason'            => $score_res['reason'],
+                    ]
+                );
+            }
+
+            return WafVerdict::challenge(
+                'WAF-THREAT-SCORE-UNAVAILABLE',
+                function_exists('did_action') && did_action('init')
+                    ? __('Behavioral threat state unavailable; WebCrypto Proof-of-Work verification required.', 'webcare-pro-security')
+                    : 'Behavioral threat state unavailable; WebCrypto Proof-of-Work verification required.',
+                [
+                    'category'          => 'Behavioral Threat Defense',
+                    'state_unavailable' => true,
+                    'reason'            => $score_res['reason'],
+                ]
+            );
+        }
+
+        $score = (float) ($score_res['score'] ?? 0.0);
         if ($score <= 0.0) {
             return null;
         }
@@ -317,23 +416,11 @@ class ThreatScoreTracker {
 
         // Tier 2: Suspicious behavioral velocity (40 <= score < 85) -> Step-up invisible WebCrypto PoW (or 429 on JSON APIs)
         if ($score >= self::THRESHOLD_POW) {
-            if (class_exists(BotReconDefense::class)) {
-                $cleared = BotReconDefense::has_valid_clearance_cookie($ip, $ctx->userAgent)
-                    || BotReconDefense::verify_and_clear_pow_header($ip, $ctx->userAgent);
-                if ($cleared) {
-                    return null;
-                }
+            if (self::has_solved_pow_clearance($ip, $ctx->userAgent)) {
+                return null;
             }
 
-            $request_uri = $ctx->uri;
-            $is_json = (function_exists('wp_is_json_request') && wp_is_json_request())
-                || (defined('REST_REQUEST') && REST_REQUEST)
-                || (function_exists('wp_doing_ajax') && wp_doing_ajax())
-                || str_contains($request_uri, '/wp-json/')
-                || str_contains($request_uri, 'rest_route=')
-                || str_contains($request_uri, 'wc-ajax=');
-
-            if ($is_json) {
+            if (self::is_api_or_ajax_request($ctx->uri)) {
                 return WafVerdict::rate_limit(
                     'WAF-THREAT-SCORE-JSON-RATELIMIT',
                     function_exists('did_action') && did_action('init')
@@ -361,6 +448,30 @@ class ThreatScoreTracker {
         }
 
         return null;
+    }
+
+    /**
+     * Check whether the client already presents a valid solved WebCrypto PoW clearance cookie or header.
+     */
+    private static function has_solved_pow_clearance(string $ip, string $user_agent): bool {
+        if (!class_exists(BotReconDefense::class)) {
+            return false;
+        }
+        return BotReconDefense::has_valid_clearance_cookie($ip, $user_agent)
+            || BotReconDefense::verify_and_clear_pow_header($ip, $user_agent);
+    }
+
+    /**
+     * Detect JSON / REST / AJAX / WooCommerce AJAX request surfaces.
+     */
+    private static function is_api_or_ajax_request(string $request_uri): bool {
+        return (function_exists('wp_is_json_request') && wp_is_json_request())
+            || (defined('REST_REQUEST') && REST_REQUEST)
+            || (function_exists('wp_doing_ajax') && wp_doing_ajax())
+            || str_contains($request_uri, '/wp-json/')
+            || str_contains($request_uri, 'rest_route=')
+            || str_contains($request_uri, 'wc-ajax=')
+            || str_contains($request_uri, 'admin-ajax.php');
     }
 
     /**
@@ -466,7 +577,15 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Atomically mutate one IP entry inside a bounded, locked JSON-PHP shard under flock(LOCK_EX).
+     * Resolve dedicated stable lock-file path so atomic rename() of data shards never splits lock inodes.
+     */
+    private static function get_lock_file_path(string $ip): string {
+        return self::get_shard_file_path($ip) . '.lock';
+    }
+
+    /**
+     * Atomically mutate one IP entry inside a bounded, locked JSON-PHP shard via stable sidecar lock +
+     * same-directory temp file + complete write verification + fflush() + atomic rename().
      *
      * @param string $ip
      * @param callable(array<string, mixed>|null, int): ?array<string, mixed> $mutator Returning null removes the entry.
@@ -477,21 +596,24 @@ class ThreatScoreTracker {
             return ['ok' => false, 'state' => null, 'reason' => 'simulated_lock_failure'];
         }
 
-        $file = self::get_shard_file_path($ip);
-        $dir  = dirname($file);
+        $file      = self::get_shard_file_path($ip);
+        $lock_file = self::get_lock_file_path($ip);
+        $dir       = dirname($file);
         if (!is_dir($dir) || !wp_is_writable($dir)) {
             return ['ok' => false, 'state' => null, 'reason' => 'shard_dir_unwritable'];
         }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $fp = @fopen($file, 'c+');
-        if (!$fp) {
-            return ['ok' => false, 'state' => null, 'reason' => 'shard_open_failed'];
+        $lock_fp = @fopen($lock_file, 'c+');
+        if (!$lock_fp) {
+            return ['ok' => false, 'state' => null, 'reason' => 'shard_lock_open_failed'];
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($lock_file, 0600);
 
         $locked = false;
         for ($i = 0; $i < 15; $i++) {
-            if (@flock($fp, LOCK_EX | LOCK_NB)) {
+            if (@flock($lock_fp, LOCK_EX | LOCK_NB)) {
                 $locked = true;
                 break;
             }
@@ -499,26 +621,26 @@ class ThreatScoreTracker {
         }
         if (!$locked) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
+            @fclose($lock_fp);
             return ['ok' => false, 'state' => null, 'reason' => 'lock_contention'];
         }
 
         try {
-            $raw = '';
-            while (!feof($fp)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-                $chunk = fread($fp, 8192);
-                if ($chunk === false) {
+            $store = [];
+            if (is_file($file)) {
+                if (!is_readable($file)) {
+                    return ['ok' => false, 'state' => null, 'reason' => 'shard_unreadable'];
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+                $raw = @file_get_contents($file);
+                if (!is_string($raw)) {
                     return ['ok' => false, 'state' => null, 'reason' => 'shard_read_failed'];
                 }
-                $raw .= $chunk;
-            }
-
-            $store = [];
-            if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
-                $parsed = json_decode(substr($raw, 15), true);
-                if (is_array($parsed)) {
-                    $store = $parsed;
+                if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
+                    $parsed = json_decode(substr($raw, 15), true);
+                    if (is_array($parsed)) {
+                        $store = $parsed;
+                    }
                 }
             }
 
@@ -541,23 +663,64 @@ class ThreatScoreTracker {
                 return ['ok' => false, 'state' => null, 'reason' => 'shard_encode_failed'];
             }
 
-            ftruncate($fp, 0);
-            rewind($fp);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            $written = fwrite($fp, "<?php exit; ?>\n" . $encoded);
-            fflush($fp);
+            $payload      = "<?php exit; ?>\n" . $encoded;
+            $expected_len = strlen($payload);
+            $tmp_file     = $file . '.tmp.' . bin2hex(random_bytes(6));
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $tmp_fp = @fopen($tmp_file, 'wb');
+            if (!$tmp_fp) {
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_temp_open_failed'];
+            }
+
+            $write_target = self::$simulate_short_write_in_tests ? substr($payload, 0, max(1, $expected_len - 5)) : $payload;
+            $target_len   = strlen($write_target);
+            $total_written = 0;
+            $write_ok      = true;
+
+            while ($total_written < $target_len) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                $chunk = @fwrite($tmp_fp, substr($write_target, $total_written));
+                if (!is_int($chunk) || $chunk <= 0) {
+                    $write_ok = false;
+                    break;
+                }
+                $total_written += $chunk;
+            }
+
+            if (!$write_ok || $total_written !== $expected_len) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($tmp_fp);
+                wp_delete_file($tmp_file);
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_short_write'];
+            }
+
+            $flushed = self::$simulate_flush_failure_in_tests ? false : @fflush($tmp_fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            $closed  = @fclose($tmp_fp);
+            if (!$flushed || !$closed) {
+                wp_delete_file($tmp_file);
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_flush_failed'];
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($tmp_file, 0600);
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+            $renamed = self::$simulate_rename_failure_in_tests ? false : @rename($tmp_file, $file);
+            if (!$renamed) {
+                wp_delete_file($tmp_file);
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_rename_failed'];
+            }
+
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($file, 0600);
 
-            if ($written === false) {
-                return ['ok' => false, 'state' => null, 'reason' => 'shard_write_failed'];
-            }
-
             return ['ok' => true, 'state' => $updated, 'reason' => 'persisted'];
         } finally {
-            @flock($fp, LOCK_UN);
+            @flock($lock_fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
+            @fclose($lock_fp);
         }
     }
 
@@ -649,7 +812,7 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Read IP state with explicit availability reporting from the authoritative locked shard.
+     * Read IP state with explicit availability reporting synchronized via the persistent shard lock file.
      *
      * @return array{available: bool, state: array<string, mixed>, reason: string}
      */
@@ -658,20 +821,23 @@ class ThreatScoreTracker {
             return ['available' => false, 'state' => [], 'reason' => 'simulated_lock_failure'];
         }
 
-        $file = self::get_shard_file_path($ip);
-        if (file_exists($file)) {
-            if (!is_readable($file)) {
+        $file      = self::get_shard_file_path($ip);
+        $lock_file = self::get_lock_file_path($ip);
+        if (is_file($file) || is_file($lock_file)) {
+            $dir = dirname($file);
+            if (!is_dir($dir) || !is_readable($dir)) {
                 return ['available' => false, 'state' => [], 'reason' => 'shard_unreadable'];
             }
+
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-            $fp = @fopen($file, 'r');
-            if (!$fp) {
-                return ['available' => false, 'state' => [], 'reason' => 'shard_open_failed'];
+            $lock_fp = @fopen($lock_file, 'c+');
+            if (!$lock_fp) {
+                return ['available' => false, 'state' => [], 'reason' => 'shard_lock_open_failed'];
             }
 
             $locked = false;
             for ($i = 0; $i < 8; $i++) {
-                if (@flock($fp, LOCK_SH | LOCK_NB)) {
+                if (@flock($lock_fp, LOCK_SH | LOCK_NB)) {
                     $locked = true;
                     break;
                 }
@@ -680,16 +846,30 @@ class ThreatScoreTracker {
 
             if (!$locked) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                @fclose($fp);
+                @fclose($lock_fp);
                 return ['available' => false, 'state' => [], 'reason' => 'lock_contention'];
             }
 
-            $raw = (string) stream_get_contents($fp);
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
+            try {
+                if (!is_file($file)) {
+                    $raw = '';
+                } else {
+                    if (!is_readable($file)) {
+                        return ['available' => false, 'state' => [], 'reason' => 'shard_unreadable'];
+                    }
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+                    $raw = @file_get_contents($file);
+                    if (!is_string($raw)) {
+                        return ['available' => false, 'state' => [], 'reason' => 'shard_read_failed'];
+                    }
+                }
+            } finally {
+                @flock($lock_fp, LOCK_UN);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($lock_fp);
+            }
 
-            if (str_starts_with($raw, "<?php exit; ?>\n")) {
+            if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
                 $parsed    = json_decode(substr($raw, 15), true);
                 $entry_key = substr(md5($ip), 0, 16);
                 if (is_array($parsed) && isset($parsed[$entry_key]) && is_array($parsed[$entry_key])) {
@@ -699,7 +879,9 @@ class ThreatScoreTracker {
                     }
                 }
             }
-            return ['available' => true, 'state' => [], 'reason' => 'shard_miss'];
+            if (is_file($file)) {
+                return ['available' => true, 'state' => [], 'reason' => 'shard_miss'];
+            }
         }
 
         $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);

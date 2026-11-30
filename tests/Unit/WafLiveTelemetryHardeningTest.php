@@ -513,6 +513,19 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
 
             $ctrl_logs = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => $ctrl_ip], 10, 0);
             $this->assertCount(0, $ctrl_logs['logs'], 'Admin control-plane Cloudflare rule deployment must not log false-positive bypassed SQLi alerts.');
+
+            // Narrow suppression: non-allowlisted admin routes (e.g. /mcp/execute or /auth/status) still record bypassed forensic telemetry
+            $_SERVER['REQUEST_URI'] = '/wp-json/webcare-pro-security/v1/auth/status';
+            \WebCareProScanner\Firewall\Core\ViolationResponder::handle_rule_violation([
+                'id'          => 'WAF-SQLI-INJECTION',
+                'name'        => 'SQL Injection',
+                'category'    => 'SQL Injection',
+                'description' => 'SQL pattern outside allowlisted payload control-plane routes.',
+            ], SettingsManager::get_settings(), $ctrl_ip, 403);
+
+            $nonCtrlLogs = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => $ctrl_ip], 10, 0);
+            $this->assertCount(1, $nonCtrlLogs['logs'], 'Non-allowlisted admin REST routes must retain bypassed WAF forensic telemetry.');
+            $this->assertSame('bypassed', $nonCtrlLogs['logs'][0]['action_taken'] ?? null);
         } finally {
             $_SERVER = $origServer;
             $GLOBALS['wp_mock_current_user'] = null;

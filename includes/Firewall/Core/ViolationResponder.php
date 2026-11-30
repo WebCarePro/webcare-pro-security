@@ -795,11 +795,19 @@ final class ViolationResponder {
         $is_admin_session = FirewallEngine::is_authenticated_administrator();
         $is_admin_context = $is_admin_session && str_starts_with($norm_rest_route, '/webcare-pro-security/v1/');
         if ($is_admin_context) {
-            // Control-plane admin endpoints (Cloudflare rule deploy, WAF rules, scanner diffs) legitimately carry
-            // rule signatures/code samples in JSON payloads; do not pollute WAF logs with self-inflicted bypassed alerts.
-            $is_control_plane_route = !str_starts_with($norm_rest_route, '/webcare-pro-security/v1/mcp');
+            // Only explicitly allowlisted rule/scanner/settings control-plane endpoints suppress redundant WAF log noise
+            // when carrying rule signatures or source snippets, while still retaining an operational audit record.
+            $is_control_plane_route = self::is_payload_heavy_control_plane_route($norm_rest_route);
             $log_telemetry = isset($settings['waf_whitelist_log_telemetry']) ? !empty($settings['waf_whitelist_log_telemetry']) : true;
-            if ($log_telemetry && !$is_control_plane_route) {
+            if ($is_control_plane_route) {
+                if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                    \WebCareProScanner\System\AuditLogger::log_operational('admin_control_plane_waf_suppressed', [
+                        'route'   => $norm_rest_route,
+                        'rule_id' => (string) ($rule['id'] ?? 'unknown'),
+                        'user_id' => function_exists('get_current_user_id') ? (int) get_current_user_id() : 0,
+                    ]);
+                }
+            } elseif ($log_telemetry) {
                 $bypass_rule = $rule;
                 $bypass_rule['description'] = ($rule['description'] ?? 'Firewall trigger') . ' [Bypassed via Authenticated Administrator Session]';
                 self::log_incident($bypass_rule, 'bypassed');
@@ -1057,5 +1065,48 @@ final class ViolationResponder {
         if (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) {
             exit;
         }
+    }
+
+    /**
+     * Explicit allowlist of WebCare Pro admin control-plane REST routes whose payloads legitimately
+     * transmit firewall rule expressions, code diffs, scanner samples, or settings snapshots.
+     */
+    private static function is_payload_heavy_control_plane_route(string $norm_rest_route): bool {
+        static $allowed_routes = [
+            '/webcare-pro-security/v1/cloudflare/deploy-rules',
+            '/webcare-pro-security/v1/cloudflare/deploy-single-rule',
+            '/webcare-pro-security/v1/cloudflare/rate-limiting',
+            '/webcare-pro-security/v1/cloudflare/whitelist-ip',
+            '/webcare-pro-security/v1/firewall/save-rule',
+            '/webcare-pro-security/v1/firewall/server-security/save',
+            '/webcare-pro-security/v1/firewall/server-security/deploy-htaccess',
+            '/webcare-pro-security/v1/virtual-patch/apply',
+            '/webcare-pro-security/v1/virtual-patch/synthesize',
+            '/webcare-pro-security/v1/virtual-patch/test-simulation',
+            '/webcare-pro-security/v1/virtual-patch/deploy-synthesized',
+            '/webcare-pro-security/v1/custom-rules/rule/custom',
+            '/webcare-pro-security/v1/custom-rules/rule/bulk-apply',
+            '/webcare-pro-security/v1/custom-rules/rule/simulate',
+            '/webcare-pro-security/v1/custom-rules/rule/cloudflare-push',
+            '/webcare-pro-security/v1/custom-rules/rule/parse-wirefilter',
+            '/webcare-pro-security/v1/custom-rules/rule/parse-ai',
+            '/webcare-pro-security/v1/custom-rules/rule/ai-generate',
+            '/webcare-pro-security/v1/integrity/diff',
+            '/webcare-pro-security/v1/snapshots/compare',
+            '/webcare-pro-security/v1/snapshots/diff',
+            '/webcare-pro-security/v1/remediation/strip',
+            '/webcare-pro-security/v1/remediation/restore-plugin',
+            '/webcare-pro-security/v1/remediation/restore-theme',
+            '/webcare-pro-security/v1/remediation/restore-core',
+            '/webcare-pro-security/v1/file/view',
+            '/webcare-pro-security/v1/post/view',
+            '/webcare-pro-security/v1/settings',
+            '/webcare-pro-security/v1/settings/import',
+            '/webcare-pro-security/v1/defense/prompt-guard/test',
+            '/webcare-pro-security/v1/defense/taint-engine/analyze',
+        ];
+
+        $clean = strtolower(rtrim((string) strtok($norm_rest_route, '?'), '/'));
+        return in_array($clean, $allowed_routes, true);
     }
 }

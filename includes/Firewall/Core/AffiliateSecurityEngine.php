@@ -202,7 +202,6 @@ class AffiliateSecurityEngine {
     public const PUBLIC_AJAX_ACTIONS = [
         'affwp_track_visit',
         'affwp_get_affiliate_id',
-        'affwp_track_conversion',
         'affwp_check_js',
         'affwp_get_direct_link_affiliate',
         'affwp_maybe_insert_paypal_referral',
@@ -1339,6 +1338,14 @@ class AffiliateSecurityEngine {
         $ajax_action  = strtolower(trim($ctx->ajaxAction !== '' ? $ctx->ajaxAction : (string) ($ctx->formParams['action'] ?? $ctx->queryParams['action'] ?? '')));
         $is_logged_in = $ctx->isLoggedIn || (function_exists('is_user_logged_in') && is_user_logged_in());
 
+        // Block forged, unsigned, or legacy client-computable MD5 referral creation via affwp_track_conversion
+        if ($ajax_action === 'affwp_track_conversion' && (!$is_logged_in || !self::context_has_any_capability($ctx, ['manage_referrals']))) {
+            $conversion_verdict = self::verify_conversion_ajax_authenticity($ctx);
+            if ($conversion_verdict !== null) {
+                return $conversion_verdict;
+            }
+        }
+
         if ($ajax_action !== '' && isset(self::SENSITIVE_FINANCIAL_AJAX_ACTIONS[$ajax_action])) {
             if (!$is_logged_in) {
                 return WafVerdict::block(
@@ -1433,6 +1440,86 @@ class AffiliateSecurityEngine {
         }
 
         return null;
+    }
+
+    /**
+     * Independently verify affwp_track_conversion AJAX authenticity against server-secret HMAC-SHA256
+     * (rejecting legacy 32-char client-computable MD5 checksums, unauthenticated paid-referral forgery,
+     * and unverified conversion calls).
+     */
+    private static function verify_conversion_ajax_authenticity(RequestContext $ctx): ?WafVerdict {
+        if (strtoupper($ctx->method) !== 'POST') {
+            return self::conversion_block_verdict($ctx, 'Non-POST affwp_track_conversion request rejected.');
+        }
+
+        $posted_hash = isset($ctx->formParams['md5']) && is_scalar($ctx->formParams['md5'])
+            ? strtolower(trim((string) $ctx->formParams['md5']))
+            : '';
+
+        // Strictly reject empty hashes or legacy 32-char client-computable MD5 hashes; require 64-char HMAC-SHA256
+        if (!preg_match('/^[a-f0-9]{64}$/', $posted_hash)) {
+            return self::conversion_block_verdict($ctx, 'affwp_track_conversion missing server-signed 64-char HMAC-SHA256 conversion token.');
+        }
+
+        if (!function_exists('affiliate_wp')) {
+            return self::conversion_block_verdict($ctx, 'AffiliateWP conversion verifier unavailable for unprivileged conversion verification.');
+        }
+
+        try {
+            $affwp = affiliate_wp();
+            if (!is_object($affwp) || !isset($affwp->tracking) || !is_object($affwp->tracking) || !method_exists($affwp->tracking, 'get_conversion_hash')) {
+                return self::conversion_block_verdict($ctx, 'AffiliateWP installation lacks server-keyed HMAC conversion verification.');
+            }
+
+            $fields = [];
+            foreach (['amount', 'description', 'reference', 'context', 'status', 'campaign', 'type'] as $k) {
+                $raw        = isset($ctx->formParams[$k]) && is_scalar($ctx->formParams[$k]) ? (string) $ctx->formParams[$k] : '';
+                $fields[$k] = function_exists('wp_unslash') ? (string) wp_unslash($raw) : $raw;
+            }
+            if ($fields['type'] === '') {
+                $fields['type'] = 'sale';
+            }
+
+            $expected = strtolower((string) $affwp->tracking->get_conversion_hash(
+                $fields['amount'],
+                $fields['description'],
+                $fields['reference'],
+                $fields['context'],
+                $fields['status'],
+                $fields['campaign'],
+                $fields['type']
+            ));
+            if ($expected === '' || !hash_equals($expected, $posted_hash)) {
+                return self::conversion_block_verdict($ctx, 'Invalid or forged AffiliateWP HMAC conversion signature.');
+            }
+        } catch (\Throwable $e) {
+            return self::conversion_block_verdict($ctx, 'AffiliateWP conversion signature verification failed closed.');
+        }
+
+        return null;
+    }
+
+    /**
+     * Build standard block verdict for unverified AffiliateWP conversion requests.
+     */
+    private static function conversion_block_verdict(RequestContext $ctx, string $reason): WafVerdict {
+        return WafVerdict::block(
+            'WAF-AFFILIATE-PAYOUT-ABUSE',
+            self::translate_or_fallback(
+                'Blocked unverified affiliate conversion submission from IP %1$s (%2$s).',
+                [$ctx->ip, $reason]
+            ),
+            [
+                'category'    => 'Affiliate Defense',
+                'status_code' => 403,
+                'rule'        => [
+                    'name'        => 'Affiliate Conversion Authenticity Guard (Rule #43)',
+                    'match_type'  => 'Unverified Conversion / Referral Forgery Block',
+                    'match_value' => 'affwp_track_conversion',
+                    'payload'     => "IP: {$ctx->ip} Reason: {$reason}",
+                ],
+            ]
+        );
     }
 
     /**

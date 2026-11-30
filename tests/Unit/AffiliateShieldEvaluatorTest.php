@@ -521,7 +521,6 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         foreach ([
             'affwp_track_visit',
             'affwp_get_affiliate_id',
-            'affwp_track_conversion',
             'affwp_check_js',
             'affwp_get_direct_link_affiliate',
             'affwp_maybe_insert_paypal_referral',
@@ -532,6 +531,12 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
                 "Legitimate AffiliateWP nopriv AJAX action {$affAction} must be allowlisted."
             );
         }
+
+        // Conversion tracking can mint referrals and must NOT be unconditionally allowlisted for guests
+        $this->assertFalse(
+            AffiliateSecurityEngine::is_public_affiliate_ajax_action('affwp_track_conversion'),
+            'affwp_track_conversion must not bypass waf_guest_ajax_policy=block unconditionally.'
+        );
 
         $authEval = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
         SettingsManager::save_settings([
@@ -549,6 +554,42 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         );
         $ctx->referer = 'https://example.org/ref/partner/';
         $this->assertNull($authEval->evaluate_runtime_request($ctx), 'affwp_get_affiliate_id must not trigger WAF-GUEST-AJAX-PROBE.');
+
+        // Guest affwp_track_conversion is blocked by the Guest AJAX policy matrix when set to block
+        $convGuestCtx = new RequestContext(
+            ip: '198.51.100.88',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            formParams: [
+                'action'    => 'affwp_track_conversion',
+                'affiliate' => '7',
+                'amount'    => '99.00',
+                'status'    => 'paid',
+                'md5'       => md5('99.00paid'),
+            ]
+        );
+        $convMatrixVerdict = $authEval->evaluate_runtime_request($convGuestCtx);
+        $this->assertNotNull($convMatrixVerdict);
+        $this->assertSame('WAF-GUEST-AJAX-PROBE', $convMatrixVerdict->ruleId);
+
+        // Even under permissive guest AJAX settings, AffiliateSecurityEngine rejects legacy 32-char MD5 conversion forgeries
+        $affiliateEval = new AffiliateShieldEvaluator();
+        $convBypassAttempt = new RequestContext(
+            ip: '198.51.100.88',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php',
+            formParams: [
+                'action'    => 'affwp_track_conversion',
+                'affiliate' => '7',
+                'amount'    => '250.00',
+                'status'    => 'paid',
+                'md5'       => md5('legacy-client-md5-checksum'),
+            ]
+        );
+        $convVerdict = $affiliateEval->evaluate_runtime_request($convBypassAttempt);
+        $this->assertNotNull($convVerdict);
+        $this->assertSame(WafAction::Block, $convVerdict->action);
+        $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $convVerdict->ruleId);
 
         // Unregistered action still blocks cleanly in block mode
         $probeCtx = new RequestContext(

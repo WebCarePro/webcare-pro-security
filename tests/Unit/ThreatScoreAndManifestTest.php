@@ -6,6 +6,7 @@ namespace WebCareProScanner\Tests\Unit;
 use PHPUnit\Framework\TestCase;
 use WebCareProScanner\Admin\AdminMenu;
 use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\Core\CompiledStackManifest;
 use WebCareProScanner\Firewall\BotReconDefense;
@@ -40,7 +41,10 @@ final class ThreatScoreAndManifestTest extends TestCase {
         if (function_exists('webcare_purge_test_storage')) {
             webcare_purge_test_storage();
         }
-        ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+        ThreatScoreTracker::$simulate_lock_failure_in_tests   = false;
+        ThreatScoreTracker::$simulate_short_write_in_tests    = false;
+        ThreatScoreTracker::$simulate_flush_failure_in_tests  = false;
+        ThreatScoreTracker::$simulate_rename_failure_in_tests = false;
         CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
@@ -60,7 +64,10 @@ final class ThreatScoreAndManifestTest extends TestCase {
         $GLOBALS['wp_mock_current_user_can'] = false;
         delete_option(CompiledStackManifest::OPTION_MANIFEST_DEGRADED);
         delete_option('webcareproscan_preload_stale');
-        ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+        ThreatScoreTracker::$simulate_lock_failure_in_tests   = false;
+        ThreatScoreTracker::$simulate_short_write_in_tests    = false;
+        ThreatScoreTracker::$simulate_flush_failure_in_tests  = false;
+        ThreatScoreTracker::$simulate_rename_failure_in_tests = false;
         CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
@@ -235,6 +242,33 @@ final class ThreatScoreAndManifestTest extends TestCase {
 
             $status = ThreatScoreTracker::get_ip_state_with_status($ip);
             $this->assertFalse($status['available']);
+
+            // Read unavailability must propagate into BOTH enforcement entry points rather than treating state as 0.0
+            $scoreStatus = ThreatScoreTracker::get_current_score_with_status($ip);
+            $this->assertFalse($scoreStatus['available']);
+            $this->assertNull($scoreStatus['score']);
+
+            $pageCtx = new RequestContext(ip: $ip, method: 'GET', uri: '/products/');
+            $pageVerdict = ThreatScoreTracker::evaluate_client_verdict($pageCtx, ['caf_threat_score_enabled' => true]);
+            $this->assertNotNull($pageVerdict, 'Contended ThreatScore must challenge unauthenticated guest pages rather than allowing as 0.0.');
+            $this->assertSame(WafAction::Challenge, $pageVerdict->action);
+            $this->assertSame('WAF-THREAT-SCORE-UNAVAILABLE', $pageVerdict->ruleId);
+
+            $apiCtx = new RequestContext(ip: $ip, method: 'POST', uri: '/wp-json/wp/v2/posts');
+            $apiVerdict = ThreatScoreTracker::evaluate_client_verdict($apiCtx, ['caf_threat_score_enabled' => true]);
+            $this->assertNotNull($apiVerdict, 'Contended ThreatScore must rate-limit unauthenticated API bursts rather than allowing as 0.0.');
+            $this->assertSame(WafAction::RateLimit, $apiVerdict->action);
+            $this->assertSame(429, $apiVerdict->statusCode);
+            $this->assertSame('WAF-THREAT-SCORE-UNAVAILABLE', $apiVerdict->ruleId);
+
+            $preflightDoc = ThreatScoreTracker::inspect_client_threat_decision($ip, '/products/', 'Mozilla/5.0');
+            $this->assertSame('challenge', $preflightDoc['action']);
+            $this->assertFalse($preflightDoc['available']);
+
+            $preflightApi = ThreatScoreTracker::inspect_client_threat_decision($ip, '/wp-json/wp/v2/posts', 'Mozilla/5.0');
+            $this->assertSame('throttle', $preflightApi['action']);
+            $this->assertSame(429, $preflightApi['status_code']);
+            $this->assertFalse($preflightApi['available']);
         } finally {
             ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
         }
@@ -244,6 +278,79 @@ final class ThreatScoreAndManifestTest extends TestCase {
         $this->assertTrue($recovered['available']);
         $this->assertSame(25.0, ThreatScoreTracker::get_current_score($ip));
         ThreatScoreTracker::reset_ip($ip);
+    }
+
+    public function testThreatScoreCrashAtomicShardWritesAndReadOnlyManifestDiskCheck(): void {
+        $targetIp = '198.51.100.241';
+        $shardPrefix = substr(md5($targetIp), 0, 2);
+        $peerIp = '';
+        for ($n = 1; $n < 50000; $n++) {
+            $cand = '10.' . (($n >> 16) & 255) . '.' . (($n >> 8) & 255) . '.' . ($n & 255);
+            if ($cand !== $targetIp && substr(md5($cand), 0, 2) === $shardPrefix) {
+                $peerIp = $cand;
+                break;
+            }
+        }
+        $this->assertNotSame('', $peerIp);
+
+        ThreatScoreTracker::reset_ip($targetIp);
+        ThreatScoreTracker::reset_ip($peerIp);
+        $this->assertTrue(ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0)['persisted'] ?? false);
+        $this->assertTrue(ThreatScoreTracker::record_event($peerIp, 'probe_404', 12.0)['persisted'] ?? false);
+
+        $rfShard = new \ReflectionMethod(ThreatScoreTracker::class, 'get_shard_file_path');
+        $rfShard->setAccessible(true);
+        $shardPath = (string) $rfShard->invoke(null, $targetIp);
+        $origRaw   = (string) file_get_contents($shardPath);
+
+        // 1. Short write must fail without corrupting original shard or leaving temp artifacts
+        ThreatScoreTracker::$simulate_short_write_in_tests = true;
+        try {
+            $res = ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0);
+            $this->assertFalse($res['persisted'] ?? true);
+            $this->assertSame('shard_short_write', $res['reason'] ?? null);
+        } finally {
+            ThreatScoreTracker::$simulate_short_write_in_tests = false;
+        }
+        $this->assertSame($origRaw, (string) file_get_contents($shardPath));
+        $this->assertSame([], glob($shardPath . '.tmp.*') ?: []);
+
+        // 2. Flush failure must fail without corrupting original shard
+        ThreatScoreTracker::$simulate_flush_failure_in_tests = true;
+        try {
+            $res = ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0);
+            $this->assertFalse($res['persisted'] ?? true);
+            $this->assertSame('shard_flush_failed', $res['reason'] ?? null);
+        } finally {
+            ThreatScoreTracker::$simulate_flush_failure_in_tests = false;
+        }
+        $this->assertSame($origRaw, (string) file_get_contents($shardPath));
+        $this->assertSame([], glob($shardPath . '.tmp.*') ?: []);
+
+        // 3. Atomic rename failure must preserve prior shard data for both target and peer IPs
+        ThreatScoreTracker::$simulate_rename_failure_in_tests = true;
+        try {
+            $res = ThreatScoreTracker::record_event($targetIp, 'honeypot', 25.0);
+            $this->assertFalse($res['persisted'] ?? true);
+            $this->assertSame('shard_rename_failed', $res['reason'] ?? null);
+        } finally {
+            ThreatScoreTracker::$simulate_rename_failure_in_tests = false;
+        }
+        $this->assertSame($origRaw, (string) file_get_contents($shardPath));
+        $this->assertSame([], glob($shardPath . '.tmp.*') ?: []);
+        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($targetIp));
+        $this->assertSame(12.0, ThreatScoreTracker::get_current_score($peerIp));
+
+        ThreatScoreTracker::reset_ip($targetIp);
+        ThreatScoreTracker::reset_ip($peerIp);
+
+        // 4. CompiledStackManifest::load(false) must bypass request cache to reflect live disk state
+        $compiled = CompiledStackManifest::compile();
+        $this->assertTrue($compiled['success'] ?? false);
+        $cachedLoad = CompiledStackManifest::load();
+        $this->assertNotEmpty($cachedLoad);
+        wp_delete_file(CompiledStackManifest::get_manifest_path());
+        $this->assertSame([], CompiledStackManifest::load(false), 'Diagnostic read-only load(false) must re-inspect disk instead of returning stale static cache.');
     }
 
     public function testThreatScoreShardStorageBoundsEntriesAndBytesWithDeterministicEviction(): void {

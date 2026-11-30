@@ -536,7 +536,7 @@ final class CompiledStackManifest {
      * @return array<string, mixed>
      */
     public static function load(bool $auto_compile = true): array {
-        if (self::$request_cache !== null) {
+        if ($auto_compile && self::$request_cache !== null) {
             return self::$request_cache;
         }
 
@@ -554,7 +554,9 @@ final class CompiledStackManifest {
         }
 
         if (!file_exists($path)) {
-            self::$request_cache = [];
+            if ($auto_compile) {
+                self::$request_cache = [];
+            }
             return [];
         }
 
@@ -562,8 +564,8 @@ final class CompiledStackManifest {
         if ($content === '') {
             if ($auto_compile) {
                 self::record_degraded('Compiled stack manifest file is unreadable or empty.');
+                self::$request_cache = [];
             }
-            self::$request_cache = [];
             return [];
         }
 
@@ -572,8 +574,8 @@ final class CompiledStackManifest {
         if ($secret_key === '') {
             if ($auto_compile) {
                 self::record_degraded('Secret key unavailable for verifying compiled stack manifest HMAC.');
+                self::$request_cache = [];
             }
-            self::$request_cache = [];
             return [];
         }
 
@@ -638,7 +640,9 @@ final class CompiledStackManifest {
             }
         }
 
-        self::$request_cache = $result;
+        if ($auto_compile) {
+            self::$request_cache = $result;
+        }
         return $result;
     }
 
