@@ -486,7 +486,7 @@ final class SystemDoctor {
         // 8. Evaluator Pipeline Health & Metadata Integrity
         $pipeline_intact = true;
         $pipeline_issues = [];
-        $manifest_data = class_exists(CompiledStackManifest::class) ? CompiledStackManifest::load() : [];
+        $manifest_data = class_exists(CompiledStackManifest::class) ? CompiledStackManifest::load(false) : [];
         $evaluator_meta = $manifest_data['evaluators'] ?? [];
         $mandatory_cls = 'WebCareProScanner\\Firewall\\Core\\ExploitSignatureEngine';
 

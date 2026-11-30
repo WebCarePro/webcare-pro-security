@@ -47,7 +47,12 @@ class ThreatScoreTracker {
     public const OPTION_HIGH_RISK_IPS = 'webcareproscan_caf_high_risk_ips';
     public const TRANSIENT_PREFIX     = 'webcareproscan_tscore_';
     private const MAX_POW_ENTRIES     = 2000;
+    public const MAX_SHARD_ENTRIES    = 256;
+    public const MAX_SHARD_BYTES      = 65536;
     private const STATE_TTL_SECONDS   = 7200;
+
+    /** @var bool Deterministic lock-contention test hook */
+    public static bool $simulate_lock_failure_in_tests = false;
 
     // Exponential Decay Parameters
     public const HALF_LIFE_SECONDS    = 900;       // 15 minutes
@@ -106,10 +111,11 @@ class ThreatScoreTracker {
         }
 
         // Determine score increment
-        $delta = $custom_weight !== null ? $custom_weight : self::get_event_weight($event_type);
+        $delta      = $custom_weight !== null ? $custom_weight : self::get_event_weight($event_type);
+        $safe_event = substr(sanitize_key($event_type) ?: 'event', 0, 48);
 
-        // Atomically execute read -> exponential decay -> weight addition -> write under per-shard flock(LOCK_EX)
-        $locked_state = self::with_locked_ip_state($ip, static function (?array $state, int $now) use ($delta, $event_type): array {
+        // Atomically execute read -> exponential decay -> weight addition -> bounded write under per-shard flock(LOCK_EX)
+        $mutation = self::mutate_locked_ip_state($ip, static function (?array $state, int $now) use ($delta, $safe_event): array {
             $last_score = (float) ($state['score'] ?? 0.0);
             $last_time  = (int) ($state['time'] ?? $now);
 
@@ -120,46 +126,41 @@ class ThreatScoreTracker {
             return [
                 'score'       => $new_score,
                 'time'        => $now,
-                'last_event'  => $event_type,
+                'last_event'  => $safe_event,
                 'event_count' => (int) ($state['event_count'] ?? 0) + 1,
             ];
         });
 
-        if (is_array($locked_state)) {
-            $new_score = (float) $locked_state['score'];
-            self::sync_ephemeral_mirrors($ip, $locked_state);
-        } else {
-            // Fallback when vault filesystem cannot be locked (preserves functional tracking)
-            $now   = time();
-            $state = self::get_ip_state($ip);
-
-            $last_score = (float) ($state['score'] ?? 0.0);
-            $last_time  = (int) ($state['time'] ?? $now);
-
-            $time_diff     = max(0, $now - $last_time);
-            $decayed_score = $last_score * exp(-self::DECAY_LAMBDA * $time_diff);
-            $new_score     = round(min(100.0, max(0.0, $decayed_score + $delta)), 2);
-
-            $fallback_state = [
-                'score'       => $new_score,
-                'time'        => $now,
-                'last_event'  => $event_type,
-                'event_count' => (int) ($state['event_count'] ?? 0) + 1,
+        // Fail honestly when the authoritative shard lock cannot be acquired — never pretend a volatile
+        // cache-only read/modify/write succeeded while the authoritative shard remains stale.
+        if (empty($mutation['ok']) || !is_array($mutation['state'])) {
+            return [
+                'score'             => null,
+                'action'            => 'unavailable',
+                'escalated'         => false,
+                'delta'             => $delta,
+                'persisted'         => false,
+                'lock_failed'       => true,
+                'state_unavailable' => true,
+                'reason'            => (string) ($mutation['reason'] ?? 'lock_contention'),
             ];
-            self::sync_ephemeral_mirrors($ip, $fallback_state);
         }
+
+        $locked_state = $mutation['state'];
+        $new_score    = (float) $locked_state['score'];
+        self::sync_ephemeral_mirrors($ip, $locked_state);
 
         // Determine Action & Escalation:
         // Threat scores cannot authorize automated IP bans; they only apply temporary throttling or PoW challenges.
-        $action = 'allow';
+        $action    = 'allow';
         $escalated = false;
 
         if ($new_score >= self::THRESHOLD_THROTTLE) {
-            $action = 'throttle';
+            $action    = 'throttle';
             $escalated = true;
             self::mark_for_pow_challenge($ip);
         } elseif ($new_score >= self::THRESHOLD_POW) {
-            $action = 'challenge';
+            $action    = 'challenge';
             $escalated = true;
             self::mark_for_pow_challenge($ip);
         }
@@ -169,6 +170,7 @@ class ThreatScoreTracker {
             'action'    => $action,
             'escalated' => $escalated,
             'delta'     => $delta,
+            'persisted' => true,
         ];
     }
 
@@ -432,7 +434,7 @@ class ThreatScoreTracker {
      * @return void
      */
     public static function reset_ip(string $ip): void {
-        self::with_locked_ip_state($ip, static fn(?array $state, int $now): ?array => null);
+        self::mutate_locked_ip_state($ip, static fn(?array $state, int $now): ?array => null);
 
         $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
         if (function_exists('apcu_delete') && ini_get('apc.enabled')) {
@@ -464,37 +466,41 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Atomically mutate one IP entry inside a locked JSON-PHP shard under flock(LOCK_EX).
+     * Atomically mutate one IP entry inside a bounded, locked JSON-PHP shard under flock(LOCK_EX).
      *
      * @param string $ip
      * @param callable(array<string, mixed>|null, int): ?array<string, mixed> $mutator Returning null removes the entry.
-     * @return array<string, mixed>|null Returns written entry, null on deletion/lock failure.
+     * @return array{ok: bool, state: ?array<string, mixed>, reason: string}
      */
-    private static function with_locked_ip_state(string $ip, callable $mutator): ?array {
+    private static function mutate_locked_ip_state(string $ip, callable $mutator): array {
+        if (self::$simulate_lock_failure_in_tests) {
+            return ['ok' => false, 'state' => null, 'reason' => 'simulated_lock_failure'];
+        }
+
         $file = self::get_shard_file_path($ip);
         $dir  = dirname($file);
         if (!is_dir($dir) || !is_writable($dir)) {
-            return null;
+            return ['ok' => false, 'state' => null, 'reason' => 'shard_dir_unwritable'];
         }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
         $fp = @fopen($file, 'c+');
         if (!$fp) {
-            return null;
+            return ['ok' => false, 'state' => null, 'reason' => 'shard_open_failed'];
         }
 
         $locked = false;
-        for ($i = 0; $i < 10; $i++) {
+        for ($i = 0; $i < 15; $i++) {
             if (@flock($fp, LOCK_EX | LOCK_NB)) {
                 $locked = true;
                 break;
             }
-            usleep(5000); // 5ms backoff (up to 50ms total)
+            usleep(random_int(1500, 3500)); // Jittered bounded backoff (~38ms max)
         }
         if (!$locked) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             @fclose($fp);
-            return null;
+            return ['ok' => false, 'state' => null, 'reason' => 'lock_contention'];
         }
 
         try {
@@ -503,7 +509,7 @@ class ThreatScoreTracker {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
                 $chunk = fread($fp, 8192);
                 if ($chunk === false) {
-                    return null;
+                    return ['ok' => false, 'state' => null, 'reason' => 'shard_read_failed'];
                 }
                 $raw .= $chunk;
             }
@@ -516,15 +522,10 @@ class ThreatScoreTracker {
                 }
             }
 
-            $now    = time();
-            $cutoff = $now - self::STATE_TTL_SECONDS;
-            foreach ($store as $k => $entry) {
-                if (!is_array($entry) || ((int) ($entry['time'] ?? 0)) < $cutoff) {
-                    unset($store[$k]);
-                }
-            }
-
+            $now       = time();
             $entry_key = substr(md5($ip), 0, 16);
+            $pruned    = self::prune_and_bound_shard($store, $now, $entry_key);
+            $store     = $pruned['entries'];
             $current   = isset($store[$entry_key]) && is_array($store[$entry_key]) ? $store[$entry_key] : null;
             $updated   = $mutator($current, $now);
 
@@ -534,25 +535,106 @@ class ThreatScoreTracker {
                 $store[$entry_key] = $updated;
             }
 
-            $encoded = json_encode($store);
-            if ($encoded === false) {
-                return null;
+            $bounded = self::prune_and_bound_shard($store, $now, $updated !== null ? $entry_key : '');
+            $encoded = $bounded['encoded'];
+            if ($encoded === '') {
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_encode_failed'];
             }
 
             ftruncate($fp, 0);
             rewind($fp);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($fp, "<?php exit; ?>\n" . $encoded);
+            $written = fwrite($fp, "<?php exit; ?>\n" . $encoded);
             fflush($fp);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($file, 0600);
 
-            return $updated;
+            if ($written === false) {
+                return ['ok' => false, 'state' => null, 'reason' => 'shard_write_failed'];
+            }
+
+            return ['ok' => true, 'state' => $updated, 'reason' => 'persisted'];
         } finally {
             @flock($fp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             @fclose($fp);
         }
+    }
+
+    /**
+     * Prune expired/negligible entries and enforce deterministic entry count and byte-size ceilings.
+     *
+     * @param array<string, mixed> $store
+     * @return array<string, mixed>
+     */
+    private static function prune_and_bound_shard(array $store, int $now, string $preserve_key = ''): array {
+        $cutoff = $now - self::STATE_TTL_SECONDS;
+        $clean  = [];
+
+        foreach ($store as $k => $entry) {
+            if (!is_array($entry)) {
+                continue;
+            }
+            $ts = (int) ($entry['time'] ?? 0);
+            if ($ts < $cutoff) {
+                continue;
+            }
+            $decayed = (float) ($entry['score'] ?? 0.0) * exp(-self::DECAY_LAMBDA * max(0, $now - $ts));
+            if ($k !== $preserve_key && $decayed < 0.05) {
+                continue;
+            }
+            $clean[(string) $k] = $entry;
+        }
+
+        if (count($clean) > self::MAX_SHARD_ENTRIES) {
+            $clean = self::trim_lowest_priority_entries($clean, $now, $preserve_key, self::MAX_SHARD_ENTRIES);
+        }
+
+        $encoded = json_encode($clean);
+        while (is_string($encoded) && strlen($encoded) > self::MAX_SHARD_BYTES && count($clean) > 1) {
+            $target = max(1, (int) floor(count($clean) * 0.8));
+            if ($target >= count($clean)) {
+                $target = count($clean) - 1;
+            }
+            $clean   = self::trim_lowest_priority_entries($clean, $now, $preserve_key, $target);
+            $encoded = json_encode($clean);
+        }
+
+        return [
+            'entries' => $clean,
+            'encoded' => is_string($encoded) ? $encoded : '',
+        ];
+    }
+
+    /**
+     * Retain top-$limit entries by decayed effective threat score (with recent timestamp tiebreaker),
+     * always prioritizing $preserve_key when specified.
+     *
+     * @param array<string, array<string, mixed>> $entries
+     * @return array<string, array<string, mixed>>
+     */
+    private static function trim_lowest_priority_entries(array $entries, int $now, string $preserve_key, int $limit): array {
+        if ($limit <= 0) {
+            return [];
+        }
+        uksort($entries, static function (string $ka, string $kb) use ($entries, $now, $preserve_key): int {
+            if ($ka === $preserve_key && $kb !== $preserve_key) {
+                return 1;
+            }
+            if ($kb === $preserve_key && $ka !== $preserve_key) {
+                return -1;
+            }
+            $a  = $entries[$ka];
+            $b  = $entries[$kb];
+            $ta = (int) ($a['time'] ?? 0);
+            $tb = (int) ($b['time'] ?? 0);
+            $sa = (float) ($a['score'] ?? 0.0) * exp(-self::DECAY_LAMBDA * max(0, $now - $ta));
+            $sb = (float) ($b['score'] ?? 0.0) * exp(-self::DECAY_LAMBDA * max(0, $now - $tb));
+            $cmp = $sa <=> $sb;
+            return $cmp !== 0 ? $cmp : ($ta <=> $tb);
+        });
+
+        return array_slice($entries, -$limit, null, true);
     }
 
     /**
@@ -567,47 +649,77 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Read IP state from authoritative locked shard, falling back to APCu or transient storage.
+     * Read IP state with explicit availability reporting from the authoritative locked shard.
+     *
+     * @return array{available: bool, state: array<string, mixed>, reason: string}
      */
-    private static function get_ip_state(string $ip): array {
+    public static function get_ip_state_with_status(string $ip): array {
+        if (self::$simulate_lock_failure_in_tests) {
+            return ['available' => false, 'state' => [], 'reason' => 'simulated_lock_failure'];
+        }
+
         $file = self::get_shard_file_path($ip);
-        if (file_exists($file) && is_readable($file)) {
+        if (file_exists($file)) {
+            if (!is_readable($file)) {
+                return ['available' => false, 'state' => [], 'reason' => 'shard_unreadable'];
+            }
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
             $fp = @fopen($file, 'r');
-            if ($fp) {
-                $entry = null;
-                if (@flock($fp, LOCK_SH)) {
-                    $raw = (string) stream_get_contents($fp);
-                    @flock($fp, LOCK_UN);
-                    if (str_starts_with($raw, "<?php exit; ?>\n")) {
-                        $parsed = json_decode(substr($raw, 15), true);
-                        $entry_key = substr(md5($ip), 0, 16);
-                        if (is_array($parsed) && isset($parsed[$entry_key]) && is_array($parsed[$entry_key])) {
-                            $candidate = $parsed[$entry_key];
-                            if ((time() - (int) ($candidate['time'] ?? 0)) <= self::STATE_TTL_SECONDS) {
-                                $entry = $candidate;
-                            }
-                        }
-                    }
+            if (!$fp) {
+                return ['available' => false, 'state' => [], 'reason' => 'shard_open_failed'];
+            }
+
+            $locked = false;
+            for ($i = 0; $i < 8; $i++) {
+                if (@flock($fp, LOCK_SH | LOCK_NB)) {
+                    $locked = true;
+                    break;
                 }
+                usleep(random_int(1000, 2500));
+            }
+
+            if (!$locked) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 @fclose($fp);
-                if (is_array($entry)) {
-                    return $entry;
+                return ['available' => false, 'state' => [], 'reason' => 'lock_contention'];
+            }
+
+            $raw = (string) stream_get_contents($fp);
+            @flock($fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fp);
+
+            if (str_starts_with($raw, "<?php exit; ?>\n")) {
+                $parsed    = json_decode(substr($raw, 15), true);
+                $entry_key = substr(md5($ip), 0, 16);
+                if (is_array($parsed) && isset($parsed[$entry_key]) && is_array($parsed[$entry_key])) {
+                    $candidate = $parsed[$entry_key];
+                    if ((time() - (int) ($candidate['time'] ?? 0)) <= self::STATE_TTL_SECONDS) {
+                        return ['available' => true, 'state' => $candidate, 'reason' => 'shard'];
+                    }
                 }
             }
+            return ['available' => true, 'state' => [], 'reason' => 'shard_miss'];
         }
 
         $key = self::TRANSIENT_PREFIX . substr(md5($ip), 0, 16);
         if (function_exists('apcu_fetch') && ini_get('apc.enabled')) {
             $res = apcu_fetch($key);
             if (is_array($res)) {
-                return $res;
+                return ['available' => true, 'state' => $res, 'reason' => 'apcu'];
             }
         }
 
         $stored = get_transient($key);
-        return is_array($stored) ? $stored : [];
+        return ['available' => true, 'state' => is_array($stored) ? $stored : [], 'reason' => 'transient'];
+    }
+
+    /**
+     * Read IP state from authoritative locked shard, falling back to ephemeral mirrors only when shard file does not exist.
+     */
+    private static function get_ip_state(string $ip): array {
+        $res = self::get_ip_state_with_status($ip);
+        return !empty($res['available']) ? $res['state'] : [];
     }
 
     /**

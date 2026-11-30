@@ -531,15 +531,20 @@ final class CompiledStackManifest {
      * Load the compiled manifest array with OPcache and HMAC verification.
      * Enforces strict fail-closed security: requires non-empty HMAC and rejects tampered files.
      *
+     * @param bool $auto_compile Whether missing/corrupted manifests should auto-compile on read.
+     *                           Read-only diagnostics should pass false to avoid masking degraded flags.
      * @return array<string, mixed>
      */
-    public static function load(): array {
+    public static function load(bool $auto_compile = true): array {
         if (self::$request_cache !== null) {
             return self::$request_cache;
         }
 
         $path = self::get_manifest_path();
         if (!file_exists($path)) {
+            if (!$auto_compile) {
+                return [];
+            }
             // Lazy compile once if missing
             $compile_res = self::compile();
             if (empty($compile_res['success'])) {
@@ -555,7 +560,9 @@ final class CompiledStackManifest {
 
         $content = (string) @file_get_contents($path);
         if ($content === '') {
-            self::record_degraded('Compiled stack manifest file is unreadable or empty.');
+            if ($auto_compile) {
+                self::record_degraded('Compiled stack manifest file is unreadable or empty.');
+            }
             self::$request_cache = [];
             return [];
         }
@@ -563,13 +570,18 @@ final class CompiledStackManifest {
         $stored_hmac = (string) get_option(self::OPTION_MANIFEST_HMAC, '');
         $secret_key = class_exists(SecretVault::class) ? SecretVault::get_key() : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
         if ($secret_key === '') {
-            self::record_degraded('Secret key unavailable for verifying compiled stack manifest HMAC.');
+            if ($auto_compile) {
+                self::record_degraded('Secret key unavailable for verifying compiled stack manifest HMAC.');
+            }
             self::$request_cache = [];
             return [];
         }
 
         // Fail-closed 1: Missing stored HMAC indicates corruption or tampering
         if ($stored_hmac === '') {
+            if (!$auto_compile) {
+                return [];
+            }
             $compile_res = self::compile();
             if (empty($compile_res['success'])) {
                 self::$request_cache = [];
@@ -581,6 +593,9 @@ final class CompiledStackManifest {
 
         $expected = hash_hmac('sha256', $content, $secret_key);
         if (!hash_equals($expected, $stored_hmac)) {
+            if (!$auto_compile) {
+                return [];
+            }
             // Tampering detected: attempt recompilation
             $compile_res = self::compile();
             if (empty($compile_res['success'])) {
@@ -601,7 +616,7 @@ final class CompiledStackManifest {
 
         // Upgrade-Safe Stale-Manifest Auto-Heal:
         // If manifest version or required evaluators registry does not match current code, auto-recompile once.
-        if (!self::$recompiled_this_request && !empty($result)) {
+        if ($auto_compile && !self::$recompiled_this_request && !empty($result)) {
             $current_version = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.0';
             $current_hash    = hash('sha256', implode('|', array_keys(self::EXPECTED_REQUIRED_EVALUATORS)));
 
@@ -625,6 +640,14 @@ final class CompiledStackManifest {
 
         self::$request_cache = $result;
         return $result;
+    }
+
+    /**
+     * Reset in-memory request cache (primarily for deterministic unit test isolation).
+     */
+    public static function reset_request_cache(): void {
+        self::$request_cache           = null;
+        self::$recompiled_this_request = false;
     }
 
     /**

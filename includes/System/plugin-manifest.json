@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-11-30T23:09:53.072Z",
+  "generated_at": "2026-11-30T23:22:59.804Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -388,8 +388,8 @@
       "size": 6855
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "3ff3e1f3fb5f2ea050310cbc94dc934a3d1a5c65f083932662f250caf49d9461",
-      "size": 31662
+      "sha256": "904688871be402cf9066bf1d8299180caedfbcd6f8070fd5263af4fcd8290810",
+      "size": 32498
     },
     "includes/Core/ModuleRegistry.php": {
       "sha256": "0ecddd5325ff7b92d552f29054ef2d549181a8cfa00f175864e1c7494a5ff828",
@@ -548,8 +548,8 @@
       "size": 3084
     },
     "includes/Firewall/CAF/ThreatScoreTracker.php": {
-      "sha256": "0e7756a1ae7967e49fceec526640531767b4f14bed29e2eaa15a3a458a43c27d",
-      "size": 26861
+      "sha256": "08050f6d8dfe6b673cb1a818ee83760234a9824bb36377868c7e3571a18762f3",
+      "size": 32011
     },
     "includes/Firewall/CentralThreatControlPlane.php": {
       "sha256": "0921e36615ddc2eb8e8462627bf7e1c0b2d2a1e7071b7e7ae308e1a175a537c1",
@@ -876,8 +876,8 @@
       "size": 10105
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "8e4654579bcdfa134beb3f09ed9006e5a8d949ed898a64c69072d3a2d88c28a4",
-      "size": 89510
+      "sha256": "e17985ace98318fd453f109aa6e8a933a70684e064851354fa515948fd5c687e",
+      "size": 120346
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "2de99c15fecd88c1c04cfa5ba30974943d15683bf12e7790d148141bcbaac745",
@@ -1104,8 +1104,8 @@
       "size": 217781
     },
     "includes/System/SystemDoctor.php": {
-      "sha256": "1d14c3ffde008ed1fe33c9afb16bb1d9e638bb4b3df9159c18c947e3d7bf8975",
-      "size": 62580
+      "sha256": "d3e20d0286747d395d817b6455ded433074cbc87226b8a7cdb618b63595508fc",
+      "size": 62585
     },
     "includes/System/SystemReadinessChecker.php": {
       "sha256": "18ff82f64e622f407d5c3067dd78541d6d7444fef5e5cd3f634e9516b939fb0c",

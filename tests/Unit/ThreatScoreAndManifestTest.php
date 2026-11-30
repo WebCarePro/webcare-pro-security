@@ -40,6 +40,8 @@ final class ThreatScoreAndManifestTest extends TestCase {
         if (function_exists('webcare_purge_test_storage')) {
             webcare_purge_test_storage();
         }
+        ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+        CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
         delete_option(CompiledStackManifest::OPTION_MANIFEST_DEGRADED);
@@ -48,6 +50,7 @@ final class ThreatScoreAndManifestTest extends TestCase {
 
     #[\Override]
     protected function tearDown(): void {
+        ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
         $_SERVER = $this->origServer;
         $_GET    = $this->origGet;
         $_POST   = $this->origPost;
@@ -57,6 +60,8 @@ final class ThreatScoreAndManifestTest extends TestCase {
         $GLOBALS['wp_mock_current_user_can'] = false;
         delete_option(CompiledStackManifest::OPTION_MANIFEST_DEGRADED);
         delete_option('webcareproscan_preload_stale');
+        ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+        CompiledStackManifest::reset_request_cache();
         ClientIpResolver::reset_cache();
         SettingsManager::reset_settings_cache();
 
@@ -206,5 +211,128 @@ final class ThreatScoreAndManifestTest extends TestCase {
 
         ThreatScoreTracker::reset_ip($attackerIp);
         $this->assertSame(0.0, ThreatScoreTracker::get_current_score($attackerIp));
+    }
+
+    public function testThreatScoreLockFailureReportsUnavailableWithoutShadowedCacheFallback(): void {
+        $ip = '198.51.100.220';
+        ThreatScoreTracker::reset_ip($ip);
+
+        // Persist initial score cleanly to the authoritative shard
+        $ok = ThreatScoreTracker::record_event($ip, 'honeypot', 25.0);
+        $this->assertTrue($ok['persisted'] ?? false);
+        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($ip));
+
+        // Under lock failure: must report explicit persistence failure and NEVER perform cache-only write
+        ThreatScoreTracker::$simulate_lock_failure_in_tests = true;
+        try {
+            $failed = ThreatScoreTracker::record_event($ip, 'honeypot', 25.0);
+            $this->assertFalse($failed['persisted'] ?? true);
+            $this->assertTrue($failed['lock_failed'] ?? false);
+            $this->assertTrue($failed['state_unavailable'] ?? false);
+            $this->assertSame('unavailable', $failed['action'] ?? null);
+            $this->assertArrayHasKey('score', $failed);
+            $this->assertNull($failed['score']);
+
+            $status = ThreatScoreTracker::get_ip_state_with_status($ip);
+            $this->assertFalse($status['available']);
+        } finally {
+            ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+        }
+
+        // Authoritative shard remains consistent and uncorrupted by any volatile fallback drift
+        $recovered = ThreatScoreTracker::get_ip_state_with_status($ip);
+        $this->assertTrue($recovered['available']);
+        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($ip));
+        ThreatScoreTracker::reset_ip($ip);
+    }
+
+    public function testThreatScoreShardStorageBoundsEntriesAndBytesWithDeterministicEviction(): void {
+        // Generate IPs guaranteed to share the same 2-hex shard prefix as target IP
+        $targetIp = '198.51.100.230';
+        $shardPrefix = substr(md5($targetIp), 0, 2);
+        $rfShard = new \ReflectionMethod(ThreatScoreTracker::class, 'get_shard_file_path');
+        $rfShard->setAccessible(true);
+        $shardPath = (string) $rfShard->invoke(null, $targetIp);
+
+        // Find 300 distinct synthetic IPs in this shard + 1 high-risk IP
+        $sameShardIps = [];
+        for ($n = 1; count($sameShardIps) < 305 && $n < 500000; $n++) {
+            $cand = '10.' . (($n >> 16) & 255) . '.' . (($n >> 8) & 255) . '.' . ($n & 255);
+            if (substr(md5($cand), 0, 2) === $shardPrefix) {
+                $sameShardIps[] = $cand;
+            }
+        }
+        $this->assertGreaterThan(ThreatScoreTracker::MAX_SHARD_ENTRIES, count($sameShardIps));
+
+        $now = time();
+        $bloatedShard = [];
+        foreach (array_slice($sameShardIps, 0, 300) as $idx => $sIp) {
+            $ek = substr(md5($sIp), 0, 16);
+            $bloatedShard[$ek] = [
+                'score'       => 5.0 + ($idx % 10),
+                'time'        => $now - 300 + $idx,
+                'last_event'  => 'probe_404',
+                'event_count' => 1,
+            ];
+        }
+        // Add an expired entry and a high-risk active entry in the same shard
+        $expiredKey = substr(md5($sameShardIps[301]), 0, 16);
+        $bloatedShard[$expiredKey] = [
+            'score'       => 90.0,
+            'time'        => $now - 10800,
+            'last_event'  => 'honeypot',
+            'event_count' => 5,
+        ];
+        $highRiskIp  = $sameShardIps[302];
+        $highRiskKey = substr(md5($highRiskIp), 0, 16);
+        $bloatedShard[$highRiskKey] = [
+            'score'       => 88.0,
+            'time'        => $now - 5,
+            'last_event'  => 'honeypot',
+            'event_count' => 4,
+        ];
+
+        $dir = dirname($shardPath);
+        if (!is_dir($dir)) {
+            mkdir($dir, 0750, true);
+        }
+        file_put_contents($shardPath, "<?php exit; ?>\n" . json_encode($bloatedShard));
+
+        // Recording a new event prunes expired rows and caps count <= MAX_SHARD_ENTRIES
+        $res = ThreatScoreTracker::record_event($targetIp, 'honeypot', 20.0);
+        $this->assertTrue($res['persisted'] ?? false);
+
+        $rawAfter = (string) file_get_contents($shardPath);
+        $this->assertStringStartsWith("<?php exit; ?>\n", $rawAfter);
+        $jsonAfter = substr($rawAfter, 15);
+        $decodedAfter = json_decode($jsonAfter, true);
+
+        $this->assertIsArray($decodedAfter);
+        $this->assertLessThanOrEqual(ThreatScoreTracker::MAX_SHARD_ENTRIES, count($decodedAfter));
+        $this->assertLessThanOrEqual(ThreatScoreTracker::MAX_SHARD_BYTES, strlen($jsonAfter));
+        $this->assertArrayNotHasKey($expiredKey, $decodedAfter, 'Expired shard entries must be pruned.');
+        $this->assertArrayHasKey($highRiskKey, $decodedAfter, 'Active high-risk IP must survive bounded eviction.');
+        $this->assertArrayHasKey(substr(md5($targetIp), 0, 16), $decodedAfter, 'Newly recorded IP must remain persisted.');
+
+        // Byte-size ceiling test: oversized shard entries compact down <= MAX_SHARD_BYTES
+        $byteBloated = [];
+        foreach (array_slice($sameShardIps, 0, 200) as $idx => $sIp) {
+            $ek = substr(md5($sIp), 0, 16);
+            $byteBloated[$ek] = [
+                'score'       => 10.0,
+                'time'        => $now - 10,
+                'last_event'  => str_repeat('x', 500),
+                'event_count' => 1,
+            ];
+        }
+        $this->assertGreaterThan(ThreatScoreTracker::MAX_SHARD_BYTES, strlen((string) json_encode($byteBloated)));
+        file_put_contents($shardPath, "<?php exit; ?>\n" . json_encode($byteBloated));
+
+        $compactRes = ThreatScoreTracker::record_event($targetIp, 'honeypot', 15.0);
+        $this->assertTrue($compactRes['persisted'] ?? false);
+        $jsonCompacted = substr((string) file_get_contents($shardPath), 15);
+        $this->assertLessThanOrEqual(ThreatScoreTracker::MAX_SHARD_BYTES, strlen($jsonCompacted));
+
+        ThreatScoreTracker::reset_ip($targetIp);
     }
 }
