@@ -58,6 +58,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { toast } from './utils/dialog';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 interface ScannerSettings {
   confidence_threshold_filesystem?: number;
@@ -2075,6 +2076,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'troubleshooter' && (
         <>
+          <TabDocsBanner
+            slug="system-doctor-and-safe-mode"
+            title="How System Doctor & 15-Minute Safe Mode Works"
+            description="Run one-click diagnostics to check PHP extensions, file permissions, and plugin conflicts. If anything ever blocks legitimate traffic, Safe Mode temporarily pauses enforcement for 15 minutes."
+          />
           <DoctorRescueCenter apiRequest={apiRequest} />
           <PluginConflictCheckerCard apiRequest={apiRequest} />
         </>
@@ -2399,6 +2405,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'cron' && (
         <div style={{ marginTop: '4px' }}>
+          <TabDocsBanner
+            slug="cron-manager-and-scheduled-scans"
+            title="Understanding Cron Manager & Scheduled Scans"
+            description="Inspect, run, or pause WordPress background cron jobs and automated security scans—and verify whether WP-Cron or a real server cron is running your tasks."
+          />
           <CronManagerPage apiRequest={apiRequest} />
         </div>
       )}
@@ -4263,11 +4274,19 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           TAB: MODEL CONTEXT PROTOCOL (MCP) AGENT ABILITIES
           ========================================================================= */}
       {activeSubTab === 'mcp' && (
-        <MCPAgentServiceCard
-          settings={settings}
-          onUpdateSetting={(key, val) => setSettings({ ...settings, [key]: val })}
-          apiRequest={apiRequest}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="mcp-agent-surface"
+            title="New to Model Context Protocol (MCP)? Read the Plain-English Guide"
+            description="MCP lets trusted AI assistants (like Claude or Cursor) run read-only security audits or approved checks on your WordPress site using scoped bearer tokens."
+            marginBottom="0"
+          />
+          <MCPAgentServiceCard
+            settings={settings}
+            onUpdateSetting={(key, val) => setSettings({ ...settings, [key]: val })}
+            apiRequest={apiRequest}
+          />
+        </div>
       )}
 
       {/* =========================================================================
@@ -4275,6 +4294,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'headers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <TabDocsBanner
+            slug="http-security-headers"
+            title="What Are HTTP Security Headers? Read the Plain-English Guide"
+            description="Security headers (HSTS, CSP, X-Frame-Options) tell visitors' browsers how to protect against clickjacking, MIME sniffing, and injected scripts. Start with Safe Mode if unsure."
+            marginBottom="0"
+          />
           {/* Top Banner: Score Card & 1-Click A+ Preset Action */}
           <div className="webcare-card" style={{
             background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',

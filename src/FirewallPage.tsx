@@ -78,6 +78,7 @@ import { ConfirmDialog } from './components/ConfirmDialog';
 import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
 import { formatRelativeTime, formatTelemetryDateFull } from './timeUtils';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { toast } from './utils/dialog';
 
@@ -3841,6 +3842,12 @@ export const FirewallPage = ({
       {/* TAB 2: Rules & Configuration */}
       {activeTab === 'rules' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <TabDocsBanner
+            slug="core-waf-and-preload-micro-waf"
+            title="New to Core WAF & Preload Micro-WAF? Read the Plain-English Guide"
+            description="Your firewall inspects incoming requests before WordPress loads to block SQL injection, XSS, and malicious bots. Use Learning Mode first if you want to monitor safely without blocking."
+            marginBottom="0"
+          />
           {/* Site Archetype Intelligence & Adaptive Firewall Advisor */}
           <SiteAdvisorCard
             apiRequest={apiRequest}
@@ -8569,6 +8576,11 @@ export const FirewallPage = ({
       {/* TAB: Behavioral WAF & Anti-Automated Abuse */}
       {activeTab === 'behavioral' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="caf-2-and-zero-ban-commerce"
+            title="How CAF 2.0 & Zero-Ban Commerce Protects Checkout"
+            description="Instead of hard-banning real shoppers or shared mobile IPs, WebCare Pro challenges suspicious bots with an invisible browser Proof-of-Work check while keeping WooCommerce and EDD checkouts flowing."
+          />
           {/* CAF Phase 3: Action-Type Velocity Monitor, WebCrypto PoW & 1-Click Exemption Synthesizer */}
           <CafBehavioralCockpit apiRequest={apiRequest} />
 
@@ -8587,6 +8599,11 @@ export const FirewallPage = ({
       {/* TAB: 2026 AI Threat Defense, MCP Governance & Decoy Ghost Routes */}
       {activeTab === 'ai_defense' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="ai-era-mcp-and-prompt-injection-defense"
+            title="Understanding AI & MCP Prompt Injection Defense"
+            description="Protects your site from autonomous AI exploit bots, hidden prompt-injection payloads in comments/forms, and unauthorized Model Context Protocol (MCP) tool calls."
+          />
           <AiDefenseCard
             apiRequest={apiRequest}
             initialSubTab={initialAiDefenseSubTab}
@@ -8613,6 +8630,12 @@ export const FirewallPage = ({
       {/* TAB 4: Cloudflare Edge Defense */}
       {activeTab === 'cloudflare' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <TabDocsBanner
+            slug="cloudflare-4-plus-1-edge-proxy-trust"
+            title="How Cloudflare 4 + 1 Edge Rules Work"
+            description="Deploy up to 4 managed WebCare Pro edge firewall rules directly onto Cloudflare's Free Plan while keeping 1 slot reserved for your own rules—stopping attacks before they ever reach your server."
+            marginBottom="0"
+          />
           {/* Cloudflare Connection Header Banner */}
           <div
             className="webcare-firewall-edge-banner is-shared"
@@ -10006,15 +10029,28 @@ export const FirewallPage = ({
 
       {/* TAB 5: Virtual Patching & Zero-Day Shield */}
       {activeTab === 'vpatch' && (
-        <VirtualPatchCard
-          apiRequest={apiRequest}
-          onNavigateToSettings={() => setActiveTab('cloudflare')}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="virtual-patching-and-stackguard"
+            title="What is Virtual Patching & StackGuard?"
+            description="When a plugin or theme has a newly disclosed vulnerability without an update yet, Virtual Patching blocks the exact exploit pattern at the firewall level without modifying plugin files."
+            marginBottom="0"
+          />
+          <VirtualPatchCard
+            apiRequest={apiRequest}
+            onNavigateToSettings={() => setActiveTab('cloudflare')}
+          />
+        </div>
       )}
 
       {/* TAB: Custom Rules & Rule Builder Studio */}
       {activeTab === 'custom_rules' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="custom-waf-rules-studio-and-track-b"
+            title="Using Custom WAF Rules Studio Safely"
+            description="Create targeted allow or block rules for specific URLs, countries, IPs, or headers. Not sure how a rule affects traffic? Test it in Log-Only mode first."
+          />
           <CustomRulesStudio />
         </div>
       )}

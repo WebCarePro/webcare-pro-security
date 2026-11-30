@@ -142,7 +142,7 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about Login Rules & Rate Limits',
     },
     sessions: {
-      slug: 'brute-force-lockouts-and-active-sessions',
+      slug: 'active-sessions-sentinel',
       label: 'Learn more about Active Session Sentinel',
     },
     admins: {
@@ -150,7 +150,7 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about Admin Protection',
     },
     'app-passwords': {
-      slug: 'admin-protection-and-app-passwords',
+      slug: 'rest-application-passwords-sentinel',
       label: 'Learn more about REST Application Passwords',
     },
   },
@@ -180,7 +180,7 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about AES-256-GCM Secret Vault',
     },
     diagnostics: {
-      slug: 'aes-256-gcm-secret-vault-and-object-cache-sentinel',
+      slug: 'object-cache-sentinel',
       label: 'Learn more about Object Cache Sentinel',
     },
   },
@@ -202,7 +202,7 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about 68-Event Alerts',
     },
     schedules: {
-      slug: 'notifications-schedules-and-webhooks',
+      slug: 'cron-manager-and-scheduled-scans',
       label: 'Learn more about Scan Schedules',
     },
     webhooks: {
@@ -210,11 +210,11 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about Async Webhooks',
     },
     cron: {
-      slug: 'notifications-schedules-and-webhooks',
+      slug: 'cron-manager-and-scheduled-scans',
       label: 'Learn more about Cron Manager',
     },
     headers: {
-      slug: 'server-armor-http-headers-and-htaccess-vault',
+      slug: 'http-security-headers',
       label: 'Learn more about HTTP Security Headers',
     },
     threat_intel: {
@@ -226,7 +226,7 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       label: 'Learn more about AI Forensics Providers',
     },
     mcp: {
-      slug: 'ai-forensics-mcp-server-and-wp-cli',
+      slug: 'mcp-agent-surface',
       label: 'Learn more about MCP Agent Surface',
     },
     performance: {

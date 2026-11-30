@@ -28,6 +28,7 @@ import { RemediationTransactionsCard } from './components/RemediationTransaction
 import { ConfirmDialog } from './components/ConfirmDialog';
 import ServerTelemetryPage from './ServerTelemetryPage';
 import { ForensicsPage, FORENSICS_TABS, type ForensicsSubTab } from './ForensicsPage';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 export type VaultSubTab = 'quarantine' | 'database' | 'rollback' | 'secrets' | 'forensics' | 'server';
 
@@ -669,6 +670,12 @@ export const WebCareVaultPage = ({
       {/* VIEW 4: SECRET & KEY VAULT */}
       {activeTab === 'secrets' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '22px' }}>
+          <TabDocsBanner
+            slug="aes-256-gcm-secret-vault-and-object-cache-sentinel"
+            title="How the AES-256-GCM Secret Vault Works"
+            description="Your API keys, Cloudflare tokens, and webhook secrets are encrypted with AES-256-GCM so even a database leak cannot expose plaintext credentials."
+            marginBottom="0"
+          />
           {/* Cryptographic Architecture Card */}
           <div className="webcare-card" style={{ padding: '24px' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px', marginBottom: '14px' }}>

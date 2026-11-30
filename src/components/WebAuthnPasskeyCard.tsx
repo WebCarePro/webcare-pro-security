@@ -1,5 +1,6 @@
 import { useState, useEffect } from '@wordpress/element';
 import { showConfirm } from '../utils/dialog';
+import { TabDocsBanner } from './ui/TabDocsBanner';
 import {
   Fingerprint,
   Key,
@@ -292,6 +293,12 @@ export const WebAuthnPasskeyCard: React.FC<WebAuthnPasskeyCardProps> = ({ apiReq
           </code>
         </div>
       </div>
+
+      <TabDocsBanner
+        slug="webauthn-biometric-passkeys"
+        title="New to Biometric Passkeys? Read the Plain-English Guide"
+        description="Passkeys replace typed passwords with TouchID, FaceID, or Windows Hello cryptographic keys that cannot be phished or guessed. Works alongside or instead of 2FA."
+      />
 
       {feedback && (
         <div

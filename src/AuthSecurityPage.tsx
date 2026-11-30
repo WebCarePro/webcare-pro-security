@@ -47,6 +47,7 @@ import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
 import { toast } from './utils/dialog';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 export interface IpHistoryEntry {
   ip: string;
@@ -1472,7 +1473,13 @@ export const AuthSecurityPage = ({
 
       {/* TAB 1: TWO-FACTOR AUTHENTICATION */}
       {activeTab === '2fa' && (
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
+        <>
+          <TabDocsBanner
+            slug="two-factor-authentication-2fa"
+            title="Understanding Two-Factor Authentication (TOTP)"
+            description="Add a 6-digit authenticator app code on top of your WordPress password so stolen passwords alone can never log into your admin dashboard."
+          />
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(360px, 1fr))', gap: '24px' }}>
           {/* Status & Setup Card */}
           <div className="webcare-2fa-card">
             <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', color: 'var(--webcare-text-heading, #0f172a)', display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -1747,6 +1754,7 @@ export const AuthSecurityPage = ({
             </div>
           </div>
         </div>
+        </>
       )}
 
       {/* TAB: ADMINISTRATOR 2FA GOVERNANCE, USERS DIRECTORY & ENFORCEMENT POLICY */}
@@ -2270,6 +2278,12 @@ export const AuthSecurityPage = ({
       {/* TAB 1.5: ACTIVE SESSIONS SENTINEL */}
       {activeTab === 'sessions' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <TabDocsBanner
+            slug="active-sessions-sentinel"
+            title="What is Active Sessions Sentinel?"
+            description="See every browser and device currently logged into WordPress, spot unfamiliar IPs or cookie hijacking attempts, and terminate suspicious sessions with one click."
+            marginBottom="0"
+          />
           {/* Top Banner Action */}
           <div className="webcare-sentinel-banner">
             <div>
@@ -3175,7 +3189,13 @@ export const AuthSecurityPage = ({
 
       {/* TAB 2: BRUTE FORCE LOCKOUTS */}
       {activeTab === 'lockouts' && (
-        <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #fff)', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px' }}>
+        <>
+          <TabDocsBanner
+            slug="brute-force-lockouts-and-active-sessions"
+            title="How Brute-Force Lockouts Protect Your Login Page"
+            description="Bots that repeatedly guess passwords are automatically locked out here. You can review blocked IPs or unblock a legitimate user in one click."
+          />
+          <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #fff)', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
             <div>
               <h3 style={{ margin: 0, fontSize: '16px', color: '#0f172a' }}>Active Brute-Force IP Lockouts</h3>
@@ -3246,6 +3266,7 @@ export const AuthSecurityPage = ({
             </div>
           )}
         </div>
+        </>
       )}
 
       {/* TAB 3: RATE-LIMIT SETTINGS */}

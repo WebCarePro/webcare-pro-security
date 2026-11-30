@@ -19,6 +19,7 @@ import {
   Info
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
+import { TabDocsBanner } from './ui/TabDocsBanner';
 
 interface AppPasswordItem {
   user_id: number;
@@ -370,6 +371,12 @@ export const AppPasswordSentinelCard = ({ apiRequest }: AppPasswordSentinelCardP
           </button>
         </div>
       )}
+
+      <TabDocsBanner
+        slug="rest-application-passwords-sentinel"
+        title="How REST Application Passwords & Phishing Sentinel Works"
+        description="Application Passwords let external apps (like Zapier or mobile clients) connect to WordPress without 2FA. This sentinel blocks 1-click consent phishing traps, restricts who can mint tokens, and helps you revoke unused keys."
+      />
 
       {/* Hero Overview Card */}
       <div className="webcare-card" style={{ padding: '24px' }}>
