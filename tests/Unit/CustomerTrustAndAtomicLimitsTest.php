@@ -1377,4 +1377,21 @@ final class CustomerTrustAndAtomicLimitsTest extends TestCase {
             \WebCareProScanner\Firewall\FirewallEngine::reset_client_ip_cache();
         }
     }
+
+    public function test_object_cache_sentinel_ignores_disclosure_strings_and_detects_real_serialized_closures(): void {
+        // Benign plugin option (e.g. Klaviyo settings) containing "disclosure" / "closure" text must NOT trigger
+        $benign_klaviyo = serialize([
+            'klaviyo_public_api_key'     => 'AbCdEf',
+            'klaviyo_subscribe_checkbox' => true,
+            'klaviyo_sms_disclosure_msg' => 'By signing up, you agree to SMS disclosure and privacy terms.',
+            'klaviyo_popup_closure_mode' => 'auto',
+        ]);
+        $this->assertFalse(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure($benign_klaviyo));
+
+        // Real serialized Closure and SerializableClosure objects MUST still be detected
+        $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('O:7:"Closure":0:{}'));
+        $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('a:1:{s:2:"cb";O:32:"Opis\\Closure\\SerializableClosure":1:{s:1:"f";N;}}'));
+        $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('C:47:"Laravel\\SerializableClosure\\SerializableClosure":10:{serialized}'));
+        $this->assertTrue(\WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::contains_serialized_closure('O:55:"Laravel\\SerializableClosure\\UnsignedSerializableClosure":1:{s:1:"x";N;}'));
+    }
 }

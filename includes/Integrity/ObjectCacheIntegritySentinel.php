@@ -44,6 +44,15 @@ class ObjectCacheIntegritySentinel {
     ];
 
     /**
+     * Check whether a serialized option payload contains an actual PHP serialized closure object
+     * (O:<len>:"...Closure":<n>:{ or C:<len>:"...SerializableClosure":<n>:{) rather than plain text
+     * substrings like "disclosure" or "enclosure".
+     */
+    public static function contains_serialized_closure(string $serialized_repr): bool {
+        return preg_match('/(?:O|C):\d+:"(?:[^"]*\\\\)?(?:Closure|SerializableClosure|UnsignedSerializableClosure)":\d+:\{/', $serialized_repr) === 1;
+    }
+
+    /**
      * Initialize sentinel hooks
      */
     public static function init(): void {
@@ -283,8 +292,8 @@ class ObjectCacheIntegritySentinel {
 
                 $serialized_repr = is_scalar($opt_v) ? (string) $opt_v : serialize($opt_v);
 
-                // Detect serialized closures
-                if (stripos($serialized_repr, 'Closure') !== false || stripos($serialized_repr, 'SerializableClosure') !== false) {
+                // Detect genuine serialized PHP closure objects (never plain text like "disclosure")
+                if (self::contains_serialized_closure($serialized_repr)) {
                     $suspicious_sinks[] = [
                         'option_name' => $opt_k,
                         'sink_type'   => 'serialized_closure',
