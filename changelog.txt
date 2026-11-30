@@ -1,4 +1,8 @@
-﻿v:0.0.1 - 2026-11-30
+﻿v:0.0.1 - 2026-12-01
+- Fixed False-Positive `polymorphic_taint_webshell` Alert on `sanitize_key()` Registry Lookups (`TaintAnalysisEngine.php`):
+  * Added `sanitize_key` to `TaintAnalysisEngine::SANITIZING_WRAPPERS` so strictly sanitized `[a-z0-9_-]` identifiers (e.g. AffiliateWP's `affwp_process_batch_request()` batch registry lookup `sanitize_key($_REQUEST['batch_id'])` -> `require_once $class_file`) no longer propagate false taint into downstream `require_once` calls.
+
+v:0.0.1 - 2026-11-30
 - Added Plain-English `<TabDocsBanner />` Callouts & Dedicated Feature Guides (`TabDocsBanner.tsx`, `docsCatalog.ts`, `AuthSecurityPage.tsx`, `FirewallPage.tsx`, `WebCareVaultPage.tsx`, `SettingsPage.tsx`, `AppPasswordSentinelCard.tsx`, `WebAuthnPasskeyCard.tsx`):
   * Created theme-adaptive `TabDocsBanner` component with an eye-catching highlight CTA button (`Read Plain-English Guide`) and non-technical feature summary across complex tabs (REST App Passwords & Phishing Sentinel, Biometric Passkeys, 2FA, Active Sessions Sentinel, Brute-Force Lockouts, Core WAF, CAF 2.0, AI & MCP Defense, Cloudflare Edge, Virtual Patching, Custom Rules Studio, AES-256-GCM Secret Vault, System Doctor, Cron Manager, MCP Agent Surface, and HTTP Security Headers).
   * Updated `src/utils/docsCatalog.ts` to route `app-passwords`, `sessions`, `diagnostics`, `headers`, `mcp`, `schedules`, and `cron` to their newly published dedicated `webcarepro.dev/blog/docs/security/<slug>` guides.
