@@ -25,7 +25,7 @@ function mountFirewall() {
         onSubTabChange={(sub, section) => {
           try {
             const url = new URL(window.location.href);
-            const canonicalSub = sub === 'rules' ? 'rules' : sub === 'custom_rules' ? 'custom-rules' : sub === 'behavioral' ? 'bots' : sub === 'crawlers' ? 'crawlers' : sub === 'caf' ? 'adaptive' : sub === 'vpatch' ? 'virtual-patches' : sub === 'ai_defense' ? 'ai-defense' : sub === 'supply_chain' ? 'supply-chain' : sub === 'server_sec' ? 'server' : sub === 'stream' ? 'traffic' : sub;
+            const canonicalSub = sub === 'rules' ? 'rules' : sub === 'custom_rules' ? 'custom-rules' : sub === 'behavioral' ? 'bots' : sub === 'crawlers' ? 'crawlers' : sub === 'form_quarantine' ? 'form-quarantine' : sub === 'caf' ? 'adaptive' : sub === 'vpatch' ? 'virtual-patches' : sub === 'ai_defense' ? 'ai-defense' : sub === 'supply_chain' ? 'supply-chain' : sub === 'server_sec' ? 'server' : sub === 'stream' ? 'traffic' : sub;
             url.searchParams.set('tab', canonicalSub);
             if (section) {
               url.searchParams.set('section', section);

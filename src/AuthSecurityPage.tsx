@@ -199,6 +199,9 @@ interface AuthStatus {
   login_hardening_enabled: boolean;
   login_max_retries: number;
   login_lockout_duration: number;
+  login_spray_defense_enabled?: boolean;
+  login_spray_unique_users_threshold?: number;
+  login_spray_dist_ips_threshold?: number;
   session_sentinel_enabled?: boolean;
   session_block_concurrent?: boolean;
   user_2fa_enabled: boolean;
@@ -348,6 +351,9 @@ export const AuthSecurityPage = ({
     login_hardening_enabled: boolean;
     login_max_retries: number;
     login_lockout_duration: number;
+    login_spray_defense_enabled: boolean;
+    login_spray_unique_users_threshold: number;
+    login_spray_dist_ips_threshold: number;
     session_sentinel_enabled: boolean;
     session_block_concurrent: boolean;
   }>({
@@ -359,6 +365,9 @@ export const AuthSecurityPage = ({
     login_hardening_enabled: true,
     login_max_retries: 5,
     login_lockout_duration: 15,
+    login_spray_defense_enabled: true,
+    login_spray_unique_users_threshold: 6,
+    login_spray_dist_ips_threshold: 3,
     session_sentinel_enabled: true,
     session_block_concurrent: false,
   });
@@ -649,6 +658,9 @@ export const AuthSecurityPage = ({
           login_hardening_enabled: res.login_hardening_enabled !== false,
           login_max_retries: res.login_max_retries || 5,
           login_lockout_duration: res.login_lockout_duration || 15,
+          login_spray_defense_enabled: res.login_spray_defense_enabled !== false,
+          login_spray_unique_users_threshold: Number(res.login_spray_unique_users_threshold || 6),
+          login_spray_dist_ips_threshold: Number(res.login_spray_dist_ips_threshold || 3),
           session_sentinel_enabled: res.session_sentinel_enabled !== false,
           session_block_concurrent: !!res.session_block_concurrent,
         };
@@ -3457,6 +3469,66 @@ export const AuthSecurityPage = ({
               <span style={{ fontSize: '12px', color: '#64748b', display: 'block', marginTop: '4px' }}>
                 Recommended: 15 minutes.
               </span>
+            </div>
+
+            {/* Distributed Password-Spray & Stuffing WebCrypto PoW Shield (Release Group 4) */}
+            <div className="webcare-firewall-rule-card" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', fontSize: '13px', cursor: 'pointer', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                <input
+                  type="checkbox"
+                  checked={loginSettings.login_spray_defense_enabled}
+                  onChange={(e) => setLoginSettings({ ...loginSettings, login_spray_defense_enabled: e.target.checked })}
+                  style={{ accentColor: '#0284c7', marginTop: '2px' }}
+                />
+                <div>
+                  <strong>Distributed Password-Spray &amp; Stuffing Challenge (WebCrypto PoW)</strong>
+                  <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px' }}>
+                    Requires invisible browser Proof-of-Work before password verification when many unique usernames come from one IP/subnet or one username fails across multiple networks—preventing global owner lockouts and shared-NAT collateral bans.
+                  </div>
+                </div>
+              </label>
+
+              {loginSettings.login_spray_defense_enabled && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', marginLeft: '24px' }}>
+                  <div>
+                    <label htmlFor="login-spray-unique-users" style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '4px' }}>
+                      Unique Usernames / IP (15m PoW Trigger)
+                    </label>
+                    <input
+                      id="login-spray-unique-users"
+                      type="number"
+                      min={3}
+                      max={50}
+                      className="webcare-input"
+                      value={loginSettings.login_spray_unique_users_threshold}
+                      onChange={(e) => setLoginSettings({ ...loginSettings, login_spray_unique_users_threshold: Math.max(3, Math.min(50, parseInt(e.target.value, 10) || 6)) })}
+                      style={{ width: '110px', padding: '6px 10px', fontSize: '13px' }}
+                    />
+                    <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', display: 'block', marginTop: '3px' }}>
+                      Default: 6 usernames (2x headroom on IPv6 /64).
+                    </span>
+                  </div>
+
+                  <div>
+                    <label htmlFor="login-spray-dist-ips" style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '4px' }}>
+                      Distinct Networks / Username (30m Spray Trigger)
+                    </label>
+                    <input
+                      id="login-spray-dist-ips"
+                      type="number"
+                      min={2}
+                      max={20}
+                      className="webcare-input"
+                      value={loginSettings.login_spray_dist_ips_threshold}
+                      onChange={(e) => setLoginSettings({ ...loginSettings, login_spray_dist_ips_threshold: Math.max(2, Math.min(20, parseInt(e.target.value, 10) || 3)) })}
+                      style={{ width: '110px', padding: '6px 10px', fontSize: '13px' }}
+                    />
+                    <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', display: 'block', marginTop: '3px' }}>
+                      Default: 3 networks (issues username-scoped PoW, never hard lockouts).
+                    </span>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Session Sentinel Security Controls */}

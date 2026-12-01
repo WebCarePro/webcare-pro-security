@@ -78,6 +78,53 @@ final class PolicyManager {
                     \WebCareProScanner\Firewall\CustomCrawlerRegistry::set_policy_crawlers($policy['custom_crawlers']);
                 }
 
+                if (!empty($policy['allowed_cross_site_origins']) && is_array($policy['allowed_cross_site_origins'])) {
+                    $policy_origins = array_values(array_filter(array_map('strval', $policy['allowed_cross_site_origins'])));
+                    if (!empty($policy_origins)) {
+                        add_filter('webcareproscan_allowed_cross_site_origins', static function ($origins) use ($policy_origins): array {
+                            return array_values(array_unique(array_merge(is_array($origins) ? $origins : [], $policy_origins)));
+                        }, 20);
+                    }
+                }
+
+                if (!empty($policy['quarantine_exempt_sources']) && is_array($policy['quarantine_exempt_sources'])) {
+                    $exempt_terms = array_values(array_filter(array_map(static fn($v): string => strtolower(trim((string) $v)), $policy['quarantine_exempt_sources'])));
+                    if (!empty($exempt_terms)) {
+                        add_filter('webcareproscan_quarantine_eligible_source', static function (bool $eligible, string $source) use ($exempt_terms): bool {
+                            if (!$eligible) {
+                                return false;
+                            }
+                            $src_lower = strtolower($source);
+                            foreach ($exempt_terms as $term) {
+                                if ($term !== '' && str_contains($src_lower, $term)) {
+                                    return false;
+                                }
+                            }
+                            return true;
+                        }, 20, 2);
+                    }
+                }
+
+                if (!empty($policy['spray_exempt_ips']) && is_array($policy['spray_exempt_ips'])) {
+                    $exempt_ips = array_values(array_filter(array_map('trim', array_map('strval', $policy['spray_exempt_ips']))));
+                    if (!empty($exempt_ips)) {
+                        add_filter('webcareproscan_spray_exempt_ip', static function (bool $exempt, string $ip) use ($exempt_ips): bool {
+                            if ($exempt) {
+                                return true;
+                            }
+                            foreach ($exempt_ips as $range) {
+                                if (class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class) && \WebCareProScanner\Firewall\Core\ClientIpResolver::ip_in_range($ip, $range)) {
+                                    return true;
+                                }
+                                if (hash_equals($range, $ip)) {
+                                    return true;
+                                }
+                            }
+                            return false;
+                        }, 20, 2);
+                    }
+                }
+
                 return $policy;
             }
         } catch (\Throwable $e) {

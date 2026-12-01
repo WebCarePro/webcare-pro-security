@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { generateStandardLogFilename } from './exportUtils';
 import {
+  Archive,
   ShieldAlert,
   ShieldCheck,
   ShieldX,
@@ -1935,6 +1936,27 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
               >
                 <Globe size={15} color="#10b981" />
                 <span>Search Engines</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleFirewallNavigation('form-quarantine')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '9px 14px',
+                  background: 'transparent',
+                  color: 'inherit',
+                  fontWeight: 500,
+                  border: 'none',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  width: '100%',
+                  fontSize: '13px'
+                }}
+              >
+                <Archive size={15} color="#059669" />
+                <span>Form Quarantine Vault</span>
               </button>
               <button
                 type="button"

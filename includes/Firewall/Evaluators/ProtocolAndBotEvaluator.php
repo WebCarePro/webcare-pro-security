@@ -859,6 +859,9 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             ? AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri)
             : $request_uri;
         $lower_uri = strtolower((string) (wp_parse_url($norm_uri, PHP_URL_PATH) ?: $norm_uri));
+        if (function_exists('apply_filters') && (bool) apply_filters('webcareproscan_sec_fetch_exempt_request', false, $ctx, $lower_uri)) {
+            return null;
+        }
         $method    = strtoupper($ctx->method);
 
         $sec_site = strtolower(trim(self::get_ctx_header($ctx, 'Sec-Fetch-Site')));

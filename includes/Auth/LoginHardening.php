@@ -612,6 +612,9 @@ class LoginHardening {
         }
 
         $ip = FirewallEngine::get_client_ip();
+        if (function_exists('apply_filters') && (bool) apply_filters('webcareproscan_spray_exempt_ip', false, $ip, $raw_user)) {
+            return $user;
+        }
         if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
             return $user;
         }
@@ -672,6 +675,9 @@ class LoginHardening {
 
         $norm_user = strtolower(trim(sanitize_user($username, true)));
         if ($norm_user === '') {
+            return ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
+        }
+        if (function_exists('apply_filters') && (bool) apply_filters('webcareproscan_spray_exempt_ip', false, $ip, $norm_user)) {
             return ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
         }
 

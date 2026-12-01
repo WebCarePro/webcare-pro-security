@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useMemo } from '@wordpress/element';
 import {
+  Archive,
   ShieldAlert,
   ShieldCheck,
   Shield,
@@ -69,6 +70,7 @@ import { SbomSupplyChainCard } from './components/SbomSupplyChainCard';
 import { BehavioralWafCard } from './components/BehavioralWafCard';
 import { CustomRulesStudio } from './components/CustomRulesStudio';
 import { SearchEngineRegistryCard } from './components/SearchEngineRegistryCard';
+import { FormQuarantineVaultCard } from './components/FormQuarantineVaultCard';
 import { TargetedAllowlistManagerCard } from './components/TargetedAllowlistManagerCard';
 import { AiDefenseCard } from './components/AiDefenseCard';
 import { SiteAdvisorCard } from './components/SiteAdvisorCard';
@@ -245,11 +247,11 @@ interface FirewallPageProps {
   onNavigateToVpatch?: () => void;
   onNavigateToSettings?: (subTab: string) => void;
   onNavigateToServerTelemetry?: () => void;
-  initialSubTab?: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules';
+  initialSubTab?: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules';
   initialSupplyChainSubTab?: 'sbom' | 'gatekeeper' | 'advisor' | 'lockfiles' | 'scripts';
   initialBehavioralSubTab?: 'learning' | 'honeytoken' | 'ratelimit' | 'distributed';
   initialAiDefenseSubTab?: 'ghost' | 'egress' | 'prompt' | 'credentials' | 'surface' | 'taint' | 'geo' | 'blocks';
-  onSubTabChange?: (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', nested?: string) => void;
+  onSubTabChange?: (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', nested?: string) => void;
 }
 
 export const FirewallPage = ({
@@ -286,9 +288,9 @@ export const FirewallPage = ({
   const [wooRulesExpanded, setWooRulesExpanded] = useState<boolean>(true);
 
   // Normalize tab aliases to canonical FirewallPage tabs
-  const normalizeFirewallTab = (tab: string | null): ('stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') | null => {
+  const normalizeFirewallTab = (tab: string | null): ('stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') | null => {
     if (!tab) return null;
-    const tabMap: Record<string, 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'> = {
+    const tabMap: Record<string, 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'> = {
       'waf-rules': 'rules',
       waf_rules: 'rules',
       protection: 'rules',
@@ -304,6 +306,10 @@ export const FirewallPage = ({
       'search-engines': 'crawlers',
       search_engines: 'crawlers',
       'custom-crawlers': 'crawlers',
+      'form-quarantine': 'form_quarantine',
+      form_quarantine: 'form_quarantine',
+      'quarantine-forms': 'form_quarantine',
+      'spam-quarantine': 'form_quarantine',
       'custom-waf-rules': 'custom_rules',
       custom_waf_rules: 'custom_rules',
       'rule-builder': 'custom_rules',
@@ -332,7 +338,7 @@ export const FirewallPage = ({
   };
 
   // Initialize active tab from URL query param ?tab= if valid, else fallback to initialSubTab
-  const getStartingTab = (): 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules' => {
+  const getStartingTab = (): 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules' => {
     if (initialSubTab) {
       const normalized = normalizeFirewallTab(initialSubTab);
       if (normalized) return normalized;
@@ -346,7 +352,7 @@ export const FirewallPage = ({
     return 'stream';
   };
 
-  const [activeTab, setActiveTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'>(getStartingTab);
+  const [activeTab, setActiveTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'>(getStartingTab);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -417,6 +423,7 @@ export const FirewallPage = ({
     waf_affiliate_enum_max_ids_min: number;
     waf_affiliate_self_referral_guard: boolean;
     waf_affiliate_payout_abuse_guard: boolean;
+    waf_affiliate_allow_dynamic_conversion_amount: boolean;
     waf_forms_safe_mode: boolean;
     form_spam_protection_enabled: boolean;
     form_block_headless_browsers: boolean;
@@ -426,6 +433,9 @@ export const FirewallPage = ({
     form_max_submits_per_window: number;
     form_flood_window_minutes: number;
     form_content_filtering: boolean;
+    form_campaign_fingerprinting_enabled: boolean;
+    form_quarantine_enabled: boolean;
+    form_shadow_drop_campaigns: boolean;
     waf_block_sqli: boolean;
     waf_block_xss: boolean;
     waf_block_traversal: boolean;
@@ -489,6 +499,8 @@ export const FirewallPage = ({
     waf_guest_rest_custom_allowlist: string;
     waf_runtime_rasp_privilege_guard: boolean;
     waf_upload_deep_mime_sanitizer: boolean;
+    waf_sec_fetch_consistency_enabled: boolean;
+    waf_strict_sec_fetch_pow: boolean;
   }>({
     waf_enabled: true,
     waf_mode: 'enabled',
@@ -520,6 +532,7 @@ export const FirewallPage = ({
     waf_affiliate_enum_max_ids_min: 8,
     waf_affiliate_self_referral_guard: true,
     waf_affiliate_payout_abuse_guard: true,
+    waf_affiliate_allow_dynamic_conversion_amount: false,
     waf_forms_safe_mode: true,
     form_spam_protection_enabled: true,
     form_block_headless_browsers: true,
@@ -529,6 +542,9 @@ export const FirewallPage = ({
     form_max_submits_per_window: 5,
     form_flood_window_minutes: 10,
     form_content_filtering: true,
+    form_campaign_fingerprinting_enabled: true,
+    form_quarantine_enabled: true,
+    form_shadow_drop_campaigns: false,
     waf_block_sqli: true,
     waf_block_xss: true,
     waf_block_traversal: true,
@@ -592,6 +608,8 @@ export const FirewallPage = ({
     waf_guest_rest_custom_allowlist: '',
     waf_runtime_rasp_privilege_guard: true,
     waf_upload_deep_mime_sanitizer: true,
+    waf_sec_fetch_consistency_enabled: true,
+    waf_strict_sec_fetch_pow: false,
   });
   const [initialWafSettingsSnapshot, setInitialWafSettingsSnapshot] = useState<string | null>(null);
 
@@ -726,7 +744,7 @@ export const FirewallPage = ({
     }
   }, [isSimpleMode, activeTab]);
 
-  const handleSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') => {
+  const handleSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') => {
     if (tab === activeTab) return;
     if (isRulesDirty && activeTab === 'rules') {
       requestFirewallConfirm({
@@ -744,9 +762,9 @@ export const FirewallPage = ({
     doSwitchTab(tab);
   };
 
-  const doSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', sectionParam?: string) => {
+  const doSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'form_quarantine' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', sectionParam?: string) => {
     setActiveTab(tab);
-    const canonicalTabParam = tab === 'rules' ? 'rules' : tab === 'custom_rules' ? 'custom-rules' : tab === 'behavioral' ? 'bots' : tab === 'crawlers' ? 'crawlers' : tab === 'caf' ? 'adaptive' : tab === 'vpatch' ? 'virtual-patches' : tab === 'ai_defense' ? 'ai-defense' : tab === 'supply_chain' ? 'supply-chain' : tab === 'server_sec' ? 'server' : tab === 'stream' ? 'traffic' : tab;
+    const canonicalTabParam = tab === 'rules' ? 'rules' : tab === 'custom_rules' ? 'custom-rules' : tab === 'behavioral' ? 'bots' : tab === 'crawlers' ? 'crawlers' : tab === 'form_quarantine' ? 'form-quarantine' : tab === 'caf' ? 'adaptive' : tab === 'vpatch' ? 'virtual-patches' : tab === 'ai_defense' ? 'ai-defense' : tab === 'supply_chain' ? 'supply-chain' : tab === 'server_sec' ? 'server' : tab === 'stream' ? 'traffic' : tab;
     if (onSubTabChange) {
       onSubTabChange(canonicalTabParam as any, sectionParam);
       return;
@@ -2034,6 +2052,7 @@ export const FirewallPage = ({
           waf_affiliate_anti_injection: s.waf_affiliate_anti_injection !== false,
           waf_affiliate_reg_spam_protection: s.waf_affiliate_reg_spam_protection !== false,
           waf_affiliate_direct_link_armor: s.waf_affiliate_direct_link_armor !== false,
+          waf_affiliate_allow_dynamic_conversion_amount: !!s.waf_affiliate_allow_dynamic_conversion_amount,
           waf_forms_safe_mode: s.waf_forms_safe_mode !== false,
           form_spam_protection_enabled: s.form_spam_protection_enabled !== false,
           form_block_headless_browsers: s.form_block_headless_browsers !== false,
@@ -2043,6 +2062,9 @@ export const FirewallPage = ({
           form_max_submits_per_window: s.form_max_submits_per_window !== undefined ? Number(s.form_max_submits_per_window) : 5,
           form_flood_window_minutes: s.form_flood_window_minutes !== undefined ? Number(s.form_flood_window_minutes) : 10,
           form_content_filtering: s.form_content_filtering !== false,
+          form_campaign_fingerprinting_enabled: s.form_campaign_fingerprinting_enabled !== false,
+          form_quarantine_enabled: s.form_quarantine_enabled !== false,
+          form_shadow_drop_campaigns: !!s.form_shadow_drop_campaigns,
           waf_block_empty_post_ua_referer: s.waf_block_empty_post_ua_referer !== false,
           waf_block_empty_user_agent: s.waf_block_empty_user_agent !== false,
           waf_enable_progressive_warnings: s.waf_enable_progressive_warnings !== false,
@@ -2084,6 +2106,8 @@ export const FirewallPage = ({
           waf_guest_rest_custom_allowlist: s.waf_guest_rest_custom_allowlist || '',
           waf_runtime_rasp_privilege_guard: s.waf_runtime_rasp_privilege_guard !== false,
           waf_upload_deep_mime_sanitizer: s.waf_upload_deep_mime_sanitizer !== false,
+          waf_sec_fetch_consistency_enabled: s.waf_sec_fetch_consistency_enabled !== false,
+          waf_strict_sec_fetch_pow: !!s.waf_strict_sec_fetch_pow,
         };
         setWafSettings(loadedWafSettings);
         setInitialWafSettingsSnapshot(JSON.stringify(loadedWafSettings));
@@ -3495,7 +3519,8 @@ export const FirewallPage = ({
                     {activeTab === 'intel' && 'Cloud Threat Intel'}
                     {activeTab === 'vpatch' && 'Virtual Patching'}
                     {activeTab === 'crawlers' && 'Search Engines'}
-                    {!['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch', 'crawlers'].includes(activeTab) && 'More Tools'}
+                    {activeTab === 'form_quarantine' && 'Form Quarantine Vault'}
+                    {!['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch', 'crawlers', 'form_quarantine'].includes(activeTab) && 'More Tools'}
                   </span>
                   <ChevronDown size={14} style={{ transform: isMoreMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s ease' }} />
                 </button>
@@ -3526,11 +3551,11 @@ export const FirewallPage = ({
                         alignItems: 'center',
                         gap: '10px',
                         padding: '10px 16px',
-                        background: activeTab === 'crawlers' ? 'var(--webcare-bg-surface, #f8fafc)' : 'transparent',
+                        background: activeTab === 'crawlers' ? 'rgba(16, 185, 129, 0.12)' : 'transparent',
                         border: 'none',
                         textAlign: 'left',
                         cursor: 'pointer',
-                        color: activeTab === 'crawlers' ? '#10b981' : 'var(--webcare-text-primary, #1e293b)',
+                        color: activeTab === 'crawlers' ? '#10b981' : 'inherit',
                         fontWeight: activeTab === 'crawlers' ? 600 : 500,
                         fontSize: '13px',
                         width: '100%'
@@ -3538,6 +3563,27 @@ export const FirewallPage = ({
                     >
                       <Globe size={15} color="#10b981" />
                       <span>Search Engines</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('form_quarantine'); }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '10px 16px',
+                        background: activeTab === 'form_quarantine' ? 'rgba(16, 185, 129, 0.12)' : 'transparent',
+                        border: 'none',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        color: activeTab === 'form_quarantine' ? '#10b981' : 'inherit',
+                        fontWeight: activeTab === 'form_quarantine' ? 600 : 500,
+                        fontSize: '13px',
+                        width: '100%'
+                      }}
+                    >
+                      <Archive size={15} color="#059669" />
+                      <span>Form Quarantine Vault</span>
                     </button>
                     <button
                       type="button"
@@ -4959,6 +5005,69 @@ export const FirewallPage = ({
                               <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>Drops spam messages with &gt; 2 links or recognized promotional crypto/pharma keywords.</div>
                             </div>
                           </label>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '11px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={wafSettings.form_campaign_fingerprinting_enabled !== false}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, form_campaign_fingerprinting_enabled: val });
+                                handleSaveSingleRule('form_campaign_fingerprinting_enabled', val);
+                              }}
+                              style={{ marginTop: '2px' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Cross-IP Spam Campaign Fingerprinting</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>Correlates repeated templates, SimHash digests, and external link domains across rotating IPs without CGNAT bans (checkout/order forms exempt).</div>
+                            </div>
+                          </label>
+
+                          <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                            <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '11px', cursor: 'pointer', margin: 0 }}>
+                              <input
+                                type="checkbox"
+                                checked={wafSettings.form_quarantine_enabled !== false}
+                                onChange={(e) => {
+                                  const val = e.target.checked;
+                                  setWafSettings({ ...wafSettings, form_quarantine_enabled: val });
+                                  handleSaveSingleRule('form_quarantine_enabled', val);
+                                }}
+                                style={{ marginTop: '2px' }}
+                              />
+                              <div>
+                                <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>14-Day Form Quarantine Vault (PII-Redacted)</strong>
+                                <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>Retains filtered form submissions with redacted emails/numbers for 14 days so rare false positives stay recoverable.</div>
+                              </div>
+                            </label>
+                            <div style={{ marginLeft: '22px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                              <button
+                                type="button"
+                                className="webcare-btn-micro"
+                                onClick={() => handleSwitchTab('form_quarantine')}
+                              >
+                                <Archive size={11} />
+                                <span>Open Form Quarantine Vault</span>
+                              </button>
+                            </div>
+                          </div>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '11px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(wafSettings.form_shadow_drop_campaigns)}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, form_shadow_drop_campaigns: val });
+                                handleSaveSingleRule('form_shadow_drop_campaigns', val);
+                              }}
+                              style={{ marginTop: '2px' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Silent HTTP 200 Campaign Shadow-Drop (Opt-In)</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>Quietly accepts &amp; quarantines high-confidence cross-IP campaign floods on Contact Form 7 / WP Comments instead of tipping off bots with an error code.</div>
+                            </div>
+                          </label>
                         </div>
                       </div>
                     )}
@@ -5221,6 +5330,25 @@ export const FirewallPage = ({
                               </div>
                             )}
                           </div>
+
+                          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(wafSettings.waf_affiliate_allow_dynamic_conversion_amount)}
+                              onChange={(e) => {
+                                const val = e.target.checked;
+                                setWafSettings({ ...wafSettings, waf_affiliate_allow_dynamic_conversion_amount: val });
+                                handleSaveSingleRule('waf_affiliate_allow_dynamic_conversion_amount', val);
+                              }}
+                              style={{ marginTop: '2px', accentColor: '#d97706' }}
+                            />
+                            <div>
+                              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Allow URL-Derived Dynamic Conversion Amounts (Opt-In)</strong>
+                              <div style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px', marginTop: '1px' }}>
+                                Fail-closed off by default to block unverified commission inflation via query parameters. Enable only if custom non-order scripts rely on dynamic conversion amounts.
+                              </div>
+                            </div>
+                          </label>
                         </div>
                       </div>
                     )}
@@ -6955,6 +7083,67 @@ export const FirewallPage = ({
                       {savingSingleRuleKey === 'waf_upload_deep_mime_sanitizer' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_upload_deep_mime_sanitizer'] ? <Check size={11} /> : <Save size={11} />)}
                       {savedSingleRuleSuccess['waf_upload_deep_mime_sanitizer'] ? 'Saved' : 'Save'}
                     </button>
+                  </div>
+
+                  {/* Rule #48: Fetch Metadata (Sec-Fetch-*) & Cross-Site POST Consistency */}
+                  <div className="webcare-firewall-rule-card" style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px' }}>
+                      <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', flex: 1, margin: 0 }}>
+                        <input
+                          type="checkbox"
+                          checked={wafSettings.waf_sec_fetch_consistency_enabled !== false}
+                          onChange={(e) => setWafSettings({ ...wafSettings, waf_sec_fetch_consistency_enabled: e.target.checked })}
+                          style={{ accentColor: '#4f46e5', marginTop: '2px' }}
+                        />
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                            <span style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
+                              Fetch Metadata (Sec-Fetch-*) &amp; Cross-Site POST Consistency (Rule #48)
+                            </span>
+                            <span className="webcare-badge-pill webcare-badge-info">Protocol Defense</span>
+                          </div>
+                          <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px' }}>
+                            Blocks authenticated cross-site POST requests to admin/REST routes without a valid WordPress nonce or allowed Origin, and challenges modern-browser UA scripts missing <code>Sec-Fetch-*</code> headers via invisible WebCrypto PoW when corroborated.
+                          </div>
+                        </div>
+                      </label>
+                      <button
+                        type="button"
+                        className={`webcare-btn webcare-firewall-rule-save-btn ${(savedSingleRuleSuccess['waf_sec_fetch_consistency_enabled'] || savedSingleRuleSuccess['waf_strict_sec_fetch_pow']) ? 'is-saved' : ''}`}
+                        onClick={() => handleSaveRuleGroup(
+                          {
+                            waf_sec_fetch_consistency_enabled: wafSettings.waf_sec_fetch_consistency_enabled,
+                            waf_strict_sec_fetch_pow: wafSettings.waf_strict_sec_fetch_pow,
+                          },
+                          'waf_sec_fetch_consistency_enabled',
+                          'Rule #48 (Fetch Metadata Consistency)'
+                        )}
+                        disabled={savingSingleRuleKey === 'waf_sec_fetch_consistency_enabled'}
+                        title="Save Fetch Metadata consistency settings"
+                      >
+                        {savingSingleRuleKey === 'waf_sec_fetch_consistency_enabled' ? <Loader2 size={11} className="webcare-spin-icon" /> : ((savedSingleRuleSuccess['waf_sec_fetch_consistency_enabled'] || savedSingleRuleSuccess['waf_strict_sec_fetch_pow']) ? <Check size={11} /> : <Save size={11} />)}
+                        {(savedSingleRuleSuccess['waf_sec_fetch_consistency_enabled'] || savedSingleRuleSuccess['waf_strict_sec_fetch_pow']) ? 'Saved' : 'Save'}
+                      </button>
+                    </div>
+
+                    {wafSettings.waf_sec_fetch_consistency_enabled !== false && (
+                      <div style={{ marginLeft: '24px', paddingTop: '6px', borderTop: '1px solid var(--webcare-border-default, #e2e8f0)' }}>
+                        <label style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', cursor: 'pointer', fontSize: '11.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                          <input
+                            type="checkbox"
+                            checked={Boolean(wafSettings.waf_strict_sec_fetch_pow)}
+                            onChange={(e) => setWafSettings({ ...wafSettings, waf_strict_sec_fetch_pow: e.target.checked })}
+                            style={{ accentColor: '#4f46e5', marginTop: '2px' }}
+                          />
+                          <div>
+                            <strong>Strict Uncorroborated Sec-Fetch PoW (High-Security Mode)</strong>
+                            <div style={{ fontSize: '10.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
+                              Issues a browser PoW challenge whenever an unauthenticated modern HTTPS browser UA lacks <code>Sec-Fetch-*</code> headers even without secondary anomalies (off by default to protect header-stripping privacy proxies).
+                            </div>
+                          </div>
+                        </label>
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -8741,6 +8930,16 @@ export const FirewallPage = ({
           <SearchEngineRegistryCard
             apiRequest={apiRequest}
             onSectionChange={(sec) => doSwitchTab('crawlers', sec)}
+          />
+        </div>
+      )}
+
+      {/* TAB: 14-Day Form Quarantine Vault */}
+      {activeTab === 'form_quarantine' && (
+        <div style={{ marginTop: '10px' }}>
+          <FormQuarantineVaultCard
+            apiRequest={apiRequest}
+            onBackToRules={() => handleSwitchTab('rules')}
           />
         </div>
       )}

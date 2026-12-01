@@ -221,8 +221,9 @@ class GhostRouteTrap {
         }
 
         // Record canary probe in BehavioralCampaignEngine (Single canary increases risk; no 24h ban from 1 hit alone)
+        $campaign_result = ['escalate_ban' => false];
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
-            \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($ip, 'canary_trap', $target_surface);
+            $campaign_result = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($ip, 'canary_trap', $target_surface);
         }
 
         AuditLogger::log(
@@ -230,8 +231,8 @@ class GhostRouteTrap {
             sprintf('Autonomous bot trap triggered by IP %s on canary surface "%s". Action: %s.', $ip, $target_surface, strtoupper($event['action_taken']))
         );
 
-        // 3. Block client IP if enabled and queue Cloudflare Edge ban with full forensic note
-        if (!empty($settings['block_client_ip']) && class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
+        // 3. Escalate to 24h local/edge ban ONLY when BehavioralCampaignEngine confirms repeat/multi-vector abuse
+        if (!empty($settings['block_client_ip']) && !empty($campaign_result['escalate_ban']) && class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
             $trap_incident_id = 'WEBCARE-' . strtoupper(substr(md5($ip . microtime(true) . $target_surface), 0, 8));
             FirewallEngine::add_blocked_ip(
                 $ip,
@@ -247,18 +248,25 @@ class GhostRouteTrap {
         // 5. Respond immediately without blocking PHP workers (P-01: eliminate sleep tarpit self-DoS)
         // Rate-limiting / slow tarpits should be offloaded to Cloudflare Edge or edge proxies.
         $retry_after = !empty($settings['tarpit_duration']) ? max(10, (int) $settings['tarpit_duration']) : 60;
-        header('Retry-After: ' . $retry_after);
-
-        // 6. Terminate request with 403 Forbidden payload
-        status_header(403);
-        nocache_headers();
-        header('X-Robots-Tag: noindex, nofollow, noarchive');
-        header('Content-Type: application/json; charset=utf-8');
+        if (!headers_sent()) {
+            header('Retry-After: ' . $retry_after);
+            if (function_exists('status_header')) {
+                status_header(403);
+            }
+            if (function_exists('nocache_headers')) {
+                nocache_headers();
+            }
+            header('X-Robots-Tag: noindex, nofollow, noarchive');
+            header('Content-Type: application/json; charset=utf-8');
+        }
         echo wp_json_encode([
             'code'    => 'webcare_canary_intercept',
             'message' => 'Automated access prohibited. Canary trap activated.',
             'status'  => 403,
         ]);
+        if (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
+            throw new \RuntimeException('WAF-GHOST-CANARY-TRAP');
+        }
         exit;
     }
 

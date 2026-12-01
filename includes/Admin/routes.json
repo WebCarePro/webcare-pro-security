@@ -68,6 +68,12 @@
           ]
         },
         {
+          "id": "form-quarantine",
+          "label": "Form Quarantine",
+          "mode": "all",
+          "description": "Inspect and restore PII-redacted form submissions quarantined by cross-IP spam campaign fingerprinting."
+        },
+        {
           "id": "custom-rules",
           "label": "Custom Rules",
           "mode": "developer",

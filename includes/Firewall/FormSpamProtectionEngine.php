@@ -1109,6 +1109,9 @@ class FormSpamProtectionEngine {
         if (function_exists('did_action') && did_action('woocommerce_checkout_process') > 0) {
             return false;
         }
+        if (function_exists('apply_filters')) {
+            return (bool) apply_filters('webcareproscan_quarantine_eligible_source', true, $form_source);
+        }
         return true;
     }
 

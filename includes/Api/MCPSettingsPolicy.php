@@ -85,6 +85,13 @@ class MCPSettingsPolicy {
         'waf_block_ai_scrapers',
         'waf_dynamic_robots_ai',
         'waf_block_ai_prompt_injection',
+        'waf_sec_fetch_consistency_enabled',
+        'form_campaign_fingerprinting_enabled',
+        'form_quarantine_enabled',
+        'form_shadow_drop_campaigns',
+        'login_spray_defense_enabled',
+        'login_spray_unique_users_threshold',
+        'login_spray_dist_ips_threshold',
         'scan_batch_size',
         'scan_batch_delay_ms',
         'scan_adaptive_throttling',
@@ -112,6 +119,8 @@ class MCPSettingsPolicy {
         'waf_block_external_cron',
         'waf_block_open_redirects',
         'waf_block_ssrf_metadata',
+        'waf_strict_sec_fetch_pow',
+        'waf_affiliate_allow_dynamic_conversion_amount',
         'waf_disable_xmlrpc',
         'waf_runtime_rasp_privilege_guard',
         'waf_whitelisted_ips',
@@ -204,7 +213,7 @@ class MCPSettingsPolicy {
             $cat  = 'other';
             if (strpos($key, 'header_') === 0 || $key === 'hide_wp_version') {
                 $cat = 'headers';
-            } elseif (strpos($key, 'waf_') === 0 || strpos($key, 'threat_intel_') === 0) {
+            } elseif (strpos($key, 'waf_') === 0 || strpos($key, 'threat_intel_') === 0 || strpos($key, 'form_') === 0) {
                 $cat = 'waf';
             } elseif (strpos($key, 'scan_') === 0 || $key === 'excluded_paths' || $key === 'auto_quarantine_critical') {
                 $cat = 'scanner';
