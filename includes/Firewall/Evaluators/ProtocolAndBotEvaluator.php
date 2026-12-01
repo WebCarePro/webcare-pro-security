@@ -975,7 +975,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             class_exists(BotReconDefense::class)
             && $client_ip !== ''
             && (
-                BotReconDefense::is_genuine_search_engine($client_ip, $ctx->userAgent)
+                BotReconDefense::is_genuine_search_engine($client_ip, $ctx->userAgent, $ctx->uri, $method)
                 || BotReconDefense::is_verified_ai_citation_bot($client_ip, $ctx->userAgent, $ctx->uri, $method)
             )
         ) {
