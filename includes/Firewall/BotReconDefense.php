@@ -1423,14 +1423,24 @@ class BotReconDefense {
         // NOTE: Privacy-focused browsers like Brave, Tor, or hardened Firefox forks intentionally strip Sec-CH-UA,
         // and search crawlers or privacy extensions may omit it. Do not hard-block; only evaluate if platform contradicts.
 
-        // Check 2: Mobile Client-Hint mismatch (?1 on desktop UA or ?0 on mobile UA)
+        // Check 2: Mobile Client-Hint mismatch (?1 on desktop UA)
+        // Chrome Android ("Desktop site") and iPadOS ("Request Desktop Website") keep mobile hints while requesting desktop layouts.
         if (!empty($sec_ch_ua_mobile)) {
             $is_mobile_ua = (bool) preg_match('/(Mobile|Android|iPhone|iPad)/i', $ua);
             if ($sec_ch_ua_mobile === '?1' && !$is_mobile_ua) {
+                $platform_hint = strtolower(trim($sec_ch_ua_platform, '" '));
+                $is_desktop_mode_toggle = in_array($platform_hint, ['android', 'ios', 'ipados'], true)
+                    || (bool) preg_match('/X11;\s*Linux\s+x86_64.*Chrome\//i', $ua)
+                    || (bool) preg_match('/Macintosh;.*Mac\s+OS\s+X.*Version\/[\d.]+.*Safari\//i', $ua);
+
+                if ($is_desktop_mode_toggle) {
+                    return null;
+                }
+
                 return [
                     'anomaly'     => 'client_hint_mobile_mismatch',
-                    'description' => 'Sec-CH-UA-Mobile indicates mobile client (?1) but User-Agent indicates desktop.',
-                    'severity'    => 'medium',
+                    'description' => 'Sec-CH-UA-Mobile indicates mobile client (?1) with non-mobile User-Agent.',
+                    'severity'    => 'low',
                 ];
             }
         }

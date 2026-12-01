@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T12:51:54.668Z",
+  "generated_at": "2026-12-01T13:10:08.447Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -512,8 +512,8 @@
       "size": 75086
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "283e43ba034162cec826acc38cef8aaa784dc3a512a7287b447ac6968b3c1f28",
-      "size": 72787
+      "sha256": "c98405c0106da4753035fe5998aeb7ffe20bb13d2826b8e595607aaf34d2cbc9",
+      "size": 73363
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "4b2c30b47e6b94d6a63c14fc99590ca790cb905648dc7ab81bbc204b4763ec6b",
@@ -592,8 +592,8 @@
       "size": 41354
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "b52323d4f7b2b26a473859d9b4e7106c12ac737f7bc342f1e26245ebaec0cb4d",
-      "size": 159014
+      "sha256": "58e62b0dcf7bb6d52a117742febd97a0bdd7b20dfdbec07ba170aac276828bfc",
+      "size": 159044
     },
     "includes/Firewall/Core/FirewallTelemetryService.php": {
       "sha256": "d9b4a642d3e872add9e8ba0d384f35474405c75d4df03173c1db0405ba508e42",
@@ -684,16 +684,16 @@
       "size": 11642
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "24db142a7524ee193b884ca10eb95d20b6f05cc5e48ba04d0ca4b24313ef438c",
-      "size": 43553
+      "sha256": "d94eba9ee2e440876eaf630b481dde04d32e3fd1368f28b8df3a59c9255b6571",
+      "size": 43724
     },
     "includes/Firewall/FirewallEngine.php": {
       "sha256": "d2f697a8623c1ed656b916578001fbf55a442cfd974ab3098e7eed8d9278ad8a",
       "size": 274527
     },
     "includes/Firewall/FormSpamProtectionEngine.php": {
-      "sha256": "18097aee70da802c63c0301c4408d66e82104a87e1214226e85bb68caf6e2a4a",
-      "size": 35284
+      "sha256": "198bca8fb2037914e79f8e27951d7409835ccf3959c627795a9b54e6c3e1d1ec",
+      "size": 47164
     },
     "includes/Firewall/GhostRouteTrap.php": {
       "sha256": "1c096dd9c5f2e154f00377461b35138ed9f6d2d08e9c8eb8f311a87158c19f64",

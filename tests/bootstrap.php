@@ -280,6 +280,17 @@ if (!class_exists('WP_Error')) {
             }
         }
 
+        public function add(string|int $code, string $message, mixed $data = ''): void {
+            $this->errors[$code][] = $message;
+            if (!empty($data)) {
+                $this->error_data[$code] = $data;
+            }
+        }
+
+        public function get_error_codes(): array {
+            return array_keys($this->errors);
+        }
+
         public function get_error_code(): string|int|null {
             $codes = array_keys($this->errors);
             return empty($codes) ? null : $codes[0];
@@ -1008,6 +1019,12 @@ if (!class_exists('WP_REST_Response')) {
 
         public function get_headers(): array {
             return $this->headers;
+        }
+
+        public function header(string $key, string $value, bool $replace = true): void {
+            if ($replace || !isset($this->headers[$key])) {
+                $this->headers[$key] = $value;
+            }
         }
     }
 }

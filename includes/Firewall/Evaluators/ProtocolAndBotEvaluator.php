@@ -300,11 +300,12 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         $h2_anomaly = !$is_verified_jetpack ? self::check_http2_pseudo_header_anomaly_from_ctx($ctx) : null;
         if ($h2_anomaly !== null) {
             if (class_exists(ThreatScoreTracker::class)) {
-                ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 15.0);
+                $score_delta = (($h2_anomaly['severity'] ?? 'medium') === 'low') ? 5.0 : 15.0;
+                ThreatScoreTracker::record_event($client_ip, 'header_anomaly', $score_delta);
             }
 
-            // Only hard-block malformed uppercase HTTP/2 pseudo-headers (or when strict HTTP/2 blocking is explicitly enabled)
-            if (($h2_anomaly['anomaly'] ?? '') === 'uppercase_pseudo_header' || !empty($settings['waf_block_http2_anomalies'])) {
+            // Only hard-block malformed uppercase HTTP/2 pseudo-headers (or when strict HTTP/2 blocking is explicitly enabled on non-low anomalies)
+            if (($h2_anomaly['anomaly'] ?? '') === 'uppercase_pseudo_header' || (!empty($settings['waf_block_http2_anomalies']) && ($h2_anomaly['severity'] ?? '') !== 'low')) {
                 return new WafVerdict(
                     'block',
                     'BOT-H2-HEADER-ANOMALY',
