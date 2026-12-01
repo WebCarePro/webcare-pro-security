@@ -35,10 +35,10 @@ class FormSpamProtectionEngine {
     const HONEYPOT_SESSION_SALT     = 'webcareproscan_hp_salt';
     const QUARANTINE_TTL_SECONDS    = 1209600; // 14 days recoverable quarantine retention
     const QUARANTINE_MAX_ENTRIES    = 200;
-    const CAMPAIGN_WINDOW_SECONDS   = 3600;
-    const CAMPAIGN_DISTINCT_NETS    = 3;
-    const SSR_TOKEN_PER_NETWORK_LIMIT = 5;
-    const SSR_TOKEN_GLOBAL_LIMIT      = 25;
+    const CAMPAIGN_WINDOW_SECONDS          = 3600;
+    const CAMPAIGN_DISTINCT_NETS           = 3;
+    const SSR_TOKEN_NETWORK_WINDOW_SECONDS = 900;
+    const SSR_TOKEN_NETWORK_BURST_LIMIT    = 20;
 
     /** @var array<string, mixed>|null Last shadow-drop disposition observed in current PHP request */
     public static ?array $last_shadow_drop_disposition = null;
@@ -711,54 +711,52 @@ class FormSpamProtectionEngine {
                             }
                         }
                     } else {
-                        // Cached SSR / No-JS fallback tokens may be shared by multiple legitimate visitors behind the
-                        // same office NAT, same browser User-Agent, or an unverified Cloudflare Anycast peer when page
-                        // caching serves identical HTML without JS lazy-refresh. Never reject a second visitor solely
-                        // because IP + User-Agent matched an earlier submission: enforce bounded atomic aggregate
-                        // token and network budgets while failing closed if storage is unavailable.
-                        $token_digest      = hash('sha256', $raw_token);
-                        $is_unverified_cf  = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+                        // Cached SSR / No-JS fallback tokens may be served from full-page caches across thousands
+                        // of legitimate visitors on distinct networks and across corporate/CGNAT offices sharing an IP + UA.
+                        // Never impose a hard site-wide global cap on a public SSR token (which attackers could intentionally
+                        // exhaust to lock out all later visitors) and never treat (IP + UA) as a 1-use identity.
+                        // Instead, enforce a generous short-window (15 min) atomic burst ceiling per verified network/shopper
+                        // while verifying atomic storage availability on every SSR evaluation.
+                        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+                        $shopper_scope    = ($is_unverified_cf && class_exists(\WebCareProScanner\Firewall\Core\CommerceSessionGuard::class))
+                            ? \WebCareProScanner\Firewall\Core\CommerceSessionGuard::get_verified_shopper_identity_key()
+                            : '';
 
-                        $global_limit = 25;
-                        $net_limit    = 5;
+                        $burst_window = self::SSR_TOKEN_NETWORK_WINDOW_SECONDS;
+                        $burst_limit  = self::SSR_TOKEN_NETWORK_BURST_LIMIT;
                         if (function_exists('apply_filters')) {
-                            $global_limit = max(2, (int) apply_filters('webcareproscan_ssr_token_global_limit', self::SSR_TOKEN_GLOBAL_LIMIT));
-                            $net_limit    = max(2, (int) apply_filters('webcareproscan_ssr_token_network_limit', self::SSR_TOKEN_PER_NETWORK_LIMIT));
+                            $burst_limit = max(2, (int) apply_filters('webcareproscan_ssr_token_network_limit', self::SSR_TOKEN_NETWORK_BURST_LIMIT));
                         }
+                        $window_idx = (int) floor(time() / $burst_window);
 
-                        if (!$is_unverified_cf) {
-                            $net_bucket = (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class))
-                                ? (ClientIpResolver::get_bucket_ip($client_ip) ?: $client_ip)
-                                : $client_ip;
+                        if (!$is_unverified_cf || $shopper_scope !== '') {
+                            $scope_id = !$is_unverified_cf
+                                ? ((str_contains($client_ip, ':') && class_exists(ClientIpResolver::class))
+                                    ? (ClientIpResolver::get_bucket_ip($client_ip) ?: $client_ip)
+                                    : $client_ip)
+                                : ('cf_unv:' . $shopper_scope);
+
                             $net_hits = AdaptiveRateLimiter::increment_counter_atomic(
                                 'form_gate_ssr_net',
-                                hash('sha256', $raw_token . '|' . $net_bucket),
-                                $max_ttl
+                                hash('sha256', $raw_token . '|' . $scope_id . '|w' . $window_idx),
+                                $burst_window * 2
                             );
                             if ($net_hits === null) {
                                 if (!$has_pow_clearance) {
                                     self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
                                     return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
                                 }
-                            } elseif ($net_hits > $net_limit) {
+                            } elseif ($net_hits > $burst_limit) {
                                 self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
-                                return new \WP_Error('webcare_spam_replay_token', __('This form security token has exceeded its cached usage budget. Please refresh the page and resubmit.', 'webcare-pro-security'));
+                                return new \WP_Error('webcare_spam_replay_token', __('Too many form submissions from your network in a short period. Please wait a few minutes and try again.', 'webcare-pro-security'));
                             }
-                        }
-
-                        $global_hits = AdaptiveRateLimiter::increment_counter_atomic(
-                            'form_gate_ssr_global',
-                            $token_digest,
-                            $max_ttl
-                        );
-                        if ($global_hits === null) {
-                            if (!$has_pow_clearance) {
+                        } else {
+                            // Unverified Cloudflare anonymous visitor: confirm atomic storage health without enforcing
+                            // a global or POP-wide ceiling that could block unrelated visitors sharing an edge node.
+                            if (AdaptiveRateLimiter::get_counter_atomic('form_gate_ssr_net', 'storage_probe') === null && !$has_pow_clearance) {
                                 self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
                                 return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
                             }
-                        } elseif ($global_hits > $global_limit) {
-                            self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
-                            return new \WP_Error('webcare_spam_replay_token', __('This form security token has expired due to cache usage limits. Please refresh the page and resubmit.', 'webcare-pro-security'));
                         }
                     }
                 } elseif (!$has_pow_clearance) {

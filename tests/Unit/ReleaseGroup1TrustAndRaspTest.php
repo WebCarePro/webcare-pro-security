@@ -433,12 +433,61 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
         $this->assertFalse(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/wc-api/wc_gateway_nonexistent'));
         $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=wc_stripe_fake'));
 
-        // Uninstalled plugin REST namespaces & fake sub-routes must NEVER inherit commerce exemptions
+        // Uninstalled plugin REST namespaces & fake sub-routes must NEVER inherit commerce exemptions (even before rest_api_init)
+        $GLOBALS['wp_mock_options']['active_plugins'] = [
+            'woocommerce/woocommerce.php',
+            'bigcommerce/bigcommerce.php',
+            'memberpress/memberpress.php',
+            'suremembers/suremembers.php',
+        ];
+        \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::reset_runtime_cache();
+
+        $_SERVER['REQUEST_METHOD'] = 'GET';
         $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/fake'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart/nonexistent-handler'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/checkout/fake'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/bigcommerce/nonexistent-handler'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/suremembers/nonexistent-handler'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/mp/v1/members/nonexistent-descendant'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/?rest_route=/wc/store/v1/cart/nonexistent-handler'));
         $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/edd/v1/products'));
         $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/buddyboss/v1/members'));
 
-        // Canonical WooCommerce core gateway & active Store API route succeed; dynamically registered hook succeeds
+        // Live WP_REST_Server registered route + HTTP method enforcement (post-rest_api_init)
+        $GLOBALS['wp_mock_did_action']['rest_api_init'] = 1;
+        $GLOBALS['wp_rest_server'] = new class {
+            public function get_routes(): array {
+                return [
+                    '/wc/store/v1/cart'                 => [['methods' => ['GET' => true, 'POST' => true]]],
+                    '/wc/store/v1/checkout'             => [['methods' => ['GET' => true, 'POST' => true]]],
+                    '/mp/v1/members/(?P<id>[\d]+)'      => [['methods' => ['GET' => true]]],
+                    '/suremembers/v1/plans/(?P<id>\d+)' => [['methods' => ['GET' => true]]],
+                    '/bigcommerce/v1/cart'              => [['methods' => ['GET' => true, 'POST' => true]]],
+                ];
+            }
+        };
+        try {
+            $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart'));
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/checkout'));
+            $_SERVER['REQUEST_METHOD'] = 'DELETE';
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart'), 'Unregistered HTTP method must fail REST route check.');
+            $_SERVER['REQUEST_METHOD'] = 'GET';
+            $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/mp/v1/members/42'));
+            $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/bigcommerce/v1/cart'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart/nonexistent-handler'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/checkout/fake'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/bigcommerce/nonexistent-handler'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/suremembers/nonexistent-handler'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/mp/v1/members/nonexistent-descendant'));
+            $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/products'), 'Unregistered route inside active namespace must fail live REST check.');
+        } finally {
+            unset($GLOBALS['wp_rest_server']);
+            $GLOBALS['wp_mock_did_action']['rest_api_init'] = 0;
+        }
+
+        // Canonical WooCommerce core gateway & Store API route (pre-rest_api_init) + dynamically registered hook succeed
+        $_SERVER['REQUEST_METHOD'] = 'POST';
         $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=wc_gateway_paypal'));
         $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart'));
         add_action('woocommerce_api_custom_gateway_xyz', '__return_true');

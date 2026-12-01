@@ -478,153 +478,215 @@ class CommerceSessionGuard {
     }
 
     /**
-     * Check if a WordPress REST namespace is genuinely active (live REST server or active integration).
+     * Check whether a handler entry or handler list on a registered REST route permits the HTTP method.
+     *
+     * @param mixed $handlers
      */
-    private static function is_active_commerce_rest_route(string $parsed_path): bool {
-        if (!str_starts_with($parsed_path, '/wp-json/')) {
+    private static function rest_route_allows_method(mixed $handlers, string $req_method): bool {
+        if (!is_array($handlers) || empty($handlers)) {
             return false;
         }
-
-        // When REST server has initialized in-process, require the namespace to actually be registered
-        $registered_namespaces = null;
-        if (function_exists('did_action') && did_action('rest_api_init') > 0 && function_exists('rest_get_server')) {
-            $server = rest_get_server();
-            if (is_object($server) && method_exists($server, 'get_namespaces')) {
-                $ns = $server->get_namespaces();
-                if (is_array($ns) && !empty($ns)) {
-                    $registered_namespaces = array_map('strtolower', $ns);
+        $req_method = strtoupper($req_method);
+        $entries    = array_is_list($handlers) ? $handlers : [$handlers];
+        foreach ($entries as $endpoint) {
+            if (!is_array($endpoint)) {
+                continue;
+            }
+            if (!array_key_exists('methods', $endpoint)) {
+                return true;
+            }
+            $methods = $endpoint['methods'];
+            if (is_array($methods)) {
+                if (!empty($methods[$req_method]) || ($req_method === 'HEAD' && !empty($methods['GET']))) {
+                    return true;
+                }
+            } elseif (is_string($methods) && $methods !== '') {
+                $allowed = array_map('strtoupper', array_map('trim', explode(',', $methods)));
+                if (in_array($req_method, $allowed, true) || ($req_method === 'HEAD' && in_array('GET', $allowed, true))) {
+                    return true;
                 }
             }
+        }
+        return false;
+    }
+
+    /**
+     * Validate a normalized REST path (e.g. `/wp-json/wc/store/v1/cart`) against the active
+     * WP_REST_Server's registered route regexes and HTTP methods when initialized.
+     *
+     * @return ?bool true when a registered route+method matches, false when server is active and none matches, null when REST server has not initialized routes yet.
+     */
+    private static function match_registered_wp_rest_route(string $parsed_path, string $req_method): ?bool {
+        if (!str_starts_with($parsed_path, '/wp-json/')) {
+            return null;
+        }
+        $server = null;
+        if (!empty($GLOBALS['wp_rest_server']) && is_object($GLOBALS['wp_rest_server']) && method_exists($GLOBALS['wp_rest_server'], 'get_routes')) {
+            $server = $GLOBALS['wp_rest_server'];
+        } elseif (function_exists('did_action') && did_action('rest_api_init') > 0 && function_exists('rest_get_server')) {
+            $candidate = rest_get_server();
+            if (is_object($candidate) && method_exists($candidate, 'get_routes')) {
+                $server = $candidate;
+            }
+        }
+        if ($server === null) {
+            return null;
+        }
+        $routes = $server->get_routes();
+        if (!is_array($routes) || empty($routes)) {
+            return null;
+        }
+
+        $rest_route = '/' . ltrim(substr($parsed_path, strlen('/wp-json')), '/');
+        $rest_route = rtrim($rest_route, '/');
+        if ($rest_route === '') {
+            $rest_route = '/';
+        }
+
+        foreach ($routes as $route_regex => $handlers) {
+            if (!is_string($route_regex) || $route_regex === '' || $route_regex === '/') {
+                continue;
+            }
+            $escaped = str_replace('~', '\~', $route_regex);
+            $matched = @preg_match('~^' . $escaped . '$~i', $rest_route);
+            if ($matched === 1 && self::rest_route_allows_method($handlers, $req_method)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check if a WordPress REST endpoint is genuinely active and matches an exact allowed route
+     * (backed by live WP_REST_Server route + HTTP method verification when initialized).
+     */
+    private static function is_active_commerce_rest_route(string $parsed_path, string $req_method = 'GET'): bool {
+        if (!str_starts_with($parsed_path, '/wp-json/')) {
+            return false;
         }
 
         $integrations = [
             [
                 'namespace_prefixes' => ['wc/store', 'wc/v3', 'wc/v2'],
                 'active'             => static fn(): bool => self::is_woocommerce_active(),
-                'pattern'            => '#^/wp-json/(?:wc/store(?:/v\d+)?/(?:cart|checkout|products|batch)|wc/v[23]/(?:orders|products|customers|coupons|payment_gateways|webhooks|batch|settings|shipping|tax|reports|system_status))(?:/|$)#',
+                'pattern'            => '#^/wp-json/(?:wc/store(?:/v\d+)?/(?:cart(?:/(?:items(?:/[a-z0-9_-]+)?|add-item|remove-item|update-item|coupons(?:/[a-z0-9_%-]+)?|apply-coupon|remove-coupon|select-shipping-rate|update-customer))?|checkout(?:/\d+)?|products(?:/(?:attributes(?:/\d+(?:/terms)?)?|categories(?:/\d+)?|collection-data|reviews|\d+))?|batch)|wc/v[23]/(?:orders(?:/\d+(?:/(?:notes|refunds|actions/[a-z0-9_-]+))?)?|products(?:/(?:attributes|categories|tags|shipping_classes|\d+(?:/variations)?))?|customers(?:/\d+(?:/downloads)?)?|coupons(?:/\d+)?|payment_gateways(?:/[a-z0-9_-]+)?|webhooks(?:/\d+)?|batch|settings(?:/[a-z0-9_-]+(?:/[a-z0-9_-]+)?)?|shipping/zones(?:/\d+/(?:locations|methods))?|tax_classes|taxes(?:/\d+)?|reports(?:/[a-z0-9_-]+)?|system_status))/?$#',
             ],
             [
                 'namespace_prefixes' => ['stripe', 'wc-stripe'],
                 'active'             => static fn(): bool => defined('WC_STRIPE_VERSION') || class_exists('WC_Stripe', false) || defined('STRIPE_WEBHOOK_SECRET') || self::has_active_plugin_matching(['stripe']),
-                'pattern'            => '#^/wp-json/(?:wc-)?stripe/(?:v\d+/)?(?:webhook|webhooks|payment-intent|setup-intent|checkout|source)(?:/|$)#',
+                'pattern'            => '#^/wp-json/(?:wc-)?stripe/(?:v\d+/)?(?:webhook|webhooks|payment-intent|setup-intent|checkout|source)/?$#',
             ],
             [
                 'namespace_prefixes' => ['paypal'],
                 'active'             => static fn(): bool => defined('WC_PAYPAL_VERSION') || self::has_active_plugin_matching(['paypal', 'ppcp']),
-                'pattern'            => '#^/wp-json/paypal/(?:v\d+/)?(?:webhook|ipn|checkout|order|orders)(?:/|$)#',
+                'pattern'            => '#^/wp-json/paypal/(?:v\d+/)?(?:webhook|ipn|checkout|order|orders(?:/\d+)?)/?$#',
             ],
             [
                 'namespace_prefixes' => ['mollie'],
                 'active'             => static fn(): bool => self::has_active_plugin_matching(['mollie']),
-                'pattern'            => '#^/wp-json/mollie/(?:v\d+/)?(?:webhook|applepay)(?:/|$)#',
+                'pattern'            => '#^/wp-json/mollie/(?:v\d+/)?(?:webhook|applepay)/?$#',
             ],
             [
                 'namespace_prefixes' => ['square'],
                 'active'             => static fn(): bool => class_exists('WC_Square', false) || self::has_active_plugin_matching(['square']),
-                'pattern'            => '#^/wp-json/square/(?:v\d+/)?(?:webhook|payment|token)(?:/|$)#',
+                'pattern'            => '#^/wp-json/square/(?:v\d+/)?(?:webhook|payment|token)/?$#',
             ],
             [
                 'namespace_prefixes' => ['edd'],
                 'active'             => static fn(): bool => defined('EDD_VERSION') || class_exists('Easy_Digital_Downloads', false) || self::has_active_plugin_matching(['easy-digital-downloads']),
-                'pattern'            => '#^/wp-json/edd/(?:v\d+/)?(?:products|stats|sales|customers|discounts|download|checkout)(?:/|$)#',
+                'pattern'            => '#^/wp-json/edd/(?:v\d+/)?(?:products(?:/\d+)?|stats|sales|customers|discounts|download|checkout)/?$#',
             ],
             [
                 'namespace_prefixes' => ['surecart'],
                 'active'             => static fn(): bool => defined('SURECART_PLUGIN_FILE') || class_exists('SureCart', false) || self::has_active_plugin_matching(['surecart']),
-                'pattern'            => '#^/wp-json/surecart/(?:v\d+/)?(?:checkout|orders|products|carts|webhook|webhooks)(?:/|$)#',
+                'pattern'            => '#^/wp-json/surecart/(?:v\d+/)?(?:checkout|orders(?:/\d+)?|products(?:/\d+)?|carts(?:/[a-z0-9_-]+)?|webhook|webhooks)/?$#',
             ],
             [
                 'namespace_prefixes' => ['give-api'],
                 'active'             => static fn(): bool => defined('GIVE_VERSION') || class_exists('Give', false) || self::has_active_plugin_matching(['give']),
-                'pattern'            => '#^/wp-json/give-api/(?:v\d+/)?(?:donations|forms|donors|stats|webhook)(?:/|$)#',
+                'pattern'            => '#^/wp-json/give-api/(?:v\d+/)?(?:donations|forms|donors|stats|webhook)/?$#',
             ],
             [
                 'namespace_prefixes' => ['fluentcart'],
                 'active'             => static fn(): bool => defined('FLUENT_CART_VERSION') || class_exists('FluentCart', false) || self::has_active_plugin_matching(['fluent-cart', 'fluentcart']),
-                'pattern'            => '#^/wp-json/fluentcart/(?:v\d+/)?(?:cart|checkout|products|orders|webhook)(?:/|$)#',
+                'pattern'            => '#^/wp-json/fluentcart/(?:v\d+/)?(?:cart|checkout|products(?:/\d+)?|orders(?:/\d+)?|webhook)/?$#',
             ],
             [
                 'namespace_prefixes' => ['bigcommerce'],
                 'active'             => static fn(): bool => defined('BIGCOMMERCE_VERSION') || self::has_active_plugin_matching(['bigcommerce']),
-                'pattern'            => '#^/wp-json/bigcommerce/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/bigcommerce/(?:v\d+/)?(?:cart(?:/[a-z0-9_-]+)?|checkout|orders(?:/\d+)?|products(?:/\d+)?|customers(?:/\d+)?|storefront)/?$#',
             ],
             [
                 'namespace_prefixes' => ['mp/v1'],
                 'active'             => static fn(): bool => defined('MEPR_VERSION') || class_exists('MeprOptions', false) || self::has_active_plugin_matching(['memberpress']),
-                'pattern'            => '#^/wp-json/mp/v1/(?:members|subscriptions|transactions|coupons|events|me)(?:/|$)#',
+                'pattern'            => '#^/wp-json/mp/v1/(?:members(?:/\d+)?|subscriptions(?:/\d+)?|transactions(?:/\d+)?|coupons(?:/\d+)?|events|me)/?$#',
             ],
             [
                 'namespace_prefixes' => ['pmpro/v1'],
                 'active'             => static fn(): bool => defined('PMPRO_VERSION') || self::has_active_plugin_matching(['paid-memberships-pro']),
-                'pattern'            => '#^/wp-json/pmpro/v1/(?:checkout|order|membership_level|cancel)(?:/|$)#',
+                'pattern'            => '#^/wp-json/pmpro/v1/(?:checkout|order(?:/\d+)?|membership_level(?:/\d+)?|cancel)/?$#',
             ],
             [
                 'namespace_prefixes' => ['rcp/v1'],
                 'active'             => static fn(): bool => defined('RCP_PLUGIN_VERSION') || self::has_active_plugin_matching(['restrict-content-pro']),
-                'pattern'            => '#^/wp-json/rcp/v1/(?:members|memberships|payments|discounts)(?:/|$)#',
+                'pattern'            => '#^/wp-json/rcp/v1/(?:members(?:/\d+)?|memberships(?:/\d+)?|payments(?:/\d+)?|discounts)/?$#',
             ],
             [
                 'namespace_prefixes' => ['suremembers'],
                 'active'             => static fn(): bool => defined('SUREMEMBERS_VER') || self::has_active_plugin_matching(['suremembers']),
-                'pattern'            => '#^/wp-json/suremembers/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/suremembers/(?:v\d+/)?(?:plans(?:/\d+)?|access-groups(?:/\d+)?|memberships(?:/\d+)?|checkout|webhook|webhooks)/?$#',
             ],
             [
                 'namespace_prefixes' => ['armember'],
                 'active'             => static fn(): bool => defined('MEMBERSHIP_DIR_NAME') || self::has_active_plugin_matching(['armember']),
-                'pattern'            => '#^/wp-json/armember/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/armember/(?:v\d+/)?(?:members(?:/\d+)?|plans(?:/\d+)?|subscriptions(?:/\d+)?|payments|setup)/?$#',
             ],
             [
                 'namespace_prefixes' => ['wpum'],
                 'active'             => static fn(): bool => defined('WPUM_VERSION') || self::has_active_plugin_matching(['wp-user-manager']),
-                'pattern'            => '#^/wp-json/wpum/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/wpum/(?:v\d+/)?(?:users(?:/\d+)?|directory|account|login|register|password)/?$#',
             ],
             [
                 'namespace_prefixes' => ['profilepress'],
                 'active'             => static fn(): bool => defined('PPRESS_VERSION_NUMBER') || self::has_active_plugin_matching(['wp-user-avatar', 'profilepress']),
-                'pattern'            => '#^/wp-json/profilepress/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/profilepress/(?:v\d+/)?(?:checkout|orders(?:/\d+)?|subscriptions(?:/\d+)?|customers(?:/\d+)?|members(?:/\d+)?)/?$#',
             ],
             [
                 'namespace_prefixes' => ['user-registration'],
                 'active'             => static fn(): bool => defined('UR_VERSION') || self::has_active_plugin_matching(['user-registration']),
-                'pattern'            => '#^/wp-json/user-registration/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/user-registration/(?:v\d+/)?(?:register|login|profile|payments)/?$#',
             ],
             [
                 'namespace_prefixes' => ['buddyboss'],
                 'active'             => static fn(): bool => defined('BP_PLATFORM_VERSION') || self::has_active_plugin_matching(['buddyboss-platform', 'buddypress']),
-                'pattern'            => '#^/wp-json/buddyboss/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/buddyboss/(?:v\d+/)?(?:members(?:/\d+)?|activity(?:/\d+)?|groups(?:/\d+)?|messages|notifications|friends|account)/?$#',
             ],
             [
                 'namespace_prefixes' => ['youzify'],
                 'active'             => static fn(): bool => defined('YOUZIFY_VERSION') || self::has_active_plugin_matching(['youzify']),
-                'pattern'            => '#^/wp-json/youzify/(?:v\d+/)?#',
+                'pattern'            => '#^/wp-json/youzify/(?:v\d+/)?(?:members(?:/\d+)?|activity(?:/\d+)?|groups(?:/\d+)?|notifications)/?$#',
             ],
         ];
 
+        $matched_spec = null;
         foreach ($integrations as $spec) {
-            if (preg_match($spec['pattern'], $parsed_path) !== 1) {
-                continue;
+            if (preg_match($spec['pattern'], $parsed_path) === 1) {
+                $matched_spec = $spec;
+                break;
             }
-            if (!$spec['active']()) {
-                return false;
-            }
-            if ($registered_namespaces !== null) {
-                $matched_ns = false;
-                foreach ($spec['namespace_prefixes'] as $ns_prefix) {
-                    foreach ($registered_namespaces as $reg_ns) {
-                        if ($reg_ns === $ns_prefix || str_starts_with($reg_ns, $ns_prefix . '/')) {
-                            $matched_ns = true;
-                            break 2;
-                        }
-                    }
-                }
-                if (!$matched_ns) {
-                    return false;
-                }
-            }
-            return true;
+        }
+        if ($matched_spec === null || !$matched_spec['active']()) {
+            return false;
         }
 
-        return false;
+        // When WordPress REST Server has initialized routes, validate the actual registered route pattern & HTTP method
+        $live_route_match = self::match_registered_wp_rest_route($parsed_path, $req_method);
+        if ($live_route_match !== null) {
+            return $live_route_match;
+        }
+
+        return true;
     }
 
     /**
@@ -676,6 +738,8 @@ class CommerceSessionGuard {
             || (bool) preg_match('#^/(?:shop|product|product-category|cart|checkout|my-account|order-received|member-account|membership-account|membership-checkout|register-membership|user-profile|my-profile|client-portal|donations|donate|give)(?:/|$)#', $parsed_path)
         );
 
+        $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
+
         // 1. Direct E-Commerce AJAX & API parameters (strictly bound to canonical storefront/root paths & known handlers)
         if ($is_storefront_or_root_path) {
             if (!empty($merged_query['wc-ajax']) && is_string($merged_query['wc-ajax']) && self::is_woocommerce_active()) {
@@ -719,7 +783,6 @@ class CommerceSessionGuard {
                 }
             }
             // WooCommerce wc-api listener callbacks require POST on storefront/root path + verified registered/canonical gateway
-            $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
             if ($req_method === 'POST' && !empty($merged_query['wc-api']) && is_string($merged_query['wc-api'])) {
                 if (self::is_valid_wc_api_gateway($merged_query['wc-api'])) {
                     return true;
@@ -727,8 +790,15 @@ class CommerceSessionGuard {
             }
         }
 
-        // 2. REST API Store, Cart, Profile & Webhook Endpoints (active integration + valid route structure)
-        if (self::is_active_commerce_rest_route($parsed_path)) {
+        // 2. REST API Store, Cart, Profile & Webhook Endpoints (active integration + registered REST route/method validation)
+        $rest_target_path = $parsed_path;
+        if (($parsed_path === '/' || $parsed_path === '/index.php') && !empty($merged_query['rest_route']) && is_string($merged_query['rest_route'])) {
+            $q_route = '/' . ltrim(strtolower(trim($merged_query['rest_route'])), '/');
+            if ($q_route !== '/') {
+                $rest_target_path = '/wp-json' . $q_route;
+            }
+        }
+        if (self::is_active_commerce_rest_route($rest_target_path, $req_method)) {
             return true;
         }
 

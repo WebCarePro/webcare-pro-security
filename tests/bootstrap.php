@@ -123,7 +123,8 @@ if (!function_exists('webcare_purge_test_storage')) {
         $GLOBALS['wp_mock_http_requests'] = [];
         $GLOBALS['wp_mock_http_callback'] = null;
         $GLOBALS['wp_mock_current_user_can_callback'] = null;
-        unset($GLOBALS['wp_mock_current_user_can'], $GLOBALS['wp_mock_current_user']);
+        $GLOBALS['wp_mock_did_action'] = [];
+        unset($GLOBALS['wp_mock_current_user_can'], $GLOBALS['wp_mock_current_user'], $GLOBALS['wp_rest_server']);
         if (class_exists('WebCareProScanner\\System\\SettingsManager') && method_exists('WebCareProScanner\\System\\SettingsManager', 'reset_settings_cache')) {
             \WebCareProScanner\System\SettingsManager::reset_settings_cache();
         }
@@ -1469,9 +1470,17 @@ if (!function_exists('remove_all_filters')) {
     }
 }
 
+$GLOBALS['wp_mock_did_action'] = [];
+
 if (!function_exists('did_action')) {
     function did_action(string $hook_name): int {
-        return 0;
+        return (int) ($GLOBALS['wp_mock_did_action'][$hook_name] ?? 0);
+    }
+}
+
+if (!function_exists('rest_get_server')) {
+    function rest_get_server(): mixed {
+        return $GLOBALS['wp_rest_server'] ?? null;
     }
 }
 

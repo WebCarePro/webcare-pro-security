@@ -432,34 +432,48 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
             'message'           => 'Newsletter inquiry from Office Visitor B on the exact same IP and Chrome UA',
         ], 'WPForms'));
 
-        // Visitor C behind an unverified Cloudflare peer sharing identical UA + SSR token also succeeds cleanly
+        // Visitor C..Z+ (30+ distinct global visitors) behind unverified Cloudflare POP + exact same Chrome UA + exact same SSR token ALL succeed (no 25-hit global ceiling)
         $GLOBALS['wp_mock_options']['webcareproscan_settings']['cloudflare_enabled']              = false;
         $GLOBALS['wp_mock_options']['webcareproscan_settings']['waf_cloudflare_proxy_trust_mode'] = 'disabled';
         SettingsManager::reset_settings_cache();
         $_SERVER['REMOTE_ADDR']     = '104.16.0.10';
         $_SERVER['HTTP_USER_AGENT'] = $sharedChromeUa;
         FirewallEngine::reset_client_ip_cache();
-        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
-            'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Unverified CF Visitor 1 with same Chrome UA',
-        ], 'Contact Form 7'));
-        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
-            'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Unverified CF Visitor 2 with exact same Chrome UA',
-        ], 'WPForms'));
-
-        // Exceeding the bounded per-(token, network) SSR budget from the office network triggers atomic budget limit
-        $_SERVER['REMOTE_ADDR'] = $sharedOfficeIp;
-        FirewallEngine::reset_client_ip_cache();
-        for ($i = 3; $i <= FormSpamProtectionEngine::SSR_TOKEN_PER_NETWORK_LIMIT; $i++) {
+        for ($cf = 1; $cf <= 30; $cf++) {
             $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
                 'webcare_time_gate' => $sharedSsrTok,
-                'message'           => 'Legitimate office user #' . $i,
+                'message'           => 'Legitimate cached CF visitor submission #' . $cf,
+            ], 'WPForms'), "Cached SSR submission #{$cf} behind unverified CF must never hit a 25-request global limit.");
+        }
+
+        // Busy global traffic (>25 distinct external visitor networks sharing a single cached SSR token) MUST all succeed cleanly
+        $GLOBALS['wp_mock_options']['webcareproscan_settings']['waf_cloudflare_proxy_trust_mode'] = 'enabled';
+        SettingsManager::reset_settings_cache();
+        $topics = ['billing invoice correction', 'enterprise hosting SLA', 'shipping address change', 'custom accessibility audit', 'annual renewal discount', 'sandbox staging key', 'GDPR data export'];
+        $cities = ['Austin', 'Seattle', 'Denver', 'Toronto', 'London', 'Dublin', 'Sydney'];
+        for ($net = 1; $net <= 35; $net++) {
+            $_SERVER['REMOTE_ADDR'] = '192.0.2.' . $net;
+            FirewallEngine::reset_client_ip_cache();
+            $topic = $topics[$net % count($topics)];
+            $city  = $cities[(int) ($net / count($topics)) % count($cities)];
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => "Hello from {$city}, could we schedule a call regarding {$topic} for project ref alpha-{$net}?",
+            ], 'Contact Form 7'), "Distinct legitimate visitor #{$net} (>25 global) using cached SSR token must succeed cleanly.");
+        }
+
+        // Generous short-window office NAT burst ceiling (SSR_TOKEN_NETWORK_BURST_LIMIT = 20 / 15 min) permits 20 same-IP/NAT submissions before stopping excessive flood at #21
+        $_SERVER['REMOTE_ADDR'] = $sharedOfficeIp;
+        FirewallEngine::reset_client_ip_cache();
+        for ($i = 3; $i <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $i++) {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Legitimate office coworker #' . $i,
             ], 'Contact Form 7'));
         }
         $budgetExceeded = FormSpamProtectionEngine::evaluate_submission([
             'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Bot flooding same SSR token from single IP',
+            'message'           => 'Single-IP flood exceeding 15-min burst ceiling',
         ], 'Contact Form 7');
         $this->assertInstanceOf(\WP_Error::class, $budgetExceeded);
         $this->assertSame('webcare_spam_replay_token', $budgetExceeded->get_error_code());

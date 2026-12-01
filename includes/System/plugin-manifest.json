@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T17:24:36.984Z",
+  "generated_at": "2026-12-01T17:32:42.523Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -584,8 +584,8 @@
       "size": 37874
     },
     "includes/Firewall/Core/CommerceSessionGuard.php": {
-      "sha256": "e8785fb2501768ed92630e12f705f913ca8f7b1d2cbdddac0366f17b757025ba",
-      "size": 48581
+      "sha256": "fecab345023003feeebfbcb3a7fe8e8fe79c070cf83aec24034a0ee8e9a499af",
+      "size": 52987
     },
     "includes/Firewall/Core/CommerceVelocityGuard.php": {
       "sha256": "61ea1c59e378b1530127831ff39294de72ebb019e3bd9348676d4b1885caf938",
@@ -692,8 +692,8 @@
       "size": 274527
     },
     "includes/Firewall/FormSpamProtectionEngine.php": {
-      "sha256": "f8da06517e7a8e7295dd92430ac9fc168d64f8b0e24d70b53a9b1dee373fd1d6",
-      "size": 90264
+      "sha256": "7a08829411ae5f9342668106ffbe15e5a0249e9285184fcb6b1268995bda06d8",
+      "size": 90487
     },
     "includes/Firewall/GhostRouteTrap.php": {
       "sha256": "4143cacca43a901cb2caff8f0244c405a7b8b02b9ad709c2afc52398b852d7d1",
