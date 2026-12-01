@@ -63,12 +63,7 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
     }
 
     private function issuePowCookieForClient(string $ip, string $ua): void {
-        $rm = new \ReflectionMethod(BotReconDefense::class, 'get_secure_pow_salt');
-        $rm->setAccessible(true);
-        $salt    = (string) $rm->invoke(null, 'auth');
-        $expires = time() + BotReconDefense::CLEARANCE_TTL;
-        $sig     = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires, $salt);
-        $_COOKIE[BotReconDefense::POW_COOKIE_NAME] = $expires . '.' . $sig;
+        BotReconDefense::issue_clearance_cookie($ip, $ua);
     }
 
     private function signFormToken(int $issued_at, bool $lazy = true): string {

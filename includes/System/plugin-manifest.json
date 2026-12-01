@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T17:40:19.465Z",
+  "generated_at": "2026-12-01T17:53:11.379Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -512,8 +512,8 @@
       "size": 89537
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "23a93c78037049acc4520f3cef3564e043701716f0becb23e2d040ce2afc8e4f",
-      "size": 73427
+      "sha256": "f54ee1d2ca7130be9bda9b53ea60b476f5c399824c3f6a028d959be8592afd2d",
+      "size": 74316
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "4b2c30b47e6b94d6a63c14fc99590ca790cb905648dc7ab81bbc204b4763ec6b",
@@ -692,8 +692,8 @@
       "size": 274527
     },
     "includes/Firewall/FormSpamProtectionEngine.php": {
-      "sha256": "5e84f31e05bbc8cf861f0c321e3bf653053e4c334c3db884f0f52629aebcb4e4",
-      "size": 92052
+      "sha256": "22e5323837baf66b1672860dda62c0fddf2bb8967b429649f0a63b53068423a2",
+      "size": 92303
     },
     "includes/Firewall/GhostRouteTrap.php": {
       "sha256": "4143cacca43a901cb2caff8f0244c405a7b8b02b9ad709c2afc52398b852d7d1",
@@ -900,8 +900,8 @@
       "size": 17141
     },
     "includes/Plugin.php": {
-      "sha256": "a6a73548e6c416b3fd7419f34175e4bd9ce6a4428df2fd5d64de2088222151ed",
-      "size": 64093
+      "sha256": "523c78320a305f555d6382b89346d48d61a5c39f4effcc5dd15f38c3a58253fc",
+      "size": 63733
     },
     "includes/Quarantine/CoreRepairManager.php": {
       "sha256": "e4b6a6438e72eefdfcc59fe1b4db45caf4cf269c62a1143b0f61ba998a90e3b9",

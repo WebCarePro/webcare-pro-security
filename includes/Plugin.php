@@ -626,10 +626,7 @@ class Plugin {
 
         $test_clear_ip = '198.51.100.99';
         $test_clear_ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-        $test_salt = \WebCareProScanner\Firewall\BotReconDefense::get_secure_pow_salt('auth');
-        $test_exp = time() + 3600;
-        $test_sig = hash_hmac('sha256', $test_clear_ip . '|' . $test_clear_ua . '|' . $test_exp, $test_salt);
-        $_COOKIE[\WebCareProScanner\Firewall\BotReconDefense::POW_COOKIE_NAME] = $test_exp . '.' . $test_sig;
+        \WebCareProScanner\Firewall\BotReconDefense::issue_clearance_cookie($test_clear_ip, $test_clear_ua);
 
         $cleared_rate_limit = \WebCareProScanner\Firewall\FirewallEngine::is_cleared_by_pow(
             ['id' => 'RATE-LIMIT-404-LOCKOUT', 'category' => '404 Scanner Rate Limit'],
@@ -737,8 +734,7 @@ class Plugin {
         unset($_COOKIE[\WebCareProScanner\Firewall\BotReconDefense::POW_COOKIE_NAME]);
 
         // Production empty-UA clearance cookie simulation (empty UA HMAC)
-        $test_empty_ua_sig = hash_hmac('sha256', $test_clear_ip . '||' . $test_exp, $test_salt);
-        $_COOKIE[\WebCareProScanner\Firewall\BotReconDefense::POW_COOKIE_NAME] = $test_exp . '.' . $test_empty_ua_sig;
+        \WebCareProScanner\Firewall\BotReconDefense::issue_clearance_cookie($test_clear_ip, '');
         $empty_ua_cookie_valid = \WebCareProScanner\Firewall\BotReconDefense::has_valid_clearance_cookie($test_clear_ip, '');
         $empty_ua_post_action = \WebCareProScanner\Firewall\FirewallEngine::get_empty_user_agent_action('POST', $empty_ua_cookie_valid);
         unset($_COOKIE[\WebCareProScanner\Firewall\BotReconDefense::POW_COOKIE_NAME]);

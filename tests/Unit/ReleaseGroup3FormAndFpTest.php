@@ -60,12 +60,7 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
     }
 
     private function issuePowCookieForClient(string $ip, string $ua): void {
-        $rm = new \ReflectionMethod(BotReconDefense::class, 'get_secure_pow_salt');
-        $rm->setAccessible(true);
-        $salt    = (string) $rm->invoke(null, 'auth');
-        $expires = time() + BotReconDefense::CLEARANCE_TTL;
-        $sig     = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires, $salt);
-        $_COOKIE[BotReconDefense::POW_COOKIE_NAME] = $expires . '.' . $sig;
+        BotReconDefense::issue_clearance_cookie($ip, $ua);
     }
 
     private function configureFormArmor(array $overrides = []): void {
@@ -577,5 +572,147 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
         } finally {
             \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = null;
         }
+    }
+
+    public function testTwoAnonymousVisitorsBehindSameCfPopAndUaGetIndependentPowChallengesAndScopes(): void
+    {
+        $this->configureFormArmor([
+            'waf_cloudflare_proxy_trust_mode'      => 'disabled',
+            'waf_spam_campaign_fingerprint_enabled' => false,
+        ]);
+
+        $_SERVER['REMOTE_ADDR']     = '104.16.0.10';
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36';
+        FirewallEngine::reset_client_ip_cache();
+        unset($_COOKIE[BotReconDefense::POW_COOKIE_NAME], $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION']);
+
+        $sharedSsrTok = $this->signFormToken(time() - 5, false);
+
+        // Two anonymous visitors behind the same CF POP and identical UA must get distinct random PoW challenges
+        $resA = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Visitor A initial anonymous submission',
+        ], 'WPForms');
+        $resB = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Visitor B initial anonymous submission',
+        ], 'WPForms');
+
+        $this->assertInstanceOf(\WP_Error::class, $resA);
+        $this->assertInstanceOf(\WP_Error::class, $resB);
+        $this->assertSame('webcare_spam_pow_required', $resA->get_error_code());
+        $this->assertSame('webcare_spam_pow_required', $resB->get_error_code());
+
+        $chalA = (string) ($resA->get_error_data()['pow_challenge'] ?? '');
+        $chalB = (string) ($resB->get_error_data()['pow_challenge'] ?? '');
+        $this->assertNotSame('', $chalA);
+        $this->assertNotSame('', $chalB);
+        $this->assertNotSame($chalA, $chalB, 'Anonymous visitors behind the same CF POP and UA must receive distinct PoW challenges.');
+
+        $prefix = str_repeat('0', BotReconDefense::POW_DIFFICULTY);
+        $solve = static function (string $challenge) use ($prefix): int {
+            $nonce = 0;
+            while (!str_starts_with(hash('sha256', $challenge . ':' . $nonce), $prefix) && $nonce < 500000) {
+                $nonce++;
+            }
+            return $nonce;
+        };
+
+        $nonceA = $solve($chalA);
+        $nonceB = $solve($chalB);
+        $this->assertTrue(str_starts_with(hash('sha256', $chalA . ':' . $nonceA), $prefix));
+        $this->assertTrue(str_starts_with(hash('sha256', $chalB . ':' . $nonceB), $prefix));
+
+        // Visitor A solves and receives clearance cookie A
+        $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION'] = $chalA . ':' . $nonceA;
+        try {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Visitor A solved PoW #1',
+            ], 'WPForms'));
+            $cookieA = (string) ($_COOKIE[BotReconDefense::POW_COOKIE_NAME] ?? '');
+        } finally {
+            unset($_SERVER['HTTP_X_WEBCARE_POW_SOLUTION'], $_COOKIE[BotReconDefense::POW_COOKIE_NAME]);
+        }
+
+        // Visitor B solves independently (no collision on pow_used!) and receives a distinct clearance cookie B
+        $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION'] = $chalB . ':' . $nonceB;
+        try {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Visitor B solved PoW #1',
+            ], 'WPForms'));
+            $cookieB = (string) ($_COOKIE[BotReconDefense::POW_COOKIE_NAME] ?? '');
+        } finally {
+            unset($_SERVER['HTTP_X_WEBCARE_POW_SOLUTION'], $_COOKIE[BotReconDefense::POW_COOKIE_NAME]);
+        }
+
+        $this->assertNotSame('', $cookieA);
+        $this->assertNotSame('', $cookieB);
+        $this->assertNotSame($cookieA, $cookieB, 'Clearance cookies issued within the same second behind the same POP+UA must be distinct.');
+
+        // Exhaust Visitor A's 20-submission SSR budget
+        $_COOKIE[BotReconDefense::POW_COOKIE_NAME] = $cookieA;
+        for ($i = 2; $i <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $i++) {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Visitor A SSR #' . $i,
+            ], 'WPForms'));
+        }
+        $overA = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Visitor A SSR #21',
+        ], 'WPForms');
+        $this->assertInstanceOf(\WP_Error::class, $overA);
+        $this->assertSame('webcare_spam_replay_token', $overA->get_error_code());
+
+        // Visitor B still has their full independent SSR budget
+        $_COOKIE[BotReconDefense::POW_COOKIE_NAME] = $cookieB;
+        for ($i = 2; $i <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $i++) {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Visitor B SSR #' . $i,
+            ], 'WPForms'), "Visitor B submission #{$i} must not be blocked by Visitor A's exhausted PoW budget.");
+        }
+
+        // Direct verify_pow_solution() check: two challenges for same IP+UA verify independently and reject replay
+        $directA = BotReconDefense::generate_challenge('104.16.0.10', $_SERVER['HTTP_USER_AGENT']);
+        $directB = BotReconDefense::generate_challenge('104.16.0.10', $_SERVER['HTTP_USER_AGENT']);
+        $this->assertNotSame($directA, $directB);
+        $directNonceA = (string) $solve($directA);
+        $directNonceB = (string) $solve($directB);
+        $this->assertTrue(BotReconDefense::verify_pow_solution($directA, $directNonceA, '104.16.0.10', $_SERVER['HTTP_USER_AGENT']));
+        $this->assertTrue(BotReconDefense::verify_pow_solution($directB, $directNonceB, '104.16.0.10', $_SERVER['HTTP_USER_AGENT']));
+        $this->assertFalse(BotReconDefense::verify_pow_solution($directA, $directNonceA, '104.16.0.10', $_SERVER['HTTP_USER_AGENT']));
+        $this->assertFalse(BotReconDefense::verify_pow_solution($directB, $directNonceB, '104.16.0.10', $_SERVER['HTTP_USER_AGENT']));
+    }
+
+    public function testSsrBudgetCannotBeBypassedByRotatingNewlyRenderedSsrTokens(): void
+    {
+        $this->configureFormArmor([
+            'waf_cloudflare_proxy_trust_mode'      => 'disabled',
+            'waf_spam_campaign_fingerprint_enabled' => false,
+        ]);
+
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.177';
+        FirewallEngine::reset_client_ip_cache();
+        unset($_COOKIE[BotReconDefense::POW_COOKIE_NAME], $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION']);
+
+        for ($i = 1; $i <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $i++) {
+            $freshTok = $this->signFormToken(time() - 5 - $i, false);
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $freshTok,
+                'message'           => 'Rotating SSR token submission #' . $i,
+            ], 'WPForms'), "Fresh SSR token submission #{$i} within budget must succeed.");
+        }
+
+        $anotherFreshTok = $this->signFormToken(time() - 4, false);
+        $blocked = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $anotherFreshTok,
+            'message'           => 'Rotating SSR token submission #21',
+        ], 'WPForms');
+
+        $this->assertInstanceOf(\WP_Error::class, $blocked);
+        $this->assertSame('webcare_spam_replay_token', $blocked->get_error_code());
     }
 }

@@ -169,10 +169,7 @@ final class ThreatScoreAndManifestTest extends TestCase {
         $this->assertSame(429, $jsonVerdict->statusCode);
 
         // 4. Client with valid solved WebCrypto PoW cookie clears 40 <= T < 85 web & REST challenges
-        $exp  = time() + 600;
-        $salt = BotReconDefense::get_secure_pow_salt('auth');
-        $sig  = hash_hmac('sha256', $attackerIp . '|' . $_SERVER['HTTP_USER_AGENT'] . '|' . $exp, $salt);
-        $_COOKIE[BotReconDefense::POW_COOKIE_NAME] = $exp . '.' . $sig;
+        BotReconDefense::issue_clearance_cookie($attackerIp, $_SERVER['HTTP_USER_AGENT']);
         $_SERVER['REQUEST_URI'] = '/blog/hello-world';
         $this->assertNull(RequestPipeline::evaluate_pipeline(RequestContext::from_globals(), $settings));
 

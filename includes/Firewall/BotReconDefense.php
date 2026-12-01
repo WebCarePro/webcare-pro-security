@@ -1514,19 +1514,32 @@ class BotReconDefense {
     }
 
     public static function generate_challenge(string $ip, string $ua, ?int $target_window = null): string {
-        $window = (string) ($target_window !== null ? $target_window : (int) floor(time() / 300)); // Valid for 5-minute window
-        $salt   = self::get_secure_pow_salt('nonce');
-        $mac    = hash_hmac('sha256', $ip . '|' . $ua . '|' . $window, $salt);
-        return $window . '.' . substr($mac, 0, 32);
+        $window       = (string) ($target_window !== null ? $target_window : (int) floor(time() / 300)); // Valid for 5-minute window
+        $challenge_id = bin2hex(random_bytes(16));
+        $salt         = self::get_secure_pow_salt('nonce');
+        $mac          = substr(hash_hmac('sha256', $ip . '|' . $ua . '|' . $window . '|' . $challenge_id, $salt), 0, 32);
+        return $window . '.' . $challenge_id . '.' . $mac;
     }
 
     public static function verify_pow_solution(string $challenge, string $nonce, string $ip, string $ua): bool {
-        $cur_window = (int) floor(time() / 300);
-        $expected_current = self::generate_challenge($ip, $ua, $cur_window);
-        $expected_prev    = self::generate_challenge($ip, $ua, $cur_window - 1);
+        $parts = explode('.', $challenge, 3);
+        if (count($parts) !== 3) {
+            return false;
+        }
+        [$window_str, $challenge_id, $mac] = $parts;
+        if (!ctype_digit($window_str) || strlen($challenge_id) !== 32 || !ctype_xdigit($challenge_id) || strlen($mac) !== 32) {
+            return false;
+        }
 
-        $matched = hash_equals($expected_current, $challenge) || hash_equals($expected_prev, $challenge);
-        if (!$matched) {
+        $cur_window = (int) floor(time() / 300);
+        $window_int = (int) $window_str;
+        if ($window_int !== $cur_window && $window_int !== ($cur_window - 1)) {
+            return false;
+        }
+
+        $salt         = self::get_secure_pow_salt('nonce');
+        $expected_mac = substr(hash_hmac('sha256', $ip . '|' . $ua . '|' . $window_int . '|' . $challenge_id, $salt), 0, 32);
+        if (!hash_equals($expected_mac, $mac)) {
             return false;
         }
 
@@ -1535,8 +1548,8 @@ class BotReconDefense {
             return false;
         }
 
-        // Atomic single-use consumption of solved PoW token (prevents parallel race replay)
-        $token_hash = hash('sha256', $challenge . ':' . $nonce);
+        // Atomic single-use consumption bound strictly to this unique server-issued challenge identifier
+        $token_hash = hash('sha256', 'pow_chal:' . $challenge_id . ':' . $window_int);
         if (class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
             $claim = AdaptiveRateLimiter::claim_single_use_key_atomic('pow_used', substr($token_hash, 0, 32), 600);
             return !empty($claim['claimed']);
@@ -1551,10 +1564,11 @@ class BotReconDefense {
     }
 
     public static function issue_clearance_cookie(string $ip, string $ua): void {
-        $expires = time() + self::CLEARANCE_TTL;
-        $salt    = self::get_secure_pow_salt('auth');
-        $sig     = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires, $salt);
-        $value   = $expires . '.' . $sig;
+        $expires  = time() + self::CLEARANCE_TTL;
+        $token_id = bin2hex(random_bytes(16));
+        $salt     = self::get_secure_pow_salt('auth');
+        $sig      = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires . '|' . $token_id, $salt);
+        $value    = $expires . '.' . $token_id . '.' . $sig;
 
         $_COOKIE[self::POW_COOKIE_NAME] = $value;
 
@@ -1573,19 +1587,24 @@ class BotReconDefense {
         }
 
         $raw   = sanitize_text_field(wp_unslash($_COOKIE[self::POW_COOKIE_NAME]));
-        $parts = explode('.', $raw, 2);
-        if (count($parts) !== 2) {
+        $parts = explode('.', $raw, 3);
+        if (count($parts) !== 3) {
             return false;
         }
 
-        $expires = (int) $parts[0];
+        [$expires_str, $token_id, $sig] = $parts;
+        if (!ctype_digit($expires_str) || strlen($token_id) !== 32 || !ctype_xdigit($token_id) || $sig === '') {
+            return false;
+        }
+
+        $expires = (int) $expires_str;
         if (time() > $expires) {
             return false;
         }
 
         $salt         = self::get_secure_pow_salt('auth');
-        $expected_sig = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires, $salt);
-        return hash_equals($expected_sig, $parts[1]);
+        $expected_sig = hash_hmac('sha256', $ip . '|' . $ua . '|' . $expires . '|' . $token_id, $salt);
+        return hash_equals($expected_sig, $sig);
     }
 
     /**

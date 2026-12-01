@@ -755,9 +755,11 @@ class FormSpamProtectionEngine {
                             $scope_id = $pow_scope;
                         }
 
+                        // Key the rolling 15-minute SSR budget by stable visitor scope (never by $raw_token)
+                        // so rotating freshly rendered SSR tokens cannot reset the visitor's rate budget.
                         $window_hits = AdaptiveRateLimiter::record_sliding_window_event_atomic(
                             'form_gate_ssr_net',
-                            hash('sha256', $raw_token . '|' . $scope_id),
+                            hash_hmac('sha256', 'ssr_budget:' . $scope_id, self::get_time_gate_hmac_key()),
                             $burst_window,
                             max(64, $burst_limit + 10)
                         );
