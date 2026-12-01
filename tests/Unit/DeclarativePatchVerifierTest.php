@@ -22,7 +22,9 @@ final class DeclarativePatchVerifierTest extends TestCase {
         $kp = sodium_crypto_sign_keypair();
         $this->secret_key_hex = bin2hex(sodium_crypto_sign_secretkey($kp));
         $this->public_key_hex = bin2hex(sodium_crypto_sign_publickey($kp));
+        delete_option(\WebCareProScanner\Firewall\CentralThreatControlPlane::OPTION_DELTA_CHECKPOINT);
         update_option('webcareproscan_settings', ['waf_auto_enforce_virtual_patches' => true]);
+        \WebCareProScanner\System\SettingsManager::reset_settings_cache();
     }
 
     public function test_verify_patch_manifest_rejects_missing_fields(): void {

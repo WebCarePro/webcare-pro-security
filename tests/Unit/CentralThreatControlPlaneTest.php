@@ -31,6 +31,10 @@ final class CentralThreatControlPlaneTest extends TestCase {
 
     protected function tearDown(): void {
         DeclarativePatchVerifier::set_test_public_keys(null);
+        delete_option(CentralThreatControlPlane::OPTION_DELTA_CHECKPOINT);
+        delete_option(CentralThreatControlPlane::OPTION_KEV_CATALOG);
+        delete_option(CentralThreatControlPlane::OPTION_FEED_META);
+        delete_option(CentralThreatControlPlane::OPTION_CVE_FINDINGS);
         parent::tearDown();
     }
 
