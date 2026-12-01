@@ -57,8 +57,9 @@ class BotReconDefense {
         'siteauditbot' => ['semrush.com'],
         'dotbot'       => ['moz.com', 'seomoz.org'],
         'rogerbot'     => ['moz.com', 'seomoz.org'],
-        'mj12bot'      => ['majestic12.co.uk'],
-        'seokicks'     => ['seokicks.de'],
+        'mj12bot'                => ['majestic12.co.uk'],
+        'seokicks'               => ['seokicks.de'],
+        'geedoshopproductfinder' => ['geedo.com'],
     ];
 
     /**
@@ -119,6 +120,10 @@ class BotReconDefense {
         'dotbot' => [
             // Official Moz DotBot crawler subnet
             '216.244.64.0/19',
+        ],
+        'geedoshopproductfinder' => [
+            // Official Geedo SIA e-commerce product discovery crawler subnet
+            '83.99.206.0/24',
         ],
     ];
 

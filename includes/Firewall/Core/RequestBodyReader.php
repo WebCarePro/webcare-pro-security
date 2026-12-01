@@ -28,9 +28,10 @@ final class RequestBodyReader {
     private static string $sha256 = '';
 
     /**
-     * Optional mock body for unit testing.
+     * Optional mock body and stream read-failure flag for unit testing.
      */
     public static ?string $mock_raw_body = null;
+    public static bool $mock_read_failed = false;
 
     /**
      * Read and return bounded php://input body stream.
@@ -45,6 +46,15 @@ final class RequestBodyReader {
         }
 
         self::$configured_max_bytes = $max_bytes;
+
+        if (self::$mock_read_failed) {
+            self::$read_failed = true;
+            self::$is_truncated = false;
+            self::$bytes_read = 0;
+            self::$cached_raw_body = '';
+            self::$sha256 = hash('sha256', '');
+            return '';
+        }
 
         if (self::$mock_raw_body !== null) {
             $raw = self::$mock_raw_body;
@@ -254,5 +264,6 @@ final class RequestBodyReader {
         self::$read_failed = false;
         self::$sha256 = '';
         self::$mock_raw_body = null;
+        self::$mock_read_failed = false;
     }
 }

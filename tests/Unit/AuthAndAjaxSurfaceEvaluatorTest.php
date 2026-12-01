@@ -797,6 +797,40 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
                 userAgent: 'Jetpack by WordPress.com'
             );
             $this->assertNull($coreGuard->evaluate_runtime_request($userCtx));
+
+            // 7. Simulated RequestBodyReader stream read failure MUST fail closed (never treated as valid empty body or recovered via multipart)
+            $emptyBodySignedUri = $this->buildSignedJetpackUri('', $specialKey, $specialSecret, $now, 'readFailNonce1', '/xmlrpc.php', $hostName, 'https', '0');
+            RequestBodyReader::reset();
+            RequestBodyReader::$mock_read_failed = true;
+            $_POST['_jetpack_is_multipart'] = '1';
+            try {
+                $readFailCtx = new RequestContext(
+                    ip: $jetpackIp,
+                    method: 'POST',
+                    uri: $emptyBodySignedUri,
+                    headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                    server: ['HTTP_HOST' => $hostName, 'SERVER_PORT' => '80', 'HTTP_X_FORWARDED_PROTO' => 'https'],
+                    userAgent: 'Jetpack by WordPress.com'
+                );
+                $this->assertTrue(RequestBodyReader::has_read_failed());
+                $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $emptyBodySignedUri, $settings, $readFailCtx));
+                $this->assertSame('WAF-XMLRPC-DISABLED', $coreGuard->evaluate_runtime_request($readFailCtx)?->ruleId);
+            } finally {
+                unset($_POST['_jetpack_is_multipart']);
+                RequestBodyReader::reset();
+            }
+
+            // Once stream read succeeds (genuinely empty body), the unburned nonce verifies cleanly
+            RequestBodyReader::$mock_raw_body = '';
+            $emptyOkCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $emptyBodySignedUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                server: ['HTTP_HOST' => $hostName, 'SERVER_PORT' => '80', 'HTTP_X_FORWARDED_PROTO' => 'https'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertNull($coreGuard->evaluate_runtime_request($emptyOkCtx));
         } finally {
             \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
             \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::reset_ip($jetpackIp);

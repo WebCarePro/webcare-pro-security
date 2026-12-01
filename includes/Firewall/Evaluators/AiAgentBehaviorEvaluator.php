@@ -128,20 +128,22 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             }
         }
 
-        // 3. Exemption: Genuine reverse-DNS verified search engine crawlers (Google, Bing, DuckDuckGo) or allowed citation bots
-        if (class_exists(BotReconDefense::class)) {
-            if (BotReconDefense::is_genuine_search_engine($ctx->ip, $ua)) {
-                return null;
-            }
-            if (!empty($settings['waf_ai_allow_search_citations'])) {
-                if (BotReconDefense::is_verified_ai_citation_bot($ctx->ip, $ua)) {
+        // 3. Exemption: Genuine reverse-DNS / official CIDR verified search & shopping crawlers on read-only crawls
+        if (in_array($ctx->method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+            if (class_exists(BotReconDefense::class)) {
+                if (BotReconDefense::is_genuine_search_engine($ctx->ip, $ua)) {
                     return null;
                 }
+                if (!empty($settings['waf_ai_allow_search_citations'])) {
+                    if (BotReconDefense::is_verified_ai_citation_bot($ctx->ip, $ua)) {
+                        return null;
+                    }
+                }
             }
-        }
-        if (class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')) {
-            if (\WebCareProScanner\Firewall\OfficialCrawlerRegistry::get_verified_crawler_identity($ctx->ip, $ua) !== null) {
-                return null;
+            if (class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')) {
+                if (\WebCareProScanner\Firewall\OfficialCrawlerRegistry::get_verified_crawler_identity($ctx->ip, $ua) !== null) {
+                    return null;
+                }
             }
         }
 

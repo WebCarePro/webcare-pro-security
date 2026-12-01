@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T02:36:40.981Z",
+  "generated_at": "2026-12-01T02:58:12.382Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -508,8 +508,8 @@
       "size": 74300
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "4ec6c2a0f46b5b0117d68ad1ae9e94038611c37e7856ae19ed863c335ad2f2ca",
-      "size": 57596
+      "sha256": "1de271374ce26c97312e33c9283d9dd94eaf4bc7af49711e7142ad5f25bad80a",
+      "size": 57824
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "4b2c30b47e6b94d6a63c14fc99590ca790cb905648dc7ab81bbc204b4763ec6b",
@@ -600,8 +600,8 @@
       "size": 42921
     },
     "includes/Firewall/Core/RequestBodyReader.php": {
-      "sha256": "b0a28e23434022b59a9ca4b18615cf64f5807744247fa99f935fc862869841c1",
-      "size": 8395
+      "sha256": "ccc10ad69f2d77ad2a0d464489907f45605448a1e7f6879a057c1f3b26de36b2",
+      "size": 8792
     },
     "includes/Firewall/Core/RequestPipeline.php": {
       "sha256": "8751c30efcb4e9f14098ee25695bf8274af8c72c3b70d8306370a4cbae8a4406",
@@ -664,8 +664,8 @@
       "size": 2377
     },
     "includes/Firewall/Evaluators/AiAgentBehaviorEvaluator.php": {
-      "sha256": "e6f0e1cdd838ac8d85961b88dbaa4682de221ce85a7ecf801a806d2ef35ed513",
-      "size": 27924
+      "sha256": "07bbe3ae483a4fb3baf167dffc230e4cf9addc4dd7ee88f3104e81fb320c4dbc",
+      "size": 28054
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
       "sha256": "7e77889c20a563a7c98c86e7dfbea40f4797f81f0d558c9adc325e6913e37c19",
@@ -680,8 +680,8 @@
       "size": 43229
     },
     "includes/Firewall/FirewallEngine.php": {
-      "sha256": "9d052fae604179f89eedf9faeb76ffdba81c9f0537da168a961c891b6f77cbd3",
-      "size": 269350
+      "sha256": "4fb3519698453c44468679e119fd92d5142c13d2406c425c2afe6c414fa432fe",
+      "size": 269431
     },
     "includes/Firewall/FormSpamProtectionEngine.php": {
       "sha256": "18097aee70da802c63c0301c4408d66e82104a87e1214226e85bb68caf6e2a4a",
@@ -740,8 +740,8 @@
       "size": 120694
     },
     "includes/Firewall/OfficialCrawlerRegistry.php": {
-      "sha256": "b82c0a1da8dc5266a21f298ad8ea580ad626804b45adb291ba8ce31edfea1d9c",
-      "size": 16532
+      "sha256": "2b17bb94ebe68a81bc47a910294933ba14f8e6b87c02bf2057949dcf512ac338",
+      "size": 16741
     },
     "includes/Firewall/OutboundEgressFirewall.php": {
       "sha256": "89021fd512b8b89b3fbacebe7574d494058f3467685c7cee61ceec893907317c",

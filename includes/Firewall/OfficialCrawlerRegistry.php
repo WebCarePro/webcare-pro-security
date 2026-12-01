@@ -113,6 +113,9 @@ final class OfficialCrawlerRegistry {
         'dotbot' => [
             '216.244.64.0/19',
         ],
+        'geedoshopproductfinder' => [
+            '83.99.206.0/24',
+        ],
         'bingbot' => [
             '157.55.39.0/24',
             '207.46.13.0/24',
@@ -234,6 +237,8 @@ final class OfficialCrawlerRegistry {
             'applebot'              => 'applebot',
             'duckduckbot'           => 'duckduckbot',
             'dotbot'                => 'dotbot',
+            'geedoshopproductfinder'=> 'geedoshopproductfinder',
+            'geedoproductsearch'    => 'geedoshopproductfinder',
             'oai-searchbot'         => 'oai-searchbot',
             'gptbot'                => 'oai-gptbot',
             'claude-searchbot'      => 'claude-searchbot',

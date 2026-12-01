@@ -1700,7 +1700,10 @@ class FirewallEngine {
         $raw_body = class_exists(Core\RequestBodyReader::class)
             ? Core\RequestBodyReader::get_bounded_body(1048576)
             : '';
-        if (class_exists(Core\RequestBodyReader::class) && Core\RequestBodyReader::is_truncated()) {
+        if (
+            class_exists(Core\RequestBodyReader::class)
+            && (Core\RequestBodyReader::has_read_failed() || Core\RequestBodyReader::is_truncated())
+        ) {
             return false;
         }
 

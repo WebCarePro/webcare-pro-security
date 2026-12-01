@@ -200,5 +200,28 @@ final class AiAgentBehaviorEvaluatorTest extends TestCase {
             $this->assertSame(WafAction::Challenge, $verdict->action);
             $this->assertSame('WAF-AI-AGENT-STEPUP', $verdict->ruleId);
         }
+
+        // 4. Genuine GeedoShopProductFinder from official 83.99.206.0/24 subnet is allowed on GET product pages, but NOT on POST
+        \WebCareProScanner\Firewall\OfficialCrawlerRegistry::set_cache_for_testing(null);
+        $geedoUa = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko; GeedoShopProductFinder) Chrome/142.0.0.0 Safari/537.36';
+        $verifiedGeedoGet = new RequestContext(
+            ip: '83.99.206.42',
+            method: 'GET',
+            uri: '/product/item/',
+            userAgent: $geedoUa,
+            server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/product/item/']
+        );
+        $this->assertNull($this->evaluator->evaluate_runtime_request($verifiedGeedoGet), 'Verified GeedoShopProductFinder CIDR GET crawl must be allowed.');
+
+        $verifiedGeedoPost = new RequestContext(
+            ip: '83.99.206.42',
+            method: 'POST',
+            uri: '/wp-comments-post.php',
+            userAgent: $geedoUa,
+            server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/wp-comments-post.php']
+        );
+        $postVerdict = $this->evaluator->evaluate_runtime_request($verifiedGeedoPost);
+        $this->assertNotNull($postVerdict, 'Crawler CIDR exemption must never bypass AI agent checks on POST requests.');
+        $this->assertSame('WAF-AI-AGENT-STEPUP', $postVerdict->ruleId);
     }
 }
