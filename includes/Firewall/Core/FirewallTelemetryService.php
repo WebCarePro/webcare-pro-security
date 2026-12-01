@@ -254,7 +254,11 @@ final class FirewallTelemetryService {
                     defined('UAGB_VER') ? 'Spectra' : null,
                     defined('FUSION_BUILDER_VERSION') ? 'Avada Fusion Builder' : null,
                 ])),
-                'has_jetpack' => class_exists('Jetpack'),
+                'has_jetpack' => (
+                    class_exists('Jetpack')
+                    || class_exists('Automattic\\Jetpack\\Connection\\Manager')
+                    || (function_exists('get_option') && !empty((is_array($jp_priv = get_option('jetpack_private_options', [])) ? ($jp_priv['blog_token'] ?? '') : '')))
+                ),
                 'has_central_management' => (
                     class_exists('MMB_Core') ||
                     class_exists('MainWP_Child') ||

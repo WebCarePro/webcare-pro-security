@@ -374,7 +374,7 @@ class ThreatScoreTracker {
                 return null;
             }
 
-            if (self::is_api_or_ajax_request($ctx->uri)) {
+            if (self::is_api_or_ajax_request($ctx->uri) || $skip_pow_challenge) {
                 return WafVerdict::rate_limit(
                     'WAF-THREAT-SCORE-UNAVAILABLE',
                     function_exists('did_action') && did_action('init')
@@ -388,10 +388,6 @@ class ThreatScoreTracker {
                         'reason'            => $score_res['reason'],
                     ]
                 );
-            }
-
-            if ($skip_pow_challenge) {
-                return null;
             }
 
             return WafVerdict::challenge(

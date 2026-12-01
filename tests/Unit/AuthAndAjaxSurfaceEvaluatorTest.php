@@ -104,25 +104,29 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         ?int $timestamp = null,
         string $nonce = 'nonce12345',
         string $path = '/xmlrpc.php',
-        string $host = ''
+        string $host = '',
+        string $scheme = 'http',
+        string $userId = '0'
     ): string {
         $ts       = $timestamp ?? time();
         $hostName = $host !== '' ? $host : (string) (wp_parse_url(site_url('xmlrpc.php'), PHP_URL_HOST) ?: 'example.com');
-        $token    = $tokenKey . ':1:0';
-        $bodyHash = $rawBody !== '' ? base64_encode(sha1($rawBody, true)) : base64_encode(sha1('', true));
+        $token    = $tokenKey . ':1:' . $userId;
+        $bodyHash = $rawBody !== '' ? base64_encode(sha1($rawBody, true)) : '';
 
         $query = [
             'for'       => 'jetpack',
             'token'     => $token,
             'timestamp' => (string) $ts,
             'nonce'     => $nonce,
-            'body-hash' => $bodyHash,
         ];
+        if ($bodyHash !== '') {
+            $query['body-hash'] = $bodyHash;
+        }
         $baseUri = $path . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-        $signer  = new \Jetpack_Signature($tokenSecret, 0);
+        $signer  = new \Jetpack_Signature($tokenKey . '.' . $tokenSecret, 0);
         $sig     = $signer->sign_current_request([
             'method' => 'POST',
-            'url'    => 'http://' . $hostName . $baseUri,
+            'url'    => $scheme . '://' . $hostName . $baseUri,
             'body'   => ($rawBody === '' ? null : $rawBody),
         ]);
         $query['signature'] = $sig;
@@ -732,7 +736,69 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             $this->assertInstanceOf(WafVerdict::class, $severeVerdict);
             $this->assertSame('WAF-BEHAVIORAL-THREAT-SCORE', $severeVerdict->ruleId);
             $this->assertSame(429, $severeVerdict->statusCode);
+
+            // 5. Threat-state unavailability on verified Jetpack XML-RPC returns 429 (fail-closed API/machine fallback, not open)
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::$simulate_lock_failure_in_tests = true;
+            try {
+                $unavailUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'ts_unavail_1', '/xmlrpc.php', $hostName);
+                $unavailCtx = new RequestContext(
+                    ip: $jetpackIp,
+                    method: 'POST',
+                    uri: $unavailUri,
+                    headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                    userAgent: 'Jetpack by WordPress.com'
+                );
+                $unavailVerdict = $protoEval->evaluate_runtime_request($unavailCtx);
+                $this->assertInstanceOf(WafVerdict::class, $unavailVerdict);
+                $this->assertSame('WAF-THREAT-SCORE-UNAVAILABLE', $unavailVerdict->ruleId);
+                $this->assertSame(429, $unavailVerdict->statusCode);
+            } finally {
+                \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
+            }
+
+            // 6. Real WooCommerce/Jetpack special-char token key + 3-part user_tokens + Cloudflare HTTPS proxy termination (443 -> origin 80)
+            $specialKey    = 'l6&)tCv5aFfcmgj5O!VdgbPp)Ir@GeQ';
+            $specialSecret = 'Zp9#mK2!qR8$wX4^vB6&nL0*yT3(uJ5)';
+            update_option('jetpack_private_options', [
+                'blog_token'  => $specialKey . '.' . $specialSecret,
+                'user_tokens' => [1 => 'usrKey$99.usrSec!88.1'],
+            ]);
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::reset_ip($jetpackIp);
+
+            $cfSignedUri = $this->buildSignedJetpackUri($rawXml, $specialKey, $specialSecret, $now, 'kXdoNS0Lvw', '/xmlrpc.php', $hostName, 'https', '0');
+            $cfCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $cfSignedUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                server: [
+                    'HTTP_HOST'              => $hostName,
+                    'SERVER_PORT'            => '80',
+                    'HTTP_X_FORWARDED_PROTO' => 'https',
+                    'HTTP_CF_VISITOR'        => '{"scheme":"https"}',
+                    'REQUEST_METHOD'         => 'POST',
+                    'REQUEST_URI'            => $cfSignedUri,
+                    'REMOTE_ADDR'            => $jetpackIp,
+                ],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertNull($coreGuard->evaluate_runtime_request($cfCtx), 'Cloudflare HTTPS-terminated Jetpack connection with special-char blog_token must pass AlwaysOnCoreGuard.');
+            $this->assertNull($protoEval->evaluate_runtime_request($cfCtx));
+            $this->assertNull($authEval->evaluate_runtime_request($cfCtx));
+
+            // 3-part user_tokens (`key.secret.user_id`) also verifies cleanly
+            $userSignedUri = $this->buildSignedJetpackUri($rawXml, 'usrKey$99', 'usrSec!88', $now, 'uTokNonce1', '/xmlrpc.php', $hostName, 'https', '1');
+            $userCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $userSignedUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                server: ['HTTP_HOST' => $hostName, 'SERVER_PORT' => '80', 'HTTP_X_FORWARDED_PROTO' => 'https'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertNull($coreGuard->evaluate_runtime_request($userCtx));
         } finally {
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::$simulate_lock_failure_in_tests = false;
             \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::reset_ip($jetpackIp);
             \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
             RequestBodyReader::reset();

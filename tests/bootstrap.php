@@ -1871,64 +1871,80 @@ foreach ([
 
 if (!class_exists('Jetpack_Signature')) {
     class Jetpack_Signature {
-        private string $secret;
-        private int $time_diff;
+        public string $token = '';
+        public string $secret = '';
+        public int $time_diff = 0;
 
-        public function __construct(string $secret, int $time_diff = 0) {
-            if (str_contains($secret, '.')) {
-                $parts = explode('.', $secret);
-                $this->secret = (string) ($parts[1] ?? $secret);
-            } else {
-                $this->secret = $secret;
+        public function __construct(string $access_token, int $time_diff = 0) {
+            $secret = explode('.', $access_token);
+            if (count($secret) !== 2) {
+                return;
             }
+            $this->token     = $secret[0];
+            $this->secret    = $secret[1];
             $this->time_diff = $time_diff;
         }
 
         /**
-         * Deterministic HMAC-SHA1 request signer modeling Automattic Jetpack_Signature.
+         * Sign the current request matching upstream Automattic Jetpack_Signature.
          *
          * @param array<string, mixed> $override
          */
         public function sign_current_request(array $override = []): string {
-            $method = strtoupper((string) ($override['method'] ?? ($_SERVER['REQUEST_METHOD'] ?? 'GET')));
-            $rawUrl = (string) ($override['url'] ?? (
-                'http://' . ($_SERVER['HTTP_HOST'] ?? 'example.com') . ($_SERVER['REQUEST_URI'] ?? '/')
-            ));
-            $parsed = parse_url($rawUrl);
-            if (!is_array($parsed)) {
+            if ($this->secret === '' || $this->token === '') {
                 return '';
             }
-            $host = strtolower((string) ($override['host'] ?? ($parsed['host'] ?? ($_SERVER['HTTP_HOST'] ?? 'example.com'))));
+            $method = strtoupper((string) ($override['method'] ?? ($_SERVER['REQUEST_METHOD'] ?? 'GET')));
+            $scheme = isset($override['scheme']) ? (string) $override['scheme'] : ((function_exists('is_ssl') && is_ssl()) ? 'https' : 'http');
+            $rawUrl = (string) ($override['url'] ?? (
+                $scheme . '://' . ($_SERVER['HTTP_HOST'] ?? 'example.com') . ($_SERVER['REQUEST_URI'] ?? '/')
+            ));
+            $parsed = parse_url($rawUrl);
+            if (!is_array($parsed) || empty($parsed['host'])) {
+                return '';
+            }
+            $host = strtolower((string) ($override['host'] ?? $parsed['host']));
             $port = (string) ($override['port'] ?? ($parsed['port'] ?? (str_starts_with($rawUrl, 'https://') ? '443' : '80')));
-            $path = (string) ($override['path'] ?? ($parsed['path'] ?? '/'));
+            $path = (string) ($override['path'] ?? ($parsed['path'] ?? ''));
 
-            $query = [];
+            $a = [];
+            $queryFromUrl = [];
             if (!empty($parsed['query'])) {
-                parse_str((string) $parsed['query'], $query);
+                parse_str((string) $parsed['query'], $queryFromUrl);
             }
             foreach (['token', 'timestamp', 'nonce', 'body-hash'] as $paramKey) {
                 if (isset($override[$paramKey])) {
-                    $query[$paramKey] = (string) $override[$paramKey];
-                } elseif (!isset($query[$paramKey]) && isset($_GET[$paramKey])) {
-                    $query[$paramKey] = (string) $_GET[$paramKey];
+                    $a[$paramKey] = (string) $override[$paramKey];
+                } elseif (isset($queryFromUrl[$paramKey])) {
+                    $a[$paramKey] = (string) $queryFromUrl[$paramKey];
+                } elseif (isset($_GET[$paramKey])) {
+                    $a[$paramKey] = (string) $_GET[$paramKey];
+                } else {
+                    $a[$paramKey] = '';
                 }
             }
-            unset($query['signature']);
 
-            $token     = (string) ($query['token'] ?? '');
-            $timestamp = (string) ($query['timestamp'] ?? (string) (time() + $this->time_diff));
-            $nonce     = (string) ($query['nonce'] ?? '');
-            $body      = $override['body'] ?? null;
-            $computedBodyHash = $body !== null ? base64_encode(sha1((string) $body, true)) : '';
-            if ($body !== null && isset($query['body-hash']) && !hash_equals($computedBodyHash, (string) $query['body-hash'])) {
+            $token     = explode('.', $a['token'], 2)[0];
+            $timestamp = $a['timestamp'];
+            $nonce     = $a['nonce'];
+            $bodyHash  = $a['body-hash'];
+            $body      = array_key_exists('body', $override) ? $override['body'] : null;
+
+            if (!str_starts_with($token, $this->token . ':')) {
                 return '';
             }
-            $bodyHash = $body !== null ? $computedBodyHash : (string) ($query['body-hash'] ?? '');
+            if (empty($body)) {
+                if ($bodyHash !== '') {
+                    return '';
+                }
+            } else {
+                $computedBodyHash = base64_encode(sha1((string) $body, true));
+                if ($bodyHash === '' || !hash_equals($computedBodyHash, $bodyHash)) {
+                    return '';
+                }
+            }
 
-            ksort($query);
-            $normalizedQuery = http_build_query($query, '', '&', PHP_QUERY_RFC3986);
-
-            $base = implode("\n", [
+            $pieces = [
                 $token,
                 $timestamp,
                 $nonce,
@@ -1937,10 +1953,70 @@ if (!class_exists('Jetpack_Signature')) {
                 $host,
                 $port,
                 $path,
-                $normalizedQuery,
-            ]) . "\n";
+            ];
+            foreach ($this->normalized_query_parameters((string) ($parsed['query'] ?? '')) as $pair) {
+                $pieces[] = $pair;
+            }
 
-            return base64_encode(hash_hmac('sha1', $base, $this->secret, true));
+            $normalized = implode("\n", $pieces) . "\n";
+            return base64_encode(hash_hmac('sha1', $normalized, $this->secret, true));
+        }
+
+        /**
+         * @return list<string>
+         */
+        public function normalized_query_parameters(string $query_string): array {
+            if ($query_string === '') {
+                return [];
+            }
+            $array = [];
+            parse_str($query_string, $array);
+            unset($array['signature']);
+            $pairs = [];
+            foreach ($array as $k => $v) {
+                $joined = $this->join_with_equal_sign((string) $this->encode_3986((string) $k), $this->encode_3986($v));
+                if (is_array($joined)) {
+                    foreach ($joined as $sub) {
+                        $pairs[] = $sub;
+                    }
+                } else {
+                    $pairs[] = $joined;
+                }
+            }
+            sort($pairs);
+            return $pairs;
+        }
+
+        /**
+         * @return string|array<int|string, mixed>
+         */
+        public function encode_3986(mixed $val): string|array {
+            if (is_array($val)) {
+                return array_map([$this, 'encode_3986'], $val);
+            }
+            return rawurlencode((string) $val);
+        }
+
+        /**
+         * @return string|list<string>
+         */
+        public function join_with_equal_sign(string $name, mixed $value): string|array {
+            if (!is_array($value)) {
+                return "{$name}={$value}";
+            }
+            $result = [];
+            foreach ($value as $vKey => $vVal) {
+                $joined = $this->join_with_equal_sign($name . '[' . (string) $vKey . ']', $vVal);
+                if (is_array($joined)) {
+                    foreach ($joined as $item) {
+                        $result[] = $item;
+                    }
+                } else {
+                    $result[] = $joined;
+                }
+            }
+            sort($result);
+            return $result;
         }
     }
 }

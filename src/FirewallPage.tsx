@@ -5316,11 +5316,11 @@ export const FirewallPage = ({
                             </strong>
                             {status?.integrations_telemetry?.has_jetpack ? (
                               <span className="webcare-smart-shield-pill-detected-emerald">
-                                Jetpack Plugin Active
+                                Jetpack Connection Active
                               </span>
                             ) : (
                               <span className="webcare-smart-shield-pill-empty">
-                                Jetpack Not Installed
+                                Jetpack Not Connected
                               </span>
                             )}
                           </div>

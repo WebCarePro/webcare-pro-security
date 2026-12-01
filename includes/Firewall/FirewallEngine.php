@@ -1324,10 +1324,13 @@ class FirewallEngine {
     }
 
     /**
-     * Resolve local shared secret matching an incoming Jetpack token (`key:blog_id:user_id`)
-     * from Jetpack_Options or jetpack_private_options.
+     * Resolve local Jetpack access token (`key.secret`) matching an incoming Jetpack token (`key:version:user_id`)
+     * from Jetpack_Options or raw wp_options (`jetpack_private_options` / `jetpack_register`) so verification works
+     * even before Jetpack or WooCommerce (`automattic/jetpack-connection`) autoloads at `plugins_loaded`.
+     *
+     * @return array{key: string, secret: string, access_token: string}|null
      */
-    private static function resolve_jetpack_token_secret(string $incoming_token): ?string {
+    private static function resolve_jetpack_access_token(string $incoming_token): ?array {
         $token_key = explode(':', $incoming_token, 2)[0] ?? '';
         if ($token_key === '') {
             return null;
@@ -1335,9 +1338,11 @@ class FirewallEngine {
 
         $candidates = [];
         if (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option')) {
-            $blog_tok = \Jetpack_Options::get_option('blog_token');
-            if (is_string($blog_tok) && $blog_tok !== '') {
-                $candidates[] = $blog_tok;
+            foreach (['blog_token', 'user_token', 'purchase_token', 'register'] as $opt_key) {
+                $tok = \Jetpack_Options::get_option($opt_key);
+                if (is_string($tok) && $tok !== '') {
+                    $candidates[] = $tok;
+                }
             }
             $user_toks = \Jetpack_Options::get_option('user_tokens');
             if (is_array($user_toks)) {
@@ -1352,8 +1357,10 @@ class FirewallEngine {
         if (function_exists('get_option')) {
             $priv = get_option('jetpack_private_options', []);
             if (is_array($priv)) {
-                if (!empty($priv['blog_token']) && is_string($priv['blog_token'])) {
-                    $candidates[] = $priv['blog_token'];
+                foreach (['blog_token', 'user_token', 'purchase_token', 'register'] as $opt_key) {
+                    if (!empty($priv[$opt_key]) && is_string($priv[$opt_key])) {
+                        $candidates[] = $priv[$opt_key];
+                    }
                 }
                 if (!empty($priv['user_tokens']) && is_array($priv['user_tokens'])) {
                     foreach ($priv['user_tokens'] as $ut) {
@@ -1363,16 +1370,225 @@ class FirewallEngine {
                     }
                 }
             }
+            $reg_opt = get_option('jetpack_register', '');
+            if (is_string($reg_opt) && $reg_opt !== '') {
+                $candidates[] = $reg_opt;
+            }
         }
 
         foreach ($candidates as $stored) {
             $parts = explode('.', $stored);
             if (count($parts) >= 2 && $parts[0] !== '' && $parts[1] !== '' && hash_equals($parts[0], $token_key)) {
-                return $parts[1];
+                return [
+                    'key'          => $parts[0],
+                    'secret'       => $parts[1],
+                    'access_token' => $parts[0] . '.' . $parts[1],
+                ];
             }
         }
 
         return null;
+    }
+
+    /**
+     * Resolve Jetpack clock offset (`time_diff`) from Jetpack_Options or `jetpack_options`.
+     */
+    private static function resolve_jetpack_time_diff(): int {
+        if (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option')) {
+            return (int) \Jetpack_Options::get_option('time_diff', 0);
+        }
+        if (function_exists('get_option')) {
+            $compact = get_option('jetpack_options', []);
+            if (is_array($compact) && isset($compact['time_diff']) && is_numeric($compact['time_diff'])) {
+                return (int) $compact['time_diff'];
+            }
+        }
+        return 0;
+    }
+
+    /**
+     * RFC 3986 rawurlencode helper matching Automattic Jetpack_Signature::encode_3986().
+     *
+     * @param mixed $val
+     * @return string|array<int|string, mixed>
+     */
+    private static function jetpack_encode_3986(mixed $val): string|array {
+        if (is_array($val)) {
+            $out = [];
+            foreach ($val as $k => $v) {
+                $out[$k] = self::jetpack_encode_3986($v);
+            }
+            return $out;
+        }
+        return rawurlencode((string) $val);
+    }
+
+    /**
+     * Flatten query key/value pairs matching Automattic Jetpack_Signature::join_with_equal_sign().
+     *
+     * @param string $name
+     * @param mixed  $value
+     * @return string|list<string>
+     */
+    private static function jetpack_join_with_equal_sign(string $name, mixed $value): string|array {
+        if (!is_array($value)) {
+            return $name . '=' . (string) $value;
+        }
+        $result = [];
+        foreach ($value as $v_key => $v_val) {
+            $joined = self::jetpack_join_with_equal_sign($name . '[' . (string) $v_key . ']', $v_val);
+            if (is_array($joined)) {
+                foreach ($joined as $item) {
+                    $result[] = $item;
+                }
+            } else {
+                $result[] = $joined;
+            }
+        }
+        sort($result);
+        return $result;
+    }
+
+    /**
+     * Normalize query parameters into sorted `key=value` lines matching Jetpack_Signature::normalized_query_parameters().
+     *
+     * @return list<string>
+     */
+    private static function normalize_jetpack_query_parameters(string $query_string): array {
+        if ($query_string === '') {
+            return [];
+        }
+        $array = [];
+        parse_str($query_string, $array);
+        unset($array['signature']);
+        if ($array === []) {
+            return [];
+        }
+
+        $pairs = [];
+        foreach ($array as $raw_k => $raw_v) {
+            $enc_name  = (string) self::jetpack_encode_3986((string) $raw_k);
+            $enc_value = self::jetpack_encode_3986($raw_v);
+            $joined    = self::jetpack_join_with_equal_sign($enc_name, $enc_value);
+            if (is_array($joined)) {
+                foreach ($joined as $sub) {
+                    $pairs[] = $sub;
+                }
+            } else {
+                $pairs[] = $joined;
+            }
+        }
+        sort($pairs);
+        return $pairs;
+    }
+
+    /**
+     * Sanitize numeric TCP port matching Jetpack_Signature::sanitize_host_post().
+     */
+    private static function sanitize_jetpack_port(mixed $port_number): string {
+        if (!is_int($port_number) && !is_string($port_number)) {
+            return '';
+        }
+        $str = (string) $port_number;
+        if (!ctype_digit($str)) {
+            return '';
+        }
+        $int = (int) $str;
+        return ($int >= 1 && $int <= 65535) ? (string) $int : '';
+    }
+
+    /**
+     * Compute candidate signing ports matching Jetpack_Signature::get_current_request_port()
+     * plus TLS-terminating reverse proxies (e.g. Cloudflare -> Origin port 80).
+     *
+     * @return list<string>
+     */
+    private static function resolve_jetpack_candidate_ports(?\WebCareProScanner\Contracts\RequestContext $ctx = null): array {
+        $server = ($ctx !== null && !empty($ctx->server)) ? $ctx->server : $_SERVER;
+        $fwd_port = isset($server['HTTP_X_FORWARDED_PORT']) ? self::sanitize_jetpack_port($server['HTTP_X_FORWARDED_PORT']) : '';
+        $srv_port = isset($server['SERVER_PORT']) ? self::sanitize_jetpack_port($server['SERVER_PORT']) : '';
+        $host_port = $fwd_port !== '' ? $fwd_port : $srv_port;
+
+        // Also inspect explicit port in HTTP_HOST header if present (e.g. example.com:8080)
+        $raw_host = '';
+        if ($ctx !== null && !empty($ctx->headers['host'])) {
+            $raw_host = (string) $ctx->headers['host'];
+        } elseif (!empty($server['HTTP_HOST']) && is_string($server['HTTP_HOST'])) {
+            $raw_host = $server['HTTP_HOST'];
+        }
+        $explicit_host_port = self::sanitize_jetpack_port(wp_parse_url('http://' . $raw_host, PHP_URL_PORT));
+
+        $native_ssl = function_exists('is_ssl') && is_ssl();
+        $fwd_proto  = isset($server['HTTP_X_FORWARDED_PROTO']) && is_string($server['HTTP_X_FORWARDED_PROTO'])
+            ? strtolower(trim(explode(',', $server['HTTP_X_FORWARDED_PROTO'])[0]))
+            : '';
+        $cf_visitor = isset($server['HTTP_CF_VISITOR']) && is_string($server['HTTP_CF_VISITOR'])
+            ? strtolower($server['HTTP_CF_VISITOR'])
+            : '';
+        $site_scheme = function_exists('site_url')
+            ? strtolower((string) wp_parse_url((string) site_url('xmlrpc.php'), PHP_URL_SCHEME))
+            : '';
+
+        $proxy_https = ($fwd_proto === 'https') || str_contains($cf_visitor, '"https"') || ($site_scheme === 'https');
+
+        $compute_for_ssl = static function (bool $ssl) use ($host_port, $explicit_host_port): string {
+            if ($ssl) {
+                $https_const = defined('JETPACK_SIGNATURE__HTTPS_PORT') ? self::sanitize_jetpack_port(constant('JETPACK_SIGNATURE__HTTPS_PORT')) : '443';
+                $custom_port = in_array($host_port, ['', '443', '80', $https_const], true) ? '' : $host_port;
+                if ($custom_port !== '') {
+                    return $custom_port;
+                }
+                return ($explicit_host_port !== '' && !in_array($explicit_host_port, ['80', '443'], true)) ? $explicit_host_port : '443';
+            }
+            $http_const = defined('JETPACK_SIGNATURE__HTTP_PORT') ? self::sanitize_jetpack_port(constant('JETPACK_SIGNATURE__HTTP_PORT')) : '80';
+            $custom_port = in_array($host_port, ['', '80', $http_const], true) ? '' : $host_port;
+            if ($custom_port !== '') {
+                return $custom_port;
+            }
+            return ($explicit_host_port !== '' && $explicit_host_port !== '80') ? $explicit_host_port : '80';
+        };
+
+        $ports = [$compute_for_ssl($native_ssl)];
+        if (!$native_ssl && $proxy_https) {
+            $ports[] = $compute_for_ssl(true);
+        } elseif ($native_ssl && $site_scheme === 'http') {
+            $ports[] = $compute_for_ssl(false);
+        }
+
+        return array_values(array_unique($ports));
+    }
+
+    /**
+     * Compute Jetpack HMAC-SHA1 request signature matching Automattic Jetpack_Signature::sign_request().
+     */
+    private static function compute_jetpack_request_signature(
+        string $token,
+        string $timestamp,
+        string $nonce,
+        string $body_hash,
+        string $method,
+        string $host,
+        string $port,
+        string $path,
+        string $query_string,
+        string $secret
+    ): string {
+        $clean_token = explode('.', $token, 2)[0];
+        $pieces = [
+            $clean_token,
+            $timestamp,
+            $nonce,
+            $body_hash,
+            strtoupper($method),
+            strtolower($host),
+            $port,
+            $path,
+        ];
+        foreach (self::normalize_jetpack_query_parameters($query_string) as $pair) {
+            $pieces[] = $pair;
+        }
+        $normalized = implode("\n", $pieces) . "\n";
+        return base64_encode(hash_hmac('sha1', $normalized, $secret, true));
     }
 
     /**
@@ -1468,19 +1684,16 @@ class FirewallEngine {
             return false;
         }
 
-        $time_diff = (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option'))
-            ? (int) \Jetpack_Options::get_option('time_diff', 0)
-            : 0;
-        if (abs(time() + $time_diff - (int) $ts_raw) > 600) {
+        $time_diff  = self::resolve_jetpack_time_diff();
+        $local_time = (int) $ts_raw - $time_diff;
+        $now_ts     = time();
+        if ($local_time < ($now_ts - 600) || $local_time > ($now_ts + 600)) {
             return false;
         }
 
-        // Require Jetpack_Signature + matching local secret (fail closed if unavailable)
-        if (!class_exists('Jetpack_Signature')) {
-            return false;
-        }
-        $secret = self::resolve_jetpack_token_secret($token);
-        if ($secret === null) {
+        // Resolve matching local Jetpack / WooCommerce Jetpack Connection token (`key.secret`); fail closed if unavailable
+        $token_info = self::resolve_jetpack_access_token($token);
+        if ($token_info === null || !str_starts_with($token, $token_info['key'] . ':')) {
             return false;
         }
 
@@ -1490,6 +1703,27 @@ class FirewallEngine {
         if (class_exists(Core\RequestBodyReader::class) && Core\RequestBodyReader::is_truncated()) {
             return false;
         }
+
+        // Match Jetpack Connection Manager::_jetpack_is_multipart canonical body if multipart sync is used
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Read-only check for Jetpack multipart signature reconstruction
+        if ($raw_body === '' && isset($_POST['_jetpack_is_multipart']) && is_array($_POST)) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+            $post_data   = wp_unslash($_POST);
+            $file_hashes = [];
+            foreach ($post_data as $p_key => $p_val) {
+                if (is_string($p_key) && str_starts_with($p_key, '_jetpack_file_hmac_')) {
+                    $field_name = substr($p_key, strlen('_jetpack_file_hmac_'));
+                    $file_hashes[$field_name] = $p_val;
+                }
+            }
+            foreach ($file_hashes as $field_name => $field_val) {
+                unset($post_data['_jetpack_file_hmac_' . $field_name]);
+                $post_data[$field_name] = $field_val;
+            }
+            ksort($post_data);
+            $raw_body = http_build_query($post_data);
+        }
+
         if ($raw_body !== '') {
             if ($body_hash === '') {
                 return false;
@@ -1499,42 +1733,86 @@ class FirewallEngine {
                 return false;
             }
         } elseif ($body_hash !== '') {
+            // Upstream Jetpack_Signature requires empty body_hash when body is empty; also accept SHA-1('') if explicitly signed
             $expected_empty_hash = base64_encode(sha1('', true));
             if (!hash_equals($expected_empty_hash, $body_hash)) {
                 return false;
             }
         }
 
+        // Resolve clean signing host and exact request path
+        $raw_host = '';
+        if ($ctx !== null && !empty($ctx->headers['host'])) {
+            $raw_host = (string) $ctx->headers['host'];
+        } elseif (isset($_SERVER['HTTP_HOST']) && is_string($_SERVER['HTTP_HOST'])) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Parsed cleanly via wp_parse_url
+            $raw_host = (string) wp_unslash($_SERVER['HTTP_HOST']);
+        }
+        $clean_host = strtolower((string) (wp_parse_url('http://' . $raw_host, PHP_URL_HOST) ?: ''));
+        if ($clean_host === '') {
+            $clean_host = strtolower((string) (wp_parse_url($site_xmlrpc, PHP_URL_HOST) ?: ''));
+        }
+        if ($clean_host === '') {
+            return false;
+        }
+        $exact_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: '/xmlrpc.php');
+        $raw_query  = is_string($query_str) ? $query_str : '';
+
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Snapshot superglobal before scoped Jetpack_Signature invocation and restore in finally
         $orig_get    = $_GET;
         $orig_server = $_SERVER;
         try {
-            // Ensure Jetpack_Signature inspects consistent method/URI/host/query inputs when called from RequestContext
-            if ($ctx !== null) {
-                $_SERVER['REQUEST_METHOD'] = 'POST';
-                $_SERVER['REQUEST_URI']    = $request_uri;
-                if (empty($_SERVER['HTTP_HOST']) && !empty($ctx->headers['host'])) {
-                    $_SERVER['HTTP_HOST'] = $ctx->headers['host'];
+            $sig_verified = false;
+
+            // 1. Native Automattic Jetpack_Signature::sign_request() verification (works pre-boot before Jetpack/WooCommerce autoloads
+            //    and across TLS-terminating reverse proxies like Cloudflare)
+            foreach (self::resolve_jetpack_candidate_ports($ctx) as $candidate_port) {
+                $candidate_sig = self::compute_jetpack_request_signature(
+                    $token,
+                    $ts_raw,
+                    $nonce,
+                    $body_hash,
+                    'POST',
+                    $clean_host,
+                    $candidate_port,
+                    $exact_path,
+                    $raw_query,
+                    $token_info['secret']
+                );
+                if ($candidate_sig !== '' && hash_equals($candidate_sig, $signature)) {
+                    $sig_verified = true;
+                    break;
                 }
-                $_GET = $has_query_sep ? $uri_params : $orig_get;
             }
 
-            $signer = new \Jetpack_Signature($secret, $time_diff);
-            $expected_sig = $signer->sign_current_request([
-                'body' => ($raw_body === '' ? null : $raw_body),
-            ]);
+            // 2. Also verify via loaded \Jetpack_Signature (passing required 2-part `key.secret` access_token) if present and not yet matched
+            if (!$sig_verified && class_exists('Jetpack_Signature')) {
+                if ($ctx !== null) {
+                    $_SERVER['REQUEST_METHOD'] = 'POST';
+                    $_SERVER['REQUEST_URI']    = $request_uri;
+                    if (empty($_SERVER['HTTP_HOST']) && !empty($ctx->headers['host'])) {
+                        $_SERVER['HTTP_HOST'] = $ctx->headers['host'];
+                    }
+                    $_GET = $has_query_sep ? $uri_params : $orig_get;
+                }
 
-            if (!is_string($expected_sig) || $expected_sig === '' || is_wp_error($expected_sig)) {
-                return false;
+                $signer = new \Jetpack_Signature($token_info['access_token'], $time_diff);
+                $expected_sig = $signer->sign_current_request([
+                    'body' => ($raw_body === '' ? null : $raw_body),
+                ]);
+
+                if (is_string($expected_sig) && $expected_sig !== '' && !is_wp_error($expected_sig) && hash_equals($expected_sig, $signature)) {
+                    $sig_verified = true;
+                }
             }
 
-            if (!hash_equals($expected_sig, $signature)) {
+            if (!$sig_verified) {
                 return false;
             }
 
             // Compute full request-binding digest so multi-stage evaluators sharing the same request
             // succeed without double-consuming the single-use nonce, while replays fail closed.
-            $token_key  = explode(':', $token, 2)[0] ?? '';
+            $token_key  = $token_info['key'];
             $req_digest = hash(
                 'sha256',
                 implode("\0", [
