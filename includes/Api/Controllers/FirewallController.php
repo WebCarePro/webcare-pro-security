@@ -151,6 +151,24 @@ final class FirewallController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/firewall/form-quarantine', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_form_quarantine'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/firewall/form-quarantine/restore', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'restore_form_quarantine_entry'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/firewall/form-quarantine/delete', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'delete_form_quarantine_entry'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/firewall/clear-logs', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'clear_firewall_logs'],
@@ -2387,5 +2405,53 @@ final class FirewallController extends AbstractApiController {
             'added'                 => !$exact_exists,
             'legacy_route_replaced' => $legacy_route_replaced,
         ];
+    }
+
+    /**
+     * List privacy-scrubbed form submissions currently held in 14-day review quarantine.
+     */
+    public static function get_form_quarantine(\WP_REST_Request $request) {
+        $include_all = !empty($request->get_param('all'));
+        $items = class_exists('\\WebCareProScanner\\Firewall\\FormSpamProtectionEngine')
+            ? \WebCareProScanner\Firewall\FormSpamProtectionEngine::get_quarantined_submissions($include_all)
+            : [];
+        return rest_ensure_response([
+            'success' => true,
+            'items'   => $items,
+            'total'   => count($items),
+        ]);
+    }
+
+    /**
+     * Restore a quarantined form submission entry.
+     */
+    public static function restore_form_quarantine_entry(\WP_REST_Request $request) {
+        $id = sanitize_key((string) $request->get_param('id'));
+        if ($id === '' || !class_exists('\\WebCareProScanner\\Firewall\\FormSpamProtectionEngine')) {
+            return new \WP_Error('invalid_quarantine_id', __('Valid quarantine entry ID required.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $res = \WebCareProScanner\Firewall\FormSpamProtectionEngine::restore_quarantined_submission($id);
+        if (empty($res['success'])) {
+            return new \WP_Error('not_found', __('Quarantined form submission not found or already expired.', 'webcare-pro-security'), ['status' => 404]);
+        }
+        return rest_ensure_response([
+            'success' => true,
+            'entry'   => $res['entry'],
+        ]);
+    }
+
+    /**
+     * Permanently delete a quarantined form submission entry.
+     */
+    public static function delete_form_quarantine_entry(\WP_REST_Request $request) {
+        $id = sanitize_key((string) $request->get_param('id'));
+        if ($id === '' || !class_exists('\\WebCareProScanner\\Firewall\\FormSpamProtectionEngine')) {
+            return new \WP_Error('invalid_quarantine_id', __('Valid quarantine entry ID required.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $deleted = \WebCareProScanner\Firewall\FormSpamProtectionEngine::delete_quarantined_submission($id);
+        if (!$deleted) {
+            return new \WP_Error('not_found', __('Quarantined form submission not found.', 'webcare-pro-security'), ['status' => 404]);
+        }
+        return rest_ensure_response(['success' => true]);
     }
 }

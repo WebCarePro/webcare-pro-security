@@ -28,9 +28,15 @@ if (!defined('ABSPATH')) {
  */
 class FormSpamProtectionEngine {
 
-    const OPTION_STATS = 'webcareproscan_form_spam_stats';
-    const TRANSIENT_IP_FLOOD = 'webcareproscan_form_flood_';
-    const HONEYPOT_SESSION_SALT = 'webcareproscan_hp_salt';
+    const OPTION_STATS              = 'webcareproscan_form_spam_stats';
+    const OPTION_QUARANTINE         = 'webcareproscan_form_quarantine';
+    const TRANSIENT_IP_FLOOD        = 'webcareproscan_form_flood_';
+    const TRANSIENT_CAMPAIGN_PREFIX = 'webcareproscan_fcamp_';
+    const HONEYPOT_SESSION_SALT     = 'webcareproscan_hp_salt';
+    const QUARANTINE_TTL_SECONDS    = 1209600; // 14 days recoverable quarantine retention
+    const QUARANTINE_MAX_ENTRIES    = 200;
+    const CAMPAIGN_WINDOW_SECONDS   = 3600;
+    const CAMPAIGN_DISTINCT_NETS    = 3;
 
     /**
      * Common high-confidence spam dictionary patterns.
@@ -103,16 +109,19 @@ class FormSpamProtectionEngine {
         }
 
         return [
-            'form_spam_protection_enabled' => !empty($main_settings['form_spam_protection_enabled']),
-            'form_block_headless_browsers' => !empty($main_settings['form_block_headless_browsers'] ?? true),
-            'form_honeypot_enabled'        => !empty($main_settings['form_honeypot_enabled'] ?? true),
-            'form_speed_gate_enabled'      => !empty($main_settings['form_speed_gate_enabled'] ?? true),
-            'form_min_interaction_seconds' => (int) ($main_settings['form_min_interaction_seconds'] ?? 1),
-            'form_flood_limit_enabled'     => !empty($main_settings['form_flood_limit_enabled'] ?? true),
-            'form_max_submits_per_window'  => (int) ($main_settings['form_max_submits_per_window'] ?? 15),
-            'form_flood_window_minutes'    => (int) ($main_settings['form_flood_window_minutes'] ?? 10),
-            'form_content_filtering'       => !empty($main_settings['form_content_filtering'] ?? true),
-            'form_max_urls_allowed'        => (int) ($main_settings['form_max_urls_allowed'] ?? 2),
+            'form_spam_protection_enabled'         => !empty($main_settings['form_spam_protection_enabled']),
+            'form_block_headless_browsers'         => !empty($main_settings['form_block_headless_browsers'] ?? true),
+            'form_honeypot_enabled'                => !empty($main_settings['form_honeypot_enabled'] ?? true),
+            'form_speed_gate_enabled'              => !empty($main_settings['form_speed_gate_enabled'] ?? true),
+            'form_min_interaction_seconds'         => (int) ($main_settings['form_min_interaction_seconds'] ?? 1),
+            'form_flood_limit_enabled'             => !empty($main_settings['form_flood_limit_enabled'] ?? true),
+            'form_max_submits_per_window'          => (int) ($main_settings['form_max_submits_per_window'] ?? 15),
+            'form_flood_window_minutes'            => (int) ($main_settings['form_flood_window_minutes'] ?? 10),
+            'form_content_filtering'               => !empty($main_settings['form_content_filtering'] ?? true),
+            'form_max_urls_allowed'                => (int) ($main_settings['form_max_urls_allowed'] ?? 2),
+            'form_campaign_fingerprinting_enabled' => !empty($main_settings['form_campaign_fingerprinting_enabled'] ?? true),
+            'form_quarantine_enabled'              => !empty($main_settings['form_quarantine_enabled'] ?? true),
+            'form_shadow_drop_campaigns'           => !empty($main_settings['form_shadow_drop_campaigns']),
         ];
     }
 
@@ -648,15 +657,27 @@ class FormSpamProtectionEngine {
             }
         }
 
-        // Tier 5: Multi-Signal Content & Keyword Heuristics (never bans CGNAT IPs)
+        // Tier 5: Multi-Signal Content & Keyword Heuristics (quarantines spam, never bans CGNAT IPs)
+        $campaign_fp = (!empty($settings['form_content_filtering']) || !empty($settings['form_campaign_fingerprinting_enabled']))
+            ? self::compute_campaign_fingerprint($request_data)
+            : ['campaign_hash' => '', 'simhash_band_hashes' => [], 'domain_hashes' => [], 'domains' => []];
+
         if (!empty($settings['form_content_filtering'])) {
             $content_text = self::extract_plain_text($request_data);
 
             $url_count = (int) preg_match_all('/https?:\/\/[^\s]+/i', $content_text);
             $max_urls  = max(1, (int) $settings['form_max_urls_allowed']);
             if ($url_count > $max_urls) {
-                self::record_spam_drop('excessive_links_detected', $form_source, $client_ip);
-                return new \WP_Error('webcare_spam_excessive_links', __('Your message contains too many links. Please remove excessive URLs before sending.', 'webcare-pro-security'));
+                return self::reject_and_quarantine(
+                    'webcare_spam_excessive_links',
+                    'excessive_links_detected',
+                    __('Your message contains too many links. Please remove excessive URLs before sending.', 'webcare-pro-security'),
+                    $request_data,
+                    $form_source,
+                    $client_ip,
+                    $settings,
+                    ['domains' => $campaign_fp['domains']]
+                );
             }
 
             $pattern_hits = 0;
@@ -667,8 +688,16 @@ class FormSpamProtectionEngine {
             }
 
             if ($pattern_hits >= 2) {
-                self::record_spam_drop('spam_keyword_matched', $form_source, $client_ip);
-                return new \WP_Error('webcare_spam_keyword', __('Submission contained disallowed promotional or prohibited keywords.', 'webcare-pro-security'));
+                return self::reject_and_quarantine(
+                    'webcare_spam_keyword',
+                    'spam_keyword_matched',
+                    __('Submission contained disallowed promotional or prohibited keywords.', 'webcare-pro-security'),
+                    $request_data,
+                    $form_source,
+                    $client_ip,
+                    $settings,
+                    ['domains' => $campaign_fp['domains']]
+                );
             }
 
             if ($pattern_hits === 1) {
@@ -683,9 +712,39 @@ class FormSpamProtectionEngine {
                     $weak_signals++;
                 }
                 if ($weak_signals >= 1) {
-                    self::record_spam_drop('spam_keyword_matched', $form_source, $client_ip);
-                    return new \WP_Error('webcare_spam_keyword', __('Submission contained disallowed promotional or prohibited keywords.', 'webcare-pro-security'));
+                    return self::reject_and_quarantine(
+                        'webcare_spam_keyword',
+                        'spam_keyword_matched',
+                        __('Submission contained disallowed promotional or prohibited keywords.', 'webcare-pro-security'),
+                        $request_data,
+                        $form_source,
+                        $client_ip,
+                        $settings,
+                        ['domains' => $campaign_fp['domains']]
+                    );
                 }
+            }
+        }
+
+        // Tier 5.5: Privacy-Preserving Cross-IP Spam Campaign Fingerprinting (Release Group 4)
+        if (!empty($settings['form_campaign_fingerprinting_enabled']) && self::is_quarantine_eligible_source($form_source)) {
+            $camp_check = self::record_and_check_campaign($campaign_fp, $client_ip);
+            if (!empty($camp_check['campaign_hit'])) {
+                return self::reject_and_quarantine(
+                    'webcare_spam_campaign',
+                    'campaign_spam_detected',
+                    __('Submission matches an active cross-IP spam campaign and was placed in review quarantine.', 'webcare-pro-security'),
+                    $request_data,
+                    $form_source,
+                    $client_ip,
+                    $settings,
+                    [
+                        'shadow_drop'  => !empty($settings['form_shadow_drop_campaigns']),
+                        'distinct_ips' => (int) ($camp_check['distinct_ips'] ?? 0),
+                        'campaign_key' => (string) ($camp_check['campaign_key'] ?? ''),
+                        'domains'      => $campaign_fp['domains'],
+                    ]
+                );
             }
         }
 
@@ -1025,5 +1084,461 @@ class FormSpamProtectionEngine {
             return BotReconDefense::has_valid_clearance_cookie($client_ip, self::get_user_agent());
         }
         return false;
+    }
+
+    /**
+     * Derive a dedicated domain-separated HMAC key for privacy-preserving campaign digests.
+     */
+    private static function get_campaign_hmac_key(): string {
+        return hash_hmac('sha256', 'webcare_form_campaign_v1', self::get_time_gate_hmac_key());
+    }
+
+    /**
+     * Guarantee checkout, order, cart, and payment webhook surfaces are never routed into form quarantine.
+     */
+    public static function is_quarantine_eligible_source(string $form_source): bool {
+        $src = strtolower($form_source);
+        foreach (['checkout', 'order', 'payment', 'webhook', 'cart'] as $blocked_term) {
+            if (str_contains($src, $blocked_term)) {
+                return false;
+            }
+        }
+        if (function_exists('is_checkout') && is_checkout()) {
+            return false;
+        }
+        if (function_exists('did_action') && did_action('woocommerce_checkout_process') > 0) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Extract user-authored message content excluding CSRF/honeypot/anti-bot control fields.
+     *
+     * @param array<string, mixed> $data
+     */
+    private static function extract_content_text_for_campaign(array $data): string {
+        $skip_keys = [
+            'webcare_time_gate',
+            'webcare_human_telemetry',
+            '_wpnonce',
+            '_ajax_nonce',
+            '_wp_http_referer',
+            'action',
+            '_wpcf7',
+            '_wpcf7_version',
+            '_wpcf7_locale',
+            '_wpcf7_unit_tag',
+            '_wpcf7_container_post',
+            'g-recaptcha-response',
+            'h-captcha-response',
+            'cf-turnstile-response',
+            'woocommerce-login-nonce',
+            'woocommerce-register-nonce',
+        ];
+
+        $parts = [];
+        $walker = static function (array $items) use (&$walker, &$parts, $skip_keys): void {
+            foreach ($items as $k => $v) {
+                $key_str = is_string($k) ? strtolower($k) : '';
+                if ($key_str !== '' && (in_array($key_str, $skip_keys, true) || str_starts_with($key_str, 'webcare_hp_'))) {
+                    continue;
+                }
+                if (is_array($v)) {
+                    $walker($v);
+                } elseif (is_scalar($v)) {
+                    $str = trim((string) $v);
+                    if ($str !== '') {
+                        $parts[] = $str;
+                    }
+                }
+            }
+        };
+        $walker($data);
+
+        return implode(' ', $parts);
+    }
+
+    /**
+     * Compute a privacy-preserving keyed campaign fingerprint (template HMAC, 64-bit word-shingle
+     * SimHash LSH bands, and keyed external domain hashes) without retaining raw PII.
+     *
+     * @param array<string, mixed> $request_data
+     * @return array{campaign_hash: string, simhash_band_hashes: list<string>, domain_hashes: list<string>, domains: list<string>}
+     */
+    public static function compute_campaign_fingerprint(array $request_data): array {
+        $raw_text = self::extract_content_text_for_campaign($request_data);
+        if ($raw_text === '') {
+            return [
+                'campaign_hash'       => '',
+                'simhash_band_hashes' => [],
+                'domain_hashes'       => [],
+                'domains'             => [],
+            ];
+        }
+
+        // Extract outbound external domains before normalizing URLs
+        $site_host = '';
+        if (function_exists('home_url')) {
+            $site_host = strtolower((string) (wp_parse_url((string) home_url(), PHP_URL_HOST) ?: ''));
+        }
+        $site_host_bare = preg_replace('/^www\./', '', $site_host) ?: '';
+
+        $domains = [];
+        if (preg_match_all('/https?:\/\/([^\s\/\?\'"<>#]+)/i', $raw_text, $url_matches)) {
+            foreach ($url_matches[1] as $raw_host) {
+                $host = strtolower(explode(':', trim((string) $raw_host))[0]);
+                $host = preg_replace('/^www\./', '', $host) ?: '';
+                if (
+                    $host === ''
+                    || !str_contains($host, '.')
+                    || filter_var($host, FILTER_VALIDATE_IP) !== false
+                    || ($site_host_bare !== '' && hash_equals($site_host_bare, $host))
+                ) {
+                    continue;
+                }
+                $domains[$host] = $host;
+                if (count($domains) >= 10) {
+                    break;
+                }
+            }
+        }
+        $domain_list = array_values($domains);
+
+        // Unicode NFKC normalization + structural canonicalization
+        $norm = wp_strip_all_tags($raw_text);
+        if (class_exists('\Normalizer') && method_exists(\Normalizer::class, 'normalize')) {
+            $nfkc = \Normalizer::normalize($norm, \Normalizer::FORM_KC);
+            if (is_string($nfkc) && $nfkc !== '') {
+                $norm = $nfkc;
+            }
+        }
+        $norm = strtolower($norm);
+        $norm = (string) preg_replace('/https?:\/\/[^\s]+/i', '<url>', $norm);
+        $norm = (string) preg_replace('/[a-z0-9._%+\-]+@[a-z0-9.\-]+\.[a-z]{2,}/i', '<email>', $norm);
+        $norm = (string) preg_replace('/\d+/', '#', $norm);
+        $norm = trim((string) preg_replace('/\s+/', ' ', $norm));
+
+        $key           = self::get_campaign_hmac_key();
+        $campaign_hash = '';
+        $simhash_bands = [];
+
+        if (strlen($norm) >= 18) {
+            $campaign_hash = substr(hash_hmac('sha256', 'tpl:' . $norm, $key), 0, 24);
+        }
+
+        $words = preg_split('/\s+/', $norm, -1, PREG_SPLIT_NO_EMPTY);
+        if (is_array($words) && count($words) >= 8) {
+            $shingles = [];
+            $limit    = count($words) - 2;
+            for ($i = 0; $i < $limit; $i++) {
+                $shingles[] = $words[$i] . ' ' . $words[$i + 1] . ' ' . $words[$i + 2];
+            }
+            $bits = array_fill(0, 64, 0);
+            foreach ($shingles as $shingle) {
+                $digest = hash_hmac('sha256', 'sh:' . $shingle, $key, true);
+                $parts  = unpack('N2', substr($digest, 0, 8));
+                if (!is_array($parts)) {
+                    continue;
+                }
+                $hi = (int) $parts[1];
+                $lo = (int) $parts[2];
+                for ($b = 0; $b < 32; $b++) {
+                    $bits[$b]      += (($hi >> $b) & 1) ? 1 : -1;
+                    $bits[$b + 32] += (($lo >> $b) & 1) ? 1 : -1;
+                }
+            }
+            $hi_mask = 0;
+            $lo_mask = 0;
+            for ($b = 0; $b < 32; $b++) {
+                if ($bits[$b] >= 0) {
+                    $hi_mask |= (1 << $b);
+                }
+                if ($bits[$b + 32] >= 0) {
+                    $lo_mask |= (1 << $b);
+                }
+            }
+            $simhash_bands[] = substr(hash_hmac('sha256', 'b0:' . sprintf('%08x', $hi_mask & 0xffffffff), $key), 0, 24);
+            $simhash_bands[] = substr(hash_hmac('sha256', 'b1:' . sprintf('%08x', $lo_mask & 0xffffffff), $key), 0, 24);
+        }
+
+        $domain_hashes = [];
+        foreach ($domain_list as $dom) {
+            $domain_hashes[] = substr(hash_hmac('sha256', 'dom:' . $dom, $key), 0, 24);
+        }
+
+        return [
+            'campaign_hash'       => $campaign_hash,
+            'simhash_band_hashes' => $simhash_bands,
+            'domain_hashes'       => $domain_hashes,
+            'domains'             => $domain_list,
+        ];
+    }
+
+    /**
+     * Track distinct source networks sharing the same spam template or domain signature.
+     *
+     * @param array{campaign_hash: string, simhash_band_hashes: list<string>, domain_hashes: list<string>, domains: list<string>} $fp
+     * @return array{campaign_hit: bool, distinct_ips: int, campaign_key: string}
+     */
+    public static function record_and_check_campaign(array $fp, string $client_ip, int $threshold = self::CAMPAIGN_DISTINCT_NETS): array {
+        $keys = array_values(array_unique(array_filter(array_merge(
+            [$fp['campaign_hash'] ?? ''],
+            $fp['simhash_band_hashes'] ?? [],
+            $fp['domain_hashes'] ?? []
+        ))));
+
+        if (empty($keys)) {
+            return ['campaign_hit' => false, 'distinct_ips' => 0, 'campaign_key' => ''];
+        }
+
+        if (function_exists('apply_filters')) {
+            $threshold = max(2, (int) apply_filters('webcareproscan_form_campaign_threshold', $threshold));
+        }
+
+        $net_identity = $client_ip;
+        if (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+            $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
+            if ($v6_bucket !== '') {
+                $net_identity = $v6_bucket;
+            }
+        }
+        $key      = self::get_campaign_hmac_key();
+        $net_hash = substr(hash_hmac('sha256', 'net:' . $net_identity, $key), 0, 16);
+        $now      = time();
+        $cutoff   = $now - self::CAMPAIGN_WINDOW_SECONDS;
+
+        $best_count = 0;
+        $hit_key    = '';
+        $hit        = false;
+
+        foreach ($keys as $ckey) {
+            $tkey   = self::TRANSIENT_CAMPAIGN_PREFIX . $ckey;
+            $bucket = get_transient($tkey);
+            if (!is_array($bucket)) {
+                $bucket = [];
+            }
+
+            $fresh = [];
+            foreach ($bucket as $nh => $ts) {
+                if (is_string($nh) && is_numeric($ts) && (int) $ts >= $cutoff) {
+                    $fresh[$nh] = (int) $ts;
+                }
+            }
+            $fresh[$net_hash] = $now;
+            if (count($fresh) > 32) {
+                asort($fresh);
+                $fresh = array_slice($fresh, -32, 32, true);
+            }
+            set_transient($tkey, $fresh, self::CAMPAIGN_WINDOW_SECONDS);
+
+            $count = count($fresh);
+            if ($count > $best_count) {
+                $best_count = $count;
+                if (!$hit) {
+                    $hit_key = $ckey;
+                }
+            }
+            if ($count >= $threshold) {
+                $hit     = true;
+                $hit_key = $ckey;
+            }
+        }
+
+        return [
+            'campaign_hit' => $hit,
+            'distinct_ips' => $best_count,
+            'campaign_key' => $hit_key,
+        ];
+    }
+
+    /**
+     * Record drop metric, quarantine recoverable spam when enabled, and return a WP_Error rejection.
+     *
+     * @param array<string, mixed> $request_data
+     * @param array<string, mixed> $settings
+     * @param array<string, mixed> $extra_meta
+     */
+    private static function reject_and_quarantine(
+        string $error_code,
+        string $drop_reason,
+        string $message,
+        array $request_data,
+        string $form_source,
+        string $client_ip,
+        array $settings,
+        array $extra_meta = []
+    ): \WP_Error {
+        self::record_spam_drop($drop_reason, $form_source, $client_ip);
+
+        $qid = null;
+        if (!empty($settings['form_quarantine_enabled']) && self::is_quarantine_eligible_source($form_source)) {
+            $qid = self::quarantine_submission($request_data, $form_source, $client_ip, $drop_reason, $extra_meta);
+        }
+
+        $data = array_merge($extra_meta, ['quarantine_id' => $qid]);
+        return new \WP_Error($error_code, $message, $data);
+    }
+
+    /**
+     * Store a privacy-scrubbed filtered form submission inside the 14-day review Quarantine Vault.
+     *
+     * @param array<string, mixed> $request_data
+     * @param array<string, mixed> $extra
+     */
+    public static function quarantine_submission(
+        array $request_data,
+        string $form_source,
+        string $client_ip,
+        string $reason,
+        array $extra = []
+    ): ?string {
+        if (!self::is_quarantine_eligible_source($form_source)) {
+            return null;
+        }
+        if (function_exists('apply_filters') && !apply_filters('webcareproscan_quarantine_form_submission', true, $request_data, $form_source, $reason)) {
+            return null;
+        }
+
+        $raw_text = self::extract_content_text_for_campaign($request_data);
+        $excerpt  = wp_strip_all_tags($raw_text);
+        $excerpt  = (string) preg_replace('/[A-Z0-9._%+\-]+@[A-Z0-9.\-]+\.[A-Z]{2,}/i', '[redacted-email]', $excerpt);
+        $excerpt  = (string) preg_replace('/\b\d{7,}\b/', '[redacted-num]', $excerpt);
+        $excerpt  = trim((string) preg_replace('/\s+/', ' ', $excerpt));
+        $excerpt  = function_exists('mb_substr') ? mb_substr($excerpt, 0, 180) : substr($excerpt, 0, 180);
+
+        $masked_net = 'masked';
+        if (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+            $masked_net = ClientIpResolver::get_bucket_ip($client_ip) . '/64';
+        } elseif (filter_var($client_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $masked_net = preg_replace('/\.\d+$/', '.0/24', $client_ip) ?: '0.0.0.0/24';
+        }
+
+        $now   = time();
+        $id    = 'wfq_' . bin2hex(random_bytes(6));
+        $entry = [
+            'id'             => $id,
+            'form_source'    => sanitize_text_field($form_source),
+            'reason'         => sanitize_key($reason),
+            'excerpt'        => $excerpt,
+            'domains'        => array_values(array_slice(array_map('sanitize_text_field', (array) ($extra['domains'] ?? [])), 0, 5)),
+            'network'        => $masked_net,
+            'ip_hash'        => substr(hash_hmac('sha256', 'q:' . $client_ip, self::get_campaign_hmac_key()), 0, 16),
+            'campaign_key'   => sanitize_key((string) ($extra['campaign_key'] ?? '')),
+            'shadow_drop'    => !empty($extra['shadow_drop']),
+            'quarantined_at' => $now,
+            'expires_at'     => $now + self::QUARANTINE_TTL_SECONDS,
+            'status'         => 'quarantined',
+        ];
+
+        $items = self::load_pruned_quarantine_list($now);
+        array_unshift($items, $entry);
+        if (count($items) > self::QUARANTINE_MAX_ENTRIES) {
+            $items = array_slice($items, 0, self::QUARANTINE_MAX_ENTRIES);
+        }
+        update_option(self::OPTION_QUARANTINE, $items, false);
+
+        return $id;
+    }
+
+    /**
+     * Load active (unexpired) quarantined form submissions.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function get_quarantined_submissions(bool $include_all_statuses = false): array {
+        $now    = time();
+        $pruned = self::load_pruned_quarantine_list($now, true);
+        if ($include_all_statuses) {
+            return $pruned;
+        }
+        return array_values(array_filter(
+            $pruned,
+            static fn(array $item): bool => ($item['status'] ?? 'quarantined') === 'quarantined'
+        ));
+    }
+
+    /**
+     * Mark a quarantined form submission as restored for administrator review/recovery.
+     *
+     * @return array{success: bool, entry: array<string, mixed>|null}
+     */
+    public static function restore_quarantined_submission(string $id): array {
+        $items = self::load_pruned_quarantine_list(time());
+        foreach ($items as $idx => $entry) {
+            if (($entry['id'] ?? '') === $id) {
+                $items[$idx]['status']      = 'restored';
+                $items[$idx]['restored_at'] = time();
+                update_option(self::OPTION_QUARANTINE, $items, false);
+                if (function_exists('do_action')) {
+                    do_action('webcareproscan_form_quarantine_restored', $items[$idx]);
+                }
+                return ['success' => true, 'entry' => $items[$idx]];
+            }
+        }
+        return ['success' => false, 'entry' => null];
+    }
+
+    /**
+     * Permanently remove a quarantined entry by ID.
+     */
+    public static function delete_quarantined_submission(string $id): bool {
+        $items  = self::load_pruned_quarantine_list(time());
+        $before = count($items);
+        $items  = array_values(array_filter($items, static fn(array $entry): bool => ($entry['id'] ?? '') !== $id));
+        if (count($items) === $before) {
+            return false;
+        }
+        update_option(self::OPTION_QUARANTINE, $items, false);
+        return true;
+    }
+
+    /**
+     * Purge expired entries (>14 days) from form quarantine storage.
+     */
+    public static function purge_expired_quarantine(): int {
+        $raw = get_option(self::OPTION_QUARANTINE, []);
+        if (!is_array($raw)) {
+            return 0;
+        }
+        $now   = time();
+        $fresh = [];
+        $purged = 0;
+        foreach ($raw as $item) {
+            if (!is_array($item) || (int) ($item['expires_at'] ?? 0) <= $now) {
+                $purged++;
+                continue;
+            }
+            $fresh[] = $item;
+        }
+        if ($purged > 0) {
+            update_option(self::OPTION_QUARANTINE, $fresh, false);
+        }
+        return $purged;
+    }
+
+    /**
+     * Read and filter unexpired quarantine entries, optionally persisting pruned cleanup.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private static function load_pruned_quarantine_list(int $now, bool $persist_if_dirty = false): array {
+        $raw = get_option(self::OPTION_QUARANTINE, []);
+        if (!is_array($raw)) {
+            return [];
+        }
+        $dirty = false;
+        $fresh = [];
+        foreach ($raw as $item) {
+            if (!is_array($item) || (int) ($item['expires_at'] ?? 0) <= $now) {
+                $dirty = true;
+                continue;
+            }
+            $fresh[] = $item;
+        }
+        if ($dirty && $persist_if_dirty) {
+            update_option(self::OPTION_QUARANTINE, $fresh, false);
+        }
+        return $fresh;
     }
 }

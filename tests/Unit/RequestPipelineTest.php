@@ -226,6 +226,7 @@ class RequestPipelineTest extends TestCase {
         $_SERVER['REQUEST_METHOD'] = 'GET';
         $_SERVER['REQUEST_URI'] = '/hello-world/';
         $_SERVER['REMOTE_ADDR'] = '192.0.2.100';
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)';
 
         // Calling FirewallEngine::inspect_incoming_request() should delegate directly to RequestPipeline
         // and complete cleanly without infinite recursion.
@@ -314,7 +315,8 @@ class RequestPipelineTest extends TestCase {
         $ctxClean = new RequestContext(
             ip: '198.51.100.5',
             method: 'GET',
-            uri: '/hello-world/'
+            uri: '/hello-world/',
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         );
         $verdictClean = RequestPipeline::evaluate_pipeline($ctxClean, $settings);
         $this->assertNull($verdictClean, 'Clean request must return null verdict from pipeline.');
@@ -358,7 +360,8 @@ class RequestPipelineTest extends TestCase {
         $ctx = new RequestContext(
             ip: '198.51.100.77',
             method: 'GET',
-            uri: '/log-test-endpoint'
+            uri: '/log-test-endpoint',
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         );
         $settings = ['waf_enabled' => true];
 

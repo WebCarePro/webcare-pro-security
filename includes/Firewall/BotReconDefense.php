@@ -1620,7 +1620,9 @@ class BotReconDefense {
         $zeros     = str_repeat('0', self::POW_DIFFICULTY);
 
         status_header(429);
-        nocache_headers();
+        if (function_exists('nocache_headers')) {
+            nocache_headers();
+        }
 
         // Protocol-Appropriate Enforcement: Return structured JSON 429 on REST, AJAX, and WooCommerce JSON endpoints
         $raw_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';

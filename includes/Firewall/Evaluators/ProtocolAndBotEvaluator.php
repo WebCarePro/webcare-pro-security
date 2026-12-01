@@ -479,7 +479,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                                 ]
                             );
                         } elseif ($empty_ua_action === 'challenge') {
-                            $is_json = wp_is_json_request()
+                            $is_json = (function_exists('wp_is_json_request') && wp_is_json_request())
                                 || (defined('REST_REQUEST') && REST_REQUEST)
                                 || (function_exists('wp_doing_ajax') && wp_doing_ajax())
                                 || str_contains($request_uri, '/wp-json/')
@@ -523,6 +523,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         // 7. Check Bot Recon Defense & AI Scraper Shield
+        $is_legit_search = false;
         if (class_exists(BotReconDefense::class) && trim($ctx->userAgent) !== '') {
             $ua = $ctx->userAgent;
             $is_legit_search = BotReconDefense::is_genuine_search_engine($client_ip, $ua, $request_uri, $method);
@@ -555,6 +556,15 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                         ]
                     );
                 }
+            }
+        }
+
+        // 8. Sec-Fetch-* Fetch Metadata & Cross-Site POST Consistency (Release Group 4)
+        $sec_fetch_enabled = !isset($settings['waf_sec_fetch_consistency_enabled']) || !empty($settings['waf_sec_fetch_consistency_enabled']);
+        if ($sec_fetch_enabled && !$is_legit_search && !$is_verified_jetpack && !$is_webhook_exempt) {
+            $sec_verdict = self::evaluate_sec_fetch_consistency($ctx, $settings, $client_ip, $request_uri);
+            if ($sec_verdict instanceof WafVerdict) {
+                return $sec_verdict;
             }
         }
 
@@ -834,5 +844,219 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     private static function is_account_portal_request(RequestContext $ctx, string $decoded_uri): bool {
         $action = sanitize_text_field((string) ($ctx->queryParams['action'] ?? ($ctx->formParams['action'] ?? '')));
         return AdaptiveRateLimiter::is_account_portal_path($decoded_uri, $action);
+    }
+
+    /**
+     * Evaluate modern Fetch Metadata (`Sec-Fetch-*`) integrity and cross-site POST consistency.
+     *
+     * - Authenticated `POST` requests carrying `Sec-Fetch-Site: cross-site` to sensitive admin/API
+     *   endpoints without a matching/allowed Origin or WordPress nonce are blocked as CSRF/cross-site anomalies.
+     * - Unauthenticated HTTPS requests claiming modern desktop/mobile browsers without `Sec-Fetch-*`
+     *   receive soft risk scoring (+8) and only challenge via WebCrypto PoW when corroborated.
+     */
+    private static function evaluate_sec_fetch_consistency(RequestContext $ctx, array $settings, string $client_ip, string $request_uri): ?WafVerdict {
+        $norm_uri = class_exists(AdaptiveRateLimiter::class)
+            ? AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri)
+            : $request_uri;
+        $lower_uri = strtolower((string) (wp_parse_url($norm_uri, PHP_URL_PATH) ?: $norm_uri));
+        $method    = strtoupper($ctx->method);
+
+        $sec_site = strtolower(trim(self::get_ctx_header($ctx, 'Sec-Fetch-Site')));
+        $sec_mode = strtolower(trim(self::get_ctx_header($ctx, 'Sec-Fetch-Mode')));
+        $sec_dest = strtolower(trim(self::get_ctx_header($ctx, 'Sec-Fetch-Dest')));
+        $is_auth  = self::is_authenticated_visitor($ctx);
+
+        // A. Cross-Site Authenticated Sensitive POST Guard (CSRF & Origin Consistency)
+        if ($is_auth && $method === 'POST' && $sec_site === 'cross-site') {
+            $is_sensitive_post = str_contains($lower_uri, '/wp-admin/')
+                || str_contains($lower_uri, '/wp-json/wp/v2/')
+                || str_contains($lower_uri, '/wp-json/webcare-pro-security/')
+                || str_contains($lower_uri, '/wp-json/wc/v3/');
+
+            $is_excluded_callback = str_contains($lower_uri, 'wp-login.php')
+                || str_contains($lower_uri, '/wc-api/')
+                || self::is_strict_payment_webhook_route($norm_uri)
+                || CommerceSessionGuard::is_commerce_or_membership_request($norm_uri)
+                || CommerceSessionGuard::is_form_submission_request($norm_uri);
+
+            if ($is_sensitive_post && !$is_excluded_callback) {
+                $has_wp_nonce = self::get_ctx_header($ctx, 'X-WP-Nonce') !== ''
+                    || !empty($ctx->formParams['_wpnonce'])
+                    || !empty($ctx->formParams['_ajax_nonce'])
+                    || !empty($ctx->queryParams['_wpnonce'])
+                    || !empty($ctx->queryParams['_ajax_nonce'])
+                    || !empty($ctx->jsonParams['_wpnonce']);
+
+                $has_trusted_origin = self::is_same_or_allowed_origin($ctx);
+
+                if (!$has_wp_nonce && !$has_trusted_origin) {
+                    return new WafVerdict(
+                        'block',
+                        'WAF-CROSS-SITE-POST-ANOMALY',
+                        self::translatable_string('Cross-site POST request lacking a valid WordPress nonce or trusted Origin was rejected.'),
+                        [
+                            'category'       => 'Protocol Anomaly Defense',
+                            'status_code'    => 403,
+                            'sec_fetch_site' => $sec_site,
+                            'sec_fetch_mode' => $sec_mode,
+                        ]
+                    );
+                }
+            }
+        }
+
+        // B. Missing Sec-Fetch-* on Claimed Modern HTTPS Browser UA (Soft Score + Corroborated PoW Only)
+        $xfp = strtolower(trim(self::get_ctx_header($ctx, 'X-Forwarded-Proto')));
+        $is_https = (!empty($ctx->server['HTTPS']) && strtolower((string) $ctx->server['HTTPS']) !== 'off')
+            || (string) ($ctx->server['SERVER_PORT'] ?? '') === '443'
+            || $xfp === 'https'
+            || (function_exists('is_ssl') && is_ssl());
+
+        if (!$is_https || $is_auth || $sec_site !== '' || $sec_mode !== '' || $sec_dest !== '') {
+            return null;
+        }
+
+        if (!self::is_modern_sec_fetch_browser_ua($ctx->userAgent)) {
+            return null;
+        }
+
+        $is_api_or_ajax = (function_exists('wp_is_json_request') && wp_is_json_request())
+            || (defined('REST_REQUEST') && REST_REQUEST)
+            || (function_exists('wp_doing_ajax') && wp_doing_ajax())
+            || str_contains($lower_uri, '/wp-json/')
+            || str_contains($lower_uri, 'rest_route=')
+            || str_contains($lower_uri, 'wp-admin/admin-ajax.php')
+            || str_contains($lower_uri, 'xmlrpc.php')
+            || str_contains($lower_uri, 'wc-ajax=')
+            || CommerceSessionGuard::is_commerce_or_membership_request($norm_uri)
+            || CommerceSessionGuard::is_form_submission_request($norm_uri);
+
+        if ($is_api_or_ajax) {
+            return null;
+        }
+
+        $current_score = 0.0;
+        if (class_exists(ThreatScoreTracker::class)) {
+            $current_score = ThreatScoreTracker::get_current_score($client_ip);
+            ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 8.0);
+        }
+
+        $has_clearance = class_exists(BotReconDefense::class)
+            && (BotReconDefense::has_valid_clearance_cookie($client_ip, $ctx->userAgent)
+                || BotReconDefense::verify_and_clear_pow_header($client_ip, $ctx->userAgent));
+        if ($has_clearance) {
+            return null;
+        }
+
+        $corroboration = 0;
+        $accept_lang = trim(self::get_ctx_header($ctx, 'Accept-Language'));
+        $accept      = trim(self::get_ctx_header($ctx, 'Accept'));
+        $origin      = trim(self::get_ctx_header($ctx, 'Origin'));
+
+        if ($accept_lang === '') {
+            $corroboration++;
+        }
+        if ($accept === '' || $accept === '*/*') {
+            $corroboration++;
+        }
+        if ($current_score >= 15.0) {
+            $corroboration++;
+        }
+        if ($method === 'POST' && $origin === '' && trim($ctx->referer) === '') {
+            $corroboration++;
+        }
+
+        if ($corroboration >= 2 || !empty($settings['waf_strict_sec_fetch_pow'])) {
+            return WafVerdict::challenge(
+                'WAF-SEC-FETCH-POW',
+                self::translatable_string('Automated browser impersonation missing modern Fetch Metadata headers requires verification.'),
+                [
+                    'category'      => 'Protocol Anomaly Defense',
+                    'status_code'   => 429,
+                    'corroboration' => $corroboration,
+                ]
+            );
+        }
+
+        return null;
+    }
+
+    /**
+     * Retrieve a request header from RequestContext using case-insensitive hyphen/underscore lookup.
+     */
+    private static function get_ctx_header(RequestContext $ctx, string $name): string {
+        $lower = strtolower($name);
+        if (isset($ctx->headers[$lower]) && is_string($ctx->headers[$lower])) {
+            return $ctx->headers[$lower];
+        }
+        $underscored = str_replace('-', '_', $lower);
+        if (isset($ctx->headers[$underscored]) && is_string($ctx->headers[$underscored])) {
+            return $ctx->headers[$underscored];
+        }
+        $server_key = 'HTTP_' . strtoupper($underscored);
+        if (isset($ctx->server[$server_key]) && is_string($ctx->server[$server_key])) {
+            return $ctx->server[$server_key];
+        }
+        return '';
+    }
+
+    /**
+     * Check whether the request Origin matches the local WordPress host or an explicitly allowlisted CORS origin.
+     */
+    private static function is_same_or_allowed_origin(RequestContext $ctx): bool {
+        $origin = trim(self::get_ctx_header($ctx, 'Origin'));
+        if ($origin === '' || $origin === 'null') {
+            return false;
+        }
+        $origin_host = strtolower((string) (wp_parse_url($origin, PHP_URL_HOST) ?: ''));
+        if ($origin_host === '') {
+            return false;
+        }
+
+        $site_host = '';
+        if (!empty($ctx->server['HTTP_HOST']) && is_string($ctx->server['HTTP_HOST'])) {
+            $raw_host = explode(':', strtolower(trim($ctx->server['HTTP_HOST'])))[0];
+            $site_host = $raw_host;
+        } elseif (function_exists('home_url')) {
+            $site_host = strtolower((string) (wp_parse_url((string) home_url(), PHP_URL_HOST) ?: ''));
+        }
+
+        if ($site_host !== '' && hash_equals($site_host, $origin_host)) {
+            return true;
+        }
+
+        if (function_exists('apply_filters')) {
+            $allowed = apply_filters('webcareproscan_allowed_cross_site_origins', [], $ctx);
+            if (is_array($allowed)) {
+                foreach ($allowed as $candidate) {
+                    $cand_host = strtolower((string) (wp_parse_url((string) $candidate, PHP_URL_HOST) ?: $candidate));
+                    if ($cand_host !== '' && hash_equals($cand_host, $origin_host)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Match modern browser User-Agents expected to emit Fetch Metadata on HTTPS requests.
+     * Excludes WebViews and embedded in-app browsers.
+     */
+    private static function is_modern_sec_fetch_browser_ua(string $ua): bool {
+        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome)\b/i', $ua)) {
+            return false;
+        }
+        if (preg_match('/\b(?:Chrome|Edg)\/(1\d{2})\./i', $ua)) {
+            return true;
+        }
+        if (preg_match('/\bFirefox\/(1\d{2})\./i', $ua)) {
+            return true;
+        }
+        if (preg_match('/\bVersion\/(1[7-9]|[2-9]\d)\.\d+.*Safari\//i', $ua)) {
+            return true;
+        }
+        return false;
     }
 }

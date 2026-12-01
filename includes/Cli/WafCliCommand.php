@@ -8,6 +8,7 @@ use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\Core\BlocklistRepository;
 use WebCareProScanner\Firewall\CustomCrawlerRegistry;
 use WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer;
+use WebCareProScanner\Firewall\FormSpamProtectionEngine;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 use WebCareProScanner\Firewall\RescueAssistantManager;
 use WebCareProScanner\Firewall\WafFileLogger;
@@ -36,6 +37,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare waf allowlist', [self::class, 'cmd_allowlist']);
         \WP_CLI::add_command('webcare waf unblock', [self::class, 'cmd_unblock']);
         \WP_CLI::add_command('webcare waf crawlers', [self::class, 'cmd_crawlers']);
+        \WP_CLI::add_command('webcare waf quarantine', [self::class, 'cmd_quarantine']);
     }
 
     /**
@@ -285,6 +287,71 @@ final class WafCliCommand {
                 (string) ($entry['source'] ?? 'ui'),
                 (string) ($entry['name'] ?? ''),
                 implode(', ', (array) ($entry['ua_tokens'] ?? []))
+            ));
+        }
+    }
+
+    /**
+     * Manage 14-day quarantined form submissions (`wp webcare waf quarantine <list|restore|delete|purge>`).
+     *
+     * @param array<int, string> $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_quarantine(array $args = [], array $assoc_args = []): void {
+        $sub = strtolower((string) ($args[0] ?? 'list'));
+        $id  = sanitize_key((string) ($args[1] ?? ''));
+
+        if ($sub === 'restore') {
+            if ($id === '') {
+                \WP_CLI::error('Usage: wp webcare waf quarantine restore <id>');
+                return;
+            }
+            $res = FormSpamProtectionEngine::restore_quarantined_submission($id);
+            if (!empty($res['success'])) {
+                \WP_CLI::success(sprintf('Restored quarantined form submission %s.', $id));
+            } else {
+                \WP_CLI::error('Quarantined entry not found or already expired.');
+            }
+            return;
+        }
+
+        if ($sub === 'delete') {
+            if ($id === '') {
+                \WP_CLI::error('Usage: wp webcare waf quarantine delete <id>');
+                return;
+            }
+            if (FormSpamProtectionEngine::delete_quarantined_submission($id)) {
+                \WP_CLI::success(sprintf('Deleted quarantined entry %s.', $id));
+            } else {
+                \WP_CLI::error('Quarantined entry not found.');
+            }
+            return;
+        }
+
+        if ($sub === 'purge') {
+            $purged = FormSpamProtectionEngine::purge_expired_quarantine();
+            \WP_CLI::success(sprintf('Purged %d expired form quarantine entry(s).', $purged));
+            return;
+        }
+
+        $items = FormSpamProtectionEngine::get_quarantined_submissions(!empty($assoc_args['all']));
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($items, JSON_PRETTY_PRINT));
+            return;
+        }
+
+        if (empty($items)) {
+            \WP_CLI::line('Form quarantine is empty.');
+            return;
+        }
+
+        foreach ($items as $entry) {
+            \WP_CLI::line(sprintf(
+                '[%s] %s (%s) — %s',
+                (string) ($entry['id'] ?? ''),
+                (string) ($entry['form_source'] ?? ''),
+                (string) ($entry['reason'] ?? ''),
+                (string) ($entry['excerpt'] ?? '')
             ));
         }
     }

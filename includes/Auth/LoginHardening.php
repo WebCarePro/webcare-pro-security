@@ -1,8 +1,13 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Auth;
 
-use WebCareProScanner\System\SettingsManager;
+use WebCareProScanner\Firewall\BotReconDefense;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Security\SecretVault;
+use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -16,9 +21,13 @@ if (!defined('ABSPATH')) {
  */
 class LoginHardening {
 
-    const OPTION_LOCKOUTS          = 'webcareproscan_login_lockouts';
-    const TRANSIENT_FAIL_PREFIX    = 'webcareproscan_lgn_fail_';
-    const TRANSIENT_LOCKOUT_PREFIX = 'webcareproscan_lgn_lock_';
+    const OPTION_LOCKOUTS            = 'webcareproscan_login_lockouts';
+    const TRANSIENT_FAIL_PREFIX      = 'webcareproscan_lgn_fail_';
+    const TRANSIENT_LOCKOUT_PREFIX   = 'webcareproscan_lgn_lock_';
+    const TRANSIENT_IP_USERS_PREFIX  = 'webcareproscan_lgn_ipusers_';
+    const TRANSIENT_USER_SPRAY_IP    = 'webcareproscan_lgn_uspray_';
+    const TRANSIENT_USER_POW_ACTIVE  = 'webcareproscan_lgn_upow_';
+    const TRANSIENT_IP_POW_ACTIVE    = 'webcareproscan_lgn_ippow_';
 
     /**
      * Initialize login hardening hooks
@@ -26,6 +35,7 @@ class LoginHardening {
     public static function init() {
         // Enforce lockout check BEFORE WordPress Core verifies passwords at priority 20
         add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 5, 3);
+        add_filter('authenticate', [__CLASS__, 'check_distributed_spray_pow'], 6, 3);
 
         // Record failed attempt with failure context ($error)
         add_action('wp_login_failed', [__CLASS__, 'record_failed_attempt'], 10, 2);
@@ -173,7 +183,10 @@ class LoginHardening {
             }
         } else {
             // Fallback user existence check when caller does not provide WP_Error
-            $user_exists = is_email($username) ? (bool) get_user_by('email', $username) : (bool) get_user_by('login', $username);
+            $is_email_addr = function_exists('is_email') ? (bool) is_email($username) : (filter_var($username, FILTER_VALIDATE_EMAIL) !== false);
+            $user_exists   = function_exists('get_user_by')
+                ? (bool) get_user_by($is_email_addr ? 'email' : 'login', $username)
+                : false;
             if ($user_exists) {
                 $reason_label = __('Incorrect credentials (account exists)', 'webcare-pro-security');
             } else {
@@ -184,6 +197,11 @@ class LoginHardening {
         // Record global cross-IP authentication failure AFTER $reason_label is resolved
         if (class_exists('\\WebCareProScanner\\Firewall\\DistributedVelocityShield')) {
             \WebCareProScanner\Firewall\DistributedVelocityShield::record_auth_failure($ip, $username, $reason_label);
+        }
+
+        // Correlate per-IP unique usernames and cross-IP distributed spray targeting this username
+        if (!empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
+            self::record_spray_correlation($ip, $username, $settings);
         }
 
         // Action taken: failed attempt monitored vs locked out threshold
@@ -572,5 +590,271 @@ class LoginHardening {
                 ]);
             }
         }
+    }
+
+    /**
+     * Enforce username-scoped & unique-username stuffing WebCrypto PoW before password hashing.
+     * Preserves legitimate owners (who solve PoW via browser) and never locks out accounts globally.
+     */
+    public static function check_distributed_spray_pow($user, $username, $password) {
+        if ($user instanceof \WP_Error) {
+            return $user;
+        }
+
+        $settings = SettingsManager::get_settings();
+        if (empty($settings['login_hardening_enabled']) || empty($settings['login_spray_defense_enabled'] ?? true)) {
+            return $user;
+        }
+
+        $raw_user = is_string($username) ? trim($username) : '';
+        if ($raw_user === '') {
+            return $user;
+        }
+
+        $ip = FirewallEngine::get_client_ip();
+        if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
+            return $user;
+        }
+
+        $spray_state = self::is_spray_pow_required_for($raw_user, $ip);
+        if (empty($spray_state['required'])) {
+            return $user;
+        }
+
+        $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_USER_AGENT'])) : '';
+        if (class_exists(BotReconDefense::class)) {
+            if (BotReconDefense::has_valid_clearance_cookie($ip, $ua) || BotReconDefense::verify_and_clear_pow_header($ip, $ua)) {
+                return $user;
+            }
+
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Interactive WebCrypto PoW login challenge verification
+            if (isset($_POST['webcare_pow_challenge'], $_POST['webcare_pow_nonce'])) {
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing
+                $challenge = sanitize_text_field(wp_unslash((string) $_POST['webcare_pow_challenge']));
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing
+                $nonce = sanitize_text_field(wp_unslash((string) $_POST['webcare_pow_nonce']));
+                if (BotReconDefense::verify_pow_solution($challenge, $nonce, $ip, $ua)) {
+                    BotReconDefense::issue_clearance_cookie($ip, $ua);
+                    return $user;
+                }
+            }
+
+            $uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI'])) : '';
+            $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+            $is_api     = (defined('XMLRPC_REQUEST') && XMLRPC_REQUEST) || (defined('REST_REQUEST') && REST_REQUEST);
+            if (!$is_testing && !$is_api && str_contains($uri, 'wp-login.php')) {
+                BotReconDefense::render_webcrypto_challenge($ip, $ua);
+            }
+        }
+
+        return new \WP_Error(
+            'webcareproscan_spray_pow_required',
+            esc_html__('Security verification required due to unusual password-spray activity targeting this account. Please complete the browser verification check to sign in.', 'webcare-pro-security'),
+            [
+                'status' => 429,
+                'scope'  => $spray_state['scope'],
+            ]
+        );
+    }
+
+    /**
+     * Correlate failed logins across two axes without cross-banning shared NATs or locking out valid owners:
+     * 1) Unique usernames attempted per IP / IPv6 /64 subnet (credential-stuffing detection)
+     * 2) Distinct source networks failing against a single username (distributed password-spray detection)
+     *
+     * @param array<string, mixed> $settings
+     * @return array{ip_pow: bool, net_pow: bool, username_pow: bool}
+     */
+    public static function record_spray_correlation(string $ip, string $username, array $settings = []): array {
+        if (empty($settings)) {
+            $settings = SettingsManager::get_settings();
+        }
+
+        $norm_user = strtolower(trim(sanitize_user($username, true)));
+        if ($norm_user === '') {
+            return ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
+        }
+
+        $hmac_key  = self::get_spray_hmac_key();
+        $user_hash = substr(hash_hmac('sha256', 'u:' . $norm_user, $hmac_key), 0, 20);
+        $ip_hash   = substr(hash_hmac('sha256', 'ip:' . $ip, $hmac_key), 0, 16);
+        $net_id    = (str_contains($ip, ':') && class_exists(ClientIpResolver::class))
+            ? (ClientIpResolver::get_bucket_ip($ip) ?: $ip)
+            : $ip;
+        $net_hash  = substr(hash_hmac('sha256', 'net:' . $net_id, $hmac_key), 0, 16);
+
+        $now           = time();
+        $ip_window     = 900;  // 15m unique-username stuffing window
+        $user_window   = 1800; // 30m distributed spray window
+        $unique_thresh = max(3, (int) ($settings['login_spray_unique_users_threshold'] ?? 6));
+        $dist_thresh   = max(2, (int) ($settings['login_spray_dist_ips_threshold'] ?? 3));
+        $fail_thresh   = max($dist_thresh + 1, (int) ($settings['login_max_retries'] ?? 5));
+
+        if (function_exists('apply_filters')) {
+            $filtered = apply_filters('webcareproscan_spray_thresholds', [
+                'unique_users' => $unique_thresh,
+                'dist_ips'     => $dist_thresh,
+                'dist_fails'   => $fail_thresh,
+            ], $norm_user, $ip);
+            if (is_array($filtered)) {
+                $unique_thresh = max(3, (int) ($filtered['unique_users'] ?? $unique_thresh));
+                $dist_thresh   = max(2, (int) ($filtered['dist_ips'] ?? $dist_thresh));
+                $fail_thresh   = max($dist_thresh + 1, (int) ($filtered['dist_fails'] ?? $fail_thresh));
+            }
+        }
+
+        // Axis 1A: Exact IP unique usernames
+        $ip_pow = self::track_unique_usernames_bucket(self::TRANSIENT_IP_USERS_PREFIX . $ip_hash, $user_hash, $now, $ip_window, $unique_thresh);
+        if ($ip_pow) {
+            set_transient(self::TRANSIENT_IP_POW_ACTIVE . $ip_hash, [
+                'triggered_at' => $now,
+                'scope'        => 'ip',
+            ], $ip_window);
+        }
+
+        // Axis 1B: Shared IPv6 /64 subnet unique usernames (generous shared-NAT threshold >= 2x)
+        $net_pow = false;
+        if ($net_hash !== $ip_hash) {
+            $subnet_thresh = max($unique_thresh * 2, 12);
+            $net_pow = self::track_unique_usernames_bucket(self::TRANSIENT_IP_USERS_PREFIX . $net_hash, $user_hash, $now, $ip_window, $subnet_thresh);
+            if ($net_pow) {
+                set_transient(self::TRANSIENT_IP_POW_ACTIVE . $net_hash, [
+                    'triggered_at' => $now,
+                    'scope'        => 'subnet',
+                ], $ip_window);
+            }
+        }
+
+        // Axis 2: Cross-IP failures targeting this specific username
+        $ukey  = self::TRANSIENT_USER_SPRAY_IP . $user_hash;
+        $state = get_transient($ukey);
+        if (!is_array($state) || (int) ($state['window_start'] ?? 0) < ($now - $user_window)) {
+            $state = [
+                'nets'         => [],
+                'fails'        => 0,
+                'window_start' => $now,
+                'logged'       => false,
+            ];
+        }
+
+        $fresh_nets = [];
+        $cutoff     = $now - $user_window;
+        foreach ((array) ($state['nets'] ?? []) as $nh => $ts) {
+            if (is_string($nh) && is_numeric($ts) && (int) $ts >= $cutoff) {
+                $fresh_nets[$nh] = (int) $ts;
+            }
+        }
+        $fresh_nets[$net_hash] = $now;
+        if (count($fresh_nets) > 64) {
+            asort($fresh_nets);
+            $fresh_nets = array_slice($fresh_nets, -64, 64, true);
+        }
+
+        $state['nets']  = $fresh_nets;
+        $state['fails'] = ((int) ($state['fails'] ?? 0)) + 1;
+
+        $username_pow = count($fresh_nets) >= $dist_thresh && $state['fails'] >= $fail_thresh;
+        if ($username_pow) {
+            set_transient(self::TRANSIENT_USER_POW_ACTIVE . $user_hash, [
+                'activated_at'  => $now,
+                'distinct_nets' => count($fresh_nets),
+                'failures'      => $state['fails'],
+            ], $user_window);
+
+            if (empty($state['logged']) && class_exists(FirewallEngine::class)) {
+                $state['logged'] = true;
+                FirewallEngine::log_incident([
+                    'id'          => 'WAF-AUTH-DISTRIBUTED-SPRAY',
+                    'name'        => 'Distributed Password-Spray Challenge Activated',
+                    'category'    => 'Identity Defense',
+                    'description' => sprintf(
+                        /* translators: 1: distinct source networks, 2: failure count */
+                        __('Username-scoped WebCrypto PoW enabled after %1$d distinct networks logged %2$d failed login attempts.', 'webcare-pro-security'),
+                        count($fresh_nets),
+                        (int) $state['fails']
+                    ),
+                    'payload'     => sprintf('UserHash: %s DistinctNets: %d Failures: %d', $user_hash, count($fresh_nets), (int) $state['fails']),
+                ], 'challenged');
+            }
+        }
+
+        set_transient($ukey, $state, $user_window);
+
+        return [
+            'ip_pow'       => $ip_pow,
+            'net_pow'      => $net_pow,
+            'username_pow' => $username_pow,
+        ];
+    }
+
+    /**
+     * Check whether WebCrypto PoW is currently active for a username or IP/subnet.
+     *
+     * @return array{required: bool, scope: string}
+     */
+    public static function is_spray_pow_required_for(string $username, string $ip): array {
+        $norm_user = strtolower(trim(sanitize_user($username, true)));
+        if ($norm_user === '') {
+            return ['required' => false, 'scope' => 'none'];
+        }
+
+        $hmac_key  = self::get_spray_hmac_key();
+        $user_hash = substr(hash_hmac('sha256', 'u:' . $norm_user, $hmac_key), 0, 20);
+        if (is_array(get_transient(self::TRANSIENT_USER_POW_ACTIVE . $user_hash))) {
+            return ['required' => true, 'scope' => 'username'];
+        }
+
+        $ip_hash = substr(hash_hmac('sha256', 'ip:' . $ip, $hmac_key), 0, 16);
+        if (is_array(get_transient(self::TRANSIENT_IP_POW_ACTIVE . $ip_hash))) {
+            return ['required' => true, 'scope' => 'ip'];
+        }
+
+        $net_id = (str_contains($ip, ':') && class_exists(ClientIpResolver::class))
+            ? (ClientIpResolver::get_bucket_ip($ip) ?: $ip)
+            : $ip;
+        $net_hash = substr(hash_hmac('sha256', 'net:' . $net_id, $hmac_key), 0, 16);
+        if ($net_hash !== $ip_hash && is_array(get_transient(self::TRANSIENT_IP_POW_ACTIVE . $net_hash))) {
+            return ['required' => true, 'scope' => 'subnet'];
+        }
+
+        return ['required' => false, 'scope' => 'none'];
+    }
+
+    /**
+     * Track unique hashed usernames within a sliding transient bucket.
+     */
+    private static function track_unique_usernames_bucket(string $transient_key, string $user_hash, int $now, int $window, int $threshold): bool {
+        $bucket = get_transient($transient_key);
+        if (!is_array($bucket)) {
+            $bucket = [];
+        }
+        $cutoff = $now - $window;
+        $fresh  = [];
+        foreach ($bucket as $uh => $ts) {
+            if (is_string($uh) && is_numeric($ts) && (int) $ts >= $cutoff) {
+                $fresh[$uh] = (int) $ts;
+            }
+        }
+        $fresh[$user_hash] = $now;
+        if (count($fresh) > 64) {
+            asort($fresh);
+            $fresh = array_slice($fresh, -64, 64, true);
+        }
+        set_transient($transient_key, $fresh, $window);
+        return count($fresh) >= $threshold;
+    }
+
+    /**
+     * Derive a dedicated HMAC key for privacy-preserving login spray correlation.
+     */
+    private static function get_spray_hmac_key(): string {
+        $master = '';
+        if (class_exists(SecretVault::class)) {
+            $master = SecretVault::get_key();
+        }
+        if ($master === '' && function_exists('wp_salt')) {
+            $master = (string) wp_salt('nonce');
+        }
+        return hash_hmac('sha256', 'webcare_login_spray_v1', $master !== '' ? $master : 'webcare_login_spray_fallback');
     }
 }

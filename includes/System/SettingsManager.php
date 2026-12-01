@@ -1226,6 +1226,8 @@ class SettingsManager {
             'waf_allow_uptime_monitors'        => false, // Allow verified Uptime Monitoring services (UptimeRobot, Pingdom, StatusCake, BetterUptime)
             'waf_allow_central_management'     => false, // Allow central WordPress management workers (ManageWP, MainWP, InfiniteWP) via cryptographic handshake
             'caf_threat_score_enabled'         => true, // Differential Threat Score & Behavioral Pre-Flight Sentinel (CAF Phase 3)
+            'waf_sec_fetch_consistency_enabled' => true, // Sec-Fetch-* metadata soft scoring, corroborated PoW, and cross-site POST consistency
+            'waf_strict_sec_fetch_pow'         => false, // Challenge all unauthenticated HTTPS modern browser UAs missing Sec-Fetch-* even when Accept-Language is present
 
             // Enhanced Perimeter & Identity Protection Rules
             'waf_forms_safe_mode'               => true,
@@ -1239,6 +1241,9 @@ class SettingsManager {
             'form_flood_window_minutes'         => 10,
             'form_content_filtering'            => true,
             'form_max_urls_allowed'             => 2,  // Smart Form Plugin Shield & False-Positive Immunity (CF7, WPForms, Gravity, Fluent Forms, etc.)
+            'form_campaign_fingerprinting_enabled' => true, // Privacy-preserving cross-IP form spam campaign fingerprinting
+            'form_quarantine_enabled'           => true,  // Recoverable 14-day quarantine vault for filtered contact/comment spam
+            'form_shadow_drop_campaigns'        => false, // Optional soft HTTP 200 shadow-drop disposition for confirmed multi-IP spam campaigns
             'waf_ecommerce_safe_mode'           => false, // E-Commerce & Membership Smart Shield (off by default, recommended when shop/membership active)
             'waf_woo_carding_protection'        => true,  // WooCommerce Carding Attack & Checkout Velocity Shield (Rule #38)
             'waf_woo_checkout_max_attempts'     => 3,     // Max failed checkout attempts before lockout
@@ -1341,6 +1346,9 @@ class SettingsManager {
             'login_hardening_enabled'            => true,
             'login_max_retries'                  => 5,
             'login_lockout_duration'             => 15,
+            'login_spray_defense_enabled'        => true,
+            'login_spray_unique_users_threshold' => 6,
+            'login_spray_dist_ips_threshold'     => 3,
             'session_sentinel_enabled'           => true,
             'session_block_concurrent'           => false,
             'webauthn_remember_session'          => false, // Remember WebAuthn passkey session via secure persistent auth cookie
@@ -2214,7 +2222,9 @@ class SettingsManager {
         $clean['waf_404_lockout_duration'] = max(1, min(1440, (int) ($merged['waf_404_lockout_duration'] ?? 30)));
         $clean['waf_allow_uptime_monitors']        = !empty($merged['waf_allow_uptime_monitors']);
         $clean['waf_allow_central_management']     = !empty($merged['waf_allow_central_management']);
-        $clean['caf_threat_score_enabled']         = !empty($merged['caf_threat_score_enabled']);
+        $clean['caf_threat_score_enabled']          = !empty($merged['caf_threat_score_enabled']);
+        $clean['waf_sec_fetch_consistency_enabled'] = !empty($merged['waf_sec_fetch_consistency_enabled']);
+        $clean['waf_strict_sec_fetch_pow']          = !empty($merged['waf_strict_sec_fetch_pow']);
         $clean['waf_allow_page_builders']          = !empty($merged['waf_allow_page_builders']);
 
         // Enhanced Perimeter & Identity Protection Rules
@@ -2229,6 +2239,9 @@ class SettingsManager {
         $clean['form_flood_window_minutes']         = max(1, min(60, (int) ($merged['form_flood_window_minutes'] ?? 10)));
         $clean['form_content_filtering']            = !empty($merged['form_content_filtering']);
         $clean['form_max_urls_allowed']             = max(0, min(10, (int) ($merged['form_max_urls_allowed'] ?? 2)));
+        $clean['form_campaign_fingerprinting_enabled'] = !empty($merged['form_campaign_fingerprinting_enabled']);
+        $clean['form_quarantine_enabled']           = !empty($merged['form_quarantine_enabled']);
+        $clean['form_shadow_drop_campaigns']        = !empty($merged['form_shadow_drop_campaigns']);
         $clean['waf_ecommerce_safe_mode']         = !empty($merged['waf_ecommerce_safe_mode']);
         $clean['waf_woo_carding_protection']       = !empty($merged['waf_woo_carding_protection']);
         $clean['waf_woo_checkout_max_attempts']    = max(2, min(20, (int) ($merged['waf_woo_checkout_max_attempts'] ?? 3)));
@@ -2365,10 +2378,13 @@ class SettingsManager {
         } else {
             $clean['auth_2fa_enforce_since'] = (int) ($current['auth_2fa_enforce_since'] ?? time());
         }
-        $clean['login_hardening_enabled']   = !empty($merged['login_hardening_enabled']);
-        $clean['login_max_retries']         = max(1, min(20, (int) ($merged['login_max_retries'] ?? 5)));
-        $clean['login_lockout_duration']    = max(1, min(1440, (int) ($merged['login_lockout_duration'] ?? 15)));
-        $clean['session_sentinel_enabled']  = !empty($merged['session_sentinel_enabled']);
+        $clean['login_hardening_enabled']            = !empty($merged['login_hardening_enabled']);
+        $clean['login_max_retries']                  = max(1, min(20, (int) ($merged['login_max_retries'] ?? 5)));
+        $clean['login_lockout_duration']             = max(1, min(1440, (int) ($merged['login_lockout_duration'] ?? 15)));
+        $clean['login_spray_defense_enabled']        = !empty($merged['login_spray_defense_enabled']);
+        $clean['login_spray_unique_users_threshold'] = max(3, min(50, (int) ($merged['login_spray_unique_users_threshold'] ?? 6)));
+        $clean['login_spray_dist_ips_threshold']     = max(2, min(30, (int) ($merged['login_spray_dist_ips_threshold'] ?? 3)));
+        $clean['session_sentinel_enabled']           = !empty($merged['session_sentinel_enabled']);
         $clean['session_block_concurrent']  = !empty($merged['session_block_concurrent']);
         $clean['webauthn_remember_session'] = !empty($merged['webauthn_remember_session']);
 
