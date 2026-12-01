@@ -661,21 +661,42 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return 'ERROR_BASED_SQLI_PRIMITIVE';
         }
 
-        // 3. Unauthenticated critical privilege mutations inside guest plugin contexts
-        if (preg_match('/^\s*(?:INSERT\s+(?:IGNORE\s+)?INTO|REPLACE\s+INTO|UPDATE|DELETE\s+FROM)\s+`?' . $users_tbl . '`?\b/i', $skeleton)) {
-            if (self::is_legitimate_users_table_mutation($trimmed)) {
-                return null;
+        // 3. Critical privilege / sensitive-table mutations using structural DML parser (CTEs, modifiers, schema-qualified tables)
+        $raw_users_tbl   = isset($wpdb->users) ? (string) $wpdb->users : $prefix . 'users';
+        $raw_options_tbl = isset($wpdb->options) ? (string) $wpdb->options : $prefix . 'options';
+        $raw_posts_tbl   = isset($wpdb->posts) ? (string) $wpdb->posts : $prefix . 'posts';
+
+        $dml = self::parse_outer_dml_statement($skeleton);
+        if (!empty($dml['verb']) && !empty($dml['table'])) {
+            $dml_verb  = $dml['verb'];
+            $dml_table = $dml['table'];
+
+            if (
+                in_array($dml_verb, ['INSERT', 'REPLACE', 'UPDATE', 'DELETE'], true)
+                && strcasecmp($dml_table, $raw_users_tbl) === 0
+            ) {
+                if (self::is_legitimate_users_table_mutation($trimmed)) {
+                    return null;
+                }
+                return 'UNAUTH_USERS_TABLE_MUTATION';
             }
-            return 'UNAUTH_USERS_TABLE_MUTATION';
-        }
-        if (
-            preg_match('/^\s*UPDATE\s+`?' . $options_tbl . '`?\s+SET\b/i', $skeleton)
-            && self::is_critical_options_table_mutation($uncommented)
-        ) {
-            return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
-        }
-        if (preg_match('/^\s*DELETE\s+FROM\s+`?' . $posts_tbl . '`?\b/i', $skeleton) && stripos($skeleton, 'WHERE') === false) {
-            return 'UNAUTH_MASS_POST_DELETE';
+
+            if (
+                $dml_verb === 'UPDATE'
+                && !empty($dml['is_update_set'])
+                && strcasecmp($dml_table, $raw_options_tbl) === 0
+                && self::is_critical_options_table_mutation($uncommented)
+            ) {
+                return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
+            }
+
+            if (
+                $dml_verb === 'DELETE'
+                && strcasecmp($dml_table, $raw_posts_tbl) === 0
+                && empty($dml['has_top_level_where'])
+            ) {
+                return 'UNAUTH_MASS_POST_DELETE';
+            }
         }
 
         if ($cache_key !== '') {
@@ -683,6 +704,261 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         return null;
+    }
+
+    /**
+     * Bounded structural parser for outer MySQL 8.4 DML statements.
+     *
+     * Handles leading nested/recursive CTEs (`WITH [RECURSIVE] ... AS (...)`),
+     * valid DML modifiers (`LOW_PRIORITY`, `DELAYED`, `HIGH_PRIORITY`, `QUICK`, `IGNORE`),
+     * optional `INTO`/`FROM`, quoted/schema-qualified tables, and top-level `WHERE` detection.
+     *
+     * @param string $skeleton Lexical SQL skeleton produced by normalize_sql_skeleton(..., true).
+     * @return array{verb:string,table:string,schema:string,has_cte:bool,has_modifiers:bool,has_top_level_where:bool,is_update_set:bool}|array{}
+     */
+    public static function parse_outer_dml_statement(string $skeleton): array {
+        $len = strlen($skeleton);
+        if ($len === 0) {
+            return [];
+        }
+
+        // Tokenize structural words, backtick/double-quoted identifiers, parens, dots, commas, semicolons.
+        $tokens = [];
+        $i      = 0;
+        $max_scan = min($len, 65536);
+
+        while ($i < $max_scan) {
+            $ch = $skeleton[$i];
+            if ($ch === ' ' || $ch === "\t" || $ch === "\n" || $ch === "\r") {
+                $i++;
+                continue;
+            }
+            if ($ch === '(' || $ch === ')' || $ch === ',' || $ch === '.' || $ch === ';') {
+                $tokens[] = ['type' => 'punct', 'val' => $ch];
+                $i++;
+                continue;
+            }
+            if ($ch === '`') {
+                $i++;
+                $ident = '';
+                while ($i < $max_scan) {
+                    if ($skeleton[$i] === '`') {
+                        if ($i + 1 < $max_scan && $skeleton[$i + 1] === '`') {
+                            $ident .= '`';
+                            $i += 2;
+                            continue;
+                        }
+                        $i++;
+                        break;
+                    }
+                    $ident .= $skeleton[$i];
+                    $i++;
+                }
+                $tokens[] = ['type' => 'ident', 'val' => $ident];
+                continue;
+            }
+            if (ctype_alpha($ch) || $ch === '_') {
+                $start = $i;
+                while ($i < $max_scan && (ctype_alnum($skeleton[$i]) || $skeleton[$i] === '_' || $skeleton[$i] === '$')) {
+                    $i++;
+                }
+                $word = substr($skeleton, $start, $i - $start);
+                $tokens[] = ['type' => 'word', 'val' => strtoupper($word), 'raw' => $word];
+                continue;
+            }
+            $i++;
+        }
+
+        $count = count($tokens);
+        if ($count === 0) {
+            return [];
+        }
+
+        $idx           = 0;
+        $has_cte       = false;
+        $has_modifiers = false;
+
+        // Skip leading MySQL 8.4 WITH [RECURSIVE] cte_name [(cols)] AS (...) chain cleanly
+        if ($tokens[0]['type'] === 'word' && $tokens[0]['val'] === 'WITH') {
+            $has_cte = true;
+            $idx     = 1;
+            if ($idx < $count && $tokens[$idx]['type'] === 'word' && $tokens[$idx]['val'] === 'RECURSIVE') {
+                $idx++;
+            }
+
+            $cte_guard = 0;
+            while ($idx < $count && $cte_guard < 32) {
+                $cte_guard++;
+                // Consume CTE alias + optional column list before AS (...)
+                while ($idx < $count) {
+                    if ($tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === '(') {
+                        $depth = 1;
+                        $idx++;
+                        while ($idx < $count && $depth > 0) {
+                            if ($tokens[$idx]['type'] === 'punct') {
+                                if ($tokens[$idx]['val'] === '(') {
+                                    $depth++;
+                                } elseif ($tokens[$idx]['val'] === ')') {
+                                    $depth--;
+                                }
+                            }
+                            $idx++;
+                        }
+                        continue;
+                    }
+                    if ($tokens[$idx]['type'] === 'word' && $tokens[$idx]['val'] === 'AS') {
+                        $idx++;
+                        break;
+                    }
+                    if ($tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === ';') {
+                        return [];
+                    }
+                    $idx++;
+                }
+
+                // Consume CTE body parenthesized block (handling arbitrary nesting)
+                if ($idx >= $count || $tokens[$idx]['type'] !== 'punct' || $tokens[$idx]['val'] !== '(') {
+                    return [];
+                }
+                $depth = 1;
+                $idx++;
+                while ($idx < $count && $depth > 0) {
+                    if ($tokens[$idx]['type'] === 'punct') {
+                        if ($tokens[$idx]['val'] === '(') {
+                            $depth++;
+                        } elseif ($tokens[$idx]['val'] === ')') {
+                            $depth--;
+                        }
+                    }
+                    $idx++;
+                }
+                if ($depth !== 0) {
+                    return [];
+                }
+
+                if ($idx < $count && $tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === ',') {
+                    $idx++;
+                    continue;
+                }
+                break;
+            }
+        }
+
+        if ($idx >= $count || $tokens[$idx]['type'] !== 'word') {
+            return [];
+        }
+
+        $verb = $tokens[$idx]['val'];
+        if (!in_array($verb, ['INSERT', 'REPLACE', 'UPDATE', 'DELETE'], true)) {
+            return [];
+        }
+        $idx++;
+
+        // Consume MySQL DML priority/safety modifiers and optional INTO / FROM keywords
+        $allowed_mods = match ($verb) {
+            'INSERT'  => ['LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'IGNORE', 'INTO'],
+            'REPLACE' => ['LOW_PRIORITY', 'DELAYED', 'INTO'],
+            'UPDATE'  => ['LOW_PRIORITY', 'IGNORE'],
+            'DELETE'  => ['LOW_PRIORITY', 'QUICK', 'IGNORE', 'FROM'],
+        };
+
+        $priority_mods = ['LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'QUICK', 'IGNORE'];
+        while ($idx < $count && $tokens[$idx]['type'] === 'word' && in_array($tokens[$idx]['val'], $allowed_mods, true)) {
+            if (in_array($tokens[$idx]['val'], $priority_mods, true)) {
+                $has_modifiers = true;
+            }
+            $idx++;
+        }
+
+        // Parse [schema.]table identifier
+        $read_ident = static function (array $tok): string {
+            if ($tok['type'] === 'ident') {
+                return $tok['val'];
+            }
+            if ($tok['type'] === 'word') {
+                return (string) ($tok['raw'] ?? $tok['val']);
+            }
+            return '';
+        };
+
+        if ($idx >= $count) {
+            return [];
+        }
+        $first = $read_ident($tokens[$idx]);
+        if ($first === '') {
+            return [];
+        }
+        $idx++;
+
+        $schema = '';
+        $table  = $first;
+        if (
+            $idx + 1 < $count
+            && $tokens[$idx]['type'] === 'punct'
+            && $tokens[$idx]['val'] === '.'
+        ) {
+            $second = $read_ident($tokens[$idx + 1]);
+            if ($second !== '') {
+                $schema = $first;
+                $table  = $second;
+                $idx += 2;
+            }
+        }
+
+        // Handle multi-table DELETE alias FROM [db.]table form (e.g., DELETE t1 FROM wp_posts AS t1)
+        if ($verb === 'DELETE' && $schema === '' && $idx < $count && $tokens[$idx]['type'] === 'word' && $tokens[$idx]['val'] === 'FROM') {
+            $idx++;
+            if ($idx < $count) {
+                $from_first = $read_ident($tokens[$idx]);
+                if ($from_first !== '') {
+                    $idx++;
+                    if ($idx + 1 < $count && $tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === '.') {
+                        $from_second = $read_ident($tokens[$idx + 1]);
+                        if ($from_second !== '') {
+                            $schema = $from_first;
+                            $table  = $from_second;
+                            $idx += 2;
+                        }
+                    } else {
+                        $table = $from_first;
+                    }
+                }
+            }
+        }
+
+        $is_update_set       = false;
+        $has_top_level_where = false;
+        $depth               = 0;
+
+        while ($idx < $count) {
+            $tok = $tokens[$idx];
+            if ($tok['type'] === 'punct') {
+                if ($tok['val'] === '(') {
+                    $depth++;
+                } elseif ($tok['val'] === ')' && $depth > 0) {
+                    $depth--;
+                } elseif ($tok['val'] === ';' && $depth === 0) {
+                    break;
+                }
+            } elseif ($depth === 0 && $tok['type'] === 'word') {
+                if ($verb === 'UPDATE' && $tok['val'] === 'SET') {
+                    $is_update_set = true;
+                } elseif ($tok['val'] === 'WHERE') {
+                    $has_top_level_where = true;
+                }
+            }
+            $idx++;
+        }
+
+        return [
+            'verb'                => $verb,
+            'table'               => $table,
+            'schema'              => $schema,
+            'has_cte'             => $has_cte,
+            'has_modifiers'       => $has_modifiers,
+            'has_top_level_where' => $has_top_level_where,
+            'is_update_set'       => $is_update_set,
+        ];
     }
 
     /**
@@ -1817,95 +2093,127 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     return self::is_within_registration_window($target_user, 120);
                 }
 
-                // 5. Target User Boundary & Cryptographic Auth Lifecycle Verification (during unauthenticated guest sessions)
-                if (!function_exists('is_user_logged_in') || !is_user_logged_in()) {
-                    $target_user = null;
+                // 5. Target User Boundary & Cryptographic Auth Lifecycle Verification
+                // Enforced unconditionally for BOTH unauthenticated visitors AND logged-in non-administrators
+                // (Subscribers / WooCommerce Customers must NEVER gain an implicit bypass to mutate credentials or other accounts).
+                $is_logged_in = function_exists('is_user_logged_in') && is_user_logged_in();
+                $current_uid  = ($is_logged_in && function_exists('get_current_user_id')) ? (int) get_current_user_id() : 0;
+                $can_edit_users = $is_logged_in && function_exists('current_user_can') && current_user_can('edit_users');
 
-                    if ($pred_col === 'id') {
-                        $target_id = (int) $pred_val;
-                        if (function_exists('get_userdata')) {
-                            $target_user = get_userdata($target_id);
+                // Authorized administrators with edit_users capability (when directly evaluated) are explicitly permitted
+                if ($can_edit_users) {
+                    return true;
+                }
+
+                $target_user = null;
+                if ($pred_col === 'id') {
+                    $target_id = (int) $pred_val;
+                    if (function_exists('get_userdata')) {
+                        $target_user = get_userdata($target_id);
+                    }
+                } elseif ($pred_col === 'user_login') {
+                    $login_val = stripslashes(trim($pred_val, "'\""));
+                    if (function_exists('get_user_by')) {
+                        $target_user = get_user_by('login', $login_val);
+                    }
+                }
+
+                // Target user must exist and be an authentic WP_User instance
+                if (!($target_user instanceof \WP_User)) {
+                    return false;
+                }
+
+                $target_uid = (int) $target_user->ID;
+
+                // Logged-in non-admin cross-user boundary: a Subscriber/Customer can NEVER mutate another user's row
+                if ($is_logged_in && $target_uid !== $current_uid) {
+                    return false;
+                }
+
+                // 5A. Password-Reset Key Issuance (get_password_reset_key / retrieve_password):
+                // Permitted when called from get_password_reset_key / retrieve_password, mutating user_activation_key
+                // to a non-empty token, and NOT altering user_pass (written user_pass must match existing user_pass).
+                if ($is_core_origin && in_array('user_activation_key', $mutated_cols, true)) {
+                    $has_reset_key_generator = false;
+                    foreach ($frames as $fr) {
+                        $fn = (string) ($fr['function'] ?? '');
+                        if ($fn === 'get_password_reset_key' || $fn === 'retrieve_password') {
+                            $has_reset_key_generator = true;
+                            break;
                         }
-                    } elseif ($pred_col === 'user_login') {
-                        $login_val = stripslashes(trim($pred_val, "'\""));
-                        if (function_exists('get_user_by')) {
-                            $target_user = get_user_by('login', $login_val);
+                    }
+                    // Ensure SET user_activation_key is writing a non-empty token (not clearing it without reset verification)
+                    $writes_non_empty_key = !preg_match('/`?user_activation_key`?\s*=\s*(?:\'\'|""|\'\s*\'|"\s*")/i', $set_clause_raw);
+
+                    // If user_pass is in the query, verify it is identical to existing user_pass (never altered)
+                    $pass_not_altered = true;
+                    if (in_array('user_pass', $mutated_cols, true)) {
+                        if (preg_match('/`?user_pass`?\s*=\s*([\'"])(.+?)\1/i', $set_clause_raw, $pass_m)) {
+                            $pass_not_altered = hash_equals((string) $target_user->user_pass, $pass_m[2]);
+                        } else {
+                            $pass_not_altered = false;
                         }
                     }
 
-                    // Target user must exist and be an authentic WP_User instance
-                    if (!($target_user instanceof \WP_User)) {
-                        return false;
+                    if ($has_reset_key_generator && $writes_non_empty_key && $pass_not_altered) {
+                        return true;
+                    }
+                }
+
+                // 5A-bis. Post-login activation-key clearing inside Core wp_signon() (wp-includes/user.php):
+                // Core wp_signon() (called both by wp-login.php and WooCommerce WC_Form_Handler::process_login)
+                // clears user_activation_key = '' immediately after wp_set_auth_cookie() succeeds.
+                if (
+                    ($is_core_origin || $is_wc_origin)
+                    && $pred_col === 'id'
+                    && $mutated_cols === ['user_activation_key']
+                    && preg_match('/^\s*`?user_activation_key`?\s*=\s*(?:\'\'|"")\s*$/i', trim($set_clause_raw))
+                    && self::is_verified_signon_activation_clear_authorized($target_uid, $frames)
+                ) {
+                    return true;
+                }
+
+                // 5B. Password Rehash, Verified Password Reset, or Logged-In Verified Self-Password Change:
+                if (in_array('user_pass', $mutated_cols, true) || in_array('user_activation_key', $mutated_cols, true)) {
+                    if ($is_core_origin && self::is_verified_password_mutation_authorized($target_user)) {
+                        return true;
                     }
 
-                    $target_uid = (int) $target_user->ID;
-
-                    // 5A. Password-Reset Key Issuance (get_password_reset_key / retrieve_password):
-                    // Permitted when called from get_password_reset_key / retrieve_password, mutating user_activation_key
-                    // to a non-empty token, and NOT altering user_pass (written user_pass must match existing user_pass).
-                    if ($is_core_origin && in_array('user_activation_key', $mutated_cols, true)) {
-                        $has_reset_key_generator = false;
-                        foreach ($frames as $fr) {
-                            $fn = (string) ($fr['function'] ?? '');
-                            if ($fn === 'get_password_reset_key' || $fn === 'retrieve_password') {
-                                $has_reset_key_generator = true;
-                                break;
-                            }
-                        }
-                        // Ensure SET user_activation_key is writing a non-empty token (not clearing it without reset verification)
-                        $writes_non_empty_key = !preg_match('/`?user_activation_key`?\s*=\s*(?:\'\'|""|\'\s*\'|"\s*")/i', $set_clause_raw);
-
-                        // If user_pass is in the query, verify it is identical to existing user_pass (never altered)
-                        $pass_not_altered = true;
-                        if (in_array('user_pass', $mutated_cols, true)) {
-                            if (preg_match('/`?user_pass`?\s*=\s*([\'"])(.+?)\1/i', $set_clause_raw, $pass_m)) {
-                                $pass_not_altered = hash_equals((string) $target_user->user_pass, $pass_m[2]);
-                            } else {
-                                $pass_not_altered = false;
-                            }
-                        }
-
-                        if ($has_reset_key_generator && $writes_non_empty_key && $pass_not_altered) {
-                            return true;
-                        }
-                    }
-
-                    // 5A-bis. Post-login activation-key clearing inside Core wp_signon() (wp-includes/user.php):
-                    // Core wp_signon() (called both by wp-login.php and WooCommerce WC_Form_Handler::process_login)
-                    // clears user_activation_key = '' immediately after wp_set_auth_cookie() succeeds.
+                    // Logged-in user changing their OWN user_pass (not another user's and not user_activation_key)
+                    // ONLY after verifying their current password via Core wp_check_password() in this same request.
                     if (
-                        $is_core_origin
-                        && $pred_col === 'id'
-                        && $mutated_cols === ['user_activation_key']
-                        && preg_match('/^\s*`?user_activation_key`?\s*=\s*(?:\'\'|"")\s*$/i', trim($set_clause_raw))
-                        && self::is_verified_signon_activation_clear_authorized($target_uid, $frames)
+                        $is_logged_in
+                        && $target_uid === $current_uid
+                        && $is_core_origin
+                        && !in_array('user_activation_key', $mutated_cols, true)
+                        && !empty(self::$verified_login_users[$current_uid])
+                        && (time() - (int) self::$verified_login_users[$current_uid]) <= 120
                     ) {
                         return true;
                     }
 
-                    // 5B. Password Rehash or Verified Password Reset (mutating user_pass and/or user_activation_key):
-                    if (in_array('user_pass', $mutated_cols, true) || in_array('user_activation_key', $mutated_cols, true)) {
-                        if ($is_core_origin && self::is_verified_password_mutation_authorized($target_user)) {
-                            return true;
-                        }
-                        return false;
-                    }
+                    return false;
+                }
 
-                    // 5C. All other unauthenticated wp_users UPDATE mutations (e.g. profile/email/display_name during registration):
-                    // Never allow mutations on privileged/administrative accounts
-                    if (
-                        (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
-                        || $target_user->has_cap('manage_options')
-                        || $target_user->has_cap('administrator')
-                        || $target_user->has_cap('edit_users')
-                    ) {
-                        return false;
-                    }
+                // 5C. All other wp_users UPDATE mutations (e.g. display_name / user_email / user_nicename / user_url):
+                // Never allow mutations on privileged/administrative accounts from non-admin paths
+                if (
+                    (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
+                    || $target_user->has_cap('manage_options')
+                    || $target_user->has_cap('administrator')
+                    || $target_user->has_cap('edit_users')
+                ) {
+                    return false;
+                }
 
-                    // Require a valid, non-future registration timestamp within the 120s window (fail-closed)
-                    if (!self::is_within_registration_window($target_user, 120)) {
-                        return false;
-                    }
+                // Logged-in customer/subscriber updating their OWN non-credential profile via Core origin (e.g. My Account -> Display Name)
+                if ($is_logged_in && $target_uid === $current_uid && ($is_core_origin || $is_wc_origin)) {
+                    return true;
+                }
+
+                // Unauthenticated visitors may only update non-privileged rows within the 120s registration window
+                if (!self::is_within_registration_window($target_user, 120)) {
+                    return false;
                 }
 
                 return true;
@@ -2121,10 +2429,18 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $has_core_fn = false;
         foreach ($frames as $fr) {
             $fn   = (string) ($fr['function'] ?? '');
-            $file = isset($fr['file']) ? (string) $fr['file'] : '';
+            $file = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
             if (
                 ($fn === 'wp_signon' || $fn === 'reset_password')
                 && self::matches_core_file_path($file, $wpinc_rel . '/user.php')
+            ) {
+                $has_core_fn = true;
+                break;
+            }
+            if (
+                $fn === 'process_login'
+                && str_ends_with($file, '/woocommerce/includes/class-wc-form-handler.php')
+                && self::is_verified_plugin_descendant($file, ['woocommerce'])
             ) {
                 $has_core_fn = true;
                 break;

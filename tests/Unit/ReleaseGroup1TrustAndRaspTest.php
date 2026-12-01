@@ -1,0 +1,314 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Tests\Unit;
+
+use PHPUnit\Framework\TestCase;
+use WebCareProScanner\Contracts\RequestContext;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
+use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
+use WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator;
+use WebCareProScanner\Firewall\MicroWafCompiler;
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
+
+class ReleaseGroup1TrustAndRaspTest extends TestCase {
+
+    /** @var string[] */
+    private array $tempPathsToClean = [];
+
+    protected function setUp(): void {
+        parent::setUp();
+        if (function_exists('wp_mock_reset_all_globals')) {
+            wp_mock_reset_all_globals();
+        }
+        RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        ClientIpResolver::reset_cache();
+        $_GET    = [];
+        $_POST   = [];
+        $_SERVER = ['HTTP_HOST' => 'example.com', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/'];
+        $pluginRoot = defined('WP_PLUGIN_DIR') ? rtrim(str_replace('\\', '/', WP_PLUGIN_DIR), '/') : '';
+        if ($pluginRoot !== '' && !is_dir($pluginRoot)) {
+            mkdir($pluginRoot, 0777, true);
+        }
+    }
+
+    protected function tearDown(): void {
+        foreach (array_reverse($this->tempPathsToClean) as $path) {
+            if (is_file($path)) {
+                @unlink($path);
+            } elseif (is_dir($path)) {
+                @rmdir($path);
+            }
+        }
+        $this->tempPathsToClean = [];
+        RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        ClientIpResolver::reset_cache();
+        parent::tearDown();
+    }
+
+    private function createTempFile(string $fullPath): string {
+        $dir = dirname($fullPath);
+        if (!is_dir($dir)) {
+            $partsToTrack = [];
+            $cur = $dir;
+            while ($cur !== '' && !is_dir($cur) && $cur !== dirname($cur)) {
+                $partsToTrack[] = $cur;
+                $cur = dirname($cur);
+            }
+            mkdir($dir, 0777, true);
+            foreach (array_reverse($partsToTrack) as $createdDir) {
+                $this->tempPathsToClean[] = $createdDir;
+            }
+        }
+        file_put_contents($fullPath, "<?php\n");
+        $this->tempPathsToClean[] = $fullPath;
+        return $fullPath;
+    }
+
+    public function test_logged_in_subscriber_cannot_mutate_admin_other_customer_or_unverified_self_password(): void {
+        $admin = new \WP_User(1, 'admin');
+        $admin->roles = ['administrator'];
+        $subscriber = new \WP_User(42, 'subscriber42');
+        $subscriber->roles = ['subscriber'];
+        $otherCustomer = new \WP_User(43, 'customer43');
+        $otherCustomer->roles = ['customer'];
+
+        $GLOBALS['wp_mock_users'] = [
+            1  => $admin,
+            42 => $subscriber,
+            43 => $otherCustomer,
+        ];
+        $GLOBALS['wp_mock_current_user'] = $subscriber;
+        unset($GLOBALS['wp_mock_current_user_can']);
+
+        $coreUserFile = $this->createTempFile(ABSPATH . 'wp-includes/user.php');
+        if (!function_exists('wcp_test_emit_signon_cookie')) {
+            $corePluggable = $this->createTempFile(ABSPATH . 'wp-includes/pluggable.php');
+            file_put_contents(
+                $corePluggable,
+                "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\n"
+            );
+            require_once $corePluggable;
+        }
+        $coreFrames   = [['file' => $coreUserFile, 'function' => 'wp_update_user']];
+
+        // 1. Subscriber tries to overwrite Administrator password via Core-origin SQL -> MUST fail closed
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$attackerhash' WHERE ID = 1",
+                $coreFrames
+            )
+        );
+
+        // 2. Subscriber tries to overwrite another Customer's password via Core-origin SQL -> MUST fail closed
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$attackerhash' WHERE ID = 43",
+                $coreFrames
+            )
+        );
+
+        // 3. Subscriber tries to overwrite their OWN password WITHOUT password check / reset verification -> MUST fail closed
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$attackerhash' WHERE ID = 42",
+                $coreFrames
+            )
+        );
+
+        // 4. Legitimate verified self-password change (with verified in-request auth check/cookie) succeeds for own ID
+        \wcp_test_emit_signon_cookie(42);
+        $this->assertTrue(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$newrealhash' WHERE ID = 42",
+                $coreFrames
+            )
+        );
+    }
+
+    public function test_woocommerce_checkout_login_activation_key_clear_remains_allowed_when_verified(): void {
+        $customer = new \WP_User(77, 'shopper77');
+        $customer->roles = ['customer'];
+        $GLOBALS['wp_mock_users'] = [77 => $customer];
+        $GLOBALS['wp_mock_current_user'] = $customer;
+        unset($GLOBALS['wp_mock_current_user_can']);
+
+        $wcHandler = $this->createTempFile(WP_PLUGIN_DIR . '/woocommerce/includes/class-wc-form-handler.php');
+        $frames    = [['file' => $wcHandler, 'function' => 'process_login']];
+
+        // Simulate successful wp_set_auth_cookie() / login inside WooCommerce checkout login flow
+        if (!function_exists('wcp_test_emit_signon_cookie')) {
+            $corePluggable = $this->createTempFile(ABSPATH . 'wp-includes/pluggable.php');
+            file_put_contents(
+                $corePluggable,
+                "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\n"
+            );
+            require_once $corePluggable;
+        }
+        \wcp_test_emit_signon_cookie(77);
+
+        $this->assertTrue(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_activation_key = '' WHERE ID = 77",
+                $frames
+            )
+        );
+
+        // Without prior password/signon verification in the same request, activation clear MUST fail
+        RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_activation_key = '' WHERE ID = 77",
+                $frames
+            )
+        );
+    }
+
+    public function test_sql_rasp_detects_ctes_dml_modifiers_and_schema_qualified_tables(): void {
+        $coreUser = new \WP_User(1, 'admin');
+        $coreUser->roles = ['administrator'];
+        $GLOBALS['wp_mock_users'] = [1 => $coreUser];
+
+        // Nested / recursive CTE UPDATE targeting wp_users
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "WITH RECURSIVE cte(n) AS (SELECT 1), c2 AS (SELECT (1+1)) UPDATE wp_users SET user_pass = 'pwned' WHERE ID = 1"
+            )
+        );
+
+        // DML priority modifiers + schema-qualified table targeting wp_users
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "UPDATE LOW_PRIORITY IGNORE `prod_db`.`wp_users` SET user_pass = 'pwned' WHERE ID = 1"
+            )
+        );
+
+        // INSERT HIGH_PRIORITY IGNORE INTO schema.wp_users
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "INSERT HIGH_PRIORITY IGNORE INTO `prod_db`.`wp_users` (`user_login`, `user_pass`) VALUES ('evil', 'hash')"
+            )
+        );
+
+        // CTE-prefixed DELETE FROM wp_posts without top-level WHERE (CTE has WHERE inside parens!)
+        $this->assertSame(
+            'UNAUTH_MASS_POST_DELETE',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "WITH harmless AS (SELECT 1 WHERE 1=1) DELETE QUICK IGNORE FROM wp_posts"
+            )
+        );
+
+        // CTE-prefixed critical wp_options mutation
+        $this->assertSame(
+            'UNAUTH_CRITICAL_OPTION_SQL_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "WITH c AS (SELECT 1) UPDATE LOW_PRIORITY wp_options SET option_value = 'administrator' WHERE option_name = 'default_role'"
+            )
+        );
+    }
+
+    public function test_commerce_form_webhook_substring_and_dormant_path_bypasses_are_blocked(): void {
+        // Spoofed commerce query parameters on system endpoints must NEVER pass
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-login.php?wc-ajax=1'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-login.php?wc-api=1'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wp/v2/users?wc-ajax=1'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/?paypal_ipn=1'));
+
+        // Unverified webhook signature header from arbitrary IP must NEVER grant exemption
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.77';
+        $_SERVER['HTTP_X_WC_WEBHOOK_SIGNATURE'] = 'forged-signature';
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/fake?wc-api=test'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/mollie/v1/webhook?wc-api=1'));
+
+        // Spoofed form GET / POST parameters on system routes must NEVER grant form exemptions
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['QUERY_STRING'] = 'contact-form-7=1&_wpcf7=1';
+        $this->assertFalse(CommerceSessionGuard::is_form_submission_request('/wp-admin/admin-ajax.php?contact-form-7=1'));
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_POST['_wpcf7'] = '1';
+        $_POST['_wpcf7_unit_tag'] = 'u1';
+        $this->assertFalse(CommerceSessionGuard::is_form_submission_request('/wp-login.php'));
+        $this->assertFalse(CommerceSessionGuard::is_form_submission_request('/xmlrpc.php'));
+
+        // Empty User-Agent with ?wc-api=1 targeting wp-admin MUST NOT bypass WAF-EMPTY-UA
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_enabled'                => true,
+            'waf_mode'                   => 'enabled',
+            'waf_block_empty_user_agent' => true,
+        ];
+        if (class_exists('\\WebCareProScanner\\System\\SettingsManager') && method_exists('\\WebCareProScanner\\System\\SettingsManager', 'reset_settings_cache')) {
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+        }
+        $evaluator = new ProtocolAndBotEvaluator();
+        $emptyUaCtx = new RequestContext(
+            ip: '198.51.100.88',
+            method: 'GET',
+            uri: '/wp-admin/?wc-api=1',
+            userAgent: '',
+            queryParams: ['wc-api' => '1']
+        );
+        $verdict = $evaluator->evaluate_runtime_request($emptyUaCtx);
+        $this->assertNotNull($verdict);
+        $this->assertSame('WAF-EMPTY-USER-AGENT', $verdict->ruleId);
+
+        // Dormant surface evasion via double-slashes, dot-segments, and dotted plugin slugs MUST still block
+        $GLOBALS['wp_mock_options']['webcareproscan_caf_lock_dormant_surface'] = true;
+        $GLOBALS['wp_mock_options']['webcareproscan_caf_stack_snapshot'] = [
+            'inactive_plugins' => ['my.inactive.plugin' => true],
+        ];
+        $dormantCtx = new RequestContext(
+            ip: '198.51.100.89',
+            method: 'GET',
+            uri: '///wp-content/./plugins/my.inactive.plugin/vuln.php',
+            userAgent: 'Mozilla/5.0'
+        );
+        $dormantVerdict = $evaluator->evaluate_runtime_request($dormantCtx);
+        $this->assertNotNull($dormantVerdict);
+        $this->assertSame('WAF-CAF-DORMANT-SURFACE', $dormantVerdict->ruleId);
+    }
+
+    public function test_cloudflare_origin_secret_failure_never_falls_back_to_xff_and_syncs_micro_waf_parity(): void {
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_enabled'                     => true,
+            'cloudflare_enabled'              => true,
+            'waf_cloudflare_proxy_trust_mode' => 'enabled',
+            'waf_cloudflare_origin_secret'    => 'super-secret-edge-token',
+        ];
+
+        // Cloudflare peer sends invalid origin secret AND a forged X-Forwarded-For header
+        $_SERVER['REMOTE_ADDR']          = '104.16.0.10';
+        $_SERVER['HTTP_CF_RAY']          = '8f1234abcd-LAX';
+        $_SERVER['HTTP_CF_CONNECTING_IP']= '198.51.100.50';
+        $_SERVER['HTTP_X_ORIGIN_SECRET'] = 'wrong-secret';
+        $_SERVER['HTTP_X_FORWARDED_FOR'] = '1.2.3.4';
+        ClientIpResolver::reset_cache();
+
+        $resolved = ClientIpResolver::get_client_ip();
+        $contract = ClientIpResolver::get_trust_contract();
+
+        // Must NEVER fall through to 1.2.3.4 or trust 198.51.100.50
+        $this->assertSame('104.16.0.10', $resolved);
+        $this->assertSame('104.16.0.10', $contract['remote_peer_ip']);
+        $this->assertSame('', $contract['verified_client_ip']);
+        $this->assertSame('unverified_cf', $contract['proxy_trust_state']);
+        $this->assertFalse(ClientIpResolver::is_client_identity_verified());
+
+        // Valid origin secret restores trust cleanly
+        $_SERVER['HTTP_X_ORIGIN_SECRET'] = 'super-secret-edge-token';
+        ClientIpResolver::reset_cache();
+        $this->assertSame('198.51.100.50', ClientIpResolver::get_client_ip());
+        $this->assertTrue(ClientIpResolver::is_client_identity_verified());
+        $this->assertSame('trusted_cf', ClientIpResolver::get_trust_contract()['proxy_trust_state']);
+
+        // Compiled Micro-WAF must enforce origin secret HMAC & prevent XFF fallthrough on CF peers
+        MicroWafCompiler::compile();
+        $compiled = (string) file_get_contents(MicroWafCompiler::get_compiled_file_path());
+        $this->assertStringContainsString('$cf_secret_hmac =', $compiled);
+        $this->assertStringContainsString("elseif (!\$is_cf_ip && (\$is_custom_proxy || \$is_local_proxy))", $compiled);
+        $this->assertStringContainsString("\$pre_cf_verified ? strtoupper((string) (\$_SERVER['HTTP_CF_IPCOUNTRY']", $compiled);
+    }
+}

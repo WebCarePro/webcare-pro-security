@@ -563,6 +563,9 @@ class MicroWafCompiler {
         }
 
         $auth_salt = self::get_preload_auth_key();
+        $cf_trust_mode = (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
+        $cf_origin_secret = (string) ($settings['waf_cloudflare_origin_secret'] ?? '');
+        $cf_secret_hmac = $cf_origin_secret !== '' ? hash_hmac('sha256', $cf_origin_secret, $auth_salt) : '';
 
         $code = self::generate_standalone_code(
             $blocked_ips,
@@ -579,7 +582,9 @@ class MicroWafCompiler {
             $wl_require_admin,
             array_values(array_unique($whitelisted_urls)),
             $auth_salt,
-            !empty($settings['cloudflare_enabled'])
+            !empty($settings['cloudflare_enabled']),
+            $cf_trust_mode,
+            $cf_secret_hmac
         );
 
         // Write compiled file atomically
@@ -668,7 +673,9 @@ class MicroWafCompiler {
         bool $wl_require_admin = true,
         array $whitelisted_urls = [],
         string $auth_salt = '',
-        bool $cf_enabled = false
+        bool $cf_enabled = false,
+        string $cf_trust_mode = 'disabled',
+        string $cf_secret_hmac = ''
     ): string {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling static array representation for OPcache.
         $ips_export = var_export($blocked_ips, true);
@@ -729,6 +736,10 @@ class MicroWafCompiler {
         $out .= "        \$wl_require_admin = {$wl_req_admin_bool_str};\n";
         $out .= "        \$waf_preload_enforced = {$waf_preload_bool_str};\n";
         $out .= "        \$cf_enabled = {$cf_enabled_bool_str};\n";
+        $cf_trust_mode_escaped = addslashes($cf_trust_mode);
+        $cf_secret_hmac_escaped = addslashes($cf_secret_hmac);
+        $out .= "        \$cf_trust_mode = '{$cf_trust_mode_escaped}';\n";
+        $out .= "        \$cf_secret_hmac = '{$cf_secret_hmac_escaped}';\n";
         $out .= "        \$trusted_proxies = " . $proxies_export . ";\n";
         $out .= "        \$signatures  = " . $sigs_export . ";\n\n";
 
@@ -827,7 +838,27 @@ class MicroWafCompiler {
         $out .= "        \$is_cf_ip = \$webcare_match_ip_list(\$raw_peer, \$cf_cidrs);\n";
         $out .= "        \$is_custom_proxy = !\$is_cf_ip && \$webcare_match_ip_list(\$raw_peer, \$trusted_proxies);\n";
         $out .= "        \$is_local_proxy = !\$is_cf_ip && !\$is_custom_proxy && (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY && (\$raw_peer === '127.0.0.1' || \$raw_peer === '::1' || filter_var(\$raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false));\n";
-        $out .= "        if (\$cf_enabled && \$is_cf_ip && isset(\$_SERVER['HTTP_CF_CONNECTING_IP']) && filter_var(\$_SERVER['HTTP_CF_CONNECTING_IP'], FILTER_VALIDATE_IP)) {\n";
+        $out .= "        \$pre_cf_trusted = false;\n";
+        $out .= "        if (\$cf_trust_mode === 'enabled') {\n";
+        $out .= "            \$pre_cf_trusted = true;\n";
+        $out .= "        } elseif (\$cf_trust_mode === 'auto_detected') {\n";
+        $out .= "            \$pre_cf_trusted = !empty(\$_SERVER['HTTP_CF_RAY']) || !empty(\$_SERVER['HTTP_CF_CONNECTING_IP']);\n";
+        $out .= "        }\n";
+        $out .= "        if (\$pre_cf_trusted && \$cf_secret_hmac !== '') {\n";
+        $out .= "            \$pre_in_secret = '';\n";
+        $out .= "            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as \$pre_sk) {\n";
+        $out .= "                if (isset(\$_SERVER[\$pre_sk]) && is_string(\$_SERVER[\$pre_sk]) && \$_SERVER[\$pre_sk] !== '') {\n";
+        $out .= "                    \$pre_in_secret = \$_SERVER[\$pre_sk];\n";
+        $out .= "                    break;\n";
+        $out .= "                }\n";
+        $out .= "            }\n";
+        $out .= "            \$pre_s_len = strlen(\$pre_in_secret);\n";
+        $out .= "            if (\$pre_s_len === 0 || \$pre_s_len > 512 || preg_match('/[\\x00-\\x1F\\x7F]/', \$pre_in_secret) === 1 || !hash_equals(\$cf_secret_hmac, hash_hmac('sha256', \$pre_in_secret, '{$auth_salt_escaped}'))) {\n";
+        $out .= "                \$pre_cf_trusted = false;\n";
+        $out .= "            }\n";
+        $out .= "        }\n";
+        $out .= "        \$pre_cf_verified = (\$cf_enabled && \$is_cf_ip && \$pre_cf_trusted);\n";
+        $out .= "        if (\$cf_enabled && \$is_cf_ip && isset(\$_SERVER['HTTP_CF_CONNECTING_IP']) && \$pre_cf_trusted && filter_var(\$_SERVER['HTTP_CF_CONNECTING_IP'], FILTER_VALIDATE_IP)) {\n";
         $out .= "            \$ip = trim(\$_SERVER['HTTP_CF_CONNECTING_IP']);\n";
         $out .= "            if (stripos(\$ip, '::ffff:') === 0) {\n";
         $out .= "                \$mapped_cf = substr(\$ip, 7);\n";
@@ -835,7 +866,7 @@ class MicroWafCompiler {
         $out .= "                    \$ip = \$mapped_cf;\n";
         $out .= "                }\n";
         $out .= "            }\n";
-        $out .= "        } elseif (\$is_custom_proxy || \$is_local_proxy) {\n";
+        $out .= "        } elseif (!\$is_cf_ip && (\$is_custom_proxy || \$is_local_proxy)) {\n";
         $out .= "            \$resolved_proxy_client = '';\n";
         $out .= "            if (!empty(\$_SERVER['HTTP_X_FORWARDED_FOR'])) {\n";
         $out .= "                \$xff_parts = array_reverse(array_map('trim', explode(',', (string) \$_SERVER['HTTP_X_FORWARDED_FOR'])));\n";
@@ -909,8 +940,8 @@ class MicroWafCompiler {
         $out .= "            return;\n";
         $out .= "        }\n\n";
 
-        $out .= "        // 2. Fast IP & CIDR match (never block verified proxy CIDRs)\n";
-        $out .= "        \$ip_is_trusted_proxy = \$webcare_match_ip_list(\$ip, \$cf_cidrs) || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
+        $out .= "        // 2. Fast IP & CIDR match (only exempt CF proxy CIDRs when Cloudflare trust is enabled & verified)\n";
+        $out .= "        \$ip_is_trusted_proxy = (\$pre_cf_trusted && \$webcare_match_ip_list(\$ip, \$cf_cidrs)) || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
         $out .= "        \$ip_blocked = !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
 
         $out .= "        if (\$ip_blocked) {\n";
@@ -1054,8 +1085,8 @@ class MicroWafCompiler {
         $out .= "            \$vis_ua    = (string) (\$_SERVER['HTTP_USER_AGENT'] ?? '');\n";
         $out .= "            \$vis_ref   = (string) (\$_SERVER['HTTP_REFERER'] ?? '');\n";
         $out .= "            \$vis_ck    = (string) (\$_SERVER['HTTP_COOKIE'] ?? '');\n";
-        $out .= "            \$vis_cc    = \$is_cf_ip ? strtoupper((string) (\$_SERVER['HTTP_CF_IPCOUNTRY'] ?? '')) : '';\n";
-        $out .= "            \$vis_asn   = \$is_cf_ip ? ltrim(strtoupper((string) (\$_SERVER['HTTP_CF_IPASN'] ?? '')), 'AS') : '';\n";
+        $out .= "            \$vis_cc    = \$pre_cf_verified ? strtoupper((string) (\$_SERVER['HTTP_CF_IPCOUNTRY'] ?? '')) : '';\n";
+        $out .= "            \$vis_asn   = \$pre_cf_verified ? ltrim(strtoupper((string) (\$_SERVER['HTTP_CF_IPASN'] ?? '')), 'AS') : '';\n";
         $out .= "            \$vis_exts  = [];\n";
         $out .= "            if (!empty(\$_FILES) && is_array(\$_FILES)) {\n";
         $out .= "                foreach (\$_FILES as \$vf) {\n";

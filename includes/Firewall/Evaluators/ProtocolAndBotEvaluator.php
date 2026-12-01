@@ -321,9 +321,12 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         // 5. Context-Adaptive Firewall (CAF): Dormant Attack Surface Lockdown
         $lock_dormant = (bool) get_option('webcareproscan_caf_lock_dormant_surface', get_option('webcare_caf_lock_dormant_surface', true));
         if ($lock_dormant) {
-            $decoded_check_uri = rawurldecode($request_uri);
+            $raw_dormant_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
+            $decoded_check_uri = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')
+                ? \WebCareProScanner\Core\CanonicalRouteParser::normalize_path($raw_dormant_path)
+                : (string) preg_replace('#/+#', '/', rawurldecode(rawurldecode(str_replace('\\', '/', $raw_dormant_path))));
 
-            if (preg_match('#/wp-content/plugins/([a-zA-Z0-9_-]+)/#i', $decoded_check_uri, $plugin_matches)) {
+            if (preg_match('#/wp-content/plugins/([a-zA-Z0-9_.-]+)/#i', $decoded_check_uri, $plugin_matches)) {
                 $target_slug = strtolower($plugin_matches[1]);
                 $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', get_option('webcare_caf_stack_snapshot'));
                 $inactive_plugins = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_plugins']) ? array_keys($cached_snapshot['inactive_plugins']) : [];
@@ -343,7 +346,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                         ]
                     );
                 }
-            } elseif (preg_match('#/wp-content/themes/([a-zA-Z0-9_-]+)/#i', $decoded_check_uri, $theme_matches)) {
+            } elseif (preg_match('#/wp-content/themes/([a-zA-Z0-9_.-]+)/#i', $decoded_check_uri, $theme_matches)) {
                 $target_theme = strtolower($theme_matches[1]);
                 $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', get_option('webcare_caf_stack_snapshot'));
                 $inactive_themes = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_themes']) ? array_keys($cached_snapshot['inactive_themes']) : [];
@@ -419,7 +422,6 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                         || FirewallEngine::is_server_origin_or_loopback($client_ip);
                     $is_cli_or_cron = ((php_sapi_name() === 'cli' && !\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context())
                         || (defined('DOING_CRON') && DOING_CRON && $is_loopback));
-                    $is_wc_api = isset($ctx->queryParams['wc-api']);
                     $is_commerce_safe = self::is_commerce_empty_ua_exempt($ctx, $settings, $request_uri);
                     $is_form_safe = !empty($settings['waf_forms_safe_mode']) && CommerceSessionGuard::is_form_submission_request($request_uri);
 
@@ -428,7 +430,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                         && empty($ctx->queryParams)
                         && in_array($empty_ua_path, ['/robots.txt', '/.well-known/security.txt'], true);
 
-                    if (!$is_loopback && !$is_cli_or_cron && !$is_wc_api && !$is_commerce_safe && !$is_form_safe && !$is_robots_txt) {
+                    if (!$is_loopback && !$is_cli_or_cron && !$is_commerce_safe && !$is_form_safe && !$is_robots_txt) {
                         $is_sensitive_empty_ua_probe = str_starts_with($empty_ua_path, '/wp-admin/')
                             || $empty_ua_path === '/wp-admin'
                             || str_starts_with($empty_ua_path, '/wp-includes/')

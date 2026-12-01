@@ -294,24 +294,54 @@ class CommerceSessionGuard {
             }
         }
 
-        $parsed_path  = strtolower(wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
-        $query_string = isset($_SERVER['QUERY_STRING']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING']))) : '';
+        $raw_path = (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
+        $parsed_path = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')
+            ? strtolower(\WebCareProScanner\Core\CanonicalRouteParser::normalize_path($raw_path))
+            : strtolower((string) preg_replace('#/+#', '/', rawurldecode($raw_path)));
 
-        // 1. Direct E-Commerce AJAX & API parameters
-        if (str_contains($uri, 'wc-ajax=') || str_contains($query_string, 'wc-ajax=')) {
-            return true;
-        }
-        if (str_contains($uri, 'wc-api=') || str_contains($query_string, 'wc-api=')) {
-            return true;
-        }
-        if (str_contains($uri, 'surecart_action=') || str_contains($query_string, 'surecart_action=')) {
-            return true;
-        }
-        if (str_contains($uri, 'give-api=') || str_contains($query_string, 'give-api=')) {
-            return true;
+        // System/auth endpoints must NEVER inherit commerce or membership exemptions via query strings
+        if (
+            $parsed_path === '/wp-login.php'
+            || $parsed_path === '/xmlrpc.php'
+            || str_starts_with($parsed_path, '/wp-json/wp/v2/')
+            || (str_starts_with($parsed_path, '/wp-admin/') && $parsed_path !== '/wp-admin/admin-ajax.php')
+        ) {
+            return false;
         }
 
-        // 2. REST API Store, Cart, Profile & Webhook Endpoints
+        $parsed_query = [];
+        $raw_query = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?? '');
+        if ($raw_query !== '') {
+            parse_str($raw_query, $parsed_query);
+        }
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $merged_query = array_merge($parsed_query, is_array($_GET) ? $_GET : []);
+
+        $is_storefront_or_root_path = (
+            $parsed_path === '/'
+            || $parsed_path === '/index.php'
+            || (bool) preg_match('#^/(?:shop|product|product-category|cart|checkout|my-account|order-received|member-account|membership-account|membership-checkout|register-membership|user-profile|my-profile|client-portal|donations|donate|give)(?:/|$)#', $parsed_path)
+        );
+
+        // 1. Direct E-Commerce AJAX & API parameters (strictly bound to canonical storefront/root paths)
+        if ($is_storefront_or_root_path) {
+            if (!empty($merged_query['wc-ajax']) && is_string($merged_query['wc-ajax'])) {
+                return true;
+            }
+            if (!empty($merged_query['surecart_action']) && is_string($merged_query['surecart_action'])) {
+                return true;
+            }
+            if (!empty($merged_query['give-api']) && is_string($merged_query['give-api'])) {
+                return true;
+            }
+            // WooCommerce wc-api listener callbacks require POST on storefront/root path
+            $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
+            if ($req_method === 'POST' && !empty($merged_query['wc-api']) && is_string($merged_query['wc-api'])) {
+                return true;
+            }
+        }
+
+        // 2. REST API Store, Cart, Profile & Webhook Endpoints (strictly prefix-anchored)
         $commerce_rest_prefixes = [
             '/wp-json/wc/store/',
             '/wp-json/wc/v3/',
@@ -338,29 +368,29 @@ class CommerceSessionGuard {
             '/wp-json/youzify/',
         ];
         foreach ($commerce_rest_prefixes as $prefix) {
-            if (str_contains($parsed_path, $prefix)) {
+            if (str_starts_with($parsed_path, $prefix)) {
                 return true;
             }
         }
 
-        // 3. Typical Store, Cart, Checkout, Profile, and Member Portal URI slugs
+        // 3. Typical Store, Cart, Checkout, Profile, and Member Portal URI slugs (leading segment anchored)
         $store_slug_patterns = [
-            '/\/shop(\/|$)/i',
-            '/\/product(\/|$)/i',
-            '/\/cart(\/|$)/i',
-            '/\/checkout(\/|$)/i',
-            '/\/my-account(\/|$)/i',
-            '/\/order-received(\/|$)/i',
-            '/\/member-account(\/|$)/i',
-            '/\/membership-account(\/|$)/i',
-            '/\/membership-checkout(\/|$)/i',
-            '/\/register-membership(\/|$)/i',
-            '/\/user-profile(\/|$)/i',
-            '/\/my-profile(\/|$)/i',
-            '/\/client-portal(\/|$)/i',
-            '/\/donations(\/|$)/i',
-            '/\/donate(\/|$)/i',
-            '/\/give(\/|$)/i',
+            '#^/shop(?:/|$)#i',
+            '#^/product(?:/|$)#i',
+            '#^/cart(?:/|$)#i',
+            '#^/checkout(?:/|$)#i',
+            '#^/my-account(?:/|$)#i',
+            '#^/order-received(?:/|$)#i',
+            '#^/member-account(?:/|$)#i',
+            '#^/membership-account(?:/|$)#i',
+            '#^/membership-checkout(?:/|$)#i',
+            '#^/register-membership(?:/|$)#i',
+            '#^/user-profile(?:/|$)#i',
+            '#^/my-profile(?:/|$)#i',
+            '#^/client-portal(?:/|$)#i',
+            '#^/donations(?:/|$)#i',
+            '#^/donate(?:/|$)#i',
+            '#^/give(?:/|$)#i',
         ];
         foreach ($store_slug_patterns as $spat) {
             if (preg_match($spat, $parsed_path)) {
@@ -368,32 +398,7 @@ class CommerceSessionGuard {
             }
         }
 
-        // 4. Payment Gateway Webhook Identifiers in Query String
-        $gateway_webhook_signals = [
-            'wc_stripe_webhook',
-            'wc_square_webhook',
-            'mollie_webhook',
-            'paypal_ipn',
-            'ipn_listener',
-            'payment_listener',
-            'razorpay_webhook',
-            'paystack_webhook',
-            'klarna_notification',
-            'edd-listener',
-            'authorizenet_silent_post',
-            'wc_gateway_authorizenet',
-            'surecart_webhook',
-            'give_webhook',
-            'fluentcart_webhook',
-            'simple_pay_webhook',
-        ];
-        foreach ($gateway_webhook_signals as $signal) {
-            if (str_contains($query_string, $signal) || str_contains($uri, $signal)) {
-                return true;
-            }
-        }
-
-        // 5. Cryptographic Payment Gateway Webhook Signatures
+        // 4. Verified Payment Gateway Provider IPs & Cryptographic Webhook Verification
         $client_ip = ClientIpResolver::get_client_ip();
         $is_verified_stripe_ip = in_array($client_ip, self::STRIPE_WEBHOOK_IPS, true) || in_array($client_ip, ['54.241.31.102', '54.241.34.107'], true);
         $is_verified_paypal_ip = false;
@@ -404,27 +409,44 @@ class CommerceSessionGuard {
             }
         }
 
-        if ($is_verified_stripe_ip || $is_verified_paypal_ip) {
+        $is_recognized_webhook_path = $is_storefront_or_root_path
+            || str_starts_with($parsed_path, '/wp-json/mollie/')
+            || str_starts_with($parsed_path, '/wp-json/square/')
+            || str_starts_with($parsed_path, '/wp-json/surecart/')
+            || str_starts_with($parsed_path, '/wp-json/stripe/')
+            || str_starts_with($parsed_path, '/wp-json/wc-stripe/')
+            || str_starts_with($parsed_path, '/wp-json/wc/');
+
+        if ($is_recognized_webhook_path && ($is_verified_stripe_ip || $is_verified_paypal_ip)) {
             return true;
         }
 
-        $is_webhook_endpoint = (
-            str_contains($parsed_path, '/wp-json/mollie')
-            || str_contains($parsed_path, '/wp-json/square')
-            || str_contains($parsed_path, '/wp-json/surecart')
-            || str_contains($uri, 'wc-api=')
-            || str_contains($query_string, 'wc-api=')
-        );
-
-        if ($is_webhook_endpoint && (
-            !empty($_SERVER['HTTP_X_SQUARE_HMACSHA256_SIGNATURE'])
-            || !empty($_SERVER['HTTP_X_WC_WEBHOOK_SIGNATURE'])
-            || !empty($_SERVER['HTTP_X_RAZORPAY_SIGNATURE'])
-            || !empty($_SERVER['HTTP_X_SHOPIFY_HMAC_SHA256'])
-            || !empty($_SERVER['HTTP_X_MOLLIE_SIGNATURE'])
-            || !empty($_SERVER['HTTP_X_SURECART_SIGNATURE'])
-        )) {
-            return true;
+        // Unverified webhook signature headers NEVER grant an exemption on header presence alone.
+        // Require a verified Stripe webhook HMAC + timestamp tolerance when configured.
+        if (
+            $is_recognized_webhook_path
+            && defined('STRIPE_WEBHOOK_SECRET')
+            && is_string(STRIPE_WEBHOOK_SECRET)
+            && STRIPE_WEBHOOK_SECRET !== ''
+            && !empty($_SERVER['HTTP_STRIPE_SIGNATURE'])
+        ) {
+            $raw_sig = sanitize_text_field(wp_unslash($_SERVER['HTTP_STRIPE_SIGNATURE']));
+            $sig_parts = [];
+            foreach (explode(',', $raw_sig) as $part) {
+                $kv = explode('=', trim($part), 2);
+                if (count($kv) === 2) {
+                    $sig_parts[trim($kv[0])] = trim($kv[1]);
+                }
+            }
+            $ts = isset($sig_parts['t']) ? (int) $sig_parts['t'] : 0;
+            $v1 = $sig_parts['v1'] ?? '';
+            if ($ts > 0 && $v1 !== '' && abs(time() - $ts) <= 300) {
+                $raw_body = RequestBodyReader::get_bounded_body(262144);
+                $expected = hash_hmac('sha256', "{$ts}.{$raw_body}", STRIPE_WEBHOOK_SECRET);
+                if (hash_equals($expected, $v1)) {
+                    return true;
+                }
+            }
         }
 
         return false;
@@ -439,92 +461,105 @@ class CommerceSessionGuard {
      * @return bool
      */
     public static function is_form_submission_request(string $uri): bool {
-        $parsed_path  = strtolower(wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
-        $query_string = isset($_SERVER['QUERY_STRING']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING']))) : '';
+        $raw_path = (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
+        $parsed_path = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')
+            ? strtolower(\WebCareProScanner\Core\CanonicalRouteParser::normalize_path($raw_path))
+            : strtolower((string) preg_replace('#/+#', '/', rawurldecode($raw_path)));
         $req_method   = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
 
         $is_submit_method = in_array($req_method, ['POST', 'PUT', 'PATCH'], true);
-
-        // 1. Contact Form 7 (CF7) REST API & Feedback Routes
-        if (str_contains($parsed_path, '/contact-form-7/v1/contact-forms/') || str_contains($uri, 'contact-form-7/v1')) {
-            return true;
+        if (!$is_submit_method) {
+            return false;
         }
-        if (str_contains($query_string, 'contact-form-7') || str_contains($query_string, '_wpcf7')) {
+
+        // System, auth, core REST user/post routes, and direct plugin/theme PHP files must NEVER inherit form exemptions
+        if (
+            $parsed_path === '/wp-login.php'
+            || $parsed_path === '/xmlrpc.php'
+            || str_starts_with($parsed_path, '/wp-json/wp/v2/')
+            || str_starts_with($parsed_path, '/wp-content/')
+            || (str_starts_with($parsed_path, '/wp-admin/') && $parsed_path !== '/wp-admin/admin-ajax.php' && $parsed_path !== '/wp-admin/admin-post.php')
+        ) {
+            return false;
+        }
+
+        $is_admin_ajax = ($parsed_path === '/wp-admin/admin-ajax.php');
+
+        // 1. Contact Form 7 (CF7) REST API Feedback Routes
+        if (str_starts_with($parsed_path, '/wp-json/contact-form-7/v1/contact-forms/')) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['_wpcf7']) || !empty($_POST['_wpcf7_version']) || !empty($_POST['_wpcf7_unit_tag'])) {
+        if (!$is_admin_ajax && (!empty($_POST['_wpcf7']) && !empty($_POST['_wpcf7_unit_tag']))) {
             return true;
         }
 
         // 2. WPForms AJAX & REST Submissions
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        $action = isset($_POST['action']) ? sanitize_text_field(wp_unslash($_POST['action'])) : (isset($_GET['action']) ? sanitize_text_field(wp_unslash($_GET['action'])) : '');
-        if ($action === 'wpforms_submit' || $action === 'wpforms_form_submit' || $action === 'wpforms_file_upload') {
+        $action = isset($_POST['action']) ? sanitize_text_field(wp_unslash($_POST['action'])) : '';
+        if ($is_admin_ajax && in_array($action, ['wpforms_submit', 'wpforms_form_submit', 'wpforms_file_upload'], true)) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['wpforms']) && is_array($_POST['wpforms'])) {
+        if (!$is_admin_ajax && !empty($_POST['wpforms']) && is_array($_POST['wpforms']) && !empty($_POST['wpforms']['id'])) {
             return true;
         }
-        if (str_contains($parsed_path, '/wp-json/wpforms/')) {
+        if (str_starts_with($parsed_path, '/wp-json/wpforms/')) {
             return true;
         }
 
         // 3. Fluent Forms AJAX & REST Submissions
-        if ($action === 'fluentform_submit' || $action === 'fluentform_file_upload' || $action === 'fluentform_form_submit') {
+        if ($is_admin_ajax && in_array($action, ['fluentform_submit', 'fluentform_file_upload', 'fluentform_form_submit'], true)) {
             return true;
         }
-        if (str_contains($parsed_path, '/wp-json/fluentform/v1/')) {
+        if (str_starts_with($parsed_path, '/wp-json/fluentform/v1/')) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['fluent_forms_nonce']) || !empty($_POST['__fluent_form_embded_post_id'])) {
+        if (!$is_admin_ajax && !empty($_POST['fluent_forms_nonce']) && !empty($_POST['__fluent_form_embded_post_id'])) {
             return true;
         }
 
         // 4. Gravity Forms AJAX & Standard Submissions
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['gform_submit']) || !empty($_POST['gform_ajax']) || (isset($_POST['is_submit_']) && is_numeric($_POST['is_submit_']))) {
+        if (!$is_admin_ajax && (!empty($_POST['gform_submit']) || !empty($_POST['gform_ajax']))) {
             return true;
         }
-        if (str_contains($parsed_path, '/wp-json/gf/v2/')) {
+        if (str_starts_with($parsed_path, '/wp-json/gf/v2/')) {
             return true;
         }
 
         // 5. Ninja Forms AJAX Submissions
-        if ($action === 'nf_ajax_submit' || $action === 'ninja_forms_ajax_submit' || $action === 'nf_async_upload') {
+        if ($is_admin_ajax && in_array($action, ['nf_ajax_submit', 'ninja_forms_ajax_submit', 'nf_async_upload'], true)) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['nf_form_id']) || !empty($_POST['ninja_forms_form_id'])) {
+        if (!$is_admin_ajax && (!empty($_POST['nf_form_id']) || !empty($_POST['ninja_forms_form_id']))) {
             return true;
         }
 
         // 6. Formidable Forms Submissions
-        if ($action === 'frm_entries_create' || $action === 'frm_entries_update' || $action === 'frm_forms_preview') {
+        if ($is_admin_ajax && in_array($action, ['frm_entries_create', 'frm_entries_update'], true)) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!empty($_POST['frm_action']) || !empty($_POST['form_id']) && isset($_POST['frm_hide_fields_'])) {
+        if (!$is_admin_ajax && !empty($_POST['frm_action']) && !empty($_POST['form_id'])) {
             return true;
         }
 
-        // 7. WS Form, HappyForms, Kali Forms & Everest Forms
-        if ($action === 'wsf_submit' || $action === 'happyforms_message' || $action === 'everest_forms_ajax_submit') {
+        // 7. WS Form, HappyForms & Everest Forms
+        if ($is_admin_ajax && in_array($action, ['wsf_submit', 'happyforms_message', 'everest_forms_ajax_submit'], true)) {
             return true;
         }
-        if (str_contains($parsed_path, '/wp-json/ws-form/') || str_contains($parsed_path, '/wp-json/everest-forms/')) {
+        if (str_starts_with($parsed_path, '/wp-json/ws-form/') || str_starts_with($parsed_path, '/wp-json/everest-forms/')) {
             return true;
         }
 
-        // 8. General Generic Form POST detection with verified nonces/honeytokens
-        if ($is_submit_method) {
+        // 8. Admin-Post Generic Verified Form POST detection
+        if ($parsed_path === '/wp-admin/admin-post.php') {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
             if (!empty($_POST['_wp_http_referer']) && (!empty($_POST['form_id']) || !empty($_POST['form_token']) || !empty($_POST['_wpnonce']))) {
-                if (str_contains($parsed_path, '/wp-admin/admin-post.php')) {
-                    return true;
-                }
+                return true;
             }
         }
 

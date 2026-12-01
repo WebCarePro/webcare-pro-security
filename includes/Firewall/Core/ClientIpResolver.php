@@ -26,9 +26,16 @@ class ClientIpResolver {
     private static ?string $real_ip = null;
 
     /**
-     * Immutable TCP connecting peer IP before any normalization occurs.
+     * Immutable direct connecting peer IP resolved during get_client_ip().
      */
     private static ?string $connecting_peer_ip = null;
+
+    /**
+     * Shared proxy-trust contract state for downstream WAF evaluators & Micro-WAF parity.
+     */
+    public static string $remote_peer_ip = '';
+    public static string $verified_client_ip = '';
+    public static string $proxy_trust_state = 'direct'; // 'direct' | 'trusted_cf' | 'trusted_proxy' | 'unverified_cf'
 
     /**
      * Get the immutable direct TCP connecting peer IP.
@@ -56,6 +63,58 @@ class ClientIpResolver {
     public static function reset_cache(): void {
         self::$real_ip = null;
         self::$connecting_peer_ip = null;
+        self::$remote_peer_ip = '';
+        self::$verified_client_ip = '';
+        self::$proxy_trust_state = 'direct';
+    }
+
+    /**
+     * Expose the structured shared proxy trust contract for diagnostics and evaluators.
+     *
+     * @return array{remote_peer_ip:string,verified_client_ip:string,proxy_trust_state:string}
+     */
+    public static function get_trust_contract(): array {
+        $resolved = self::get_client_ip();
+        return [
+            'remote_peer_ip'     => self::$remote_peer_ip !== '' ? self::$remote_peer_ip : $resolved,
+            'verified_client_ip' => self::$verified_client_ip,
+            'proxy_trust_state'  => self::$proxy_trust_state,
+        ];
+    }
+
+    /**
+     * Return false when peer claims Cloudflare proxy identity but trust/origin secret verification failed.
+     */
+    public static function is_client_identity_verified(): bool {
+        if (self::$real_ip === null) {
+            self::get_client_ip();
+        }
+        return self::$proxy_trust_state !== 'unverified_cf';
+    }
+
+    /**
+     * Shared constant-time origin secret check reused by get_client_ip() and is_trusted_cloudflare_request().
+     */
+    public static function verify_cloudflare_origin_secret(string $cf_origin_secret): bool {
+        if ($cf_origin_secret === '') {
+            return true;
+        }
+        $incoming_secret = '';
+        foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
+            if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes are length/control-char validated without lossy sanitization before hash_equals()
+                $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
+                if ($candidate_secret !== '') {
+                    $incoming_secret = $candidate_secret;
+                    break;
+                }
+            }
+        }
+        $sec_len = strlen($incoming_secret);
+        if ($sec_len === 0 || $sec_len > 512 || preg_match('/[\x00-\x1F\x7F]/', $incoming_secret) === 1) {
+            return false;
+        }
+        return hash_equals($cf_origin_secret, $incoming_secret);
     }
 
     /**
@@ -113,10 +172,14 @@ class ClientIpResolver {
             $remote_addr = '127.0.0.1';
         }
 
+        self::$remote_peer_ip = $remote_addr;
+
         // DEFENSE: If REMOTE_ADDR is NOT a trusted proxy, forwarding headers MUST NOT be trusted.
         // Return REMOTE_ADDR directly to prevent spoofing of allowlists, rate limiters, and logs.
         if (!self::is_trusted_proxy($remote_addr)) {
             self::$real_ip = $remote_addr;
+            self::$verified_client_ip = $remote_addr;
+            self::$proxy_trust_state = 'direct';
             return self::$real_ip;
         }
 
@@ -134,43 +197,42 @@ class ClientIpResolver {
             $cf_trusted = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
         }
 
-        // If origin secret is configured, require matching header via timing-attack safe comparison
-        // Unslash and validate byte bounds ONLY (preserve exact special / percent-encoded characters)
-        if ($cf_trusted && $cf_origin_secret !== '') {
-            $incoming_secret = '';
-            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
-                if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
-                    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes are length/control-char validated without lossy sanitization before hash_equals()
-                    $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
-                    if ($candidate_secret !== '') {
-                        $incoming_secret = $candidate_secret;
-                        break;
+        $origin_secret_failed = false;
+        if ($cf_trusted && $cf_origin_secret !== '' && !self::verify_cloudflare_origin_secret($cf_origin_secret)) {
+            $cf_trusted = false;
+            $origin_secret_failed = true;
+        }
+
+        // Strict Cloudflare peer boundary:
+        // When peer IP belongs to Cloudflare, NEVER fall through to X-Forwarded-For if CF trust/secret failed.
+        if (self::is_cloudflare_ip($remote_addr)) {
+            if ($cf_trusted && !empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
+                $cf_ip = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP'])));
+                if (stripos($cf_ip, '::ffff:') === 0) {
+                    $mapped_cf = substr($cf_ip, 7);
+                    if (filter_var($mapped_cf, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                        $cf_ip = $mapped_cf;
                     }
                 }
-            }
-            $sec_len = strlen($incoming_secret);
-            $valid_secret_shape = ($sec_len > 0 && $sec_len <= 512 && preg_match('/[\x00-\x1F\x7F]/', $incoming_secret) !== 1);
-            if (!$valid_secret_shape || !hash_equals($cf_origin_secret, $incoming_secret)) {
-                $cf_trusted = false;
-            }
-        }
-
-        // Priority 1: Cloudflare CF-Connecting-IP (ONLY if trust mode allows AND connecting peer is a verified Cloudflare proxy IP)
-        if ($cf_trusted && !empty($_SERVER['HTTP_CF_CONNECTING_IP']) && self::is_cloudflare_ip($remote_addr)) {
-            $cf_ip = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP'])));
-            if (stripos($cf_ip, '::ffff:') === 0) {
-                $mapped_cf = substr($cf_ip, 7);
-                if (filter_var($mapped_cf, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                    $cf_ip = $mapped_cf;
+                if (filter_var($cf_ip, FILTER_VALIDATE_IP)) {
+                    self::$real_ip = $cf_ip;
+                    self::$verified_client_ip = $cf_ip;
+                    self::$proxy_trust_state = 'trusted_cf';
+                    return self::$real_ip;
                 }
             }
-            if (filter_var($cf_ip, FILTER_VALIDATE_IP)) {
-                $resolved_ip = $cf_ip;
-            }
+
+            $has_cf_hdr = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
+            self::$proxy_trust_state = ($origin_secret_failed || ($has_cf_hdr && $cf_trust_mode !== 'disabled'))
+                ? 'unverified_cf'
+                : 'direct';
+            self::$real_ip = $remote_addr;
+            self::$verified_client_ip = '';
+            return self::$real_ip;
         }
 
-        // Priority 2: X-Forwarded-For (Multi-proxy chain defense: reverse order traversal)
-        if (empty($resolved_ip) && !empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
+        // Priority 2: X-Forwarded-For for explicitly configured non-Cloudflare custom proxies (reverse order traversal)
+        if (!empty($_SERVER['HTTP_X_FORWARDED_FOR'])) {
             $raw_xff = sanitize_text_field(wp_unslash($_SERVER['HTTP_X_FORWARDED_FOR']));
             $parts = array_map('sanitize_text_field', array_map('trim', explode(',', $raw_xff)));
             $reversed = array_reverse($parts);
@@ -197,6 +259,8 @@ class ClientIpResolver {
                 self::$real_ip = $mapped_final;
             }
         }
+        self::$verified_client_ip = self::$real_ip;
+        self::$proxy_trust_state  = $resolved_ip !== '' ? 'trusted_proxy' : 'direct';
         return self::$real_ip;
     }
 
@@ -207,6 +271,9 @@ class ClientIpResolver {
      */
     public static function reset_client_ip_cache(): void {
         self::$real_ip = null;
+        self::$remote_peer_ip = '';
+        self::$verified_client_ip = '';
+        self::$proxy_trust_state = 'direct';
     }
 
     /**
@@ -245,25 +312,8 @@ class ClientIpResolver {
             }
         }
 
-        if ($cf_origin_secret !== '') {
-            $incoming_secret = '';
-            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
-                if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
-                    // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes are length/control-char validated before hash_equals()
-                    $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
-                    if ($candidate_secret !== '') {
-                        $incoming_secret = $candidate_secret;
-                        break;
-                    }
-                }
-            }
-            $sec_len = strlen($incoming_secret);
-            if ($sec_len === 0 || $sec_len > 512 || preg_match('/[\x00-\x1F\x7F]/', $incoming_secret) === 1) {
-                return false;
-            }
-            if (!hash_equals($cf_origin_secret, $incoming_secret)) {
-                return false;
-            }
+        if ($cf_origin_secret !== '' && !self::verify_cloudflare_origin_secret($cf_origin_secret)) {
+            return false;
         }
 
         return true;

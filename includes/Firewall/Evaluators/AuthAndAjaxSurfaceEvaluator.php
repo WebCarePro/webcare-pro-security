@@ -180,7 +180,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                 'woocommerce_add_to_cart',
             ], true);
 
-            $is_form_submission = !empty($settings['waf_forms_safe_mode']) && (
+            $is_submit_method = in_array(strtoupper($ctx->method), ['POST', 'PUT', 'PATCH'], true);
+            $is_form_submission = $is_submit_method && !empty($settings['waf_forms_safe_mode']) && (
                 CommerceSessionGuard::is_form_submission_request($request_uri) ||
                 in_array($ajax_action, [
                     'wpforms_submit',

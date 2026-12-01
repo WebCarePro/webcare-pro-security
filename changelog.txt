@@ -1,4 +1,9 @@
 ﻿v:0.0.1 - 2026-12-01
+- Release Group 1 Security Hardening — Trust Boundaries & SQL RASP (`RuntimeSqlRaspEngine.php`, `CommerceSessionGuard.php`, `ProtocolAndBotEvaluator.php`, `AuthAndAjaxSurfaceEvaluator.php`, `ClientIpResolver.php`, `MicroWafCompiler.php`):
+  * Closed authenticated non-admin SQL RASP bypass so logged-in Subscribers and Customers remain subject to cross-user, privileged-account, and verified password-transition checks while preserving verified WooCommerce checkout login (`WC_Form_Handler`) and verified self-service flows.
+  * Added a bounded MySQL 8.4 structural DML parser (`parse_outer_dml_statement()`) handling nested/recursive CTEs (`WITH ... UPDATE/DELETE`), DML modifiers (`LOW_PRIORITY`, `DELAYED`, `HIGH_PRIORITY`, `QUICK`, `IGNORE`), and quoted/schema-qualified tables on `users`, `options`, and mass `posts` protections.
+  * Tightened `CommerceSessionGuard` and evaluators so arbitrary query/POST substrings (`?wc-api=`, `?wc-ajax=`, `_wpcf7`, `contact-form-7`) and unverified webhook signature headers never grant WAF/empty-UA/AJAX exemptions, and normalized Dormant Surface paths through `CanonicalRouteParser`.
+  * Unified the shared Cloudflare proxy trust contract (`remote_peer_ip`, `verified_client_ip`, `proxy_trust_state`) across `ClientIpResolver` and `MicroWafCompiler`, blocking `X-Forwarded-For` fallthrough on untrusted/secret-failed Cloudflare peers and enforcing origin-secret HMAC parity in preload.
 - Moved Search Engines Tab into Firewall More Tools Dropdown (`src/FirewallPage.tsx`, `src/WafLogsPage.tsx`):
   * Moved the `Search Engines` (`crawlers`) tab button from the top-level tab strip into the `More Tools` dropdown menu on Firewall pages and added `Search Engines` to the `Advanced Modules` dropdown on `webcare-pro-logs` so it remains accessible across all firewall and logs pages.
 - Fixed WooCommerce Checkout Login False Positive in SQL RASP (`RuntimeSqlRaspEngine.php`):
