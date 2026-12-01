@@ -25,6 +25,8 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
         AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
         AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
         AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
         $this->testUploadDir = sys_get_temp_dir() . '/webcare_test_rl_' . bin2hex(random_bytes(6));
         $GLOBALS['wp_mock_upload_dir'] = $this->testUploadDir;
         $GLOBALS['wp_mock_options'] = [];
@@ -38,6 +40,8 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
         AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
         AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
         AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
         if (!empty($this->testUploadDir) && is_dir($this->testUploadDir)) {
             $this->recursiveRmdir($this->testUploadDir);
         }
@@ -294,5 +298,54 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
 
         $recoveredTicket = AdaptiveRateLimiter::consume_atomic_ticket('affwp_conv_ticket', 'keep_ticket_1');
         $this->assertSame(['visit_id' => 11], $recoveredTicket);
+    }
+
+    /**
+     * Verify owner-tokenized reserve/commit/release prevents cross-transaction tampering while permitting
+     * clean rollback and recovery when a downstream transaction step fails.
+     */
+    public function test_recoverable_reserve_commit_release_protects_other_transaction_claims(): void {
+        $GLOBALS['wp_mock_ext_object_cache'] = false;
+
+        $tx1 = 'tx_alpha_1111';
+        $tx2 = 'tx_beta_2222';
+        $tx3 = 'tx_gamma_3333';
+
+        // 1) Reserve single-use claim under $tx1; $tx2 cannot overwrite OR release $tx1's claim
+        $res1 = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx1, 3600, 15);
+        $this->assertTrue($res1['claimed']);
+        $res2 = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx2, 3600, 15);
+        $this->assertFalse($res2['claimed']);
+        $this->assertSame('already_claimed', $res2['reason']);
+        $this->assertFalse(AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx2));
+        $this->assertFalse(AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx2, 3600));
+
+        // 2) Releasing with matching $tx1 frees claim cleanly; then $tx3 can reserve and commit permanently
+        $this->assertTrue(AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx1));
+        $res3 = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx3, 3600, 15);
+        $this->assertTrue($res3['claimed']);
+        $this->assertTrue(AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', 'hash_abc', $tx3, 3600));
+
+        $afterCommit = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', 'hash_abc', 3600);
+        $this->assertFalse($afterCommit['claimed']);
+        $this->assertSame('already_claimed', $afterCommit['reason']);
+
+        // 3) Ticket lease isolation: concurrent $tx2 sees 'in_flight' and cannot release/commit $tx1's lease
+        $this->assertTrue(AdaptiveRateLimiter::store_atomic_ticket('affwp_conv_ticket', 'tkt_xyz', ['visit_id' => 55], 600));
+        $lease1 = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', 'tkt_xyz', $tx1, 15);
+        $this->assertSame('acquired', $lease1['status']);
+        $this->assertSame(['visit_id' => 55], $lease1['payload']);
+
+        $lease2 = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', 'tkt_xyz', $tx2, 15);
+        $this->assertSame('in_flight', $lease2['status']);
+        $this->assertFalse(AdaptiveRateLimiter::release_atomic_ticket('affwp_conv_ticket', 'tkt_xyz', $tx2));
+        $this->assertFalse(AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', 'tkt_xyz', $tx2));
+
+        // Release $tx1 -> $tx3 retries and acquires intact payload -> commit consumes permanently
+        $this->assertTrue(AdaptiveRateLimiter::release_atomic_ticket('affwp_conv_ticket', 'tkt_xyz', $tx1));
+        $lease3 = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', 'tkt_xyz', $tx3, 15);
+        $this->assertSame('acquired', $lease3['status']);
+        $this->assertTrue(AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', 'tkt_xyz', $tx3));
+        $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', 'tkt_xyz', $tx1, 15)['status']);
     }
 }

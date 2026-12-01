@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T00:30:38.256Z",
+  "generated_at": "2026-12-01T00:47:54.600Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -504,8 +504,8 @@
       "size": 25393
     },
     "includes/Firewall/AdaptiveRateLimiter.php": {
-      "sha256": "59ed16fda4ff307e3dd3a2764523d9ea43778d17f3f3f00ba7b1b830a427bb2e",
-      "size": 53357
+      "sha256": "9753fb35ea2400afa38b02461e71a3628af24ab7e43401dfb77059587640ae79",
+      "size": 65898
     },
     "includes/Firewall/BotReconDefense.php": {
       "sha256": "4ec6c2a0f46b5b0117d68ad1ae9e94038611c37e7856ae19ed863c335ad2f2ca",
@@ -556,8 +556,8 @@
       "size": 25826
     },
     "includes/Firewall/Core/AffiliateSecurityEngine.php": {
-      "sha256": "50bed70cd27fe555e480d5981a564a0e6cec40523a0759dbeaf383eed3f4e33b",
-      "size": 109855
+      "sha256": "46e11ce3f0dde2d97e8f92c5d5c0a15854b3c74b88daf58d55b3c567eb4f252f",
+      "size": 118458
     },
     "includes/Firewall/Core/AllowlistManager.php": {
       "sha256": "a19080512978185646ee2eb8872f7ff3223df5aac2460da85400703dcf9744d0",

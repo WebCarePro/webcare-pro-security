@@ -1506,9 +1506,15 @@ class AffiliateSecurityEngine {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Server-side render provenance inspection only
         $url_amount = isset($_REQUEST['amount']);
         $allow_dynamic_amount = !empty($settings['waf_affiliate_allow_dynamic_conversion_amount']);
-        $order_verified = self::has_verified_commerce_order($args, $visit_id);
+        $order_check    = self::inspect_commerce_order_attribution($args, $visit_id);
+        $order_verified = $order_check['attributed'];
 
         if ($url_status) {
+            return;
+        }
+        // If conversion args reference an actual WooCommerce/EDD order on disk, never mint a render ticket
+        // unless that order is verified for this exact signed visit (prevents old order revisits earning new commissions).
+        if ($order_check['exists'] && !$order_verified) {
             return;
         }
         if ($url_amount && !$allow_dynamic_amount && !$order_verified) {
@@ -1593,62 +1599,116 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Check whether conversion fields match a paid/processing WooCommerce or EDD order
-     * explicitly attributed to the submitting signed visit ID or authenticated session/owner.
+     * Resolve UTC creation timestamp (Unix seconds) for an AffiliateWP visit when available.
+     */
+    private static function resolve_visit_created_timestamp(int $visit_id): int {
+        if ($visit_id <= 0) {
+            return 0;
+        }
+        $visit = null;
+        if (function_exists('affwp_get_visit')) {
+            $visit = affwp_get_visit($visit_id);
+        } elseif (function_exists('affiliate_wp')) {
+            try {
+                $affwp = affiliate_wp();
+                if (is_object($affwp) && isset($affwp->visits) && is_object($affwp->visits) && method_exists($affwp->visits, 'get')) {
+                    $visit = $affwp->visits->get($visit_id);
+                }
+            } catch (\Throwable $e) {
+                $visit = null;
+            }
+        }
+        if (!is_object($visit)) {
+            return 0;
+        }
+        if (isset($visit->created_ts) && is_numeric($visit->created_ts)) {
+            return (int) $visit->created_ts;
+        }
+        if (!empty($visit->date) && is_string($visit->date)) {
+            $raw = trim($visit->date);
+            $ts  = strtotime($raw . ((str_ends_with($raw, 'Z') || str_contains($raw, '+')) ? '' : ' UTC'));
+            return $ts !== false ? $ts : 0;
+        }
+        return 0;
+    }
+
+    /**
+     * Inspect whether conversion fields reference an existing WooCommerce or EDD order, and whether
+     * that order is strictly transaction-bound to $visit_id (never accepting customer ownership alone
+     * or visit-only session values unrelated to $order_id).
      *
      * @param array<string, mixed> $fields
+     * @return array{exists: bool, attributed: bool}
      */
-    private static function has_verified_commerce_order(array $fields, int $visit_id = 0): bool {
-        if ($visit_id <= 0) {
-            return false;
-        }
-
+    private static function inspect_commerce_order_attribution(array $fields, int $visit_id = 0): array {
         $context   = strtolower(trim((string) ($fields['context'] ?? '')));
         $reference = trim((string) ($fields['reference'] ?? ''));
         $amount    = is_numeric($fields['amount'] ?? null) ? (float) $fields['amount'] : null;
 
         if ($reference === '' || !ctype_digit($reference)) {
-            return false;
+            return ['exists' => false, 'attributed' => false];
         }
         $order_id = (int) $reference;
         if ($order_id <= 0) {
-            return false;
+            return ['exists' => false, 'attributed' => false];
         }
 
         $current_user_id = (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('get_current_user_id'))
             ? (int) get_current_user_id()
             : 0;
+        $visit_ts = $visit_id > 0 ? self::resolve_visit_created_timestamp($visit_id) : 0;
+        $order_exists = false;
 
         if (($context === '' || $context === 'woocommerce') && function_exists('wc_get_order')) {
             $order = wc_get_order($order_id);
             if (is_object($order) && method_exists($order, 'get_status') && method_exists($order, 'get_total')) {
+                $order_exists = true;
+                if ($visit_id <= 0) {
+                    return ['exists' => true, 'attributed' => false];
+                }
+
                 $status = strtolower((string) $order->get_status());
-                if (in_array($status, ['processing', 'completed', 'on-hold'], true)) {
-                    if ($amount === null || abs((float) $order->get_total() - $amount) <= 0.05) {
-                        $meta_visit_id = method_exists($order, 'get_meta')
-                            ? (int) $order->get_meta('_affwp_visit_id', true)
-                            : (function_exists('get_post_meta') ? (int) get_post_meta($order_id, '_affwp_visit_id', true) : 0);
+                if (in_array($status, ['processing', 'completed', 'on-hold'], true)
+                    && ($amount === null || abs((float) $order->get_total() - $amount) <= 0.05)
+                ) {
+                    $order_customer_id = method_exists($order, 'get_customer_id') ? (int) $order->get_customer_id() : 0;
+                    if ($order_customer_id > 0 && $current_user_id > 0 && $order_customer_id !== $current_user_id) {
+                        return ['exists' => true, 'attributed' => false];
+                    }
 
-                        if ($meta_visit_id > 0 && $meta_visit_id !== $visit_id) {
-                            return false;
+                    $order_ts = 0;
+                    if (isset($order->created_ts) && is_numeric($order->created_ts)) {
+                        $order_ts = (int) $order->created_ts;
+                    } elseif (method_exists($order, 'get_date_created')) {
+                        $created = $order->get_date_created();
+                        if (is_object($created) && method_exists($created, 'getTimestamp')) {
+                            $order_ts = (int) $created->getTimestamp();
                         }
-                        if ($meta_visit_id === $visit_id) {
-                            return true;
-                        }
+                    }
+                    if ($order_ts > 0 && $visit_ts > 0 && ($order_ts + 60) < $visit_ts) {
+                        return ['exists' => true, 'attributed' => false];
+                    }
 
-                        if ($current_user_id > 0 && method_exists($order, 'get_customer_id') && (int) $order->get_customer_id() === $current_user_id) {
-                            return true;
-                        }
+                    $meta_visit_id = method_exists($order, 'get_meta')
+                        ? (int) $order->get_meta('_affwp_visit_id', true)
+                        : (function_exists('get_post_meta') ? (int) get_post_meta($order_id, '_affwp_visit_id', true) : 0);
 
-                        if (function_exists('WC')) {
-                            $wc = WC();
-                            if (is_object($wc) && isset($wc->session) && is_object($wc->session) && method_exists($wc->session, 'get')) {
-                                $sess_order = (int) $wc->session->get('order_awaiting_payment');
-                                $sess_draft = (int) $wc->session->get('store_api_draft_order');
-                                $sess_visit = (int) $wc->session->get('affwp_visit_id');
-                                if ($sess_order === $order_id || $sess_draft === $order_id || $sess_visit === $visit_id) {
-                                    return true;
-                                }
+                    if ($meta_visit_id > 0) {
+                        return ['exists' => true, 'attributed' => $meta_visit_id === $visit_id];
+                    }
+
+                    // Active WC session fallback requires BOTH matching order ID AND matching visit ID in session
+                    if (function_exists('WC')) {
+                        $wc = WC();
+                        if (is_object($wc) && isset($wc->session) && is_object($wc->session) && method_exists($wc->session, 'get')) {
+                            $sess_order = (int) $wc->session->get('order_awaiting_payment');
+                            $sess_draft = (int) $wc->session->get('store_api_draft_order');
+                            $sess_visit = (int) $wc->session->get('affwp_visit_id');
+                            $session_matches_order = ($sess_order === $order_id || $sess_draft === $order_id);
+                            $session_matches_visit = ($sess_visit === $visit_id);
+                            $owner_ok = ($order_customer_id <= 0) || ($current_user_id > 0 && $order_customer_id === $current_user_id);
+                            if ($session_matches_order && $session_matches_visit && $owner_ok) {
+                                return ['exists' => true, 'attributed' => true];
                             }
                         }
                     }
@@ -1659,33 +1719,54 @@ class AffiliateSecurityEngine {
         if (($context === '' || $context === 'edd') && function_exists('edd_get_payment')) {
             $payment = edd_get_payment($order_id);
             if (is_object($payment) && isset($payment->status, $payment->total)) {
+                $order_exists = true;
+                if ($visit_id <= 0) {
+                    return ['exists' => true, 'attributed' => false];
+                }
+
                 $status = strtolower((string) $payment->status);
-                if (in_array($status, ['publish', 'complete', 'completed'], true)) {
-                    if ($amount === null || abs((float) $payment->total - $amount) <= 0.05) {
-                        $meta_visit_id = function_exists('edd_get_payment_meta')
-                            ? (int) edd_get_payment_meta($order_id, '_affwp_visit_id', true)
-                            : (isset($payment->affwp_visit_id) ? (int) $payment->affwp_visit_id : 0);
+                if (in_array($status, ['publish', 'complete', 'completed'], true)
+                    && ($amount === null || abs((float) $payment->total - $amount) <= 0.05)
+                ) {
+                    $payment_user_id = isset($payment->user_id) ? (int) $payment->user_id : 0;
+                    if ($payment_user_id > 0 && $current_user_id > 0 && $payment_user_id !== $current_user_id) {
+                        return ['exists' => true, 'attributed' => false];
+                    }
 
-                        if ($meta_visit_id > 0 && $meta_visit_id !== $visit_id) {
-                            return false;
+                    $order_ts = 0;
+                    if (isset($payment->created_ts) && is_numeric($payment->created_ts)) {
+                        $order_ts = (int) $payment->created_ts;
+                    } elseif (function_exists('get_post_field')) {
+                        $gmt = get_post_field('post_date_gmt', $order_id);
+                        if (is_string($gmt) && $gmt !== '' && !str_starts_with($gmt, '0000-00-00')) {
+                            $ts = strtotime($gmt . ' UTC');
+                            if ($ts !== false) {
+                                $order_ts = $ts;
+                            }
                         }
-                        if ($meta_visit_id === $visit_id) {
-                            return true;
-                        }
+                    }
+                    if ($order_ts > 0 && $visit_ts > 0 && ($order_ts + 60) < $visit_ts) {
+                        return ['exists' => true, 'attributed' => false];
+                    }
 
-                        if ($current_user_id > 0 && isset($payment->user_id) && (int) $payment->user_id === $current_user_id) {
-                            return true;
-                        }
+                    $meta_visit_id = function_exists('edd_get_payment_meta')
+                        ? (int) edd_get_payment_meta($order_id, '_affwp_visit_id', true)
+                        : (isset($payment->affwp_visit_id) ? (int) $payment->affwp_visit_id : 0);
 
-                        if (function_exists('edd_get_purchase_session')) {
-                            $edd_session = edd_get_purchase_session();
-                            if (is_array($edd_session)) {
-                                if (isset($edd_session['payment_id']) && (int) $edd_session['payment_id'] === $order_id) {
-                                    return true;
-                                }
-                                if (!empty($edd_session['purchase_key']) && is_string($edd_session['purchase_key']) && isset($payment->key) && is_string($payment->key) && hash_equals($payment->key, $edd_session['purchase_key'])) {
-                                    return true;
-                                }
+                    if ($meta_visit_id > 0) {
+                        return ['exists' => true, 'attributed' => $meta_visit_id === $visit_id];
+                    }
+
+                    // Active EDD session fallback requires BOTH matching payment ID/key AND matching session visit ID
+                    if (function_exists('edd_get_purchase_session')) {
+                        $edd_session = edd_get_purchase_session();
+                        if (is_array($edd_session)) {
+                            $sess_matches_order = (isset($edd_session['payment_id']) && (int) $edd_session['payment_id'] === $order_id)
+                                || (!empty($edd_session['purchase_key']) && is_string($edd_session['purchase_key']) && isset($payment->key) && is_string($payment->key) && hash_equals($payment->key, $edd_session['purchase_key']));
+                            $sess_visit = (int) ($edd_session['affwp_visit_id'] ?? 0);
+                            $owner_ok   = ($payment_user_id <= 0) || ($current_user_id > 0 && $payment_user_id === $current_user_id);
+                            if ($sess_matches_order && $sess_visit === $visit_id && $owner_ok) {
+                                return ['exists' => true, 'attributed' => true];
                             }
                         }
                     }
@@ -1693,7 +1774,17 @@ class AffiliateSecurityEngine {
             }
         }
 
-        return false;
+        return ['exists' => $order_exists, 'attributed' => false];
+    }
+
+    /**
+     * Check whether conversion fields match a paid/processing WooCommerce or EDD order
+     * strictly transaction-bound to the submitting signed visit ID.
+     *
+     * @param array<string, mixed> $fields
+     */
+    private static function has_verified_commerce_order(array $fields, int $visit_id = 0): bool {
+        return self::inspect_commerce_order_attribution($fields, $visit_id)['attributed'];
     }
 
     /**
@@ -1816,10 +1907,27 @@ class AffiliateSecurityEngine {
             }
 
             // Server-authoritative provenance check (independent of optional Referer header):
-            // requires a visit-bound single-use server ticket issued by affwp_before_conversion_tracking_script
-            // or a commerce order explicitly attributed to this signed visit / session owner.
-            $order_attributed = self::has_verified_commerce_order($fields, $visit_id);
-            $server_ticket    = AdaptiveRateLimiter::consume_atomic_ticket('affwp_conv_ticket', $posted_hash . '|' . $visit_id);
+            // requires either a visit-bound single-use server ticket issued by affwp_before_conversion_tracking_script
+            // or a commerce order strictly transaction-bound to this signed visit ID.
+            $order_check      = self::inspect_commerce_order_attribution($fields, $visit_id);
+            $order_attributed = $order_check['attributed'];
+            if ($order_check['exists'] && !$order_attributed) {
+                return self::conversion_block_verdict($ctx, 'Referenced commerce order is not transaction-bound to the submitting signed AffiliateWP visit.');
+            }
+
+            $tx_id        = bin2hex(random_bytes(16));
+            $ticket_key   = $posted_hash . '|' . $visit_id;
+            $ticket_lease = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $ticket_key, $tx_id, 15);
+            if ($ticket_lease['status'] === 'in_flight') {
+                return self::conversion_block_verdict($ctx, 'Conversion authorization ticket is currently being processed.');
+            }
+            if ($ticket_lease['status'] === 'storage_unavailable') {
+                return self::conversion_block_verdict($ctx, 'Conversion ticket storage unavailable (fail closed).');
+            }
+
+            $ticket_acquired = $ticket_lease['status'] === 'acquired';
+            $server_ticket   = $ticket_acquired ? ($ticket_lease['payload'] ?? null) : null;
+
             if ($server_ticket === null && !$order_attributed) {
                 return self::conversion_block_verdict($ctx, 'Missing visit-bound server conversion authorization ticket or visit-attributed order.');
             }
@@ -1827,29 +1935,66 @@ class AffiliateSecurityEngine {
             if ($server_ticket !== null) {
                 $ticket_visit_id = (int) ($server_ticket['visit_id'] ?? 0);
                 if ($ticket_visit_id !== $visit_id) {
+                    AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id);
                     return self::conversion_block_verdict($ctx, 'Server conversion ticket is not bound to the submitting signed AffiliateWP visit.');
                 }
                 $url_amount_used = !empty($server_ticket['url_amount']);
                 if ($url_amount_used && !$allow_dynamic_amount && !$order_attributed && empty($server_ticket['order_verified'])) {
+                    AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id);
                     return self::conversion_block_verdict($ctx, 'Dynamic URL amount conversion blocked unless explicitly authorized by policy or order.');
                 }
             }
 
-            // Atomic single-use replay reservation aligned with AffiliateWP cookie lifetime (fail closed on storage/capacity issues)
-            $ttl         = self::resolve_conversion_replay_ttl($affwp);
-            $hash_claim  = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $posted_hash, $ttl);
-            $visit_claim = !empty($hash_claim['claimed'])
-                ? AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $ttl)
-                : $hash_claim;
+            // Phase 1 & 2 recoverable replay reservation/commit across HMAC + visit + ticket:
+            // any partial failure rolls back ONLY reservations owned by $tx_id so transient storage contention
+            // never permanently burns a legitimate unconverted conversion ticket or HMAC.
+            $ttl            = self::resolve_conversion_replay_ttl($affwp);
+            $hash_reserved  = false;
+            $visit_reserved = false;
+            $rollback       = static function () use ($ticket_acquired, $ticket_key, $tx_id, $posted_hash, $visit_id, &$hash_reserved, &$visit_reserved): void {
+                if ($visit_reserved) {
+                    AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id);
+                    $visit_reserved = false;
+                }
+                if ($hash_reserved) {
+                    AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id);
+                    $hash_reserved = false;
+                }
+                if ($ticket_acquired) {
+                    AdaptiveRateLimiter::release_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id);
+                }
+            };
 
-            if (empty($hash_claim['claimed']) || empty($visit_claim['claimed'])) {
-                $claim_reason = !empty($hash_claim['claimed']) ? ($visit_claim['reason'] ?? 'visit_claimed') : ($hash_claim['reason'] ?? 'hash_claimed');
-                $msg = match ($claim_reason) {
-                    'storage_unavailable' => 'Conversion replay lock storage unavailable (fail closed).',
-                    'capacity_exhausted'  => 'Conversion replay lock shard capacity exhausted (fail closed).',
-                    default               => 'Replayed conversion signature or previously converted visit rejected.',
-                };
-                return self::conversion_block_verdict($ctx, $msg);
+            try {
+                $hash_claim = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id, $ttl);
+                if (empty($hash_claim['claimed'])) {
+                    $rollback();
+                    return self::conversion_claim_block_verdict($ctx, (string) ($hash_claim['reason'] ?? 'hash_claimed'));
+                }
+                $hash_reserved = true;
+
+                $visit_claim = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl);
+                if (empty($visit_claim['claimed'])) {
+                    $rollback();
+                    return self::conversion_claim_block_verdict($ctx, (string) ($visit_claim['reason'] ?? 'visit_claimed'));
+                }
+                $visit_reserved = true;
+
+                $hash_committed   = AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id, $ttl);
+                $visit_committed  = $hash_committed
+                    ? AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl)
+                    : false;
+                $ticket_committed = $visit_committed
+                    ? (!$ticket_acquired || AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id))
+                    : false;
+
+                if (!$hash_committed || !$visit_committed || !$ticket_committed) {
+                    $rollback();
+                    return self::conversion_claim_block_verdict($ctx, 'storage_unavailable');
+                }
+            } catch (\Throwable $inner) {
+                $rollback();
+                throw $inner;
             }
 
             self::$authorized_conversion_visit_id = $visit_id;
@@ -1858,6 +2003,18 @@ class AffiliateSecurityEngine {
         }
 
         return null;
+    }
+
+    /**
+     * Map single-use replay reservation/storage failure reasons to a consistent fail-closed verdict.
+     */
+    private static function conversion_claim_block_verdict(RequestContext $ctx, string $claim_reason): WafVerdict {
+        $msg = match ($claim_reason) {
+            'storage_unavailable' => 'Conversion replay lock storage unavailable (fail closed).',
+            'capacity_exhausted'  => 'Conversion replay lock shard capacity exhausted (fail closed).',
+            default               => 'Replayed conversion signature or previously converted visit rejected.',
+        };
+        return self::conversion_block_verdict($ctx, $msg);
     }
 
     /**

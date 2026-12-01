@@ -38,6 +38,8 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
         AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
         AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
         self::purgeRateLimitShardFiles();
         FirewallEngine::reset_client_ip_cache();
         AffiliateSecurityEngine::reset_request_state();
@@ -53,6 +55,8 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
         AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
         AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
         self::purgeRateLimitShardFiles();
         FirewallEngine::reset_client_ip_cache();
         AffiliateSecurityEngine::reset_request_state();
@@ -950,13 +954,14 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             }
         };
 
-        $makeWcOrder = static function (string $status, string $total, int $customerId, int $metaVisitId): object {
-            return new class($status, $total, $customerId, $metaVisitId) {
+        $makeWcOrder = static function (string $status, string $total, int $customerId, int $metaVisitId, int $createdTs = 0): object {
+            return new class($status, $total, $customerId, $metaVisitId, $createdTs) {
                 public function __construct(
                     private string $status,
                     private string $total,
                     private int $customerId,
-                    private int $metaVisitId
+                    private int $metaVisitId,
+                    public int $created_ts
                 ) {}
                 public function get_status(): string { return $this->status; }
                 public function get_total(): string { return $this->total; }
@@ -967,11 +972,28 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             };
         };
 
-        try {
-            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper];
+        $visitTimes = [
+            99  => time() - 300,
+            100 => time() - 300,
+            101 => time() - 300,
+        ];
+        $visitsRepo = new class($visitTimes) {
+            public function __construct(private array $visitTimes) {}
+            public function get(int $visit_id): ?object {
+                if (!isset($this->visitTimes[$visit_id])) {
+                    return null;
+                }
+                return (object) ['visit_id' => $visit_id, 'created_ts' => $this->visitTimes[$visit_id]];
+            }
+        };
 
-            // Order 5555 exists & paid $99.00, customer 501, NO _affwp_visit_id meta
-            $GLOBALS['wp_mock_wc_orders'][5555] = $makeWcOrder('completed', '99.00', 501, 0);
+        try {
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper, 'visits' => $visitsRepo];
+
+            // Order 5555 is a historical order created 10 days BEFORE visit 99, owned by customer 501, with NO _affwp_visit_id meta
+            $oldOrderTs = time() - 864000;
+            $freshOrderTs = time() - 60;
+            $GLOBALS['wp_mock_wc_orders'][5555] = $makeWcOrder('completed', '99.00', 501, 0, $oldOrderTs);
             $hmac5555 = $trackingHelper->get_conversion_hash('99.00', 'WC #5555', '5555', 'woocommerce', 'unpaid', '', 'sale');
             $ctx5555 = new RequestContext(
                 ip: '198.51.100.89',
@@ -990,27 +1012,93 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
                 ]
             );
 
-            // 1) Guest without ticket & without matching _affwp_visit_id / customer / session MUST be rejected!
+            // 1) Guest without ticket & without matching _affwp_visit_id / session MUST be rejected!
             $unattributed = $affiliateEval->evaluate_runtime_request($ctx5555);
-            $this->assertNotNull($unattributed, 'Unattributed WC order without ticket, visit meta, or session owner must be blocked.');
+            $this->assertNotNull($unattributed, 'Unattributed WC order without ticket, visit meta, or session binding must be blocked.');
             $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $unattributed->ruleId);
 
-            // 2) Order tagged with a DIFFERENT _affwp_visit_id (41 !== 99) must STILL be rejected even for logged-in customer 501
-            $GLOBALS['wp_mock_wc_orders'][5555] = $makeWcOrder('completed', '99.00', 501, 41);
+            // 2) Logged-in customer 501 revisiting historical pre-visit order #5555 under new signed visit 99:
+            // customer ownership alone must NOT authorize ticket issuance OR conversion attribution!
             $GLOBALS['wp_mock_current_user'] = (object) ['ID' => 501, 'user_login' => 'cust501', 'roles' => ['customer']];
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '99.00', 'description' => 'WC #5555', 'reference' => '5555', 'context' => 'woocommerce', 'status' => 'unpaid',
+            ], $hmac5555);
+            $historicalCustomerOnly = $affiliateEval->evaluate_runtime_request($ctx5555);
+            $this->assertNotNull($historicalCustomerOnly, 'Customer ownership alone on pre-visit order #5555 must NOT attribute new visit 99.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $historicalCustomerOnly->ruleId);
+
+            // 3) Order tagged with a DIFFERENT _affwp_visit_id (41 !== 99) must STILL be rejected even for logged-in customer 501
+            $GLOBALS['wp_mock_wc_orders'][5555] = $makeWcOrder('completed', '99.00', 501, 41, $freshOrderTs);
             $mismatchedMeta = $affiliateEval->evaluate_runtime_request($ctx5555);
             $this->assertNotNull($mismatchedMeta, 'Order attributed to visit 41 must not authorize conversion for visit 99.');
             $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $mismatchedMeta->ruleId);
 
-            // 3) Order without _affwp_visit_id owned by authenticated logged-in customer 501 succeeds once, then replay-blocks
-            $GLOBALS['wp_mock_wc_orders'][5555] = $makeWcOrder('completed', '99.00', 501, 0);
-            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx5555), 'Logged-in customer owning WC order #5555 passes once.');
-            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx5555), 'Replay of customer-owned WC order #5555 must block.');
+            // 4) Session matching visit 99 ONLY (with DIFFERENT order_awaiting_payment=7777 or missing order ID) MUST be rejected for order #5558!
+            $GLOBALS['wp_mock_wc_orders'][5558] = $makeWcOrder('processing', '88.00', 501, 0, $freshOrderTs);
+            $hmac5558 = $trackingHelper->get_conversion_hash('88.00', 'WC #5558', '5558', 'woocommerce', 'unpaid', '', 'sale');
+            $ctx5558 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '88.00',
+                    'description' => 'WC #5558',
+                    'reference'   => '5558',
+                    'context'     => 'woocommerce',
+                    'status'      => 'unpaid',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac5558,
+                ]
+            );
+            $GLOBALS['wp_mock_wc'] = (object) [
+                'session' => new class {
+                    public array $data = ['affwp_visit_id' => 99, 'order_awaiting_payment' => 7777];
+                    public function get(string $k): mixed { return $this->data[$k] ?? null; }
+                },
+            ];
+            $sessionWrongOrder = $affiliateEval->evaluate_runtime_request($ctx5558);
+            $this->assertNotNull($sessionWrongOrder, 'WC session matching visit_id but bound to a different order ID (7777 !== 5558) must be rejected.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $sessionWrongOrder->ruleId);
 
-            // 4) Guest order explicitly tagged with matching _affwp_visit_id = 100 succeeds for signed visit 100 once
+            // Session with visit_id=99 and NO order ID must also fail
+            $GLOBALS['wp_mock_wc']->session->data = ['affwp_visit_id' => 99];
+            $sessionNoOrder = $affiliateEval->evaluate_runtime_request($ctx5558);
+            $this->assertNotNull($sessionNoOrder, 'WC session matching visit_id without matching order_id must be rejected.');
+
+            // 5) Active WC session binding BOTH order_awaiting_payment=5558 AND affwp_visit_id=99 (owned by logged-in customer 501) passes ONCE, then replay blocks
+            $GLOBALS['wp_mock_wc']->session->data = ['affwp_visit_id' => 99, 'order_awaiting_payment' => 5558];
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx5558), 'Session binding both WC order #5558 and visit 99 passes once.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx5558), 'Replay of session-attributed WC order #5558 must block.');
+
+            // 6) Order #5557 tagged with _affwp_visit_id = 101 whose creation timestamp predates visit 101 must STILL be rejected!
             $GLOBALS['wp_mock_current_user'] = null;
+            $GLOBALS['wp_mock_wc'] = null;
+            $trackingHelper->visitId = 101;
+            $GLOBALS['wp_mock_wc_orders'][5557] = $makeWcOrder('completed', '35.00', 0, 101, $visitTimes[101] - 3600);
+            $hmac5557 = $trackingHelper->get_conversion_hash('35.00', 'WC #5557', '5557', 'woocommerce', 'unpaid', '', 'sale');
+            $preVisitOrder = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '35.00',
+                    'description' => 'WC #5557',
+                    'reference'   => '5557',
+                    'context'     => 'woocommerce',
+                    'status'      => 'unpaid',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac5557,
+                ]
+            ));
+            $this->assertNotNull($preVisitOrder, 'Order created before visit timestamp must not authorize conversion even if _affwp_visit_id matches.');
+
+            // 7) Guest order explicitly tagged with matching _affwp_visit_id = 100 created AFTER visit 100 succeeds once for signed visit 100
             $trackingHelper->visitId = 100;
-            $GLOBALS['wp_mock_wc_orders'][5556] = $makeWcOrder('processing', '49.50', 0, 100);
+            $GLOBALS['wp_mock_wc_orders'][5556] = $makeWcOrder('processing', '49.50', 0, 100, $freshOrderTs);
             $hmac5556 = $trackingHelper->get_conversion_hash('49.50', 'WC #5556', '5556', 'woocommerce', 'unpaid', '', 'sale');
             $ctx5556 = new RequestContext(
                 ip: '198.51.100.89',
@@ -1033,6 +1121,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         } finally {
             $GLOBALS['wp_mock_current_user'] = null;
             $GLOBALS['wp_mock_wc_orders'] = [];
+            $GLOBALS['wp_mock_wc'] = null;
             $GLOBALS['wp_mock_affiliate_wp'] = null;
         }
     }
@@ -1220,6 +1309,153 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             }
             $this->assertTrue($foundTwoYearClaim, 'Conversion replay reservation TTL must retain full >365-day AffiliateWP lifetime (730 days).');
         } finally {
+            $GLOBALS['wp_mock_affiliate_wp'] = null;
+        }
+    }
+
+    public function test_conversion_partial_replay_failure_rolls_back_cleanly_and_recovers_on_retry(): void {
+        SettingsManager::save_settings([
+            'waf_enabled'                  => true,
+            'waf_mode'                     => 'enabled',
+            'waf_affiliate_shield_enabled' => true,
+        ]);
+        SettingsManager::reset_settings_cache();
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        CompiledStackManifest::compile();
+
+        $affiliateEval = new AffiliateShieldEvaluator();
+        $trackingHelper = new class {
+            public int $visitId = 120;
+            public string $salt = 'rollback-recovery-salt';
+
+            public function get_conversion_hash($amount, $description, $reference, $context, $status, $campaign, $type = 'sale'): string {
+                $data = '';
+                foreach ([(string) $amount, (string) $description, (string) $reference, (string) $context, (string) $status, (string) $campaign, (string) $type] as $val) {
+                    $data .= strlen($val) . ':' . $val . '|';
+                }
+                return hash_hmac('sha256', $data, $this->salt);
+            }
+
+            public function get_visit_id(): int {
+                return $this->visitId;
+            }
+
+            public function visit_id_is_signed($visit_id): bool {
+                return (int) $visit_id === $this->visitId && $this->visitId > 0;
+            }
+
+            public function get_expiration_time(): int {
+                return 30;
+            }
+        };
+
+        try {
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper];
+
+            // Case A: HMAC claim storage fails AFTER ticket lease was acquired -> ticket must roll back cleanly so retry passes!
+            $trackingHelper->visitId = 120;
+            $hmac120 = $trackingHelper->get_conversion_hash('29.00', 'Recover Hash Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '29.00', 'description' => 'Recover Hash Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac120);
+
+            $ctx120 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '29.00',
+                    'description' => 'Recover Hash Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac120,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = 'affwp_conv_hash';
+            $failedHash = $affiliateEval->evaluate_runtime_request($ctx120);
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+            $this->assertNotNull($failedHash, 'Transient hash storage unavailability must fail closed.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $failedHash->ruleId);
+
+            // Legitimate retry after storage recovery must succeed using the restored ticket, then block replay
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx120), 'Restored ticket after HMAC reserve failure must recover on retry.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx120), 'Subsequent replay after committed retry must block.');
+
+            // Case B: HMAC claim reserve succeeds, then VISIT claim reserve fails -> BOTH HMAC reservation AND ticket lease must roll back!
+            $trackingHelper->visitId = 121;
+            $hmac121 = $trackingHelper->get_conversion_hash('39.00', 'Recover Visit Reserve Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '39.00', 'description' => 'Recover Visit Reserve Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac121);
+
+            $ctx121 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '39.00',
+                    'description' => 'Recover Visit Reserve Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac121,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = 'affwp_conv_visit';
+            $failedVisitReserve = $affiliateEval->evaluate_runtime_request($ctx121);
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+            $this->assertNotNull($failedVisitReserve, 'Visit reserve failure must fail closed.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $failedVisitReserve->ruleId);
+
+            // Both hash claim and ticket must have rolled back cleanly -> retry MUST pass ONCE, then replay blocks!
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx121), 'Retry after rolled-back hash+ticket on visit reserve failure must succeed once.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx121), 'Replay after recovery commit must block.');
+
+            // Case C: Phase-2 commit failure on visit claim AFTER hash already committed -> all three roll back cleanly!
+            $trackingHelper->visitId = 122;
+            $hmac122 = $trackingHelper->get_conversion_hash('49.00', 'Recover Commit Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '49.00', 'description' => 'Recover Commit Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac122);
+
+            $ctx122 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '49.00',
+                    'description' => 'Recover Commit Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac122,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = 'affwp_conv_visit';
+            $failedCommit = $affiliateEval->evaluate_runtime_request($ctx122);
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $this->assertNotNull($failedCommit, 'Phase-2 visit commit failure must fail closed.');
+
+            // Retry must succeed cleanly once, then block on replay!
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx122), 'Retry after phase-2 visit commit failure must recover cleanly.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx122), 'Replay after recovered phase-2 conversion must block.');
+        } finally {
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
             $GLOBALS['wp_mock_affiliate_wp'] = null;
         }
     }

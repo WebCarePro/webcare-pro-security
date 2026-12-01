@@ -72,6 +72,12 @@ class AdaptiveRateLimiter {
     /** @var bool Deterministic rename-failure test hook for locked shard writer */
     public static bool $simulate_rename_failure_in_tests = false;
 
+    /** @var string|null Deterministic per-bucket storage failure test hook */
+    public static ?string $simulate_storage_failure_bucket_in_tests = null;
+
+    /** @var string|null Deterministic per-bucket commit failure test hook */
+    public static ?string $simulate_commit_failure_bucket_in_tests = null;
+
     // Bucket Default Thresholds
     public const LIMIT_AUTH           = 5;   // 5 hits per 300s (5 min)
     public const WINDOW_AUTH          = 300;
@@ -785,7 +791,11 @@ class AdaptiveRateLimiter {
 
             $now = time();
             foreach ($store as $k => $v) {
-                if (!is_array($v) || (int) ($v['exp'] ?? 0) <= $now) {
+                if (
+                    !is_array($v)
+                    || (int) ($v['exp'] ?? 0) <= $now
+                    || (($v['state'] ?? '') === 'pending' && (int) ($v['lease_exp'] ?? 0) <= $now)
+                ) {
                     unset($store[$k]);
                 }
             }
@@ -1005,6 +1015,33 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Build deterministic storage key inside isolated `claim_*` shards.
+     */
+    private static function claim_base_key(string $bucket, string $key): string {
+        return self::TRANSIENT_PREFIX . 'once_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+    }
+
+    /**
+     * Build deterministic storage key inside isolated `ticket_*` shards.
+     */
+    private static function ticket_base_key(string $bucket, string $key): string {
+        return self::TRANSIENT_PREFIX . 'tkt_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+    }
+
+    /**
+     * Check whether a deterministic PHPUnit hook injects a storage failure for the specified bucket.
+     */
+    private static function is_test_bucket_unavailable(string $bucket, bool $is_commit = false): bool {
+        if (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) {
+            return false;
+        }
+        $target = $is_commit
+            ? self::$simulate_commit_failure_bucket_in_tests
+            : self::$simulate_storage_failure_bucket_in_tests;
+        return $target !== null && $target === $bucket;
+    }
+
+    /**
      * Atomically verify and claim a single-use token inside an isolated exclusive flock(LOCK_EX) claim shard.
      * NEVER evicts unexpired active claims: when saturated at $cap, rejects cleanly with 'capacity_exhausted'
      * and preserves all existing active claims. Fails closed under lock or storage contention.
@@ -1016,7 +1053,11 @@ class AdaptiveRateLimiter {
      * @return array{claimed: bool, reason: string}
      */
     public static function claim_single_use_key_atomic(string $bucket, string $key, int $ttl_seconds, int $cap = 2048): array {
-        $base_key = self::TRANSIENT_PREFIX . 'once_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return ['claimed' => false, 'reason' => 'storage_unavailable'];
+        }
+
+        $base_key = self::claim_base_key($bucket, $key);
         $ttl = max(60, $ttl_seconds);
 
         $res = self::with_locked_shard(
@@ -1039,8 +1080,9 @@ class AdaptiveRateLimiter {
                 }
 
                 $store[$base_key] = [
-                    'data' => 1,
-                    'exp'  => $now + $ttl,
+                    'data'  => 1,
+                    'state' => 'committed',
+                    'exp'   => $now + $ttl,
                 ];
 
                 return [
@@ -1056,13 +1098,166 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Phase-1 recoverable reservation of a single-use claim owned by $tx_id.
+     * If downstream reservations fail, release_single_use_key_atomic(..., $tx_id) rolls back cleanly;
+     * if PHP crashes mid-request, un-promoted pending leases self-expire after $lease_seconds.
+     *
+     * @return array{claimed: bool, reason: string}
+     */
+    public static function reserve_single_use_key_atomic(
+        string $bucket,
+        string $key,
+        string $tx_id,
+        int $ttl_seconds,
+        int $lease_seconds = 15,
+        int $cap = 2048
+    ): array {
+        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket)) {
+            return ['claimed' => false, 'reason' => 'storage_unavailable'];
+        }
+
+        $base_key = self::claim_base_key($bucket, $key);
+        $ttl = max(60, $ttl_seconds);
+        $lease_ttl = max(5, $lease_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id, $ttl, $lease_ttl, $cap): array {
+                if (isset($store[$base_key]) && (int) ($store[$base_key]['exp'] ?? 0) > $now) {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'already_claimed'],
+                        'write'  => false,
+                    ];
+                }
+
+                if ($cap > 0 && count($store) >= $cap) {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'capacity_exhausted'],
+                        'write'  => false,
+                    ];
+                }
+
+                $store[$base_key] = [
+                    'data'      => 1,
+                    'state'     => 'pending',
+                    'tx_id'     => $tx_id,
+                    'lease_exp' => $now + $lease_ttl,
+                    'exp'       => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => ['claimed' => true, 'reason' => 'reserved'],
+                    'write'  => true,
+                ];
+            },
+            'claim'
+        );
+
+        return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
+    }
+
+    /**
+     * Phase-2 commit: promote an active $tx_id reservation to permanent single-use committed state.
+     */
+    public static function commit_single_use_key_atomic(string $bucket, string $key, string $tx_id, int $ttl_seconds): bool {
+        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket, true)) {
+            return false;
+        }
+
+        $base_key = self::claim_base_key($bucket, $key);
+        $ttl = max(60, $ttl_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id, $ttl): array {
+                $entry = $store[$base_key] ?? null;
+                if (
+                    !is_array($entry)
+                    || (int) ($entry['exp'] ?? 0) <= $now
+                    || !is_string($entry['tx_id'] ?? null)
+                    || !hash_equals($entry['tx_id'], $tx_id)
+                ) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
+                }
+
+                $store[$base_key] = [
+                    'data'  => 1,
+                    'state' => 'committed',
+                    'tx_id' => $tx_id,
+                    'exp'   => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'claim'
+        );
+
+        return $res === true;
+    }
+
+    /**
+     * Roll back a single-use reservation owned strictly by $tx_id (never touches another transaction's claim).
+     */
+    public static function release_single_use_key_atomic(string $bucket, string $key, string $tx_id): bool {
+        if ($tx_id === '') {
+            return false;
+        }
+
+        $base_key = self::claim_base_key($bucket, $key);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id): array {
+                $entry = $store[$base_key] ?? null;
+                if (
+                    !is_array($entry)
+                    || !is_string($entry['tx_id'] ?? null)
+                    || !hash_equals($entry['tx_id'], $tx_id)
+                ) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
+                }
+
+                unset($store[$base_key]);
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'claim'
+        );
+
+        return $res === true;
+    }
+
+    /**
      * Atomically store a short-lived server-issued authorization ticket inside an isolated ticket shard.
      * Never evicts active unexpired tickets on saturation.
      *
      * @param array<string, mixed> $payload
      */
     public static function store_atomic_ticket(string $bucket, string $key, array $payload, int $ttl_seconds, int $cap = 2048): bool {
-        $base_key = self::TRANSIENT_PREFIX . 'tkt_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return false;
+        }
+
+        $base_key = self::ticket_base_key($bucket, $key);
         $ttl = max(60, $ttl_seconds);
 
         $res = self::with_locked_shard(
@@ -1095,11 +1290,12 @@ class AdaptiveRateLimiter {
 
     /**
      * Atomically verify and consume (single-use) a server-issued ticket inside its isolated ticket shard.
+     * Respects active transactional leases held by acquire_atomic_ticket_lease().
      *
-     * @return array<string, mixed>|null Null when missing, expired, or storage contended.
+     * @return array<string, mixed>|null Null when missing, expired, in-flight, or storage contended.
      */
     public static function consume_atomic_ticket(string $bucket, string $key): ?array {
-        $base_key = self::TRANSIENT_PREFIX . 'tkt_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+        $base_key = self::ticket_base_key($bucket, $key);
 
         $res = self::with_locked_shard(
             $base_key,
@@ -1111,6 +1307,14 @@ class AdaptiveRateLimiter {
                         'store'  => $store,
                         'result' => null,
                         'write'  => $had_stale,
+                    ];
+                }
+
+                if (!empty($store[$base_key]['lease_tx']) && (int) ($store[$base_key]['lease_exp'] ?? 0) > $now) {
+                    return [
+                        'store'  => $store,
+                        'result' => null,
+                        'write'  => false,
                     ];
                 }
 
@@ -1127,6 +1331,149 @@ class AdaptiveRateLimiter {
         );
 
         return is_array($res) ? $res : null;
+    }
+
+    /**
+     * Phase-1 recoverable ticket lock: acquire an exclusive short-lived lease ($tx_id) on a stored ticket
+     * without deleting it until downstream claims commit cleanly.
+     *
+     * @return array{status: string, payload: array<string, mixed>|null}
+     */
+    public static function acquire_atomic_ticket_lease(string $bucket, string $key, string $tx_id, int $lease_seconds = 15): array {
+        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket)) {
+            return ['status' => 'storage_unavailable', 'payload' => null];
+        }
+
+        $base_key = self::ticket_base_key($bucket, $key);
+        $lease_ttl = max(5, $lease_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id, $lease_ttl): array {
+                $entry = $store[$base_key] ?? null;
+                if (!is_array($entry) || (int) ($entry['exp'] ?? 0) <= $now) {
+                    $had_stale = isset($store[$base_key]);
+                    unset($store[$base_key]);
+                    return [
+                        'store'  => $store,
+                        'result' => ['status' => 'missing', 'payload' => null],
+                        'write'  => $had_stale,
+                    ];
+                }
+
+                if (!empty($entry['lease_tx']) && is_string($entry['lease_tx']) && (int) ($entry['lease_exp'] ?? 0) > $now && !hash_equals($entry['lease_tx'], $tx_id)) {
+                    return [
+                        'store'  => $store,
+                        'result' => ['status' => 'in_flight', 'payload' => null],
+                        'write'  => false,
+                    ];
+                }
+
+                $data = $entry['data'] ?? null;
+                if (!is_array($data)) {
+                    unset($store[$base_key]);
+                    return [
+                        'store'  => $store,
+                        'result' => ['status' => 'missing', 'payload' => null],
+                        'write'  => true,
+                    ];
+                }
+
+                $store[$base_key]['lease_tx']  = $tx_id;
+                $store[$base_key]['lease_exp'] = $now + $lease_ttl;
+
+                return [
+                    'store'  => $store,
+                    'result' => ['status' => 'acquired', 'payload' => $data],
+                    'write'  => true,
+                ];
+            },
+            'ticket'
+        );
+
+        return is_array($res) ? $res : ['status' => 'storage_unavailable', 'payload' => null];
+    }
+
+    /**
+     * Phase-2 commit: permanently consume and delete a ticket leased by $tx_id.
+     */
+    public static function commit_atomic_ticket(string $bucket, string $key, string $tx_id): bool {
+        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket, true)) {
+            return false;
+        }
+
+        $base_key = self::ticket_base_key($bucket, $key);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id): array {
+                $entry = $store[$base_key] ?? null;
+                if (
+                    !is_array($entry)
+                    || (int) ($entry['exp'] ?? 0) <= $now
+                    || !is_string($entry['lease_tx'] ?? null)
+                    || !hash_equals($entry['lease_tx'], $tx_id)
+                ) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
+                }
+
+                unset($store[$base_key]);
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'ticket'
+        );
+
+        return $res === true;
+    }
+
+    /**
+     * Roll back a ticket lease owned by $tx_id so the legitimate visitor can retry after transient storage failure.
+     */
+    public static function release_atomic_ticket(string $bucket, string $key, string $tx_id): bool {
+        if ($tx_id === '') {
+            return false;
+        }
+
+        $base_key = self::ticket_base_key($bucket, $key);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $tx_id): array {
+                $entry = $store[$base_key] ?? null;
+                if (
+                    !is_array($entry)
+                    || (int) ($entry['exp'] ?? 0) <= $now
+                    || !is_string($entry['lease_tx'] ?? null)
+                    || !hash_equals($entry['lease_tx'], $tx_id)
+                ) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
+                }
+
+                unset($store[$base_key]['lease_tx'], $store[$base_key]['lease_exp']);
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'ticket'
+        );
+
+        return $res === true;
     }
 
     /**
