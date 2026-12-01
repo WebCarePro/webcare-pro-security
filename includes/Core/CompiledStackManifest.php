@@ -614,7 +614,13 @@ final class CompiledStackManifest {
         }
 
         if (!$auto_compile && function_exists('opcache_invalidate')) {
-            @opcache_invalidate($path, true);
+            $opcache_active = filter_var(@ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN)
+                && (PHP_SAPI !== 'cli' || filter_var(@ini_get('opcache.enable_cli'), FILTER_VALIDATE_BOOLEAN));
+            $inv_ok = @opcache_invalidate($path, true);
+            if ($opcache_active && !$inv_ok) {
+                self::record_degraded('OPcache invalidation failed during diagnostic manifest read; disk bytecode may be stale.');
+                return [];
+            }
         }
 
         $data = @include $path;

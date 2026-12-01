@@ -1630,6 +1630,18 @@ if (!function_exists('affiliate_wp')) {
     }
 }
 
+if (!function_exists('wp_create_nonce')) {
+    function wp_create_nonce(int|string $action = -1): string {
+        return substr(hash_hmac('sha256', (string) $action, 'webcare-unit-test-nonce-salt'), 0, 10);
+    }
+}
+
+if (!function_exists('wp_verify_nonce')) {
+    function wp_verify_nonce(string $nonce, int|string $action = -1): int|false {
+        return hash_equals(wp_create_nonce($action), $nonce) ? 1 : false;
+    }
+}
+
 if (!function_exists('wp_mail')) {
     function wp_mail(string|array $to, string $subject, string $message, string|array $headers = '', string|array $attachments = []): bool {
         $GLOBALS['wp_mock_mails'][] = ['to' => $to, 'subject' => $subject, 'message' => $message];

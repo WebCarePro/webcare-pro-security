@@ -940,6 +940,114 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Atomically verify and claim a single-use token inside an exclusive flock(LOCK_EX) shard transaction.
+     * Fails closed under storage or lock contention so concurrent requests cannot both claim the same token.
+     *
+     * @param string $bucket Namespace bucket.
+     * @param string $key Raw identifier/hash to reserve exclusively.
+     * @param int $ttl_seconds Reservation lifetime in seconds.
+     * @param int $cap Maximum active claims retained per 1/256 shard before oldest-entry pruning.
+     * @return array{claimed: bool, reason: string}
+     */
+    public static function claim_single_use_key_atomic(string $bucket, string $key, int $ttl_seconds, int $cap = 2048): array {
+        $base_key = self::TRANSIENT_PREFIX . 'once_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+        $ttl = max(60, $ttl_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $ttl, $cap): array {
+                if (isset($store[$base_key]) && (int) ($store[$base_key]['exp'] ?? 0) > $now) {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'already_claimed'],
+                    ];
+                }
+
+                if ($cap > 1 && count($store) >= $cap) {
+                    uasort($store, static fn(array $a, array $b): int => ((int) ($a['exp'] ?? 0)) <=> ((int) ($b['exp'] ?? 0)));
+                    $store = array_slice($store, -($cap - 1), null, true);
+                }
+
+                $store[$base_key] = [
+                    'data' => 1,
+                    'exp'  => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => ['claimed' => true, 'reason' => 'claimed'],
+                ];
+            }
+        );
+
+        return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
+    }
+
+    /**
+     * Atomically store a short-lived server-issued authorization ticket inside a locked shard.
+     *
+     * @param array<string, mixed> $payload
+     */
+    public static function store_atomic_ticket(string $bucket, string $key, array $payload, int $ttl_seconds, int $cap = 2048): bool {
+        $base_key = self::TRANSIENT_PREFIX . 'tkt_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+        $ttl = max(60, $ttl_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $payload, $ttl, $cap): array {
+                if ($cap > 1 && count($store) >= $cap) {
+                    uasort($store, static fn(array $a, array $b): int => ((int) ($a['exp'] ?? 0)) <=> ((int) ($b['exp'] ?? 0)));
+                    $store = array_slice($store, -($cap - 1), null, true);
+                }
+
+                $store[$base_key] = [
+                    'data' => $payload,
+                    'exp'  => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                ];
+            }
+        );
+
+        return $res === true;
+    }
+
+    /**
+     * Atomically verify and consume (single-use) a server-issued ticket inside a locked shard.
+     *
+     * @return array<string, mixed>|null Null when missing, expired, or storage contended.
+     */
+    public static function consume_atomic_ticket(string $bucket, string $key): ?array {
+        $base_key = self::TRANSIENT_PREFIX . 'tkt_' . $bucket . '_' . substr(hash('sha256', $key), 0, 24);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                if (!isset($store[$base_key]) || !is_array($store[$base_key]) || (int) ($store[$base_key]['exp'] ?? 0) <= $now) {
+                    unset($store[$base_key]);
+                    return [
+                        'store'  => $store,
+                        'result' => null,
+                    ];
+                }
+
+                $data = $store[$base_key]['data'] ?? null;
+                unset($store[$base_key]);
+
+                return [
+                    'store'  => $store,
+                    'result' => is_array($data) ? $data : null,
+                ];
+            }
+        );
+
+        return is_array($res) ? $res : null;
+    }
+
+    /**
      * Atomically record an expiration lock / cooldown key without race conditions.
      * Returns true if lock was acquired (cooldown set), false if already active.
      */

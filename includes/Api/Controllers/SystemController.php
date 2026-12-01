@@ -1219,6 +1219,7 @@ final class SystemController extends AbstractApiController {
                     'waf_affiliate_reg_spam_protection', 'waf_affiliate_direct_link_armor',
                     'waf_affiliate_cookie_stuffing_armor', 'waf_affiliate_enum_protection',
                     'waf_affiliate_self_referral_guard', 'waf_affiliate_payout_abuse_guard',
+                    'waf_affiliate_allow_dynamic_conversion_amount',
                     'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
                     'waf_smart_rule_48', 'waf_smart_rule_49', 'waf_smart_rule_50',
                     'waf_smart_rule_51', 'waf_smart_rule_52', 'waf_smart_rule_53', 'waf_smart_rule_54',

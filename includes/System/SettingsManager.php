@@ -1266,6 +1266,7 @@ class SettingsManager {
             'waf_affiliate_enum_max_ids_min'    => 8,     // Max distinct referral IDs probed per minute per IP
             'waf_affiliate_self_referral_guard' => true,  // Self-Referral Visit & Checkout Commission Fraud Guard
             'waf_affiliate_payout_abuse_guard'  => true,  // Payout API Velocity & Unauthenticated Financial AJAX Guard
+            'waf_affiliate_allow_dynamic_conversion_amount' => false, // Require server-fixed or order-verified conversion amounts (disallow URL ?amount= overrides by default)
             'waf_allow_page_builders'           => false, // Visual Page Builder & Editor Smart Pass (off by default, recommended when Elementor/Divi active)
             'waf_block_empty_post_ua_referer'   => true, // Block IPs who send POST requests with blank User-Agent and Referer
             'waf_block_empty_user_agent'        => true, // Block unauthenticated requests with blank or missing User-Agent (Rule WAF-EMPTY-USER-AGENT)
@@ -2255,6 +2256,7 @@ class SettingsManager {
         $clean['waf_affiliate_enum_max_ids_min']      = max(3, min(50, (int) ($merged['waf_affiliate_enum_max_ids_min'] ?? 8)));
         $clean['waf_affiliate_self_referral_guard']   = !isset($merged['waf_affiliate_self_referral_guard']) || !empty($merged['waf_affiliate_self_referral_guard']);
         $clean['waf_affiliate_payout_abuse_guard']    = !isset($merged['waf_affiliate_payout_abuse_guard']) || !empty($merged['waf_affiliate_payout_abuse_guard']);
+        $clean['waf_affiliate_allow_dynamic_conversion_amount'] = !empty($merged['waf_affiliate_allow_dynamic_conversion_amount']);
         $clean['waf_block_empty_post_ua_referer'] = !empty($merged['waf_block_empty_post_ua_referer']);
         $clean['waf_block_empty_user_agent']        = !empty($merged['waf_block_empty_user_agent']);
         $clean['waf_enable_progressive_warnings']   = !empty($merged['waf_enable_progressive_warnings']);
@@ -2890,6 +2892,7 @@ class SettingsManager {
             'waf_affiliate_enum_max_ids_min'      => 'Affiliate Referral Max Distinct IDs Per Minute',
             'waf_affiliate_self_referral_guard'   => 'Affiliate Self-Referral Commission Fraud Guard',
             'waf_affiliate_payout_abuse_guard'    => 'Affiliate Payout & Portal Financial Abuse Guard',
+            'waf_affiliate_allow_dynamic_conversion_amount' => 'Allow Dynamic URL Conversion Amount Shortcodes',
             'waf_guest_ajax_policy'            => 'Guest admin-ajax.php / admin-post.php Action Matrix',
             'waf_guest_ajax_custom_allowlist'  => 'Guest AJAX Custom Allowlist',
             'waf_guest_rest_policy'            => 'Guest REST API Mutation Guard',

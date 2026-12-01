@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall\Core;
 use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\System\SettingsManager;
 
@@ -308,6 +309,10 @@ class AffiliateSecurityEngine {
         // Hook into AffiliateWP & SliceWP registration anti-spam validation BEFORE account creation
         add_action('affwp_process_register_form', [__CLASS__, 'validate_affwp_registration'], 5);
         add_filter('slicewp_allow_affiliate_registration', [__CLASS__, 'filter_slicewp_allow_registration'], 10, 2);
+
+        // Capture server-rendered conversion shortcode provenance & enforce skip guard inside AffiliateWP
+        add_action('affwp_before_conversion_tracking_script', [__CLASS__, 'record_conversion_script_provenance'], 10, 2);
+        add_filter('affwp_tracking_skip_track_conversion', [__CLASS__, 'filter_affwp_skip_conversion'], 10, 5);
     }
 
     /**
@@ -498,7 +503,17 @@ class AffiliateSecurityEngine {
             return null;
         }
 
-        // 0. Payout & Portal Financial Abuse Guard (applies even when referral query/form params are absent)
+        // 0a. Conversion Forgery & Replay Protection (always enforced under Rule #43 regardless of payout guard toggle)
+        $ajax_action  = strtolower(trim($ctx->ajaxAction !== '' ? $ctx->ajaxAction : (string) ($ctx->formParams['action'] ?? $ctx->queryParams['action'] ?? '')));
+        $is_logged_in = $ctx->isLoggedIn || (function_exists('is_user_logged_in') && is_user_logged_in());
+        if ($ajax_action === 'affwp_track_conversion' && (!$is_logged_in || !self::context_has_any_capability($ctx, ['manage_referrals']))) {
+            $conversion_verdict = self::verify_conversion_ajax_authenticity($ctx, $settings);
+            if ($conversion_verdict !== null) {
+                return $conversion_verdict;
+            }
+        }
+
+        // 0b. Payout & Portal Financial Abuse Guard (applies even when referral query/form params are absent)
         if ($settings['waf_affiliate_payout_abuse_guard'] ?? true) {
             $payout_verdict = self::check_payout_and_portal_abuse($ctx);
             if ($payout_verdict !== null) {
@@ -1338,14 +1353,6 @@ class AffiliateSecurityEngine {
         $ajax_action  = strtolower(trim($ctx->ajaxAction !== '' ? $ctx->ajaxAction : (string) ($ctx->formParams['action'] ?? $ctx->queryParams['action'] ?? '')));
         $is_logged_in = $ctx->isLoggedIn || (function_exists('is_user_logged_in') && is_user_logged_in());
 
-        // Block forged, unsigned, or legacy client-computable MD5 referral creation via affwp_track_conversion
-        if ($ajax_action === 'affwp_track_conversion' && (!$is_logged_in || !self::context_has_any_capability($ctx, ['manage_referrals']))) {
-            $conversion_verdict = self::verify_conversion_ajax_authenticity($ctx);
-            if ($conversion_verdict !== null) {
-                return $conversion_verdict;
-            }
-        }
-
         if ($ajax_action !== '' && isset(self::SENSITIVE_FINANCIAL_AJAX_ACTIONS[$ajax_action])) {
             if (!$is_logged_in) {
                 return WafVerdict::block(
@@ -1443,25 +1450,194 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Independently verify affwp_track_conversion AJAX authenticity against AffiliateWP >= 2.35.3:
-     * requires version floor >= 2.35.3, signed visit cookie provenance, absence of URL status/amount
-     * tampering, server-keyed 64-char HMAC-SHA256 signature verification, and single-use replay protection.
+     * Record server-authoritative conversion provenance when [affiliate_conversion_script] renders.
+     * Enforces policy on URL-supplied ?amount= / ?status= inputs at the source rather than relying on Referer headers.
+     *
+     * @param array<string, mixed> $args
      */
-    private static function verify_conversion_ajax_authenticity(RequestContext $ctx): ?WafVerdict {
+    public static function record_conversion_script_provenance(mixed $args, mixed $md5 = ''): void {
+        if (!is_array($args) || !is_string($md5) || !preg_match('/^[a-f0-9]{64}$/i', trim($md5))) {
+            return;
+        }
+
+        $settings = SettingsManager::get_settings();
+        if (empty($settings['waf_affiliate_shield_enabled'])) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Server-side render provenance inspection only
+        $url_status = isset($_REQUEST['status']);
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Server-side render provenance inspection only
+        $url_amount = isset($_REQUEST['amount']);
+        $allow_dynamic_amount = !empty($settings['waf_affiliate_allow_dynamic_conversion_amount']);
+        $order_verified = self::has_verified_commerce_order($args);
+
+        if ($url_status) {
+            return;
+        }
+        if ($url_amount && !$allow_dynamic_amount && !$order_verified) {
+            return;
+        }
+
+        $ttl = 1800;
+        if (function_exists('affiliate_wp')) {
+            try {
+                $ttl = min($ttl, self::resolve_conversion_replay_ttl(affiliate_wp()));
+            } catch (\Throwable $e) {
+                $ttl = 1800;
+            }
+        }
+
+        $norm_hash = strtolower(trim($md5));
+        AdaptiveRateLimiter::store_atomic_ticket(
+            'affwp_conv_ticket',
+            $norm_hash,
+            [
+                'amount'         => (string) ($args['amount'] ?? ''),
+                'status'         => strtolower((string) ($args['status'] ?? 'pending')),
+                'reference'      => (string) ($args['reference'] ?? ''),
+                'url_amount'     => $url_amount,
+                'order_verified' => $order_verified,
+            ],
+            max(300, $ttl)
+        );
+    }
+
+    /**
+     * Defense-in-depth runtime gate inside AffiliateWP track_conversion(): blocks conversion AJAX
+     * submissions if early WAF verification did not authorize this signed visit + server ticket.
+     */
+    public static function filter_affwp_skip_conversion(bool $skip, mixed $affiliate_id, mixed $is_valid, mixed $visit_id, mixed $tracking): bool {
+        if ($skip) {
+            return true;
+        }
+        $doing_ajax = function_exists('wp_doing_ajax') ? wp_doing_ajax() : (defined('DOING_AJAX') && DOING_AJAX);
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Checking AJAX action inside WP dispatch
+        $action = isset($_POST['action']) && is_scalar($_POST['action']) ? strtolower(trim((string) wp_unslash($_POST['action']))) : '';
+        if (!$doing_ajax || $action !== 'affwp_track_conversion') {
+            return false;
+        }
+
+        $settings = SettingsManager::get_settings();
+        if (empty($settings['waf_affiliate_shield_enabled'])) {
+            return false;
+        }
+        if (function_exists('current_user_can') && current_user_can('manage_referrals')) {
+            return false;
+        }
+
+        $vid = is_numeric($visit_id) ? (int) $visit_id : 0;
+        if ($vid <= 0 || !is_object($tracking) || !method_exists($tracking, 'visit_id_is_signed') || !$tracking->visit_id_is_signed($vid)) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Resolve AffiliateWP conversion replay retention aligned with AffiliateWP tracking cookie expiration.
+     */
+    private static function resolve_conversion_replay_ttl(object $affwp): int {
+        $day = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
+        $days = 30;
+        if (isset($affwp->tracking) && is_object($affwp->tracking) && method_exists($affwp->tracking, 'get_expiration_time')) {
+            $exp_days = (int) $affwp->tracking->get_expiration_time();
+            if ($exp_days > 0) {
+                $days = $exp_days;
+            }
+        }
+        return max($day, min(365 * $day, $days * $day));
+    }
+
+    /**
+     * Check whether conversion fields match a verified paid/processing WooCommerce or EDD order on this server.
+     *
+     * @param array<string, mixed> $fields
+     */
+    private static function has_verified_commerce_order(array $fields): bool {
+        $context   = strtolower(trim((string) ($fields['context'] ?? '')));
+        $reference = trim((string) ($fields['reference'] ?? ''));
+        $amount    = is_numeric($fields['amount'] ?? null) ? (float) $fields['amount'] : null;
+
+        if ($reference === '' || !ctype_digit($reference)) {
+            return false;
+        }
+        $order_id = (int) $reference;
+        if ($order_id <= 0) {
+            return false;
+        }
+
+        if (($context === '' || $context === 'woocommerce') && function_exists('wc_get_order')) {
+            $order = wc_get_order($order_id);
+            if (is_object($order) && method_exists($order, 'get_status') && method_exists($order, 'get_total')) {
+                $status = strtolower((string) $order->get_status());
+                if (in_array($status, ['processing', 'completed', 'on-hold'], true)) {
+                    if ($amount === null || abs((float) $order->get_total() - $amount) <= 0.05) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        if (($context === '' || $context === 'edd') && function_exists('edd_get_payment')) {
+            $payment = edd_get_payment($order_id);
+            if (is_object($payment) && isset($payment->status, $payment->total)) {
+                $status = strtolower((string) $payment->status);
+                if (in_array($status, ['publish', 'complete', 'completed'], true)) {
+                    if ($amount === null || abs((float) $payment->total - $amount) <= 0.05) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Independently verify affwp_track_conversion AJAX authenticity against AffiliateWP >= 2.35.3:
+     * requires version floor >= 2.35.3, signed visit cookie provenance, server-authoritative ticket or
+     * order verification (never trusting optional Referer), 64-char server HMAC-SHA256 verification,
+     * and atomic single-use replay reservation aligned with AffiliateWP's cookie expiration.
+     *
+     * @param array<string, mixed> $settings
+     */
+    private static function verify_conversion_ajax_authenticity(RequestContext $ctx, array $settings): ?WafVerdict {
         if (strtoupper($ctx->method) !== 'POST') {
             return self::conversion_block_verdict($ctx, 'Non-POST affwp_track_conversion request rejected.');
         }
 
-        // Block URL/Referer parameter injection targeting legacy status=paid / amount overrides
+        // Cross-origin CSRF guard when Origin header is present
+        $origin_hdr = trim((string) ($ctx->headers['origin'] ?? $ctx->headers['Origin'] ?? ''));
+        if ($origin_hdr !== '') {
+            $origin_host = strtolower((string) parse_url($origin_hdr, PHP_URL_HOST));
+            $home_host   = function_exists('home_url') ? strtolower((string) parse_url((string) home_url(), PHP_URL_HOST)) : '';
+            if ($origin_host !== '' && $home_host !== '' && $origin_host !== $home_host) {
+                return self::conversion_block_verdict($ctx, 'Cross-origin affwp_track_conversion submission rejected.');
+            }
+        }
+
+        $allow_dynamic_amount = !empty($settings['waf_affiliate_allow_dynamic_conversion_amount']);
+
+        // Reject status or amount parameters passed directly on the AJAX query string
         if (isset($ctx->queryParams['status']) || isset($ctx->queryParams['amount'])) {
             return self::conversion_block_verdict($ctx, 'Conversion status/amount URL parameter override rejected.');
         }
-        $referer_query = $ctx->referer !== '' ? parse_url($ctx->referer, PHP_URL_QUERY) : '';
-        if (is_string($referer_query) && $referer_query !== '') {
-            $ref_params = [];
-            parse_str($referer_query, $ref_params);
-            if (is_array($ref_params) && (isset($ref_params['status']) || isset($ref_params['amount']))) {
-                return self::conversion_block_verdict($ctx, 'Conversion status/amount Referer query override rejected.');
+
+        // Additional defense when Referer is supplied: reject URL status overrides and disallowed dynamic amounts
+        if ($ctx->referer !== '') {
+            $ref_query = parse_url($ctx->referer, PHP_URL_QUERY);
+            if (is_string($ref_query) && $ref_query !== '') {
+                $ref_params = [];
+                parse_str($ref_query, $ref_params);
+                if (is_array($ref_params)) {
+                    if (isset($ref_params['status'])) {
+                        return self::conversion_block_verdict($ctx, 'Conversion status Referer query override rejected.');
+                    }
+                    if (isset($ref_params['amount']) && !$allow_dynamic_amount) {
+                        return self::conversion_block_verdict($ctx, 'Dynamic URL amount conversion blocked when dynamic conversion amounts are disabled.');
+                    }
+                }
             }
         }
 
@@ -1527,16 +1703,42 @@ class AffiliateSecurityEngine {
                 return self::conversion_block_verdict($ctx, 'Missing or forged AffiliateWP signed visit cookie.');
             }
 
-            // Single-use replay protection over both the conversion HMAC and visit ID
-            $hash_replay_key  = 'webcare_affwp_chash_' . substr(hash('sha256', $posted_hash), 0, 24);
-            $visit_replay_key = 'webcare_affwp_cvisit_' . $visit_id;
-            if (function_exists('get_transient') && (get_transient($hash_replay_key) !== false || get_transient($visit_replay_key) !== false)) {
-                return self::conversion_block_verdict($ctx, 'Replayed conversion signature or previously converted visit rejected.');
+            // Verify live DB visit-to-referral uniqueness when AffiliateWP DB API is loaded
+            if (function_exists('affwp_get_referral_by')) {
+                $existing_referral = affwp_get_referral_by('visit_id', $visit_id);
+                if (!is_wp_error($existing_referral) && !empty($existing_referral)) {
+                    return self::conversion_block_verdict($ctx, 'Visit has already generated an authoritative AffiliateWP referral.');
+                }
             }
-            if (function_exists('set_transient')) {
-                $ttl = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
-                set_transient($hash_replay_key, 1, $ttl);
-                set_transient($visit_replay_key, 1, $ttl);
+
+            // Server-authoritative provenance check (independent of optional Referer header):
+            // requires either a single-use server ticket issued by affwp_before_conversion_tracking_script or a verified order.
+            $order_verified = self::has_verified_commerce_order($fields);
+            $server_ticket  = AdaptiveRateLimiter::consume_atomic_ticket('affwp_conv_ticket', $posted_hash);
+            if ($server_ticket === null && !$order_verified) {
+                return self::conversion_block_verdict($ctx, 'Missing server-rendered conversion authorization ticket or verified order.');
+            }
+
+            if ($server_ticket !== null) {
+                $url_amount_used = !empty($server_ticket['url_amount']);
+                if ($url_amount_used && !$allow_dynamic_amount && !$order_verified && empty($server_ticket['order_verified'])) {
+                    return self::conversion_block_verdict($ctx, 'Dynamic URL amount conversion blocked unless explicitly authorized by policy or order.');
+                }
+            }
+
+            // Atomic single-use replay reservation aligned with AffiliateWP cookie lifetime (fail closed on storage contention)
+            $ttl         = self::resolve_conversion_replay_ttl($affwp);
+            $hash_claim  = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $posted_hash, $ttl);
+            $visit_claim = !empty($hash_claim['claimed'])
+                ? AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $ttl)
+                : $hash_claim;
+
+            if (empty($hash_claim['claimed']) || empty($visit_claim['claimed'])) {
+                $claim_reason = !empty($hash_claim['claimed']) ? ($visit_claim['reason'] ?? 'visit_claimed') : ($hash_claim['reason'] ?? 'hash_claimed');
+                $msg = $claim_reason === 'storage_unavailable'
+                    ? 'Conversion replay lock storage unavailable (fail closed).'
+                    : 'Replayed conversion signature or previously converted visit rejected.';
+                return self::conversion_block_verdict($ctx, $msg);
             }
         } catch (\Throwable $e) {
             return self::conversion_block_verdict($ctx, 'AffiliateWP conversion signature verification failed closed.');

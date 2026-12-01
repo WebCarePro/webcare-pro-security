@@ -604,7 +604,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
         $this->assertNotNull($probeVerdict);
         $this->assertSame('WAF-GUEST-AJAX-PROBE', $probeVerdict->ruleId);
 
-        // Conversion verification against mock AffiliateWP installs (< 2.35.3 vs 2.36.4+ signed visits, replay, URL status)
+        // Conversion verification against mock AffiliateWP installs (< 2.35.3 vs 2.36.4+ signed visits, replay, empty Referer, dynamic amount, decoupled gating)
         $trackingHelper = new class {
             public int $visitId = 42;
             public bool $signedVisit = true;
@@ -625,6 +625,10 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             public function visit_id_is_signed($visit_id): bool {
                 return $this->signedVisit && (int) $visit_id === $this->visitId;
             }
+
+            public function get_expiration_time(): int {
+                return 60;
+            }
         };
 
         $validHmac = $trackingHelper->get_conversion_hash('49.00', 'Order #1001', '1001', 'woocommerce', 'unpaid', 'spring', 'sale');
@@ -639,6 +643,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             'type'        => 'sale',
             'md5'         => $validHmac,
         ];
+        $origReq = $_REQUEST;
 
         try {
             // 1) AffiliateWP < 2.35.3 (e.g. 2.35.1) must be rejected even with 64-char HMAC
@@ -664,47 +669,124 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             $this->assertNotNull($forgedVisitVerdict, 'Valid HMAC without signed visit cookie must be rejected.');
             $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $forgedVisitVerdict->ruleId);
 
-            // 3) URL query/referer status=paid parameter override must be rejected even with valid HMAC & signed visit
+            // 3) Empty Referer without server-rendered ticket must fail closed (cannot bypass URL guard by omitting Referer)
             $trackingHelper->signedVisit = true;
-            $urlStatusVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
-                ip: '198.51.100.89',
-                method: 'POST',
-                uri: '/wp-admin/admin-ajax.php?status=paid',
-                queryParams: ['status' => 'paid'],
-                formParams: $baseForm
-            ));
-            $this->assertNotNull($urlStatusVerdict, 'URL query status=paid override must be rejected.');
-            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $urlStatusVerdict->ruleId);
-
-            $refStatusCtx = new RequestContext(
+            $emptyRefNoTicket = $affiliateEval->evaluate_runtime_request(new RequestContext(
                 ip: '198.51.100.89',
                 method: 'POST',
                 uri: '/wp-admin/admin-ajax.php',
                 formParams: $baseForm
-            );
-            $refStatusCtx->referer = 'https://example.com/checkout/order-received/?status=paid';
-            $refStatusVerdict = $affiliateEval->evaluate_runtime_request($refStatusCtx);
-            $this->assertNotNull($refStatusVerdict, 'Referer query status=paid override must be rejected.');
-            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $refStatusVerdict->ruleId);
+            ));
+            $this->assertNotNull($emptyRefNoTicket, 'Direct POST with empty Referer and no server ticket must fail closed.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $emptyRefNoTicket->ruleId);
 
-            // 4) Genuine AffiliateWP 2.36.4+ conversion with valid HMAC + signed visit + clean URL passes ONCE, then replay blocks
+            // 4) Dynamic URL amount (?amount=100) blocked by default policy even after shortcode hook renders
+            $_REQUEST = ['amount' => '100.00'];
+            $dynHmac = $trackingHelper->get_conversion_hash('100.00', 'Dynamic', '1002', 'custom', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '100.00', 'description' => 'Dynamic', 'reference' => '1002', 'context' => 'custom', 'status' => 'pending',
+            ], $dynHmac);
+            $_REQUEST = [];
+            $dynBlockedVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: array_merge($baseForm, ['amount' => '100.00', 'description' => 'Dynamic', 'reference' => '1002', 'context' => 'custom', 'status' => 'pending', 'campaign' => '', 'md5' => $dynHmac])
+            ));
+            $this->assertNotNull($dynBlockedVerdict, 'URL-supplied dynamic amount must fail closed under default strict policy.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $dynBlockedVerdict->ruleId);
+
+            // 5) Explicit opt-in (waf_affiliate_allow_dynamic_conversion_amount=true) allows URL amount with server ticket (even with empty Referer) ONCE, then replay blocks
+            SettingsManager::save_settings([
+                'waf_enabled'                                 => true,
+                'waf_mode'                                    => 'enabled',
+                'waf_affiliate_shield_enabled'                => true,
+                'waf_affiliate_allow_dynamic_conversion_amount' => true,
+            ]);
+            SettingsManager::reset_settings_cache();
+            $trackingHelper->visitId = 43;
+            $_REQUEST = ['amount' => '100.00'];
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '100.00', 'description' => 'Dynamic', 'reference' => '1002', 'context' => 'custom', 'status' => 'pending',
+            ], $dynHmac);
+            $_REQUEST = [];
+            $dynAllowedCtx = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: array_merge($baseForm, ['amount' => '100.00', 'description' => 'Dynamic', 'reference' => '1002', 'context' => 'custom', 'status' => 'pending', 'campaign' => '', 'md5' => $dynHmac])
+            );
+            $this->assertNull($affiliateEval->evaluate_runtime_request($dynAllowedCtx), 'Opted-in dynamic URL amount with server ticket must pass once.');
+            $dynReplayVerdict = $affiliateEval->evaluate_runtime_request($dynAllowedCtx);
+            $this->assertNotNull($dynReplayVerdict, 'Replayed opted-in dynamic conversion must fail atomically.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $dynReplayVerdict->ruleId);
+
+            // 6) Verify atomic replay TTL matches AffiliateWP cookie expiration (60 days > fixed 24h)
+            $rfDir = new \ReflectionMethod(AdaptiveRateLimiter::class, 'get_rate_limit_storage_dir');
+            $rfDir->setAccessible(true);
+            $rlDir = (string) $rfDir->invoke(null);
+            $rlFiles = glob($rlDir . '/rl_*.php') ?: [];
+            $found60DayClaim = false;
+            foreach ($rlFiles as $rf) {
+                $rawRl = (string) file_get_contents($rf);
+                $decRl = str_starts_with($rawRl, "<?php exit; ?>\n") ? json_decode(substr($rawRl, 15), true) : [];
+                if (is_array($decRl)) {
+                    foreach ($decRl as $rk => $rv) {
+                        if (str_contains((string) $rk, 'once_affwp_conv_') && (int) ($rv['exp'] ?? 0) > time() + (45 * 86400)) {
+                            $found60DayClaim = true;
+                        }
+                    }
+                }
+            }
+            $this->assertTrue($found60DayClaim, 'Conversion replay reservation TTL must scale with AffiliateWP get_expiration_time() (60 days).');
+
+            // 7) Server-fixed conversion shortcode ticket works cleanly once (even with empty Referer), fails under storage contention, and stays enforced even when payout guard is disabled
+            SettingsManager::save_settings([
+                'waf_enabled'                                 => true,
+                'waf_mode'                                    => 'enabled',
+                'waf_affiliate_shield_enabled'                => true,
+                'waf_affiliate_payout_abuse_guard'            => false,
+                'waf_affiliate_allow_dynamic_conversion_amount' => false,
+            ]);
+            SettingsManager::reset_settings_cache();
+
+            $trackingHelper->visitId = 44;
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '49.00', 'description' => 'Order #1001', 'reference' => '1001', 'context' => 'woocommerce', 'status' => 'unpaid',
+            ], $validHmac);
+
+            AdaptiveRateLimiter::$simulate_storage_contention_in_tests = true;
+            try {
+                $contendedVerdict = $affiliateEval->evaluate_runtime_request(new RequestContext(
+                    ip: '198.51.100.89',
+                    method: 'POST',
+                    uri: '/wp-admin/admin-ajax.php',
+                    formParams: $baseForm
+                ));
+                $this->assertNotNull($contendedVerdict, 'Conversion replay claim contention must fail closed.');
+                $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $contendedVerdict->ruleId);
+            } finally {
+                AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
+            }
+
+            // Mint fresh ticket now that storage recovered; even with payout guard=false, forged/no-ticket fails while genuine passes once
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '49.00', 'description' => 'Order #1001', 'reference' => '1001', 'context' => 'woocommerce', 'status' => 'unpaid',
+            ], $validHmac);
             $cleanCtx = new RequestContext(
                 ip: '198.51.100.89',
                 method: 'POST',
                 uri: '/wp-admin/admin-ajax.php',
                 formParams: $baseForm
             );
-            $cleanCtx->referer = 'https://example.com/checkout/order-received/';
-            $this->assertNull(
-                $affiliateEval->evaluate_runtime_request($cleanCtx),
-                'Verified AffiliateWP >= 2.35.3 conversion with valid 64-char HMAC and signed visit must pass.'
-            );
-
+            $this->assertNull($affiliateEval->evaluate_runtime_request($cleanCtx), 'Verified conversion passes once when payout_abuse_guard=false.');
             $replayVerdict = $affiliateEval->evaluate_runtime_request($cleanCtx);
-            $this->assertNotNull($replayVerdict, 'Replaying an already-submitted valid conversion HMAC/visit must be blocked.');
+            $this->assertNotNull($replayVerdict, 'Replay blocks even when waf_affiliate_payout_abuse_guard=false.');
             $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $replayVerdict->ruleId);
         } finally {
+            $_REQUEST = $origReq;
             $GLOBALS['wp_mock_affiliate_wp'] = null;
+            AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
         }
     }
 }

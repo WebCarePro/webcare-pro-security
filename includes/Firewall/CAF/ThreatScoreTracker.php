@@ -247,9 +247,12 @@ class ThreatScoreTracker {
             return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'whitelisted'];
         }
 
-        // 2. Exempt logged-in administrators and active WooCommerce shoppers
-        if (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can') && current_user_can('manage_options')) {
-            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'administrator'];
+        // 2. Exempt logged-in administrators, editors/builders, and active WooCommerce shoppers (parity with evaluate_client_verdict)
+        if (
+            (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can') && current_user_can('manage_options'))
+            || (class_exists(FirewallEngine::class) && (FirewallEngine::is_authenticated_administrator() || FirewallEngine::is_authenticated_editor_or_builder()))
+        ) {
+            return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'privileged_session'];
         }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session()) {
             return ['action' => 'allow', 'score' => 0.0, 'available' => true, 'status_code' => 200, 'reason' => 'shopper'];
@@ -945,12 +948,19 @@ class ThreatScoreTracker {
         if (json_last_error() !== JSON_ERROR_NONE || !is_array($parsed)) {
             return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_json'];
         }
+        if (!empty($parsed) && array_is_list($parsed)) {
+            return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_structure'];
+        }
+        $normalized = [];
         foreach ($parsed as $k => $v) {
-            if (!is_string($k) || $k === '' || !is_array($v) || !isset($v['score'], $v['time']) || !is_numeric($v['score']) || !is_numeric($v['time'])) {
+            // PHP coerces canonical all-digit 16-hex JSON keys (e.g. "4924359755460825") to int under associative decode
+            $key_str = (string) $k;
+            if (preg_match('/^[0-9a-f]{16}$/i', $key_str) !== 1 || !is_array($v) || !isset($v['score'], $v['time']) || !is_numeric($v['score']) || !is_numeric($v['time'])) {
                 return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_structure'];
             }
+            $normalized[strtolower($key_str)] = $v;
         }
-        return ['valid' => true, 'entries' => $parsed, 'reason' => 'shard_ok'];
+        return ['valid' => true, 'entries' => $normalized, 'reason' => 'shard_ok'];
     }
 
     /**

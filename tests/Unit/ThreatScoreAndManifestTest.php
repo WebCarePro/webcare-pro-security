@@ -14,6 +14,7 @@ use WebCareProScanner\Firewall\CAF\ThreatScoreTracker;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\Core\RequestPipeline;
+use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\SystemDoctor;
@@ -502,5 +503,68 @@ final class ThreatScoreAndManifestTest extends TestCase {
         $this->assertLessThanOrEqual(ThreatScoreTracker::MAX_SHARD_BYTES, strlen($jsonCompacted));
 
         ThreatScoreTracker::reset_ip($targetIp);
+    }
+
+    public function testNumericHexShardKeyRoundTripsCleanlyAndEditorPreflightMatchesEvaluator(): void {
+        // 1. 198.51.5.81 hashes to all-digit 16-hex key '4924359755460825' (PHP coerces JSON key to int)
+        $numericIp = '198.51.5.81';
+        $this->assertSame('4924359755460825', substr(md5($numericIp), 0, 16));
+
+        $peerIp = '';
+        for ($n = 1; $n < 50000; $n++) {
+            $cand = '10.' . (($n >> 16) & 255) . '.' . (($n >> 8) & 255) . '.' . ($n & 255);
+            if (substr(md5($cand), 0, 2) === '49') {
+                $peerIp = $cand;
+                break;
+            }
+        }
+        $this->assertNotSame('', $peerIp);
+
+        ThreatScoreTracker::reset_ip($numericIp);
+        ThreatScoreTracker::reset_ip($peerIp);
+
+        $first = ThreatScoreTracker::record_event($numericIp, 'honeypot', 25.0);
+        $this->assertTrue($first['persisted'] ?? false, 'All-digit 16-hex shard key must persist cleanly.');
+
+        $readBack = ThreatScoreTracker::get_ip_state_with_status($numericIp);
+        $this->assertTrue($readBack['available'], 'All-digit 16-hex JSON key must NOT be misclassified as shard_corrupt_structure.');
+        $this->assertSame('shard', $readBack['reason']);
+        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($numericIp));
+
+        // Second write in the same shard ('49') must read the numeric key cleanly and preserve both IPs
+        $second = ThreatScoreTracker::record_event($peerIp, 'probe_404', 15.0);
+        $this->assertTrue($second['persisted'] ?? false);
+        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($numericIp));
+        $this->assertSame(15.0, ThreatScoreTracker::get_current_score($peerIp));
+
+        // 2. Preflight inspect_client_threat_decision() exempts authenticated editors/builders identically to evaluate_client_verdict()
+        ThreatScoreTracker::record_event($numericIp, 'honeypot', 25.0); // Total >= 40 (PoW challenge threshold)
+        $editorUser = new \WP_User(99, 'editor_builder');
+        $editorUser->roles   = ['editor'];
+        $editorUser->allcaps = ['unfiltered_html' => true, 'edit_posts' => true];
+        $GLOBALS['wp_mock_users'][99]     = $editorUser;
+        $GLOBALS['wp_mock_current_user'] = $editorUser;
+        unset($GLOBALS['wp_mock_current_user_can']);
+        $_SERVER['REQUEST_METHOD']       = 'POST';
+        $_SERVER['REQUEST_URI']          = '/wp-json/wp/v2/posts/1';
+        $_SERVER['HTTP_X_WP_NONCE']      = wp_create_nonce('wp_rest');
+        SettingsManager::save_settings(['waf_allow_page_builders' => true, 'caf_threat_score_enabled' => true]);
+        SettingsManager::reset_settings_cache();
+        FirewallEngine::is_authenticated_editor_or_builder(true);
+
+        try {
+            $ctx = new RequestContext(ip: $numericIp, method: 'POST', uri: '/wp-json/wp/v2/posts/1');
+            $this->assertNull(ThreatScoreTracker::evaluate_client_verdict($ctx, SettingsManager::get_settings()));
+
+            $preflight = ThreatScoreTracker::inspect_client_threat_decision($numericIp, '/wp-json/wp/v2/posts/1', 'Mozilla/5.0');
+            $this->assertSame('allow', $preflight['action'], 'Authenticated editor/builder must be exempted in preflight identically to runtime evaluator.');
+        } finally {
+            $GLOBALS['wp_mock_current_user'] = null;
+            $GLOBALS['wp_mock_current_user_can'] = false;
+            unset($GLOBALS['wp_mock_users'][99]);
+            FirewallEngine::is_authenticated_editor_or_builder(true);
+            ThreatScoreTracker::reset_ip($numericIp);
+            ThreatScoreTracker::reset_ip($peerIp);
+        }
     }
 }
