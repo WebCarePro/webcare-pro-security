@@ -971,6 +971,17 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
+        if (
+            class_exists(BotReconDefense::class)
+            && $client_ip !== ''
+            && (
+                BotReconDefense::is_genuine_search_engine($client_ip, $ctx->userAgent)
+                || BotReconDefense::is_verified_ai_citation_bot($client_ip, $ctx->userAgent, $ctx->uri, $method)
+            )
+        ) {
+            return null;
+        }
+
         $is_api_or_ajax = (function_exists('wp_is_json_request') && wp_is_json_request())
             || (defined('REST_REQUEST') && REST_REQUEST)
             || (function_exists('wp_doing_ajax') && wp_doing_ajax())
@@ -1096,7 +1107,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
      * Excludes WebViews and embedded in-app browsers.
      */
     private static function is_modern_sec_fetch_browser_ua(string $ua): bool {
-        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome|Amazonbot|Googlebot|Bingbot|Applebot|DuckDuckBot|GPTBot|ClaudeBot|PerplexityBot|OAI-SearchBot|YandexBot|Baiduspider|Bytespider|facebookexternalhit|Twitterbot|LinkedInBot|Slackbot)\b/i', $ua)) {
+        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome)\b/i', $ua)) {
             return false;
         }
         if (preg_match('/\b(?:Chrome|Edg)\/(1\d{2})\./i', $ua)) {

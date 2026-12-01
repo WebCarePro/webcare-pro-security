@@ -506,9 +506,12 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         $this->assertTrue($restMethod->invoke(null, '/webcare-pro-security/v1/form-token', 'POST', []));
         $this->assertFalse($restMethod->invoke(null, '/webcare-pro-security/v1/form-token', 'DELETE', []));
 
-        // 3. ProtocolAndBotEvaluator does not challenge declared Amazonbot crawler with WAF-SEC-FETCH-POW
+        // 3. ProtocolAndBotEvaluator exempts independently verified Amazonbot crawler,
+        //    but STILL challenges a spoofed browser User-Agent containing "Googlebot" from an unverified IP.
+        $verifiedBotIp = '54.243.63.52';
+        set_transient('webcareproscan_bot_dns_v2_' . md5($verifiedBotIp . '_amazonbot'), 'verified', 3600);
         $botCtx = new RequestContext(
-            ip: '54.243.63.52',
+            ip: $verifiedBotIp,
             method: 'GET',
             uri: '/sample-post/',
             userAgent: 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot) Chrome/119.0.6045.214 Safari/537.36',
@@ -519,5 +522,21 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         );
         $protoEval = new ProtocolAndBotEvaluator();
         $this->assertNull($protoEval->evaluate_runtime_request($botCtx));
+
+        $spoofedIp = '198.51.100.88';
+        set_transient('webcareproscan_bot_dns_v2_' . md5($spoofedIp . '_googlebot'), 'failed', 3600);
+        $spoofedCtx = new RequestContext(
+            ip: $spoofedIp,
+            method: 'GET',
+            uri: '/sample-post/',
+            userAgent: 'Mozilla/5.0 Chrome/131.0.0.0 Safari/537.36 Googlebot',
+            queryParams: [],
+            formParams: [],
+            headers: [],
+            server: ['HTTPS' => 'on', 'SERVER_PORT' => '443', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/sample-post/'],
+        );
+        $spoofVerdict = $protoEval->evaluate_runtime_request($spoofedCtx);
+        $this->assertInstanceOf(WafVerdict::class, $spoofVerdict);
+        $this->assertSame('WAF-SEC-FETCH-POW', $spoofVerdict->ruleId);
     }
 }
