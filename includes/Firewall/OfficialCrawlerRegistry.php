@@ -182,7 +182,6 @@ final class OfficialCrawlerRegistry {
             '17.166.20.0/22', '17.166.24.0/23', '17.166.150.0/23', '17.166.152.0/22',
             '17.166.192.48/28', '17.166.232.0/22', '17.166.236.0/23', '17.166.240.48/28',
             '17.166.248.48/28', '17.241.193.160/27', '17.241.200.160/27', '17.241.208.160/27',
-            '17.0.0.0/8',
         ],
         'duckduckbot' => [
             '4.144.148.23/32', '4.144.182.50/32', '4.144.227.142/32', '4.144.251.39/32', '4.149.142.7/32', '4.149.159.71/32',
@@ -509,6 +508,52 @@ final class OfficialCrawlerRegistry {
         }
 
         return true;
+    }
+
+    /**
+     * Check whether an IP belongs to any officially verified search, citation, shopping,
+     * or link-preview crawler CIDR range (excluding AI bulk training scrapers),
+     * independently of the current HTTP request's User-Agent.
+     *
+     * @param string $ip
+     * @return bool
+     */
+    public static function is_ip_in_any_search_or_preview_crawler_cidrs(string $ip): bool {
+        if (!filter_var($ip, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        $crawler_keys = [
+            'googlebot',
+            'google-special',
+            'bingbot',
+            'applebot',
+            'duckduckbot',
+            'duckassistbot',
+            'yandexbot',
+            'baiduspider',
+            'seznambot',
+            'qwantify',
+            'mojeekbot',
+            'meta-crawler',
+            'pinterestbot',
+            'linkedinbot',
+            'twitterbot',
+            'telegrambot',
+            'dotbot',
+            'geedoshopproductfinder',
+            'oai-searchbot',
+            'claude-searchbot',
+            'perplexitybot',
+        ];
+
+        foreach ($crawler_keys as $bot_key) {
+            if (self::is_ip_in_crawler_cidrs($ip, $bot_key)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

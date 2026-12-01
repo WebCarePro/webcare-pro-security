@@ -908,6 +908,43 @@ class BotReconDefense {
     }
 
     /**
+     * Check whether a target IP is a verified search engine, AI citation crawler (including Amazonbot/YouBot),
+     * SEO crawler, or social link-preview crawler — independently of the current request's User-Agent.
+     * Used by Cloudflare Edge ban safety guards so admin/async IP bans never block verified crawlers.
+     *
+     * @param string $ip
+     * @return bool
+     */
+    public static function is_ip_verified_crawler(string $ip): bool {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return false;
+        }
+
+        if (
+            class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')
+            && OfficialCrawlerRegistry::is_ip_in_any_search_or_preview_crawler_cidrs($ip)
+        ) {
+            return true;
+        }
+
+        // Check cached positive FCrDNS verification across all search, AI citation (Amazonbot, YouBot, etc.), and SEO crawlers
+        $all_bot_keys = array_unique(array_merge(
+            array_keys(self::SEARCH_BOTS),
+            array_keys(self::AI_CITATION_BOTS),
+            array_keys(self::SEO_BOTS)
+        ));
+
+        foreach ($all_bot_keys as $bot_key) {
+            $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
+            if (get_transient($transient_key) === 'verified') {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Check whether an incoming request belongs to an authenticated, verified uptime monitoring service
      * (UptimeRobot, Pingdom, StatusCake, BetterUptime, GTmetrix).
      *

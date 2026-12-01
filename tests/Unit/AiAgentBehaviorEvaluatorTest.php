@@ -337,5 +337,28 @@ final class AiAgentBehaviorEvaluatorTest extends TestCase {
         );
         $this->assertIsArray($blockedTraining);
         $this->assertSame('BOT-AI-SCRAPER-BLOCKED', $blockedTraining['id']);
+
+        // 6. Non-Applebot IP inside 17.0.0.0/8 (outside Apple's published applebot.json prefixes) is NOT trusted
+        $this->assertNull(
+            \WebCareProScanner\Firewall\OfficialCrawlerRegistry::get_verified_crawler_identity(
+                '17.253.144.10',
+                'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1)'
+            ),
+            'Arbitrary 17.0.0.0/8 IP outside Apple published applebot.json prefixes must not be verified via static CIDR.'
+        );
+        $this->assertFalse(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('17.253.144.10'));
+
+        // 7. UA-independent Cloudflare safety guard recognizes CIDR crawlers AND cached FCrDNS-verified Amazonbot/YouBot
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/145.0.0.0 Safari/537.36';
+        $this->assertTrue(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('17.241.208.161'));
+        $this->assertTrue(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('107.20.236.150'));
+        $this->assertTrue(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('2a03:2880:f80e:69::'));
+        $this->assertFalse(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('198.51.100.99'));
+
+        // Cached FCrDNS verification for Amazonbot & YouBot protects those IPs independently of admin UA
+        set_transient('webcareproscan_bot_dns_v2_' . md5('198.51.100.120_amazonbot'), 'verified', 300);
+        set_transient('webcareproscan_bot_dns_v2_' . md5('198.51.100.121_youbot'), 'verified', 300);
+        $this->assertTrue(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('198.51.100.120'));
+        $this->assertTrue(\WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler('198.51.100.121'));
     }
 }
