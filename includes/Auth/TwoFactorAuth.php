@@ -25,6 +25,7 @@ class TwoFactorAuth {
     const META_GRACE_START     = '_webcareproscan_2fa_grace_start';
     const SESSION_TRANSIENT    = 'webcareproscan_2fa_pending_';
     const COOKIE_DEVICE        = 'webcareproscan_2fa_trusted_device';
+    const COOKIE_PENDING_TX    = 'webcareproscan_2fa_tx';
 
     /**
      * Initialize 2FA hooks
@@ -1065,6 +1066,12 @@ class TwoFactorAuth {
             return $user;
         }
 
+        // Exempt ONLY independently verified & explicitly permitted REST Application Password authentication
+        // (ordinary cookie-authenticated REST requests NEVER bypass 2FA)
+        if (self::is_verified_application_password_rest_auth($user)) {
+            return $user;
+        }
+
         // Check if current browser is a verified trusted device (e.g. remembered for 7 days)
         if (self::is_trusted_device($user->ID)) {
             if (class_exists('\\WebCareProScanner\\Auth\\SessionSentinel')) {
@@ -1091,22 +1098,24 @@ class TwoFactorAuth {
         }
         set_transient($pending_cnt_key, $pending_cnt + 1, 300);
 
-        // All 2FA verifications must pass through the rate-limited 2FA challenge screen
-        $pending_key = wp_generate_password(32, false);
+        // Bind pending 2FA transaction to an HttpOnly cookie instead of exposing pending_key in GET URLs
+        $pending_key = bin2hex(random_bytes(24));
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $remember_val = !empty($_POST['rememberme']);
         set_transient(self::SESSION_TRANSIENT . $pending_key, [
+            'tx_id'           => $pending_key,
             'user_id'         => $user->ID,
             'user_login'      => $user->user_login,
             'remember'        => $remember_val,
             'pending_cnt_key' => $pending_cnt_key,
         ], 300); // 5 minutes window
 
+        self::set_pending_tx_cookie($pending_key, time() + 300);
+
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $redirect_to = !empty($_REQUEST['redirect_to']) ? esc_url_raw(wp_unslash($_REQUEST['redirect_to'])) : admin_url();
         $challenge_url = add_query_arg([
             'action'      => 'webcareproscan_2fa',
-            'pending_key' => $pending_key,
             'redirect_to' => urlencode($redirect_to),
         ], wp_login_url());
 
@@ -1115,16 +1124,65 @@ class TwoFactorAuth {
     }
 
     /**
+     * Allow REST API authentication ONLY when triggered via WordPress Core Application Passwords
+     * (never via regular browser/cookie REST calls) and not explicitly disabled by policy.
+     */
+    public static function is_verified_application_password_rest_auth(\WP_User $user): bool {
+        if (!defined('REST_REQUEST') || !REST_REQUEST) {
+            return false;
+        }
+        $settings = SettingsManager::get_settings();
+        if (!empty($settings['twofa_block_app_passwords'])) {
+            return false;
+        }
+        // Only grant when authenticated via Core wp_authenticate_application_password in this request
+        if (did_action('wp_authenticate_application_password') > 0) {
+            return true;
+        }
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Inspecting Core auth provenance
+        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 10) as $frame) {
+            if (($frame['function'] ?? '') === 'wp_authenticate_application_password') {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Issue or expire the HttpOnly opaque 2FA transaction cookie.
+     */
+    private static function set_pending_tx_cookie(string $value, int $expires): void {
+        if ($value === '') {
+            unset($_COOKIE[self::COOKIE_PENDING_TX]);
+        } else {
+            $_COOKIE[self::COOKIE_PENDING_TX] = $value;
+        }
+        if (!headers_sent()) {
+            setcookie(self::COOKIE_PENDING_TX, $value, [
+                'expires'  => $expires,
+                'path'     => defined('COOKIEPATH') && COOKIEPATH ? COOKIEPATH : '/',
+                'secure'   => function_exists('is_ssl') ? is_ssl() : false,
+                'httponly' => true,
+                'samesite' => 'Strict',
+            ]);
+        }
+    }
+
+    /**
      * Render the 2FA Challenge Screen on wp-login.php
      */
     public static function render_2fa_challenge_screen() {
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $pending_key = isset($_GET['pending_key']) ? sanitize_text_field(wp_unslash($_GET['pending_key'])) : '';
+        $pending_key = isset($_COOKIE[self::COOKIE_PENDING_TX]) && is_string($_COOKIE[self::COOKIE_PENDING_TX])
+            ? sanitize_text_field(wp_unslash($_COOKIE[self::COOKIE_PENDING_TX]))
+            : '';
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $redirect_to = isset($_GET['redirect_to']) ? esc_url_raw(wp_unslash($_GET['redirect_to'])) : admin_url();
-        $session     = get_transient(self::SESSION_TRANSIENT . $pending_key);
+        $session     = ($pending_key !== '' && preg_match('/^[a-f0-9]{48}$/', $pending_key))
+            ? get_transient(self::SESSION_TRANSIENT . $pending_key)
+            : false;
 
-        if (!$session || empty($session['user_id'])) {
+        if (!$session || empty($session['user_id']) || !hash_equals((string) ($session['tx_id'] ?? ''), $pending_key)) {
+            self::set_pending_tx_cookie('', time() - 3600);
             wp_die(
                 esc_html__('Your two-factor verification session has expired. Please log in again.', 'webcare-pro-security'),
                 esc_html__('Session Expired', 'webcare-pro-security'),
@@ -1135,6 +1193,7 @@ class TwoFactorAuth {
         $user_id = (int) $session['user_id'];
         $user    = get_user_by('id', $user_id);
         if (!$user) {
+            self::set_pending_tx_cookie('', time() - 3600);
             wp_die(esc_html__('Invalid user session.', 'webcare-pro-security'));
         }
 
@@ -1153,6 +1212,7 @@ class TwoFactorAuth {
             if ($failed_attempts >= 5) {
                 delete_transient(self::SESSION_TRANSIENT . $pending_key);
                 delete_transient($attempt_transient);
+                self::set_pending_tx_cookie('', time() - 3600);
                 wp_die(
                     esc_html__('Too many incorrect verification attempts. For your security, this login session has been terminated. Please log in again.', 'webcare-pro-security'),
                     esc_html__('Too Many Attempts', 'webcare-pro-security'),
@@ -1182,9 +1242,10 @@ class TwoFactorAuth {
             }
 
             if ($valid) {
-                // Delete session and attempt transients
+                // Delete session and attempt transients and clear opaque pending cookie
                 delete_transient(self::SESSION_TRANSIENT . $pending_key);
                 delete_transient($attempt_transient);
+                self::set_pending_tx_cookie('', time() - 3600);
                 if (!empty($session['pending_cnt_key']) && is_string($session['pending_cnt_key'])) {
                     delete_transient($session['pending_cnt_key']);
                 }

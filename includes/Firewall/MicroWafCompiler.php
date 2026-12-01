@@ -498,12 +498,12 @@ class MicroWafCompiler {
             ],
         ];
 
-        // 3. Generate CSPRNG emergency bypass secret (never auto-exposed over GET /status)
-        $bypass_token = get_option('webcareproscan_micro_waf_bypass_token', '');
-        if (empty($bypass_token)) {
-            $bypass_token = bin2hex(random_bytes(32));
-            update_option('webcareproscan_micro_waf_bypass_token', $bypass_token, false);
-        }
+        // 3. Provision Ed25519 asymmetric bypass keypair (private signing key NEVER compiled into preload)
+        $bypass_kp        = self::get_or_create_bypass_keypair(false);
+        $bypass_kid       = is_array($bypass_kp) ? (string) $bypass_kp['kid'] : '';
+        $bypass_pk_hex    = is_array($bypass_kp) ? (string) $bypass_kp['pk_hex'] : '';
+        $site_host_raw    = function_exists('home_url') ? (string) wp_parse_url((string) home_url(), PHP_URL_HOST) : '';
+        $bypass_site_host = strtolower(trim($site_host_raw));
 
                 // 4. Compile CAF (Context-Adaptive Firewall) Phase 1 Rules
         self::compile_caf_data_artifact();
@@ -571,7 +571,7 @@ class MicroWafCompiler {
             $blocked_ips,
             $compiled_signatures,
             $fail2ban_log,
-            $bypass_token,
+            $bypass_kid . ':' . $bypass_pk_hex . ':' . $bypass_site_host,
             $chained_file,
             $htaccess_path,
             $emergency_vault,
@@ -691,7 +691,12 @@ class MicroWafCompiler {
         $wl_req_admin_bool_str = $wl_require_admin ? 'true' : 'false';
         $cf_enabled_bool_str = $cf_enabled ? 'true' : 'false';
         $fail2ban_escaped = addslashes($fail2ban_log);
-        $bypass_escaped = addslashes($bypass_token);
+        $bypass_meta_parts = explode(':', $bypass_token, 3);
+        $bypass_kid_escaped = addslashes((string) ($bypass_meta_parts[0] ?? ''));
+        $bypass_pk_escaped  = addslashes((string) ($bypass_meta_parts[1] ?? ''));
+        $bypass_host_escaped = addslashes((string) ($bypass_meta_parts[2] ?? ''));
+        $bypass_nonce_dir_escaped = addslashes(wp_normalize_path(self::get_compiled_dir() . '/.bypass-nonces'));
+        $bypass_commit_dir_escaped = addslashes(wp_normalize_path(self::get_compiled_dir() . '/.bypass-commits'));
         $htaccess_escaped = addslashes($htaccess_path);
         $vault_escaped    = addslashes($emergency_vault);
         if ($auth_salt === '') {
@@ -891,22 +896,73 @@ class MicroWafCompiler {
         $out .= "                \$ip = \$resolved_proxy_client;\n";
         $out .= "            }\n";
         $out .= "        }\n\n";
-        $out .= "        // Emergency signed time-bound token bypass (URL query ?webcare_waf_bypass= or X-WebCare-Waf-Bypass header)\n";
+        $out .= "        // Emergency Ed25519 asymmetric / SHA-256 single-use bypass verification (NO signing secret ever compiled here)\n";
         $out .= "        \$bypass_candidate = '';\n";
         $out .= "        if (isset(\$_GET['webcare_waf_bypass']) && is_string(\$_GET['webcare_waf_bypass'])) {\n";
         $out .= "            \$bypass_candidate = trim((string) \$_GET['webcare_waf_bypass']);\n";
         $out .= "        } elseif (isset(\$_SERVER['HTTP_X_WEBCARE_WAF_BYPASS']) && is_string(\$_SERVER['HTTP_X_WEBCARE_WAF_BYPASS'])) {\n";
         $out .= "            \$bypass_candidate = trim((string) \$_SERVER['HTTP_X_WEBCARE_WAF_BYPASS']);\n";
         $out .= "        }\n";
-        $out .= "        if (\$bypass_candidate !== '' && strpos(\$bypass_candidate, '.') !== false) {\n";
-        $out .= "            list(\$b_ts, \$b_hmac) = explode('.', \$bypass_candidate, 2);\n";
-        $out .= "            if (ctype_digit((string) \$b_ts) && abs(time() - (int) \$b_ts) <= 900) {\n";
-        $out .= "                \$b_valid = hash_equals(hash_hmac('sha256', 'wcp_bypass|' . \$b_ts . '|' . \$ip, '{$bypass_escaped}'), \$b_hmac);\n";
-        $out .= "                if (!\$b_valid && \$raw_peer !== '' && \$raw_peer !== \$ip) {\n";
-        $out .= "                    \$b_valid = hash_equals(hash_hmac('sha256', 'wcp_bypass|' . \$b_ts . '|' . \$raw_peer, '{$bypass_escaped}'), \$b_hmac);\n";
-        $out .= "                }\n";
-        $out .= "                if (\$b_valid) {\n";
-        $out .= "                    return;\n";
+        $out .= "        \$b_comp_kid    = '{$bypass_kid_escaped}';\n";
+        $out .= "        \$b_comp_pk     = '{$bypass_pk_escaped}';\n";
+        $out .= "        \$b_comp_host   = '{$bypass_host_escaped}';\n";
+        $out .= "        \$b_nonce_dir   = '{$bypass_nonce_dir_escaped}';\n";
+        $out .= "        \$b_commit_dir  = '{$bypass_commit_dir_escaped}';\n";
+        $out .= "        if (\$bypass_candidate !== '' && \$b_comp_kid !== '') {\n";
+        $out .= "            \$b_parts = explode('.', \$bypass_candidate);\n";
+        $out .= "            if (count(\$b_parts) === 5) {\n";
+        $out .= "                list(\$b_ts, \$b_exp, \$b_kid, \$b_nonce, \$b_sig_hex) = \$b_parts;\n";
+        $out .= "                \$b_now = time();\n";
+        $out .= "                \$b_req_host = strtolower(trim((string) (\$_SERVER['HTTP_HOST'] ?? ''))); if (strpos(\$b_req_host, ':') !== false && \$b_req_host[0] !== '[') { \$b_req_host = explode(':', \$b_req_host, 2)[0]; }\n";
+        $out .= "                \$b_host_ok = (\$b_comp_host === '' || \$b_req_host === '' || hash_equals(\$b_comp_host, \$b_req_host));\n";
+        $out .= "                if (\n";
+        $out .= "                    \$b_host_ok\n";
+        $out .= "                    && ctype_digit(\$b_ts) && ctype_digit(\$b_exp)\n";
+        $out .= "                    && (int) \$b_ts <= \$b_now + 60 && \$b_now <= (int) \$b_exp && abs(\$b_now - (int) \$b_ts) <= 3600\n";
+        $out .= "                    && hash_equals(\$b_comp_kid, \$b_kid)\n";
+        $out .= "                    && preg_match('/^[a-f0-9]{16,32}\$/', \$b_nonce)\n";
+        $out .= "                    && preg_match('/^[a-f0-9]{64,128}\$/', \$b_sig_hex)\n";
+        $out .= "                ) {\n";
+        $out .= "                    if (\$b_comp_pk !== '' && function_exists('sodium_crypto_sign_verify_detached') && strlen(\$b_sig_hex) === 128) {\n";
+        $out .= "                        \$b_pk_bin  = @hex2bin(\$b_comp_pk);\n";
+        $out .= "                        \$b_sig_bin = @hex2bin(\$b_sig_hex);\n";
+        $out .= "                        if (is_string(\$b_pk_bin) && strlen(\$b_pk_bin) === SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES && is_string(\$b_sig_bin) && strlen(\$b_sig_bin) === SODIUM_CRYPTO_SIGN_BYTES) {\n";
+        $out .= "                            \$b_msg_ip = \"wcp_bypass_v2|{\$b_kid}|{\$b_ts}|{\$b_exp}|{\$b_nonce}|{\$b_comp_host}|{\$ip}\";\n";
+        $out .= "                            \$b_valid = @sodium_crypto_sign_verify_detached(\$b_sig_bin, \$b_msg_ip, \$b_pk_bin);\n";
+        $out .= "                            if (!\$b_valid && \$raw_peer !== '' && \$raw_peer !== \$ip) {\n";
+        $out .= "                                \$b_msg_peer = \"wcp_bypass_v2|{\$b_kid}|{\$b_ts}|{\$b_exp}|{\$b_nonce}|{\$b_comp_host}|{\$raw_peer}\";\n";
+        $out .= "                                \$b_valid = @sodium_crypto_sign_verify_detached(\$b_sig_bin, \$b_msg_peer, \$b_pk_bin);\n";
+        $out .= "                            }\n";
+        $out .= "                            if (\$b_valid) {\n";
+        $out .= "                                if (!is_dir(\$b_nonce_dir)) { @mkdir(\$b_nonce_dir, 0700, true); }\n";
+        $out .= "                                \$b_nonce_file = \$b_nonce_dir . '/' . \$b_kid . '_' . \$b_nonce . '.used';\n";
+        $out .= "                                \$b_fh = @fopen(\$b_nonce_file, 'x');\n";
+        $out .= "                                if (\$b_fh !== false) {\n";
+        $out .= "                                    @fwrite(\$b_fh, (string) \$b_exp);\n";
+        $out .= "                                    @fclose(\$b_fh);\n";
+        $out .= "                                    @chmod(\$b_nonce_file, 0600);\n";
+        $out .= "                                    return;\n";
+        $out .= "                                }\n";
+        $out .= "                            }\n";
+        $out .= "                        }\n";
+        $out .= "                    } elseif (\$b_comp_pk === '') {\n";
+        $out .= "                        \$b_cfile = \$b_commit_dir . '/' . \$b_kid . '_' . \$b_nonce . '.commit';\n";
+        $out .= "                        if (is_file(\$b_cfile) && is_readable(\$b_cfile)) {\n";
+        $out .= "                            \$b_claimed = \$b_cfile . '.consumed';\n";
+        $out .= "                            if (@rename(\$b_cfile, \$b_claimed)) {\n";
+        $out .= "                                \$b_cdata = @explode(\"\\n\", trim((string) @file_get_contents(\$b_claimed)), 2);\n";
+        $out .= "                                @unlink(\$b_claimed);\n";
+        $out .= "                                if (count(\$b_cdata) === 2 && ctype_digit(\$b_cdata[1]) && \$b_now <= (int) \$b_cdata[1]) {\n";
+        $out .= "                                    \$b_expected_c = hash('sha256', 'wcp_bypass_commit|' . \$bypass_candidate . '|' . \$ip);\n";
+        $out .= "                                    \$b_ok = hash_equals(\$b_expected_c, \$b_cdata[0]);\n";
+        $out .= "                                    if (!\$b_ok && \$raw_peer !== '' && \$raw_peer !== \$ip) {\n";
+        $out .= "                                        \$b_ok = hash_equals(hash('sha256', 'wcp_bypass_commit|' . \$bypass_candidate . '|' . \$raw_peer), \$b_cdata[0]);\n";
+        $out .= "                                    }\n";
+        $out .= "                                    if (\$b_ok) { return; }\n";
+        $out .= "                                }\n";
+        $out .= "                            }\n";
+        $out .= "                        }\n";
+        $out .= "                    }\n";
         $out .= "                }\n";
         $out .= "            }\n";
         $out .= "        }\n\n";
@@ -1009,7 +1065,8 @@ class MicroWafCompiler {
         $out .= "            };\n";
         $out .= "            if (isset(\$_POST) && is_array(\$_POST)) { \$collect_preload_post(\$_POST); }\n";
         $out .= "            \$preload_content_type = strtolower((string) (\$_SERVER['CONTENT_TYPE'] ?? ''));\n";
-        $out .= "            \$should_read_input = (\$preload_content_type === '') || preg_match('#(?:application/(?:[a-z0-9.+-]+\\+)?json|application/(?:[a-z0-9.+-]+\\+)?xml|text/xml|text/plain)\\b#i', \$preload_content_type);\n";
+        $out .= "            \$is_multipart = str_contains(\$preload_content_type, 'multipart/form-data');\n";
+        $out .= "            \$should_read_input = (!\$is_multipart && empty(\$_POST)) || (\$preload_content_type === '') || preg_match('#(?:application/(?:[a-z0-9.+-]+\\+)?json|application/(?:[a-z0-9.+-]+\\+)?xml|application/x-www-form-urlencoded|text/xml|text/plain)\\b#i', \$preload_content_type);\n";
         $out .= "            if (\$should_read_input) {\n";
         $out .= "                \$raw_stream = @file_get_contents('php://input', false, null, 0, \$preload_body_budget + 1);\n";
         $out .= "                if (is_string(\$raw_stream)) {\n";
@@ -2277,14 +2334,123 @@ class MicroWafCompiler {
      */
     public static function is_storage_outside_docroot(?string $dir = null): bool {
         $target_dir = ($dir !== null && $dir !== '') ? $dir : self::get_compiled_dir();
-        if (!defined('ABSPATH')) {
+        $real_dir   = @realpath($target_dir) ?: $target_dir;
+        $norm_dir   = rtrim(str_replace('\\', '/', $real_dir), '/');
+        if ($norm_dir === '') {
             return false;
         }
-        $real_dir     = @realpath($target_dir) ?: $target_dir;
-        $real_abspath = @realpath(ABSPATH) ?: ABSPATH;
-        $norm_dir     = rtrim(str_replace('\\', '/', $real_dir), '/');
-        $norm_abspath = rtrim(str_replace('\\', '/', $real_abspath), '/');
-        return $norm_dir !== '' && $norm_abspath !== '' && !str_starts_with($norm_dir . '/', $norm_abspath . '/');
+
+        // Verify strictly outside BOTH ABSPATH and actual server DOCUMENT_ROOT
+        $roots = [];
+        if (defined('ABSPATH')) {
+            $real_abspath = @realpath((string) ABSPATH) ?: (string) ABSPATH;
+            $roots[] = rtrim(str_replace('\\', '/', $real_abspath), '/');
+        }
+        if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
+            $raw_docroot = sanitize_text_field(wp_unslash($_SERVER['DOCUMENT_ROOT']));
+            $real_docroot = @realpath($raw_docroot) ?: $raw_docroot;
+            if ($real_docroot !== '') {
+                $roots[] = rtrim(str_replace('\\', '/', $real_docroot), '/');
+            }
+        }
+        if (empty($roots)) {
+            return false;
+        }
+
+        foreach (array_unique($roots) as $root) {
+            if ($root !== '' && ($norm_dir === $root || str_starts_with($norm_dir . '/', $root . '/'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Load or mint an emergency preload bypass identity without ever storing a signing secret in compiled files.
+     *
+     * Uses Ed25519 asymmetric keys (libsodium) when available (`kid:pk_hex`), or falls back to
+     * SHA-256 per-token preimage commitments (`kid:commit`) with DB-only HMAC key when libsodium is absent.
+     *
+     * @param bool $force_rotate When true, generates a fresh identity and invalidates all prior tokens/commits.
+     * @return array{mode:string,kid:string,pk_hex:string,sk_hex:string}
+     */
+    public static function get_or_create_bypass_keypair(bool $force_rotate = false): array {
+        $has_sodium = function_exists('sodium_crypto_sign_keypair')
+            && function_exists('sodium_crypto_sign_secretkey')
+            && function_exists('sodium_crypto_sign_publickey')
+            && function_exists('sodium_crypto_sign_detached')
+            && function_exists('sodium_crypto_sign_verify_detached');
+
+        if ($force_rotate) {
+            $commit_dir = wp_normalize_path(self::get_compiled_dir() . '/.bypass-commits');
+            if (is_dir($commit_dir)) {
+                foreach ((glob($commit_dir . '/*.commit*') ?: []) as $cfile) {
+                    if (function_exists('wp_delete_file')) {
+                        wp_delete_file($cfile);
+                    } else {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                        @unlink($cfile);
+                    }
+                }
+            }
+        }
+
+        if (!$force_rotate && function_exists('get_option')) {
+            $pub_raw = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+            $sk_raw  = (string) get_option('webcareproscan_micro_waf_bypass_sk', '');
+
+            if ($pub_raw !== '' && str_contains($pub_raw, ':') && $sk_raw !== '') {
+                [$kid, $pub_val] = explode(':', $pub_raw, 2);
+                $sk_plain = class_exists(SecretVault::class) && method_exists(SecretVault::class, 'decrypt')
+                    ? (string) SecretVault::decrypt($sk_raw)
+                    : $sk_raw;
+                if ($has_sodium && preg_match('/^[a-f0-9]{16}$/', $kid) && preg_match('/^[a-f0-9]{64}$/', $pub_val) && preg_match('/^[a-f0-9]{128}$/', $sk_plain)) {
+                    return [
+                        'mode'   => 'ed25519',
+                        'kid'    => $kid,
+                        'pk_hex' => $pub_val,
+                        'sk_hex' => $sk_plain,
+                    ];
+                }
+                if (!$has_sodium && preg_match('/^[a-f0-9]{16}$/', $kid) && $pub_val === 'commit' && preg_match('/^[a-f0-9]{64}$/', $sk_plain)) {
+                    return [
+                        'mode'   => 'sha256_commit',
+                        'kid'    => $kid,
+                        'pk_hex' => '',
+                        'sk_hex' => $sk_plain,
+                    ];
+                }
+            }
+        }
+
+        $kid = bin2hex(random_bytes(8));
+        if ($has_sodium) {
+            $kp     = sodium_crypto_sign_keypair();
+            $pk_hex = bin2hex(sodium_crypto_sign_publickey($kp));
+            $sk_hex = bin2hex(sodium_crypto_sign_secretkey($kp));
+            $mode   = 'ed25519';
+            $pub_opt = $kid . ':' . $pk_hex;
+        } else {
+            $pk_hex = '';
+            $sk_hex = bin2hex(random_bytes(32));
+            $mode   = 'sha256_commit';
+            $pub_opt = $kid . ':commit';
+        }
+
+        if (function_exists('update_option')) {
+            $sk_stored = class_exists(SecretVault::class) && method_exists(SecretVault::class, 'encrypt')
+                ? (string) SecretVault::encrypt($sk_hex)
+                : $sk_hex;
+            update_option('webcareproscan_micro_waf_bypass_token', $pub_opt, false);
+            update_option('webcareproscan_micro_waf_bypass_sk', $sk_stored, false);
+        }
+
+        return [
+            'mode'   => $mode,
+            'kid'    => $kid,
+            'pk_hex' => $pk_hex,
+            'sk_hex' => $sk_hex,
+        ];
     }
 
     /**
@@ -2317,11 +2483,18 @@ class MicroWafCompiler {
      */
     public static function generate_ephemeral_bypass_url(?string $ip = null, int $ttl = 900): array {
         $ttl = max(60, min(3600, $ttl));
-        $secret = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+        $before_pub = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+        $kp = self::get_or_create_bypass_keypair(false);
+        if (!is_array($kp)) {
+            return [
+                'success' => false,
+                'message' => __('Libsodium Ed25519 support is required to mint signed WAF bypass tokens.', 'webcare-pro-security'),
+            ];
+        }
+
+        $after_pub  = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
         $recompiled = false;
-        if ($secret === '') {
-            $secret = bin2hex(random_bytes(32));
-            update_option('webcareproscan_micro_waf_bypass_token', $secret, false);
+        if ($before_pub !== $after_pub) {
             $compiled_file = self::get_compiled_file_path();
             if (!self::is_noop_stub($compiled_file)) {
                 self::compile();
@@ -2378,10 +2551,13 @@ class MicroWafCompiler {
      * @return array<string, mixed>
      */
     public static function rotate_bypass_secrets(): array {
-        $new_bypass_secret = bin2hex(random_bytes(32));
-        $new_preload_salt  = bin2hex(random_bytes(32));
+        $new_kp           = self::get_or_create_bypass_keypair(true);
+        $new_preload_salt = bin2hex(random_bytes(32));
 
-        update_option('webcareproscan_micro_waf_bypass_token', $new_bypass_secret, false);
+        if ($new_kp === null) {
+            update_option('webcareproscan_micro_waf_bypass_token', '', false);
+            update_option('webcareproscan_micro_waf_bypass_sk', '', false);
+        }
         update_option('webcareproscan_preload_auth_salt', $new_preload_salt, false);
 
         $compiled_file = self::get_compiled_file_path();

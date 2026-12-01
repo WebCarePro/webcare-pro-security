@@ -16,15 +16,16 @@ if (!defined('ABSPATH')) {
  */
 class LoginHardening {
 
-    const OPTION_LOCKOUTS   = 'webcareproscan_login_lockouts';
-    const TRANSIENT_FAIL_PREFIX = 'webcareproscan_lgn_fail_';
+    const OPTION_LOCKOUTS          = 'webcareproscan_login_lockouts';
+    const TRANSIENT_FAIL_PREFIX    = 'webcareproscan_lgn_fail_';
+    const TRANSIENT_LOCKOUT_PREFIX = 'webcareproscan_lgn_lock_';
 
     /**
      * Initialize login hardening hooks
      */
     public static function init() {
-        // Enforce lockout check early in authentication
-        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 25, 3);
+        // Enforce lockout check BEFORE WordPress Core verifies passwords at priority 20
+        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 5, 3);
 
         // Record failed attempt with failure context ($error)
         add_action('wp_login_failed', [__CLASS__, 'record_failed_attempt'], 10, 2);
@@ -57,13 +58,18 @@ class LoginHardening {
             return $user;
         }
 
-        $lockouts = self::get_locked_ips();
-        if (isset($lockouts[$ip])) {
-            $lockout = $lockouts[$ip];
-            $now     = time();
+        // Check per-IP atomic transient first (avoids option-row race/bloat under brute-force floods)
+        $now      = time();
+        $lock_key = self::TRANSIENT_LOCKOUT_PREFIX . md5($ip);
+        $lockout  = get_transient($lock_key);
+        if (!is_array($lockout)) {
+            $lockouts = self::get_locked_ips();
+            $lockout  = isset($lockouts[$ip]) && is_array($lockouts[$ip]) ? $lockouts[$ip] : null;
+        }
 
-            if ($lockout['expires_at'] > $now) {
-                $remaining_mins = max(1, (int) ceil(($lockout['expires_at'] - $now) / 60));
+        if (is_array($lockout) && !empty($lockout['expires_at'])) {
+            if ((int) $lockout['expires_at'] > $now) {
+                $remaining_mins = max(1, (int) ceil(((int) $lockout['expires_at'] - $now) / 60));
 
                 return new \WP_Error(
                     'webcareproscan_ip_locked',
@@ -203,11 +209,9 @@ class LoginHardening {
         }
 
         if ($attempts >= $max_retries) {
-            // Lock out IP
-            $lockouts = self::get_locked_ips();
-            $now      = time();
-
-            $lockouts[$ip] = [
+            // Store per-IP lockout in dedicated key with TTL AND bounded summary index
+            $now = time();
+            $lock_entry = [
                 'ip'          => $ip,
                 'attempts'    => $attempts,
                 'username'    => sanitize_user($username),
@@ -215,6 +219,14 @@ class LoginHardening {
                 'expires_at'  => $now + $lockout_seconds,
                 'user_agent'  => isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '',
             ];
+
+            set_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($ip), $lock_entry, $lockout_seconds);
+
+            $lockouts = self::get_locked_ips();
+            $lockouts[$ip] = $lock_entry;
+            if (count($lockouts) > 500) {
+                $lockouts = array_slice($lockouts, -500, 500, true);
+            }
 
             update_option(self::OPTION_LOCKOUTS, $lockouts, false);
             delete_transient($fail_key);
@@ -393,14 +405,14 @@ class LoginHardening {
      */
     public static function unlock_ip(string $ip): bool {
         $ip = trim($ip);
+        delete_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($ip));
+        delete_transient(self::TRANSIENT_FAIL_PREFIX . md5($ip));
         $lockouts = get_option(self::OPTION_LOCKOUTS, []);
         if (is_array($lockouts) && isset($lockouts[$ip])) {
             unset($lockouts[$ip]);
             update_option(self::OPTION_LOCKOUTS, $lockouts, false);
-            delete_transient(self::TRANSIENT_FAIL_PREFIX . md5($ip));
             return true;
         }
-        delete_transient(self::TRANSIENT_FAIL_PREFIX . md5($ip));
         return true;
     }
 

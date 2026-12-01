@@ -848,14 +848,11 @@ class CommerceVelocityGuard {
             return;
         }
 
-        // 3. Genuine Search Engine, Uptime Monitor, & Synthetic Performance Audit Exemption
+        // 3. Genuine Search Engine & Uptime Monitor Exemption
         if (BotReconDefense::is_genuine_search_engine($client_ip, $user_agent)) {
             return;
         }
         if (BotReconDefense::is_genuine_uptime_monitor($client_ip, $user_agent, $settings)) {
-            return;
-        }
-        if (BotReconDefense::is_synthetic_performance_tool($user_agent)) {
             return;
         }
 
@@ -880,6 +877,11 @@ class CommerceVelocityGuard {
         $lockout_duration = (int) ($settings['waf_404_lockout_duration'] ?? 30);
 
         $is_high_risk = FirewallEngine::is_high_risk_recon_probe($raw_uri);
+
+        // Unverified synthetic performance User-Agents never get blanket 404 immunity (especially on high-risk probes)
+        if (!$is_high_risk && BotReconDefense::is_synthetic_performance_tool($user_agent, $raw_uri)) {
+            $threshold = max($threshold, $threshold * 3);
+        }
 
         $counter_transient = 'webcareproscan_404_cnt_' . md5($client_ip);
         $current_count     = (int) get_transient($counter_transient);

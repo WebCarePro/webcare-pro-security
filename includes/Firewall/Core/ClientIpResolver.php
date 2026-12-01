@@ -68,6 +68,24 @@ class ClientIpResolver {
         self::$proxy_trust_state = 'direct';
     }
 
+    public static function get_bucket_ip(string $ip): string {
+        $trimmed = trim($ip);
+        if ($trimmed === '' || !filter_var($trimmed, FILTER_VALIDATE_IP)) {
+            return $trimmed;
+        }
+        if (filter_var($trimmed, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $bin = @inet_pton($trimmed);
+            if ($bin !== false && strlen($bin) === 16) {
+                $net_bin = substr($bin, 0, 8) . "\x00\x00\x00\x00\x00\x00\x00\x00";
+                $net_str = @inet_ntop($net_bin);
+                if (is_string($net_str) && $net_str !== '') {
+                    return $net_str . '/64';
+                }
+            }
+        }
+        return $trimmed;
+    }
+
     /**
      * Expose the structured shared proxy trust contract for diagnostics and evaluators.
      *

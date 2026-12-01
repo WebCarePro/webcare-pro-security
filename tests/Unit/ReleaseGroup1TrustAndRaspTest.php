@@ -18,9 +18,10 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
 
     protected function setUp(): void {
         parent::setUp();
-        if (function_exists('wp_mock_reset_all_globals')) {
-            wp_mock_reset_all_globals();
+        if (function_exists('webcare_purge_test_storage')) {
+            webcare_purge_test_storage();
         }
+        $GLOBALS['wp_mock_options'] = [];
         RuntimeSqlRaspEngine::reset_runtime_auth_state();
         ClientIpResolver::reset_cache();
         $_GET    = [];

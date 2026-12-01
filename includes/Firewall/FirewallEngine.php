@@ -5939,11 +5939,22 @@ class FirewallEngine {
      * @return string Formatted as "<timestamp>.<hmac>".
      */
     public static function generate_waf_bypass_token(?string $ip = null, int $ttl = 900): string {
-        $bypass_secret = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
-        if ($bypass_secret === '') {
-            $bypass_secret = function_exists('wp_salt') ? wp_salt('auth') : 'webcare-waf-bypass-salt';
+        if (!class_exists(MicroWafCompiler::class)) {
+            return '';
         }
-        $ts = time();
+
+        $kp = MicroWafCompiler::get_or_create_bypass_keypair(false);
+        if (empty($kp['kid']) || empty($kp['sk_hex'])) {
+            return '';
+        }
+
+        $ttl       = max(60, min(3600, $ttl));
+        $ts        = time();
+        $exp       = $ts + $ttl;
+        $kid       = (string) $kp['kid'];
+        $nonce     = bin2hex(random_bytes(12));
+        $site_host = strtolower(trim(function_exists('home_url') ? (string) wp_parse_url((string) home_url(), PHP_URL_HOST) : ''));
+
         $target_ip = $ip !== null ? trim($ip) : self::get_client_ip();
         if (stripos($target_ip, '::ffff:') === 0) {
             $mapped_v4 = substr($target_ip, 7);
@@ -5951,32 +5962,82 @@ class FirewallEngine {
                 $target_ip = $mapped_v4;
             }
         }
-        $hmac = hash_hmac('sha256', 'wcp_bypass|' . $ts . '|' . $target_ip, $bypass_secret);
-        return $ts . '.' . $hmac;
+
+        $msg = "wcp_bypass_v2|{$kid}|{$ts}|{$exp}|{$nonce}|{$site_host}|{$target_ip}";
+        if (($kp['mode'] ?? '') === 'ed25519' && function_exists('sodium_crypto_sign_detached')) {
+            $sk_bin = @hex2bin((string) $kp['sk_hex']);
+            if (!is_string($sk_bin) || strlen($sk_bin) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
+                return '';
+            }
+            $sig_bin = sodium_crypto_sign_detached($msg, $sk_bin);
+            return $ts . '.' . $exp . '.' . $kid . '.' . $nonce . '.' . bin2hex($sig_bin);
+        }
+
+        // SHA-256 preimage commitment mode (when libsodium is unavailable): DB-only HMAC + one-way hash on disk
+        $hmac  = hash_hmac('sha256', $msg, (string) $kp['sk_hex']);
+        $token = $ts . '.' . $exp . '.' . $kid . '.' . $nonce . '.' . $hmac;
+
+        $commit_dir = wp_normalize_path(MicroWafCompiler::get_compiled_dir() . '/.bypass-commits');
+        if (!is_dir($commit_dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                wp_mkdir_p($commit_dir);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                @mkdir($commit_dir, 0700, true);
+            }
+        }
+        $commit_file = $commit_dir . '/' . $kid . '_' . $nonce . '.commit';
+        $commit_hash = hash('sha256', 'wcp_bypass_commit|' . $token . '|' . $target_ip);
+        @file_put_contents($commit_file, $commit_hash . "\n" . $exp, LOCK_EX);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict commit marker to owner-only 0600 permissions
+        @chmod($commit_file, 0600);
+
+        return $token;
     }
 
     /**
-     * Verify a signed, time-bounded emergency WAF bypass token.
+     * Verify a signed, time-bounded emergency WAF bypass token (Ed25519 or SHA-256 preimage commitment).
      *
-     * @param string      $token     Candidate token string ("<timestamp>.<hmac>").
+     * @param string      $token     Candidate token string ("<ts>.<exp>.<kid>.<nonce>.<sig_hex>").
      * @param string|null $ip        Connecting client IP (defaults to current client IP).
      * @param int         $max_drift Maximum allowable timestamp drift in seconds (default 900s).
+     * @param bool        $consume   When true, atomically consumes the nonce for single-use enforcement.
      * @return bool
      */
-    public static function verify_waf_bypass_token(string $token, ?string $ip = null, int $max_drift = 900): bool {
+    public static function verify_waf_bypass_token(string $token, ?string $ip = null, int $max_drift = 900, bool $consume = false): bool {
         $token = trim($token);
-        if ($token === '' || strpos($token, '.') === false) {
+        $parts = explode('.', $token);
+        if (count($parts) !== 5) {
             return false;
         }
-        $parts = explode('.', $token, 2);
-        if (count($parts) !== 2 || !ctype_digit((string) $parts[0])) {
+
+        [$ts_str, $exp_str, $kid, $nonce, $sig_hex] = $parts;
+        if (
+            !ctype_digit($ts_str)
+            || !ctype_digit($exp_str)
+            || !preg_match('/^[a-f0-9]{16}$/', $kid)
+            || !preg_match('/^[a-f0-9]{16,32}$/', $nonce)
+            || !preg_match('/^[a-f0-9]{64,128}$/', $sig_hex)
+        ) {
             return false;
         }
-        $ts = (int) $parts[0];
-        $hmac = (string) $parts[1];
-        if (abs(time() - $ts) > $max_drift) {
+
+        $ts  = (int) $ts_str;
+        $exp = (int) $exp_str;
+        $now = time();
+        if ($now > $exp || $ts > ($now + 60) || abs($now - $ts) > $max_drift) {
             return false;
         }
+
+        $pub_raw = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
+        if ($pub_raw === '' || !str_contains($pub_raw, ':')) {
+            return false;
+        }
+        [$stored_kid, $pub_val] = explode(':', $pub_raw, 2);
+        if (!hash_equals($stored_kid, $kid)) {
+            return false;
+        }
+
         $target_ip = $ip !== null ? trim($ip) : self::get_client_ip();
         if (stripos($target_ip, '::ffff:') === 0) {
             $mapped_v4 = substr($target_ip, 7);
@@ -5984,11 +6045,60 @@ class FirewallEngine {
                 $target_ip = $mapped_v4;
             }
         }
-        $bypass_secret = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
-        if ($bypass_secret === '') {
-            $bypass_secret = function_exists('wp_salt') ? wp_salt('auth') : 'webcare-waf-bypass-salt';
+
+        $site_host = strtolower(trim(function_exists('home_url') ? (string) wp_parse_url((string) home_url(), PHP_URL_HOST) : ''));
+        $msg       = "wcp_bypass_v2|{$kid}|{$ts_str}|{$exp_str}|{$nonce}|{$site_host}|{$target_ip}";
+
+        if ($pub_val !== 'commit') {
+            if (!function_exists('sodium_crypto_sign_verify_detached') || !preg_match('/^[a-f0-9]{64}$/', $pub_val) || strlen($sig_hex) !== 128) {
+                return false;
+            }
+            $pk_bin  = @hex2bin($pub_val);
+            $sig_bin = @hex2bin($sig_hex);
+            if (!is_string($pk_bin) || strlen($pk_bin) !== SODIUM_CRYPTO_SIGN_PUBLICKEYBYTES || !is_string($sig_bin) || strlen($sig_bin) !== SODIUM_CRYPTO_SIGN_BYTES) {
+                return false;
+            }
+            if (!sodium_crypto_sign_verify_detached($sig_bin, $msg, $pk_bin)) {
+                return false;
+            }
+        } else {
+            if (!class_exists(MicroWafCompiler::class)) {
+                return false;
+            }
+            $kp = MicroWafCompiler::get_or_create_bypass_keypair(false);
+            if (!hash_equals((string) $kp['kid'], $kid) || strlen($sig_hex) !== 64) {
+                return false;
+            }
+            $expected_hmac = hash_hmac('sha256', $msg, (string) $kp['sk_hex']);
+            if (!hash_equals($expected_hmac, $sig_hex)) {
+                return false;
+            }
+            $commit_file = wp_normalize_path(MicroWafCompiler::get_compiled_dir() . '/.bypass-commits/' . $kid . '_' . $nonce . '.commit');
+            if (!is_file($commit_file) || !is_readable($commit_file)) {
+                return false;
+            }
+            $lines = explode("\n", trim((string) @file_get_contents($commit_file)), 2);
+            if (count($lines) !== 2 || !hash_equals(hash('sha256', 'wcp_bypass_commit|' . $token . '|' . $target_ip), $lines[0])) {
+                return false;
+            }
+            if ($consume) {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($commit_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($commit_file);
+                }
+            }
         }
-        $expected_hmac = hash_hmac('sha256', 'wcp_bypass|' . $ts . '|' . $target_ip, $bypass_secret);
-        return hash_equals($expected_hmac, $hmac);
+
+        if ($consume && class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
+            $ttl_rem = max(60, $exp - $now + 30);
+            $claim   = AdaptiveRateLimiter::claim_single_use_key_atomic('waf_bypass', $kid . ':' . $nonce, $ttl_rem);
+            if (empty($claim['claimed'])) {
+                return false;
+            }
+        }
+
+        return true;
     }
 }

@@ -1520,19 +1520,22 @@ class BotReconDefense {
             return false;
         }
 
-        // Anti-replay: Single-use consumption of solved PoW token
-        $token_hash = hash('sha256', $challenge . ':' . $nonce);
-        $used_key   = 'webcareproscan_pow_used_' . substr($token_hash, 0, 32);
-        if (get_transient($used_key)) {
-            return false; // Replayed solution
-        }
-
         $digest = hash('sha256', $challenge . ':' . $nonce);
         if (strpos($digest, str_repeat('0', self::POW_DIFFICULTY)) !== 0) {
             return false;
         }
 
-        // Mark as consumed for 600s (covers current + previous window)
+        // Atomic single-use consumption of solved PoW token (prevents parallel race replay)
+        $token_hash = hash('sha256', $challenge . ':' . $nonce);
+        if (class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
+            $claim = AdaptiveRateLimiter::claim_single_use_key_atomic('pow_used', substr($token_hash, 0, 32), 600);
+            return !empty($claim['claimed']);
+        }
+
+        $used_key = 'webcareproscan_pow_used_' . substr($token_hash, 0, 32);
+        if (get_transient($used_key)) {
+            return false;
+        }
         set_transient($used_key, 1, 600);
         return true;
     }

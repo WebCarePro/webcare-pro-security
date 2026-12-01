@@ -177,6 +177,38 @@ class ThreatScoreTracker {
             self::mark_for_pow_challenge($ip);
         }
 
+        // Dual-Axis IPv6 /64 aggregate signal: fold discounted score into /64 prefix
+        // without creating bans, so SLAAC IPv6 rotation triggers PoW/throttle while single users stay safe.
+        if (str_contains($ip, ':') && !str_contains($ip, '/') && class_exists(ClientIpResolver::class)) {
+            $v6_prefix = ClientIpResolver::get_bucket_ip($ip);
+            $subnet_delta = round($delta * 0.35, 2);
+            if ($v6_prefix !== '' && $v6_prefix !== $ip && $subnet_delta > 0.0) {
+                $sub_mut = self::mutate_locked_ip_state($v6_prefix, static function (?array $state, int $now) use ($subnet_delta, $safe_event): array {
+                    $last_score = (float) ($state['score'] ?? 0.0);
+                    $last_time  = (int) ($state['time'] ?? $now);
+                    $decayed    = $last_score * exp(-self::DECAY_LAMBDA * max(0, $now - $last_time));
+                    return [
+                        'score'       => round(min(100.0, max(0.0, $decayed + $subnet_delta)), 2),
+                        'time'        => $now,
+                        'last_event'  => $safe_event,
+                        'event_count' => (int) ($state['event_count'] ?? 0) + 1,
+                    ];
+                });
+                if (!empty($sub_mut['ok']) && is_array($sub_mut['state'])) {
+                    $sub_score = (float) $sub_mut['state']['score'];
+                    if ($sub_score >= self::THRESHOLD_THROTTLE && $action === 'allow') {
+                        $action    = 'throttle';
+                        $escalated = true;
+                        self::mark_for_pow_challenge($ip);
+                    } elseif ($sub_score >= self::THRESHOLD_POW && $action === 'allow') {
+                        $action    = 'challenge';
+                        $escalated = true;
+                        self::mark_for_pow_challenge($ip);
+                    }
+                }
+            }
+        }
+
         return [
             'score'     => $new_score,
             'action'    => $action,

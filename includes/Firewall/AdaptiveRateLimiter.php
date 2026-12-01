@@ -548,6 +548,20 @@ class AdaptiveRateLimiter {
             }
         }
 
+        // Dual-Axis IPv6 Aggregate Protection (/128 individual + higher /64 prefix budget against SLAAC rotation)
+        if ($result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+            $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
+            if ($v6_bucket !== '' && $v6_bucket !== $client_ip) {
+                $v6_subnet_limit  = max($limit * 4, 24);
+                $v6_subnet_result = self::check_bucket_velocity($bucket, $v6_bucket, $v6_subnet_limit, $window, '');
+                if (!$v6_subnet_result['allowed']) {
+                    $result = $v6_subnet_result;
+                    $count  = $v6_subnet_result['current'];
+                    $limit  = $v6_subnet_limit;
+                }
+            }
+        }
+
         if ($result['allowed']) {
             return true;
         }

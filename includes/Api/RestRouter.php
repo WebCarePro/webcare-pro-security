@@ -195,6 +195,7 @@ final class RestRouter {
         // Register all domain controllers
         Controllers\ScanController::register(self::NAMESPACE, $permission);
         Controllers\FirewallController::register(self::NAMESPACE, $permission);
+        Controllers\CrawlerController::register(self::NAMESPACE, $permission);
         Controllers\ModularWafController::register(self::NAMESPACE, $permission);
         Controllers\AuthController::register(self::NAMESPACE, $permission);
         Controllers\McpController::register(self::NAMESPACE, $permission);
