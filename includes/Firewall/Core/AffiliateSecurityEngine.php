@@ -1945,13 +1945,28 @@ class AffiliateSecurityEngine {
                 }
             }
 
-            // Phase 1 & 2 recoverable replay reservation/commit across HMAC + visit + ticket:
-            // any partial failure rolls back ONLY reservations owned by $tx_id so transient storage contention
-            // never permanently burns a legitimate unconverted conversion ticket or HMAC.
+            // Phase 1 & 2 durable-coordinator conversion replay transaction:
+            // All three participants remain strictly in recoverable pending/leased states until ONE atomic
+            // transaction commit decision (`commit_transaction_atomic`) lands in an isolated `tx_*` shard.
+            // Pre-commit crashes reconcile to aborted (retryable); post-commit crashes reconcile all 3 to committed.
             $ttl            = self::resolve_conversion_replay_ttl($affwp);
             $hash_reserved  = false;
             $visit_reserved = false;
-            $rollback       = static function () use ($ticket_acquired, $ticket_key, $tx_id, $posted_hash, $visit_id, &$hash_reserved, &$visit_reserved): void {
+            $tx_committed   = false;
+            $rollback       = static function () use (
+                $ticket_acquired,
+                $ticket_key,
+                $tx_id,
+                $posted_hash,
+                $visit_id,
+                &$hash_reserved,
+                &$visit_reserved,
+                &$tx_committed
+            ): void {
+                if ($tx_committed) {
+                    AdaptiveRateLimiter::delete_transaction_atomic($tx_id);
+                    $tx_committed = false;
+                }
                 if ($visit_reserved) {
                     AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id);
                     $visit_reserved = false;
@@ -1980,6 +1995,13 @@ class AffiliateSecurityEngine {
                 }
                 $visit_reserved = true;
 
+                // Single atomic commit decision before materializing individual shards
+                if (!AdaptiveRateLimiter::commit_transaction_atomic($tx_id, $ttl)) {
+                    $rollback();
+                    return self::conversion_claim_block_verdict($ctx, 'storage_unavailable');
+                }
+                $tx_committed = true;
+
                 $hash_committed   = AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id, $ttl);
                 $visit_committed  = $hash_committed
                     ? AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl)
@@ -1992,6 +2014,9 @@ class AffiliateSecurityEngine {
                     $rollback();
                     return self::conversion_claim_block_verdict($ctx, 'storage_unavailable');
                 }
+
+                // All participant shards are durably materialized; compact finished coordinator entry
+                AdaptiveRateLimiter::delete_transaction_atomic($tx_id);
             } catch (\Throwable $inner) {
                 $rollback();
                 throw $inner;

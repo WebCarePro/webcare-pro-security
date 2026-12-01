@@ -129,7 +129,7 @@ if (!function_exists('webcare_purge_test_storage')) {
         }
         $rl_dir = ($GLOBALS['wp_mock_upload_dir'] ?? sys_get_temp_dir() . '/wp-uploads-mock') . '/webcare-pro-security/rate-limits';
         if (is_dir($rl_dir)) {
-            foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*'] as $pattern) {
+            foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*', 'tx_*.php*'] as $pattern) {
                 $files = glob($rl_dir . '/' . $pattern);
                 if (is_array($files)) {
                     foreach ($files as $f) {

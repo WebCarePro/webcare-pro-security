@@ -791,11 +791,7 @@ class AdaptiveRateLimiter {
 
             $now = time();
             foreach ($store as $k => $v) {
-                if (
-                    !is_array($v)
-                    || (int) ($v['exp'] ?? 0) <= $now
-                    || (($v['state'] ?? '') === 'pending' && (int) ($v['lease_exp'] ?? 0) <= $now)
-                ) {
+                if (!is_array($v) || (int) ($v['exp'] ?? 0) <= $now) {
                     unset($store[$k]);
                 }
             }
@@ -1042,6 +1038,281 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Build deterministic storage key inside isolated `tx_*` transaction coordinator shards.
+     */
+    private static function tx_base_key(string $tx_id): string {
+        return self::TRANSIENT_PREFIX . 'tx_' . substr(hash('sha256', $tx_id), 0, 24);
+    }
+
+    /**
+     * Single durable transaction commit point stored atomically in an isolated `tx_*` shard.
+     * Any abrupt process crash before this record is persisted leaves all participants recoverable;
+     * any crash after this record is persisted reconciles all participants consistently as committed.
+     */
+    public static function commit_transaction_atomic(
+        string $tx_id,
+        int $ttl_seconds,
+        string $bucket = 'affwp_conv_tx',
+        int $cap = 2048
+    ): bool {
+        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket, true)) {
+            return false;
+        }
+
+        $base_key = self::tx_base_key($tx_id);
+        $ttl = max(60, $ttl_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $ttl, $cap): array {
+                if (!isset($store[$base_key]) && $cap > 0 && count($store) >= $cap) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
+                }
+
+                $store[$base_key] = [
+                    'committed' => true,
+                    'exp'       => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'tx'
+        );
+
+        return $res === true;
+    }
+
+    /**
+     * Remove a transaction commit record either during clean in-process rollback (before return)
+     * or after all participant shards have durably materialized their committed state.
+     */
+    public static function delete_transaction_atomic(string $tx_id): bool {
+        if ($tx_id === '') {
+            return false;
+        }
+
+        $base_key = self::tx_base_key($tx_id);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                if (!isset($store[$base_key])) {
+                    return [
+                        'store'  => $store,
+                        'result' => true,
+                        'write'  => false,
+                    ];
+                }
+
+                unset($store[$base_key]);
+
+                return [
+                    'store'  => $store,
+                    'result' => true,
+                    'write'  => true,
+                ];
+            },
+            'tx'
+        );
+
+        return $res === true;
+    }
+
+    /**
+     * Check whether a conversion transaction reached the durable commit point.
+     *
+     * @return bool|null True if durably committed, false if absent/uncommitted, null if shard unreadable.
+     */
+    public static function is_transaction_committed(string $tx_id): ?bool {
+        if ($tx_id === '') {
+            return false;
+        }
+        if (self::is_test_bucket_unavailable('affwp_conv_tx')) {
+            return null;
+        }
+
+        $base_key = self::tx_base_key($tx_id);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                $entry = $store[$base_key] ?? null;
+                $committed = is_array($entry)
+                    && !empty($entry['committed'])
+                    && (int) ($entry['exp'] ?? 0) > $now;
+
+                return [
+                    'store'  => $store,
+                    'result' => $committed,
+                    'write'  => false,
+                ];
+            },
+            'tx'
+        );
+
+        return is_bool($res) ? $res : null;
+    }
+
+    /**
+     * Reconcile a claim entry whose lease expired by querying the durable transaction coordinator.
+     *
+     * @param array<string, mixed> $store
+     * @return string 'none'|'committed'|'promoted'|'reclaimed'|'unavailable'
+     */
+    private static function reconcile_claim_entry(array &$store, string $key, int $now): string {
+        $entry = $store[$key] ?? null;
+        if (!is_array($entry) || (int) ($entry['exp'] ?? 0) <= $now) {
+            return 'none';
+        }
+
+        if (($entry['state'] ?? 'committed') !== 'pending') {
+            return 'committed';
+        }
+
+        if ((int) ($entry['lease_exp'] ?? 0) > $now) {
+            return 'committed';
+        }
+
+        $tx_status = self::is_transaction_committed((string) ($entry['tx_id'] ?? ''));
+        if ($tx_status === null) {
+            return 'unavailable';
+        }
+
+        if ($tx_status === true) {
+            $store[$key]['state'] = 'committed';
+            unset($store[$key]['lease_exp']);
+            return 'promoted';
+        }
+
+        unset($store[$key]);
+        return 'reclaimed';
+    }
+
+    /**
+     * Reconcile expired pending entries across an entire claim shard before capacity rejection.
+     *
+     * @param array<string, mixed> $store
+     * @return array{ok: bool, dirty: bool}
+     */
+    private static function reconcile_claim_shard_pending(array &$store, int $now): array {
+        $dirty = false;
+        foreach (array_keys($store) as $k) {
+            $status = self::reconcile_claim_entry($store, (string) $k, $now);
+            if ($status === 'unavailable') {
+                return ['ok' => false, 'dirty' => $dirty];
+            }
+            if ($status === 'promoted' || $status === 'reclaimed') {
+                $dirty = true;
+            }
+        }
+        return ['ok' => true, 'dirty' => $dirty];
+    }
+
+    /**
+     * Shared atomic claim writer for committed single-use reservations (`claim`) and pending leases (`reserve`).
+     *
+     * @return array{claimed: bool, reason: string}
+     */
+    private static function write_claim_or_reserve(
+        string $bucket,
+        string $key,
+        string $state,
+        ?string $tx_id,
+        int $ttl_seconds,
+        int $lease_seconds,
+        int $cap
+    ): array {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return ['claimed' => false, 'reason' => 'storage_unavailable'];
+        }
+        if ($state === 'pending' && ($tx_id === null || $tx_id === '')) {
+            return ['claimed' => false, 'reason' => 'storage_unavailable'];
+        }
+
+        $base_key  = self::claim_base_key($bucket, $key);
+        $ttl       = max(60, $ttl_seconds);
+        $lease_ttl = max(5, $lease_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $state, $tx_id, $ttl, $lease_ttl, $cap): array {
+                $status = self::reconcile_claim_entry($store, $base_key, $now);
+                $dirty  = ($status === 'promoted' || $status === 'reclaimed');
+
+                if ($status === 'unavailable') {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'storage_unavailable'],
+                        'write'  => false,
+                    ];
+                }
+
+                if ($status === 'committed' || $status === 'promoted') {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'already_claimed'],
+                        'write'  => $dirty,
+                    ];
+                }
+
+                if ($cap > 0 && count($store) >= $cap) {
+                    $sweep = self::reconcile_claim_shard_pending($store, $now);
+                    $dirty = $dirty || $sweep['dirty'];
+                    if (!$sweep['ok']) {
+                        return [
+                            'store'  => $store,
+                            'result' => ['claimed' => false, 'reason' => 'storage_unavailable'],
+                            'write'  => $dirty,
+                        ];
+                    }
+                    if (count($store) >= $cap) {
+                        return [
+                            'store'  => $store,
+                            'result' => ['claimed' => false, 'reason' => 'capacity_exhausted'],
+                            'write'  => $dirty,
+                        ];
+                    }
+                }
+
+                if ($state === 'pending') {
+                    $store[$base_key] = [
+                        'data'      => 1,
+                        'state'     => 'pending',
+                        'tx_id'     => $tx_id,
+                        'lease_exp' => $now + $lease_ttl,
+                        'exp'       => $now + $ttl,
+                    ];
+                    $reason = 'reserved';
+                } else {
+                    $store[$base_key] = [
+                        'data'  => 1,
+                        'state' => 'committed',
+                        'exp'   => $now + $ttl,
+                    ];
+                    $reason = 'claimed';
+                }
+
+                return [
+                    'store'  => $store,
+                    'result' => ['claimed' => true, 'reason' => $reason],
+                    'write'  => true,
+                ];
+            },
+            'claim'
+        );
+
+        return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
+    }
+
+    /**
      * Atomically verify and claim a single-use token inside an isolated exclusive flock(LOCK_EX) claim shard.
      * NEVER evicts unexpired active claims: when saturated at $cap, rejects cleanly with 'capacity_exhausted'
      * and preserves all existing active claims. Fails closed under lock or storage contention.
@@ -1053,54 +1324,13 @@ class AdaptiveRateLimiter {
      * @return array{claimed: bool, reason: string}
      */
     public static function claim_single_use_key_atomic(string $bucket, string $key, int $ttl_seconds, int $cap = 2048): array {
-        if (self::is_test_bucket_unavailable($bucket)) {
-            return ['claimed' => false, 'reason' => 'storage_unavailable'];
-        }
-
-        $base_key = self::claim_base_key($bucket, $key);
-        $ttl = max(60, $ttl_seconds);
-
-        $res = self::with_locked_shard(
-            $base_key,
-            static function (array $store, int $now) use ($base_key, $ttl, $cap): array {
-                if (isset($store[$base_key]) && (int) ($store[$base_key]['exp'] ?? 0) > $now) {
-                    return [
-                        'store'  => $store,
-                        'result' => ['claimed' => false, 'reason' => 'already_claimed'],
-                        'write'  => false,
-                    ];
-                }
-
-                if ($cap > 0 && count($store) >= $cap) {
-                    return [
-                        'store'  => $store,
-                        'result' => ['claimed' => false, 'reason' => 'capacity_exhausted'],
-                        'write'  => false,
-                    ];
-                }
-
-                $store[$base_key] = [
-                    'data'  => 1,
-                    'state' => 'committed',
-                    'exp'   => $now + $ttl,
-                ];
-
-                return [
-                    'store'  => $store,
-                    'result' => ['claimed' => true, 'reason' => 'claimed'],
-                    'write'  => true,
-                ];
-            },
-            'claim'
-        );
-
-        return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
+        return self::write_claim_or_reserve($bucket, $key, 'committed', null, $ttl_seconds, 15, $cap);
     }
 
     /**
      * Phase-1 recoverable reservation of a single-use claim owned by $tx_id.
-     * If downstream reservations fail, release_single_use_key_atomic(..., $tx_id) rolls back cleanly;
-     * if PHP crashes mid-request, un-promoted pending leases self-expire after $lease_seconds.
+     * If the process crashes before commit_transaction_atomic($tx_id), the expired pending lease
+     * recovers automatically without burning the key.
      *
      * @return array{claimed: bool, reason: string}
      */
@@ -1112,51 +1342,7 @@ class AdaptiveRateLimiter {
         int $lease_seconds = 15,
         int $cap = 2048
     ): array {
-        if ($tx_id === '' || self::is_test_bucket_unavailable($bucket)) {
-            return ['claimed' => false, 'reason' => 'storage_unavailable'];
-        }
-
-        $base_key = self::claim_base_key($bucket, $key);
-        $ttl = max(60, $ttl_seconds);
-        $lease_ttl = max(5, $lease_seconds);
-
-        $res = self::with_locked_shard(
-            $base_key,
-            static function (array $store, int $now) use ($base_key, $tx_id, $ttl, $lease_ttl, $cap): array {
-                if (isset($store[$base_key]) && (int) ($store[$base_key]['exp'] ?? 0) > $now) {
-                    return [
-                        'store'  => $store,
-                        'result' => ['claimed' => false, 'reason' => 'already_claimed'],
-                        'write'  => false,
-                    ];
-                }
-
-                if ($cap > 0 && count($store) >= $cap) {
-                    return [
-                        'store'  => $store,
-                        'result' => ['claimed' => false, 'reason' => 'capacity_exhausted'],
-                        'write'  => false,
-                    ];
-                }
-
-                $store[$base_key] = [
-                    'data'      => 1,
-                    'state'     => 'pending',
-                    'tx_id'     => $tx_id,
-                    'lease_exp' => $now + $lease_ttl,
-                    'exp'       => $now + $ttl,
-                ];
-
-                return [
-                    'store'  => $store,
-                    'result' => ['claimed' => true, 'reason' => 'reserved'],
-                    'write'  => true,
-                ];
-            },
-            'claim'
-        );
-
-        return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
+        return self::write_claim_or_reserve($bucket, $key, 'pending', $tx_id, $ttl_seconds, $lease_seconds, $cap);
     }
 
     /**
@@ -1247,6 +1433,44 @@ class AdaptiveRateLimiter {
     }
 
     /**
+     * Reconcile a leased ticket entry whose lease expired by querying the durable transaction coordinator.
+     *
+     * @param array<string, mixed> $store
+     * @return string 'none'|'ready'|'in_flight'|'consumed'|'reclaimed'|'unavailable'
+     */
+    private static function reconcile_ticket_entry(array &$store, string $key, int $now): string {
+        $entry = $store[$key] ?? null;
+        if (!is_array($entry) || (int) ($entry['exp'] ?? 0) <= $now || !is_array($entry['data'] ?? null)) {
+            if (isset($store[$key])) {
+                unset($store[$key]);
+                return 'consumed';
+            }
+            return 'none';
+        }
+
+        if (empty($entry['lease_tx']) || !is_string($entry['lease_tx'])) {
+            return 'ready';
+        }
+
+        if ((int) ($entry['lease_exp'] ?? 0) > $now) {
+            return 'in_flight';
+        }
+
+        $tx_status = self::is_transaction_committed($entry['lease_tx']);
+        if ($tx_status === null) {
+            return 'unavailable';
+        }
+
+        if ($tx_status === true) {
+            unset($store[$key]);
+            return 'consumed';
+        }
+
+        unset($store[$key]['lease_tx'], $store[$key]['lease_exp']);
+        return 'reclaimed';
+    }
+
+    /**
      * Atomically store a short-lived server-issued authorization ticket inside an isolated ticket shard.
      * Never evicts active unexpired tickets on saturation.
      *
@@ -1263,12 +1487,27 @@ class AdaptiveRateLimiter {
         $res = self::with_locked_shard(
             $base_key,
             static function (array $store, int $now) use ($base_key, $payload, $ttl, $cap): array {
+                $dirty = false;
                 if (!isset($store[$base_key]) && $cap > 0 && count($store) >= $cap) {
-                    return [
-                        'store'  => $store,
-                        'result' => false,
-                        'write'  => false,
-                    ];
+                    foreach (array_keys($store) as $k) {
+                        $status = self::reconcile_ticket_entry($store, (string) $k, $now);
+                        if ($status === 'consumed' || $status === 'reclaimed') {
+                            $dirty = true;
+                        } elseif ($status === 'unavailable') {
+                            return [
+                                'store'  => $store,
+                                'result' => false,
+                                'write'  => $dirty,
+                            ];
+                        }
+                    }
+                    if (count($store) >= $cap) {
+                        return [
+                            'store'  => $store,
+                            'result' => false,
+                            'write'  => $dirty,
+                        ];
+                    }
                 }
 
                 $store[$base_key] = [
@@ -1300,21 +1539,19 @@ class AdaptiveRateLimiter {
         $res = self::with_locked_shard(
             $base_key,
             static function (array $store, int $now) use ($base_key): array {
-                if (!isset($store[$base_key]) || !is_array($store[$base_key]) || (int) ($store[$base_key]['exp'] ?? 0) <= $now) {
-                    $had_stale = isset($store[$base_key]);
-                    unset($store[$base_key]);
-                    return [
-                        'store'  => $store,
-                        'result' => null,
-                        'write'  => $had_stale,
-                    ];
-                }
-
-                if (!empty($store[$base_key]['lease_tx']) && (int) ($store[$base_key]['lease_exp'] ?? 0) > $now) {
+                $status = self::reconcile_ticket_entry($store, $base_key, $now);
+                if ($status === 'none' || $status === 'in_flight' || $status === 'unavailable') {
                     return [
                         'store'  => $store,
                         'result' => null,
                         'write'  => false,
+                    ];
+                }
+                if ($status === 'consumed') {
+                    return [
+                        'store'  => $store,
+                        'result' => null,
+                        'write'  => true,
                     ];
                 }
 
@@ -1335,7 +1572,7 @@ class AdaptiveRateLimiter {
 
     /**
      * Phase-1 recoverable ticket lock: acquire an exclusive short-lived lease ($tx_id) on a stored ticket
-     * without deleting it until downstream claims commit cleanly.
+     * without deleting it until the single transaction commit point is durable.
      *
      * @return array{status: string, payload: array<string, mixed>|null}
      */
@@ -1350,26 +1587,33 @@ class AdaptiveRateLimiter {
         $res = self::with_locked_shard(
             $base_key,
             static function (array $store, int $now) use ($base_key, $tx_id, $lease_ttl): array {
-                $entry = $store[$base_key] ?? null;
-                if (!is_array($entry) || (int) ($entry['exp'] ?? 0) <= $now) {
-                    $had_stale = isset($store[$base_key]);
-                    unset($store[$base_key]);
+                $status = self::reconcile_ticket_entry($store, $base_key, $now);
+                if ($status === 'unavailable') {
                     return [
                         'store'  => $store,
-                        'result' => ['status' => 'missing', 'payload' => null],
-                        'write'  => $had_stale,
-                    ];
-                }
-
-                if (!empty($entry['lease_tx']) && is_string($entry['lease_tx']) && (int) ($entry['lease_exp'] ?? 0) > $now && !hash_equals($entry['lease_tx'], $tx_id)) {
-                    return [
-                        'store'  => $store,
-                        'result' => ['status' => 'in_flight', 'payload' => null],
+                        'result' => ['status' => 'storage_unavailable', 'payload' => null],
                         'write'  => false,
                     ];
                 }
+                if ($status === 'none' || $status === 'consumed') {
+                    return [
+                        'store'  => $store,
+                        'result' => ['status' => 'missing', 'payload' => null],
+                        'write'  => $status === 'consumed',
+                    ];
+                }
+                if ($status === 'in_flight') {
+                    $existing_tx = (string) ($store[$base_key]['lease_tx'] ?? '');
+                    if ($existing_tx !== '' && !hash_equals($existing_tx, $tx_id)) {
+                        return [
+                            'store'  => $store,
+                            'result' => ['status' => 'in_flight', 'payload' => null],
+                            'write'  => false,
+                        ];
+                    }
+                }
 
-                $data = $entry['data'] ?? null;
+                $data = $store[$base_key]['data'] ?? null;
                 if (!is_array($data)) {
                     unset($store[$base_key]);
                     return [

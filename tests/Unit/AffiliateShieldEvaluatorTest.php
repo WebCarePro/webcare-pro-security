@@ -96,7 +96,7 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
     private static function purgeRateLimitShardFiles(): void {
         $dir = rtrim((string) ($GLOBALS['wp_mock_upload_dir'] ?? ''), '/\\') . '/webcare-pro-security/rate-limits';
         if ($dir !== '/webcare-pro-security/rate-limits' && is_dir($dir)) {
-            foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*'] as $pattern) {
+            foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*', 'tx_*.php*'] as $pattern) {
                 foreach (glob($dir . '/' . $pattern) ?: [] as $shard) {
                     @unlink($shard);
                 }
@@ -1453,6 +1453,205 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             // Retry must succeed cleanly once, then block on replay!
             $this->assertNull($affiliateEval->evaluate_runtime_request($ctx122), 'Retry after phase-2 visit commit failure must recover cleanly.');
             $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx122), 'Replay after recovered phase-2 conversion must block.');
+
+            // Case D: Durable tx coordinator commit failure (`affwp_conv_tx`) rolls back both pending claims and ticket lease
+            $trackingHelper->visitId = 123;
+            $hmac123 = $trackingHelper->get_conversion_hash('59.00', 'Recover Tx Commit Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '59.00', 'description' => 'Recover Tx Commit Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac123);
+
+            $ctx123 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '59.00',
+                    'description' => 'Recover Tx Commit Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac123,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = 'affwp_conv_tx';
+            $failedTxCommit = $affiliateEval->evaluate_runtime_request($ctx123);
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $this->assertNotNull($failedTxCommit, 'Coordinator tx commit failure must fail closed.');
+
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx123), 'Retry after coordinator tx commit failure must succeed cleanly.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx123), 'Replay after recovered tx conversion must block.');
+        } finally {
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $GLOBALS['wp_mock_affiliate_wp'] = null;
+        }
+    }
+
+    public function test_conversion_abrupt_process_crash_recovery_before_and_after_commit_point(): void {
+        SettingsManager::save_settings([
+            'waf_enabled'                  => true,
+            'waf_mode'                     => 'enabled',
+            'waf_affiliate_shield_enabled' => true,
+        ]);
+        SettingsManager::reset_settings_cache();
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        CompiledStackManifest::compile();
+
+        $affiliateEval = new AffiliateShieldEvaluator();
+        $trackingHelper = new class {
+            public int $visitId = 130;
+            public string $salt = 'crash-coordinator-salt';
+
+            public function get_conversion_hash($amount, $description, $reference, $context, $status, $campaign, $type = 'sale'): string {
+                $data = '';
+                foreach ([(string) $amount, (string) $description, (string) $reference, (string) $context, (string) $status, (string) $campaign, (string) $type] as $val) {
+                    $data .= strlen($val) . ':' . $val . '|';
+                }
+                return hash_hmac('sha256', $data, $this->salt);
+            }
+
+            public function get_visit_id(): int {
+                return $this->visitId;
+            }
+
+            public function visit_id_is_signed($visit_id): bool {
+                return (int) $visit_id === $this->visitId && $this->visitId > 0;
+            }
+
+            public function get_expiration_time(): int {
+                return 30;
+            }
+        };
+
+        $expirePendingLeasesOnDisk = static function (): void {
+            $rfDir = new \ReflectionMethod(AdaptiveRateLimiter::class, 'get_rate_limit_storage_dir');
+            $rfDir->setAccessible(true);
+            $rlDir = (string) $rfDir->invoke(null);
+            foreach (['claim_*.php', 'ticket_*.php'] as $globPat) {
+                foreach (glob($rlDir . '/' . $globPat) ?: [] as $shardFile) {
+                    $raw = (string) file_get_contents($shardFile);
+                    if (!str_starts_with($raw, "<?php exit; ?>\n")) {
+                        continue;
+                    }
+                    $decoded = json_decode(substr($raw, 15), true);
+                    if (!is_array($decoded)) {
+                        continue;
+                    }
+                    $changed = false;
+                    foreach ($decoded as $k => $v) {
+                        if (is_array($v) && isset($v['lease_exp'])) {
+                            $decoded[$k]['lease_exp'] = time() - 5;
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        file_put_contents($shardFile, "<?php exit; ?>\n" . json_encode($decoded));
+                    }
+                }
+            }
+        };
+
+        try {
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper];
+
+            // Scenario 1: Abrupt process crash (NO rollback called) AFTER acquiring ticket lease and reserving BOTH hash & visit,
+            // strictly BEFORE commit_transaction_atomic() runs!
+            $trackingHelper->visitId = 130;
+            $hmac130 = $trackingHelper->get_conversion_hash('79.00', 'SIGKILL Before Commit', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '79.00', 'description' => 'SIGKILL Before Commit', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac130);
+
+            $txCrashBeforeCommit = 'tx_crash_before_' . bin2hex(random_bytes(8));
+            $lease1 = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac130 . '|130', $txCrashBeforeCommit, 15);
+            $this->assertSame('acquired', $lease1['status']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $hmac130, $txCrashBeforeCommit, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', '130', $txCrashBeforeCommit, 3600, 15)['claimed']);
+
+            $ctx130 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '79.00',
+                    'description' => 'SIGKILL Before Commit',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac130,
+                ]
+            );
+
+            // While lease is still active, a concurrent request must fail closed
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx130), 'In-flight lease must reject concurrent attempt before expiry.');
+
+            // Simulate lease expiration after abrupt process termination without calling rollback
+            $expirePendingLeasesOnDisk();
+
+            // Retry reconciles against tx coordinator (uncommitted -> aborted!) and completes conversion cleanly, then blocks replay
+            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx130), 'Retry after pre-commit crash must reclaim pending leases/claims and succeed once.');
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx130), 'Replay after post-crash recovery conversion must block.');
+
+            // Scenario 2: Abrupt process crash AFTER durable commit_transaction_atomic() and committing HMAC ONLY
+            // (before committing visit or deleting ticket -> no rollback runs). All 3 must reconcile consistently to committed/consumed!
+            $trackingHelper->visitId = 131;
+            $hmac131 = $trackingHelper->get_conversion_hash('89.00', 'SIGKILL Mid Commit', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '89.00', 'description' => 'SIGKILL Mid Commit', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac131);
+
+            $txCrashAfterCommit = 'tx_crash_after_' . bin2hex(random_bytes(8));
+            $this->assertSame('acquired', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac131 . '|131', $txCrashAfterCommit, 15)['status']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $hmac131, $txCrashAfterCommit, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', '131', $txCrashAfterCommit, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::commit_transaction_atomic($txCrashAfterCommit, 3600));
+            $this->assertTrue(AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', $hmac131, $txCrashAfterCommit, 3600));
+
+            $expirePendingLeasesOnDisk();
+
+            // Ticket must reconcile as already consumed (cannot be re-leased!), and both hash + visit must stay permanently claimed
+            $postCrashTicket = AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac131 . '|131', 'retry_after_commit', 15);
+            $this->assertSame('missing', $postCrashTicket['status'], 'Post-commit crashed ticket lease must reconcile to consumed/missing.');
+
+            $postCrashVisit = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '131', 3600);
+            $this->assertFalse($postCrashVisit['claimed']);
+            $this->assertSame('already_claimed', $postCrashVisit['reason'], 'Post-commit crashed visit pending reservation must promote to committed.');
+
+            $postCrashHash = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac131, 3600);
+            $this->assertFalse($postCrashHash['claimed']);
+            $this->assertSame('already_claimed', $postCrashHash['reason']);
+
+            // Scenario 3: Abrupt process crash IMMEDIATELY after commit_transaction_atomic() before any participant shard materialized!
+            $trackingHelper->visitId = 132;
+            $hmac132 = $trackingHelper->get_conversion_hash('99.00', 'SIGKILL Immediately After Tx', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '99.00', 'description' => 'SIGKILL Immediately After Tx', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac132);
+
+            $txCrashZeroMaterialize = 'tx_crash_zero_mat_' . bin2hex(random_bytes(8));
+            $this->assertSame('acquired', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac132 . '|132', $txCrashZeroMaterialize, 15)['status']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $hmac132, $txCrashZeroMaterialize, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', '132', $txCrashZeroMaterialize, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::commit_transaction_atomic($txCrashZeroMaterialize, 3600));
+
+            $expirePendingLeasesOnDisk();
+
+            $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac132 . '|132', 'retry_zero', 15)['status']);
+            $zeroMatHash = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac132, 3600);
+            $this->assertFalse($zeroMatHash['claimed']);
+            $this->assertSame('already_claimed', $zeroMatHash['reason']);
+            $zeroMatVisit = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '132', 3600);
+            $this->assertFalse($zeroMatVisit['claimed']);
+            $this->assertSame('already_claimed', $zeroMatVisit['reason']);
         } finally {
             AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
             AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
