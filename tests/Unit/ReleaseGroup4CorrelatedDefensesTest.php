@@ -224,7 +224,11 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         );
         $this->assertNull($evaluator->evaluate_runtime_request($nonced_ctx));
 
-        // Payment / checkout callback URLs with cross-site POST redirect are preserved cleanly
+        // Payment / checkout callback URLs with cross-site POST redirect are preserved cleanly when active integration exists
+        $GLOBALS['wp_mock_options']['active_plugins'] = [
+            'woocommerce/woocommerce.php',
+            'woocommerce-gateway-stripe/woocommerce-gateway-stripe.php',
+        ];
         $woo_ctx = new RequestContext(
             ip: $ip,
             method: 'POST',

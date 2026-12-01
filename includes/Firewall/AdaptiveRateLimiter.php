@@ -1702,7 +1702,7 @@ class AdaptiveRateLimiter {
      *
      * @param array<string, mixed> $payload
      */
-    public static function store_atomic_ticket(string $bucket, string $key, array $payload, int $ttl_seconds, int $cap = 2048): bool {
+    public static function store_atomic_ticket(string $bucket, string $key, array $payload, int $ttl_seconds, int $cap = 2048, bool $only_if_absent = false): bool {
         if (self::is_test_bucket_unavailable($bucket)) {
             return false;
         }
@@ -1712,7 +1712,17 @@ class AdaptiveRateLimiter {
 
         $res = self::with_locked_shard(
             $base_key,
-            static function (array $store, int $now) use ($base_key, $payload, $ttl, $cap): array {
+            static function (array $store, int $now) use ($base_key, $payload, $ttl, $cap, $only_if_absent): array {
+                if ($only_if_absent && isset($store[$base_key])) {
+                    $status = self::reconcile_ticket_entry($store, $base_key, $now);
+                    if ($status === 'ready' || $status === 'reclaimed' || $status === 'in_flight') {
+                        return [
+                            'store'  => $store,
+                            'result' => false,
+                            'write'  => false,
+                        ];
+                    }
+                }
                 $dirty = false;
                 if (!isset($store[$base_key]) && $cap > 0 && count($store) >= $cap) {
                     foreach (array_keys($store) as $k) {
@@ -1750,6 +1760,59 @@ class AdaptiveRateLimiter {
             'ticket'
         );
 
+        return $res === true;
+    }
+
+    /**
+     * Read an unexpired ticket payload non-destructively inside its exclusive flock(LOCK_EX) shard.
+     *
+     * @return array<string, mixed>|null Null when absent, expired, or storage is contended.
+     */
+    public static function peek_atomic_ticket(string $bucket, string $key): ?array {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return null;
+        }
+        $base_key = self::ticket_base_key($bucket, $key);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                $status = self::reconcile_ticket_entry($store, $base_key, $now);
+                if (!in_array($status, ['ready', 'reclaimed'], true) || !isset($store[$base_key]['data']) || !is_array($store[$base_key]['data'])) {
+                    return [
+                        'store'  => $store,
+                        'result' => null,
+                        'write'  => ($status === 'consumed' || $status === 'reclaimed'),
+                    ];
+                }
+                return [
+                    'store'  => $store,
+                    'result' => $store[$base_key]['data'],
+                    'write'  => false,
+                ];
+            },
+            'ticket'
+        );
+
+        return is_array($res) ? $res : null;
+    }
+
+    /**
+     * Delete an atomic ticket entry (e.g., admin manual IP unlock) under flock(LOCK_EX).
+     */
+    public static function delete_atomic_ticket(string $bucket, string $key): bool {
+        $base_key = self::ticket_base_key($bucket, $key);
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                if (!isset($store[$base_key])) {
+                    return ['store' => $store, 'result' => true, 'write' => false];
+                }
+                unset($store[$base_key]);
+                return ['store' => $store, 'result' => true, 'write' => true];
+            },
+            'ticket'
+        );
         return $res === true;
     }
 

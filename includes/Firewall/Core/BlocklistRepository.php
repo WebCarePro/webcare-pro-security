@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 use WebCareProScanner\System\SettingsManager;
@@ -265,15 +266,8 @@ final class BlocklistRepository {
             \WebCareProScanner\Auth\LoginHardening::unlock_ip($ip);
         }
 
-        // 3. Clear any active 404 lockout transients and WooCommerce checkout/coupon rate locks
-        delete_transient('webcareproscan_404_lock_' . md5($ip));
-        delete_transient('webcareproscan_404_cnt_' . md5($ip));
-        delete_transient('webcareproscan_cpn_lock_' . md5($ip));
-        delete_transient('webcareproscan_cpn_fail_' . md5($ip));
-        delete_transient('webcareproscan_chk_lock_' . md5($ip));
-        delete_transient('webcareproscan_chk_fail_' . md5($ip));
-        delete_transient('webcareproscan_scrape_lock_' . md5($ip));
-        delete_transient('webcareproscan_scrape_vel_' . md5($ip));
+        // 3. Clear any active 404 lockout transients and atomic WooCommerce checkout/coupon/velocity counters & locks
+        self::clear_ip_velocity_state($ip);
         delete_transient('webcareproscan_bot_ban_' . md5($ip));
 
         // 4. Clean up block metadata & lockout references
@@ -286,6 +280,27 @@ final class BlocklistRepository {
         }
 
         return true;
+    }
+
+    /**
+     * Purge legacy transient and atomic rate-limiter shards associated with an unblocked IP.
+     */
+    private static function clear_ip_velocity_state(string $ip): void {
+        if ($ip === '') {
+            return;
+        }
+        $hash = md5($ip);
+        foreach (['404_lock', '404_cnt', 'cpn_lock', 'cpn_fail', 'chk_lock', 'chk_fail', 'scrape_lock', 'scrape_vel', 'reg_ip', 'cart_vel'] as $suffix) {
+            delete_transient('webcareproscan_' . $suffix . '_' . $hash);
+        }
+        if (class_exists(AdaptiveRateLimiter::class)) {
+            foreach (['woo_chk_fail', 'woo_cpn_fail', 'woo_reg_ip', 'woo_cart_vel', 'woo_scrape_vel', 'rl_404_cnt'] as $cnt_bucket) {
+                AdaptiveRateLimiter::delete_counter_atomic($cnt_bucket, $ip);
+            }
+            foreach (['woo_chk_lock', 'woo_cpn_lock', 'woo_scrape_lock', 'rl_404_lock'] as $lock_bucket) {
+                AdaptiveRateLimiter::delete_atomic_ticket($lock_bucket, $ip);
+            }
+        }
     }
 
     /**
@@ -410,16 +425,9 @@ final class BlocklistRepository {
 
         $unique_cleared_ips = array_keys($cleared_ips);
 
-        // 5. Clear per-IP lockout transients and individual transients
+        // 5. Clear per-IP lockout transients and atomic velocity state
         foreach ($unique_cleared_ips as $cip) {
-            delete_transient('webcareproscan_404_lock_' . md5($cip));
-            delete_transient('webcareproscan_404_cnt_' . md5($cip));
-            delete_transient('webcareproscan_cpn_lock_' . md5($cip));
-            delete_transient('webcareproscan_cpn_fail_' . md5($cip));
-            delete_transient('webcareproscan_chk_lock_' . md5($cip));
-            delete_transient('webcareproscan_chk_fail_' . md5($cip));
-            delete_transient('webcareproscan_scrape_lock_' . md5($cip));
-            delete_transient('webcareproscan_scrape_vel_' . md5($cip));
+            self::clear_ip_velocity_state($cip);
             delete_transient('webcareproscan_bot_ban_' . md5($cip));
             delete_transient('webcareproscan_lockout_ip_' . md5($cip));
             delete_transient('webcareproscan_temp_allow_' . md5($cip));

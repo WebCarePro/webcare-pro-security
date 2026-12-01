@@ -392,6 +392,20 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
             \WebCareProScanner\Firewall\AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
         }
 
+        // 1b. SSR storage unavailability MUST fail closed too
+        $ssrTokForStorageTest = $this->signFormToken(time() - 5, false);
+        \WebCareProScanner\Firewall\AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = 'form_gate_ssr_net';
+        try {
+            $ssrFailRes = FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $ssrTokForStorageTest,
+                'message'           => 'Hello on network failure',
+            ], 'Contact Form 7');
+            $this->assertInstanceOf(\WP_Error::class, $ssrFailRes);
+            $this->assertSame('webcare_spam_token_storage_unavailable', $ssrFailRes->get_error_code());
+        } finally {
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        }
+
         // 2. No-JS human submission: SSR hidden fields render server-side & evaluate_submission passes without JS telemetry
         $cf7Hidden = FormSpamProtectionEngine::filter_cf7_hidden_fields(['_existing' => '1']);
         $this->assertArrayHasKey('webcare_time_gate', $cf7Hidden);
@@ -399,33 +413,55 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
 
         $sharedSsrTok = $this->signFormToken(time() - 5, false);
 
-        // Visitor A (no JS telemetry) passes with cached SSR token
-        $_SERVER['REMOTE_ADDR']     = '198.51.100.141';
-        $_SERVER['HTTP_USER_AGENT'] = 'Lynx/2.9.0';
+        // Two genuine No-JS visitors sharing the EXACT SAME office IP and EXACT SAME Chrome User-Agent MUST both succeed
+        $sharedOfficeIp = '198.51.100.141';
+        $sharedChromeUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/125.0.0.0 Safari/537.36';
+        $_SERVER['REMOTE_ADDR']     = $sharedOfficeIp;
+        $_SERVER['HTTP_USER_AGENT'] = $sharedChromeUa;
         FirewallEngine::reset_client_ip_cache();
         $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
             'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Hello from No-JS visitor A',
+            'message'           => 'Order inquiry from Office Visitor A',
         ], 'Contact Form 7'));
 
-        // Visitor B (distinct IP on same cached HTML page) ALSO passes with the same cached SSR token
-        $_SERVER['REMOTE_ADDR']     = '198.51.100.142';
-        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 VisitorB';
+        $_SERVER['REMOTE_ADDR']     = $sharedOfficeIp;
+        $_SERVER['HTTP_USER_AGENT'] = $sharedChromeUa;
         FirewallEngine::reset_client_ip_cache();
         $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
             'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Hello from cached visitor B',
-        ], 'Contact Form 7'));
+            'message'           => 'Newsletter inquiry from Office Visitor B on the exact same IP and Chrome UA',
+        ], 'WPForms'));
 
-        // Same visitor replaying the exact same SSR token IS rejected as replay
-        $_SERVER['REMOTE_ADDR']     = '198.51.100.141';
-        $_SERVER['HTTP_USER_AGENT'] = 'Lynx/2.9.0';
+        // Visitor C behind an unverified Cloudflare peer sharing identical UA + SSR token also succeeds cleanly
+        $GLOBALS['wp_mock_options']['webcareproscan_settings']['cloudflare_enabled']              = false;
+        $GLOBALS['wp_mock_options']['webcareproscan_settings']['waf_cloudflare_proxy_trust_mode'] = 'disabled';
+        SettingsManager::reset_settings_cache();
+        $_SERVER['REMOTE_ADDR']     = '104.16.0.10';
+        $_SERVER['HTTP_USER_AGENT'] = $sharedChromeUa;
         FirewallEngine::reset_client_ip_cache();
-        $replaySsr = FormSpamProtectionEngine::evaluate_submission([
+        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
             'webcare_time_gate' => $sharedSsrTok,
-            'message'           => 'Replay from visitor A',
+            'message'           => 'Unverified CF Visitor 1 with same Chrome UA',
+        ], 'Contact Form 7'));
+        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Unverified CF Visitor 2 with exact same Chrome UA',
+        ], 'WPForms'));
+
+        // Exceeding the bounded per-(token, network) SSR budget from the office network triggers atomic budget limit
+        $_SERVER['REMOTE_ADDR'] = $sharedOfficeIp;
+        FirewallEngine::reset_client_ip_cache();
+        for ($i = 3; $i <= FormSpamProtectionEngine::SSR_TOKEN_PER_NETWORK_LIMIT; $i++) {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Legitimate office user #' . $i,
+            ], 'Contact Form 7'));
+        }
+        $budgetExceeded = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Bot flooding same SSR token from single IP',
         ], 'Contact Form 7');
-        $this->assertInstanceOf(\WP_Error::class, $replaySsr);
-        $this->assertSame('webcare_spam_replay_token', $replaySsr->get_error_code());
+        $this->assertInstanceOf(\WP_Error::class, $budgetExceeded);
+        $this->assertSame('webcare_spam_replay_token', $budgetExceeded->get_error_code());
     }
 }

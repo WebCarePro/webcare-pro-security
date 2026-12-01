@@ -31,6 +31,9 @@ final class ProtocolAndBotEvaluatorTest extends TestCase {
 
     protected function setUp(): void {
         parent::setUp();
+        if (function_exists('webcare_purge_test_storage')) {
+            webcare_purge_test_storage();
+        }
         $this->origServer = $_SERVER;
         $this->origGet = $_GET;
         $this->origPost = $_POST;

@@ -13,6 +13,7 @@ use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer;
@@ -653,8 +654,20 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // 6. 404 Lockout, Threat Intel Blacklist & Verified Virtual Patches
-        $lockout_transient = 'webcareproscan_404_lock_' . md5($client_ip);
-        $lockout_data = get_transient($lockout_transient);
+        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+        $lockout_data     = false;
+        if (!$is_unverified_cf) {
+            if (class_exists(AdaptiveRateLimiter::class)) {
+                $atomic_404_lock = AdaptiveRateLimiter::peek_atomic_ticket('rl_404_lock', $client_ip);
+                if (is_array($atomic_404_lock)) {
+                    $lockout_data = $atomic_404_lock;
+                }
+            }
+            if ($lockout_data === false) {
+                $lockout_transient = 'webcareproscan_404_lock_' . md5($client_ip);
+                $lockout_data      = get_transient($lockout_transient);
+            }
+        }
         if (!$skip_operational_heuristics && !$is_temp_unblocked && $lockout_data !== false) {
             return new WafVerdict(
                 'block',

@@ -133,6 +133,9 @@ if (!function_exists('webcare_purge_test_storage')) {
         if (class_exists('WebCareProScanner\\Firewall\\Core\\ClientIpResolver') && method_exists('WebCareProScanner\\Firewall\\Core\\ClientIpResolver', 'reset_cache')) {
             \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
         }
+        if (class_exists('WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor') && method_exists('WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor', 'reset_runtime_cache')) {
+            \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::reset_runtime_cache();
+        }
         $rl_dir = ($GLOBALS['wp_mock_upload_dir'] ?? sys_get_temp_dir() . '/wp-uploads-mock') . '/webcare-pro-security/rate-limits';
         if (is_dir($rl_dir)) {
             foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*', 'tx_*.php*'] as $pattern) {
@@ -1788,6 +1791,17 @@ if (!function_exists('has_filter')) {
 
 if (!function_exists('has_action')) {
     function has_action(string $hook_name, mixed $callback = false): bool|int {
+        $actions = $GLOBALS['wp_mock_actions'][$hook_name] ?? [];
+        if (!empty($actions)) {
+            if ($callback === false) {
+                return true;
+            }
+            foreach ($actions as $cb) {
+                if ($cb === $callback) {
+                    return 10;
+                }
+            }
+        }
         return has_filter($hook_name, $callback);
     }
 }

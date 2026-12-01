@@ -782,13 +782,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
         // 2. Strict segment-bounded regex for gateway webhook endpoints on canonical /wc-api/{gateway} route
         if (preg_match('#^/(?:index\.php/)?wc-api/([a-zA-Z0-9_-]{2,64})$#i', $relative_path, $m)) {
-            $gw = strtolower($m[1]);
-            if (
-                str_starts_with($gw, 'wc_gateway_')
-                || str_starts_with($gw, 'wc_stripe')
-                || str_starts_with($gw, 'woocommerce_')
-                || (function_exists('has_action') && has_action('woocommerce_api_' . $gw) !== false)
-            ) {
+            if (class_exists(CommerceSessionGuard::class) && CommerceSessionGuard::is_valid_wc_api_gateway($m[1])) {
                 return true;
             }
         }
@@ -800,13 +794,8 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
                 if (
                     $req_method === 'POST'
-                    && preg_match('/^[a-zA-Z0-9_-]{2,64}$/', $gw) === 1
-                    && (
-                        str_starts_with(strtolower($gw), 'wc_gateway_')
-                        || str_starts_with(strtolower($gw), 'wc_stripe')
-                        || str_starts_with(strtolower($gw), 'woocommerce_')
-                        || (function_exists('has_action') && has_action('woocommerce_api_' . strtolower($gw)) !== false)
-                    )
+                    && class_exists(CommerceSessionGuard::class)
+                    && CommerceSessionGuard::is_valid_wc_api_gateway($gw)
                 ) {
                     return true;
                 }

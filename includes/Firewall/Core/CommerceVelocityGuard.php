@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\System\SettingsManager;
@@ -14,8 +15,8 @@ if (!defined('ABSPATH')) {
 /**
  * Commerce Velocity Guard & 404 Scanner Rate Limiter.
  *
- * Enforces rate limiting on checkout failures (carding defense), coupon enumeration,
- * customer registration bursts, add-to-cart hoarding, and catalog price scraping,
+ * Enforces atomic, Cloudflare-trust-aware rate limiting on checkout failures (carding defense),
+ * coupon enumeration, customer registration bursts, add-to-cart hoarding, and catalog scraping,
  * while protecting legitimate customers from 404 lockout penalties.
  *
  * @package WebCareProScanner\Firewall\Core
@@ -37,7 +38,142 @@ class CommerceVelocityGuard {
     ];
 
     /**
-     * Rule #38: Check if client IP is currently locked out by WooCommerce Carding Defense.
+     * Resolve an isolated velocity tracking identity that never collapses unrelated visitors onto an
+     * unverified Cloudflare Anycast edge IP.
+     *
+     * @return array{raw_ip: string, scope_key: string, display_id: string, is_unverified_cf: bool, can_enforce: bool}
+     */
+    private static function resolve_velocity_identity(string $override_ip = '', int $order_customer_id = 0): array {
+        $raw_ip = $override_ip !== '' ? trim($override_ip) : ClientIpResolver::get_client_ip();
+        if ($raw_ip === '') {
+            return [
+                'raw_ip'           => '',
+                'scope_key'        => '',
+                'display_id'       => '',
+                'is_unverified_cf' => false,
+                'can_enforce'      => false,
+            ];
+        }
+
+        $is_unverified_cf = ClientIpResolver::is_unverified_cloudflare_peer($raw_ip)
+            || ($override_ip !== '' && ClientIpResolver::is_cloudflare_ip($raw_ip));
+
+        if ($is_unverified_cf) {
+            $shopper_id = CommerceSessionGuard::get_verified_shopper_identity_key($order_customer_id);
+            if ($shopper_id === '') {
+                return [
+                    'raw_ip'           => $raw_ip,
+                    'scope_key'        => '',
+                    'display_id'       => 'cf-unverified',
+                    'is_unverified_cf' => true,
+                    'can_enforce'      => false,
+                ];
+            }
+
+            return [
+                'raw_ip'           => $raw_ip,
+                'scope_key'        => 'cf_unv:' . $shopper_id,
+                'display_id'       => 'Cloudflare Scoped (' . $shopper_id . ')',
+                'is_unverified_cf' => true,
+                'can_enforce'      => true,
+            ];
+        }
+
+        return [
+            'raw_ip'           => $raw_ip,
+            'scope_key'        => $raw_ip,
+            'display_id'       => $raw_ip,
+            'is_unverified_cf' => false,
+            'can_enforce'      => true,
+        ];
+    }
+
+    /**
+     * Check IP allowlist only when traffic holds a verified visitor IP (never allowlist unverified CF edge IPs).
+     *
+     * @param array{raw_ip: string, scope_key: string, display_id: string, is_unverified_cf: bool, can_enforce: bool} $identity
+     */
+    private static function is_identity_whitelisted(array $identity): bool {
+        if (!empty($identity['is_unverified_cf']) || empty($identity['raw_ip'])) {
+            return false;
+        }
+        return FirewallEngine::is_ip_whitelisted($identity['raw_ip']);
+    }
+
+    /**
+     * Read an active atomic lockout ticket (falling back to transient lookup for manually/legacy synced locks).
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function get_active_lockout(string $ticket_bucket, string $transient_prefix, string $scope_key, bool $allow_transient_fallback = true): ?array {
+        if ($scope_key === '') {
+            return null;
+        }
+        $ticket = AdaptiveRateLimiter::peek_atomic_ticket($ticket_bucket, $scope_key);
+        if (is_array($ticket)) {
+            return $ticket;
+        }
+        if ($allow_transient_fallback) {
+            $legacy = get_transient($transient_prefix . md5($scope_key));
+            if (is_array($legacy)) {
+                return $legacy;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Atomically record a failure event and promote to an exclusive lockout ticket once threshold is reached.
+     *
+     * @param array<string, mixed> $lock_payload
+     * @return array{locked_now: bool, attempts: int}
+     */
+    private static function increment_and_maybe_lock(
+        string $counter_bucket,
+        string $lock_bucket,
+        string $scope_key,
+        int $window_seconds,
+        int $max_attempts,
+        int $lock_ttl_seconds,
+        array $lock_payload,
+        int $step = 1,
+        ?string $legacy_lock_transient_prefix = null
+    ): array {
+        if ($scope_key === '') {
+            return ['locked_now' => false, 'attempts' => 0];
+        }
+        if (AdaptiveRateLimiter::peek_atomic_ticket($lock_bucket, $scope_key) !== null) {
+            return ['locked_now' => false, 'attempts' => 0];
+        }
+
+        $new_attempts = AdaptiveRateLimiter::increment_counter_atomic($counter_bucket, $scope_key, max(30, $window_seconds), max(1, $step));
+        if ($new_attempts === null) {
+            return ['locked_now' => false, 'attempts' => 0];
+        }
+
+        if ($new_attempts >= max(1, $max_attempts)) {
+            $lock_payload['attempts'] = $new_attempts;
+            $lock_payload['count']    = $new_attempts;
+            $stored = AdaptiveRateLimiter::store_atomic_ticket(
+                $lock_bucket,
+                $scope_key,
+                $lock_payload,
+                max(60, $lock_ttl_seconds),
+                2048,
+                true
+            );
+            AdaptiveRateLimiter::delete_counter_atomic($counter_bucket, $scope_key);
+            if ($stored && $legacy_lock_transient_prefix !== null) {
+                set_transient($legacy_lock_transient_prefix . md5($scope_key), $lock_payload, max(60, $lock_ttl_seconds));
+            }
+            return ['locked_now' => $stored, 'attempts' => $new_attempts];
+        }
+
+        return ['locked_now' => false, 'attempts' => $new_attempts];
+    }
+
+    /**
+     * Rule #38: Check if client identity is currently locked out by WooCommerce Carding Defense.
      *
      * @return \WP_Error|false
      */
@@ -47,29 +183,29 @@ class CommerceVelocityGuard {
             return false;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity();
+        if (!$identity['can_enforce'] || self::is_identity_whitelisted($identity)) {
             return false;
         }
 
-        $lock_key = 'webcareproscan_chk_lock_' . md5($client_ip);
-        $is_locked = get_transient($lock_key);
+        $is_locked = self::get_active_lockout('woo_chk_lock', 'webcareproscan_chk_lock_', $identity['scope_key'], !$identity['is_unverified_cf']);
         if (!$is_locked) {
             return false;
         }
 
+        $target_display = $identity['display_id'];
         $rule_triggered = [
             'id'          => 'WAF-WOO-CARDING-BLOCKED',
             'name'        => 'WooCommerce Carding Attack & Checkout Velocity Mitigation (Rule #38)',
             'category'    => 'Behavioral Defense',
             'description' => sprintf(
-                /* translators: 1: Client IP address */
-                __('Blocked repeated checkout attempt from temporarily locked-out IP %1$s (Carding Velocity Defense).', 'webcare-pro-security'),
-                $client_ip
+                /* translators: 1: Client IP or scoped shopper identity */
+                __('Blocked repeated checkout attempt from temporarily locked-out client %1$s (Carding Velocity Defense).', 'webcare-pro-security'),
+                $target_display
             ),
             'match_type'  => 'Carding Velocity Threshold',
-            'match_value' => $client_ip,
-            'payload'     => "IP: {$client_ip} Locked due to excessive failed checkout attempts",
+            'match_value' => $target_display,
+            'payload'     => "Identity: {$target_display} Locked due to excessive failed checkout attempts",
         ];
 
         FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -143,23 +279,30 @@ class CommerceVelocityGuard {
      */
     public static function handle_woo_payment_failure($order_id): void {
         $customer_ip = '';
+        $customer_id = 0;
         if (function_exists('wc_get_order')) {
             $order = wc_get_order($order_id);
-            if ($order && method_exists($order, 'get_customer_ip_address')) {
-                $customer_ip = (string) $order->get_customer_ip_address();
+            if ($order) {
+                if (method_exists($order, 'get_customer_ip_address')) {
+                    $customer_ip = (string) $order->get_customer_ip_address();
+                }
+                if (method_exists($order, 'get_customer_id')) {
+                    $customer_id = (int) $order->get_customer_id();
+                }
             }
         }
-        self::record_failed_checkout_attempt('Order status transitioned to failed', $customer_ip);
+        self::record_failed_checkout_attempt('Order status transitioned to failed', $customer_ip, $customer_id);
     }
 
     /**
-     * Rule #38: Record a failed checkout attempt and trigger lockout if threshold is exceeded.
+     * Rule #38: Record a failed checkout attempt atomically and trigger lockout if threshold is exceeded.
      *
      * @param string $reason
      * @param string $override_ip Explicit shopper IP address
+     * @param int    $order_customer_id Optional order customer user ID for unverified CF isolation
      * @return void
      */
-    public static function record_failed_checkout_attempt(string $reason = '', string $override_ip = ''): void {
+    public static function record_failed_checkout_attempt(string $reason = '', string $override_ip = '', int $order_customer_id = 0): void {
         $settings = SettingsManager::get_settings();
         if (empty($settings['waf_woo_carding_protection'])) {
             return;
@@ -171,64 +314,56 @@ class CommerceVelocityGuard {
             return;
         }
 
-        $client_ip = !empty($override_ip) ? trim($override_ip) : ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity($override_ip, $order_customer_id);
+        if (!$identity['can_enforce'] || self::is_identity_whitelisted($identity)) {
             return;
         }
 
-        if (FirewallEngine::is_ip_whitelisted($client_ip)) {
-            return;
-        }
-
-        $max_attempts = (int) ($settings['waf_woo_checkout_max_attempts'] ?? 3);
-        $lockout_duration_mins = (int) ($settings['waf_woo_carding_lockout_duration'] ?? 30);
+        $max_attempts = max(1, (int) ($settings['waf_woo_checkout_max_attempts'] ?? 3));
+        $lockout_duration_mins = max(1, (int) ($settings['waf_woo_carding_lockout_duration'] ?? 30));
         $window_seconds = 300;
+        $lock_ttl = $lockout_duration_mins * MINUTE_IN_SECONDS;
 
-        $attempt_key = 'webcareproscan_chk_fail_' . md5($client_ip);
-        $lock_key    = 'webcareproscan_chk_lock_' . md5($client_ip);
-
-        if (get_transient($lock_key)) {
-            return;
-        }
-
-        $current_attempts = (int) get_transient($attempt_key);
-        $new_attempts = $current_attempts + 1;
-
-        if ($new_attempts >= $max_attempts) {
-            set_transient($lock_key, [
-                'ip'         => $client_ip,
-                'attempts'   => $new_attempts,
+        $res = self::increment_and_maybe_lock(
+            'woo_chk_fail',
+            'woo_chk_lock',
+            $identity['scope_key'],
+            $window_seconds,
+            $max_attempts,
+            $lock_ttl,
+            [
+                'ip'         => $identity['is_unverified_cf'] ? '' : $identity['raw_ip'],
+                'scope'      => $identity['scope_key'],
                 'locked_at'  => time(),
-                'expires_at' => time() + ($lockout_duration_mins * MINUTE_IN_SECONDS),
+                'expires_at' => time() + $lock_ttl,
                 'reason'     => $reason,
-            ], $lockout_duration_mins * MINUTE_IN_SECONDS);
+            ]
+        );
 
-            delete_transient($attempt_key);
-
+        if ($res['locked_now']) {
+            $target_display = $identity['display_id'];
             $rule_triggered = [
                 'id'          => 'WAF-WOO-CARDING-THRESHOLD',
                 'name'        => 'WooCommerce Carding Attack Velocity Threshold Exceeded (Rule #38)',
                 'category'    => 'Behavioral Defense',
                 'description' => sprintf(
-                    /* translators: 1: Client IP address, 2: Number of failed attempts, 3: Lockout duration in minutes */
-                    __('IP %1$s exceeded checkout failure threshold (%2$d attempts in 5 min) - locked out for %3$d minutes.', 'webcare-pro-security'),
-                    $client_ip,
-                    $new_attempts,
+                    /* translators: 1: Client IP or scoped shopper identity, 2: Number of failed attempts, 3: Lockout duration in minutes */
+                    __('Client %1$s exceeded checkout failure threshold (%2$d attempts in 5 min) - locked out for %3$d minutes.', 'webcare-pro-security'),
+                    $target_display,
+                    $res['attempts'],
                     $lockout_duration_mins
                 ),
                 'match_type'  => 'Carding Velocity Exceeded',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} Trigger: {$reason} Attempts: {$new_attempts} / Limit: {$max_attempts}",
+                'match_value' => $target_display,
+                'payload'     => "Identity: {$target_display} Trigger: {$reason} Attempts: {$res['attempts']} / Limit: {$max_attempts}",
             ];
 
             FirewallEngine::log_incident($rule_triggered, 'blocked');
-        } else {
-            set_transient($attempt_key, $new_attempts, $window_seconds);
         }
     }
 
     /**
-     * Rule #39: Check if client IP is currently locked out by WooCommerce Coupon Enumeration Mitigation.
+     * Rule #39: Check if client identity is currently locked out by WooCommerce Coupon Enumeration Mitigation.
      *
      * @return \WP_Error|false
      */
@@ -238,29 +373,29 @@ class CommerceVelocityGuard {
             return false;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity();
+        if (!$identity['can_enforce'] || self::is_identity_whitelisted($identity)) {
             return false;
         }
 
-        $lock_key = 'webcareproscan_cpn_lock_' . md5($client_ip);
-        $is_locked = get_transient($lock_key);
+        $is_locked = self::get_active_lockout('woo_cpn_lock', 'webcareproscan_cpn_lock_', $identity['scope_key'], !$identity['is_unverified_cf']);
         if (!$is_locked) {
             return false;
         }
 
+        $target_display = $identity['display_id'];
         $rule_triggered = [
             'id'          => 'WAF-WOO-COUPON-BLOCKED',
             'name'        => 'WooCommerce Coupon Enumeration & Brute-Force Shield (Rule #39)',
             'category'    => 'Behavioral Defense',
             'description' => sprintf(
-                /* translators: 1: Client IP address */
-                __('Blocked repeated coupon testing attempt from temporarily locked-out IP %1$s (Coupon Brute-Force Defense).', 'webcare-pro-security'),
-                $client_ip
+                /* translators: 1: Client IP or scoped shopper identity */
+                __('Blocked repeated coupon testing attempt from temporarily locked-out client %1$s (Coupon Brute-Force Defense).', 'webcare-pro-security'),
+                $target_display
             ),
             'match_type'  => 'Coupon Velocity Threshold',
-            'match_value' => $client_ip,
-            'payload'     => "IP: {$client_ip} Locked due to excessive invalid coupon attempts",
+            'match_value' => $target_display,
+            'payload'     => "Identity: {$target_display} Locked due to excessive invalid coupon attempts",
         ];
 
         FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -315,9 +450,13 @@ class CommerceVelocityGuard {
      * @return void
      */
     public static function handle_woo_coupon_success(string $coupon_code): void {
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (!empty($client_ip)) {
-            delete_transient('webcareproscan_cpn_fail_' . md5($client_ip));
+        $identity = self::resolve_velocity_identity();
+        if (!$identity['can_enforce']) {
+            return;
+        }
+        AdaptiveRateLimiter::delete_counter_atomic('woo_cpn_fail', $identity['scope_key']);
+        if (!$identity['is_unverified_cf']) {
+            delete_transient('webcareproscan_cpn_fail_' . md5($identity['scope_key']));
         }
     }
 
@@ -360,7 +499,7 @@ class CommerceVelocityGuard {
     }
 
     /**
-     * Rule #39: Record a failed coupon attempt and trigger lockout if threshold is exceeded.
+     * Rule #39: Record a failed coupon attempt atomically and trigger lockout if threshold is exceeded.
      *
      * @param string $coupon_code
      * @param int $err_code
@@ -372,63 +511,55 @@ class CommerceVelocityGuard {
             return;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity();
+        if (!$identity['can_enforce'] || self::is_identity_whitelisted($identity)) {
             return;
         }
 
-        if (FirewallEngine::is_ip_whitelisted($client_ip)) {
-            return;
-        }
-
-        $max_failures = (int) ($settings['waf_woo_coupon_max_failures'] ?? 8);
-        $lockout_duration_mins = (int) ($settings['waf_woo_coupon_lockout_duration'] ?? 15);
+        $max_failures = max(1, (int) ($settings['waf_woo_coupon_max_failures'] ?? 8));
+        $lockout_duration_mins = max(1, (int) ($settings['waf_woo_coupon_lockout_duration'] ?? 15));
         $window_seconds = 300;
+        $lock_ttl = $lockout_duration_mins * MINUTE_IN_SECONDS;
 
         if (CommerceSessionGuard::has_active_shopper_session()) {
             $max_failures += 4;
         }
 
-        $attempt_key = 'webcareproscan_cpn_fail_' . md5($client_ip);
-        $lock_key    = 'webcareproscan_cpn_lock_' . md5($client_ip);
-
-        if (get_transient($lock_key)) {
-            return;
-        }
-
-        $current_attempts = (int) get_transient($attempt_key);
-        $new_attempts = $current_attempts + 1;
-
-        if ($new_attempts >= $max_failures) {
-            set_transient($lock_key, [
-                'ip'         => $client_ip,
-                'attempts'   => $new_attempts,
+        $res = self::increment_and_maybe_lock(
+            'woo_cpn_fail',
+            'woo_cpn_lock',
+            $identity['scope_key'],
+            $window_seconds,
+            $max_failures,
+            $lock_ttl,
+            [
+                'ip'         => $identity['is_unverified_cf'] ? '' : $identity['raw_ip'],
+                'scope'      => $identity['scope_key'],
                 'locked_at'  => time(),
-                'expires_at' => time() + ($lockout_duration_mins * MINUTE_IN_SECONDS),
+                'expires_at' => time() + $lock_ttl,
                 'last_code'  => $coupon_code,
-            ], $lockout_duration_mins * MINUTE_IN_SECONDS);
+            ]
+        );
 
-            delete_transient($attempt_key);
-
+        if ($res['locked_now']) {
+            $target_display = $identity['display_id'];
             $rule_triggered = [
                 'id'          => 'WAF-WOO-COUPON-THRESHOLD',
                 'name'        => 'WooCommerce Coupon Enumeration Velocity Threshold Exceeded (Rule #39)',
                 'category'    => 'Behavioral Defense',
                 'description' => sprintf(
-                    /* translators: 1: Client IP address, 2: Number of failed attempts, 3: Lockout duration in minutes */
-                    __('IP %1$s exceeded coupon failure threshold (%2$d invalid attempts in 5 min) - locked out from coupon testing for %3$d minutes.', 'webcare-pro-security'),
-                    $client_ip,
-                    $new_attempts,
+                    /* translators: 1: Client IP or scoped shopper identity, 2: Number of failed attempts, 3: Lockout duration in minutes */
+                    __('Client %1$s exceeded coupon failure threshold (%2$d invalid attempts in 5 min) - locked out from coupon testing for %3$d minutes.', 'webcare-pro-security'),
+                    $target_display,
+                    $res['attempts'],
                     $lockout_duration_mins
                 ),
                 'match_type'  => 'Coupon Velocity Exceeded',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} Last Coupon: {$coupon_code} ErrorCode: {$err_code} Attempts: {$new_attempts} / Limit: {$max_failures}",
+                'match_value' => $target_display,
+                'payload'     => "Identity: {$target_display} Last Coupon: {$coupon_code} ErrorCode: {$err_code} Attempts: {$res['attempts']} / Limit: {$max_failures}",
             ];
 
             FirewallEngine::log_incident($rule_triggered, 'blocked');
-        } else {
-            set_transient($attempt_key, $new_attempts, $window_seconds);
         }
     }
 
@@ -450,16 +581,13 @@ class CommerceVelocityGuard {
             $errors = new \WP_Error();
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity();
+        if (empty($identity['raw_ip']) || self::is_identity_whitelisted($identity)) {
             return $errors;
         }
+        $target_display = $identity['display_id'];
 
-        if (FirewallEngine::is_ip_whitelisted($client_ip)) {
-            return $errors;
-        }
-
-        // 1. Disposable / Temporary Email Domain Filter
+        // 1. Disposable / Temporary Email Domain Filter (independent of IP trust state)
         if (!empty($settings['waf_woo_reg_block_disposable_emails']) && !empty($email)) {
             $parts = explode('@', $email);
             if (count($parts) === 2) {
@@ -470,14 +598,14 @@ class CommerceVelocityGuard {
                         'name'        => 'WooCommerce Disposable Email Registration Block (Rule #40)',
                         'category'    => 'Behavioral Defense',
                         'description' => sprintf(
-                            /* translators: 1: Client IP, 2: Disposable email domain */
-                            __('Blocked customer registration from IP %1$s using throwaway email domain "@%2$s".', 'webcare-pro-security'),
-                            $client_ip,
+                            /* translators: 1: Client IP or scope, 2: Disposable email domain */
+                            __('Blocked customer registration from %1$s using throwaway email domain "@%2$s".', 'webcare-pro-security'),
+                            $target_display,
                             $domain
                         ),
                         'match_type'  => 'Disposable Email Domain',
                         'match_value' => $domain,
-                        'payload'     => "IP: {$client_ip} Email: {$email} Domain: {$domain}",
+                        'payload'     => "Identity: {$target_display} Email: {$email} Domain: {$domain}",
                     ];
 
                     FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -491,13 +619,14 @@ class CommerceVelocityGuard {
             }
         }
 
-        // 2. IP Registration Velocity Rate-Limiting
+        if (!$identity['can_enforce']) {
+            return $errors;
+        }
+
+        // 2. Atomic IP Registration Velocity Rate-Limiting
         $max_registrations = (int) ($settings['waf_woo_reg_max_per_ip'] ?? 3);
         $window_hours = (int) ($settings['waf_woo_reg_window_hours'] ?? 1);
-        $window_seconds = $window_hours * HOUR_IN_SECONDS;
-
-        $reg_key = 'webcareproscan_reg_ip_' . md5($client_ip);
-        $count = (int) get_transient($reg_key);
+        $count = (int) (AdaptiveRateLimiter::get_counter_atomic('woo_reg_ip', $identity['scope_key']) ?? 0);
 
         if ($count >= $max_registrations) {
             $rule_triggered = [
@@ -506,14 +635,14 @@ class CommerceVelocityGuard {
                 'category'    => 'Behavioral Defense',
                 'description' => sprintf(
                     /* translators: 1: Client IP, 2: Registration limit, 3: Window hours */
-                    __('Customer registration rate limit exceeded from IP %1$s (%2$d accounts created in %3$d hour(s)).', 'webcare-pro-security'),
-                    $client_ip,
+                    __('Customer registration rate limit exceeded from %1$s (%2$d accounts created in %3$d hour(s)).', 'webcare-pro-security'),
+                    $target_display,
                     $max_registrations,
                     $window_hours
                 ),
                 'match_type'  => 'Registration Velocity Exceeded',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} Attempted Email: {$email} Count: {$count} / Limit: {$max_registrations}",
+                'match_value' => $target_display,
+                'payload'     => "Identity: {$target_display} Attempted Email: {$email} Count: {$count} / Limit: {$max_registrations}",
             ];
 
             FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -529,7 +658,7 @@ class CommerceVelocityGuard {
     }
 
     /**
-     * Rule #40: Increment customer registration count for the client IP upon successful account creation.
+     * Rule #40: Atomically increment customer registration count upon successful account creation.
      *
      * @param int $customer_id
      * @param array $new_customer_data
@@ -542,17 +671,13 @@ class CommerceVelocityGuard {
             return;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
+        $identity = self::resolve_velocity_identity('', (int) $customer_id);
+        if (!$identity['can_enforce'] || $identity['is_unverified_cf']) {
             return;
         }
 
-        $window_hours = (int) ($settings['waf_woo_reg_window_hours'] ?? 1);
-        $window_seconds = $window_hours * HOUR_IN_SECONDS;
-
-        $reg_key = 'webcareproscan_reg_ip_' . md5($client_ip);
-        $count = (int) get_transient($reg_key);
-        set_transient($reg_key, $count + 1, $window_seconds);
+        $window_hours = max(1, (int) ($settings['waf_woo_reg_window_hours'] ?? 1));
+        AdaptiveRateLimiter::increment_counter_atomic('woo_reg_ip', $identity['scope_key'], $window_hours * HOUR_IN_SECONDS);
     }
 
     /**
@@ -575,48 +700,39 @@ class CommerceVelocityGuard {
             return $passed;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
-            return $passed;
-        }
+        $identity = self::resolve_velocity_identity();
+        if ($identity['can_enforce'] && !self::is_identity_whitelisted($identity)) {
+            $rate_limit = max(1, (int) ($settings['waf_woo_add_to_cart_rate_limit'] ?? 15));
+            $current_hits = AdaptiveRateLimiter::increment_counter_atomic('woo_cart_vel', $identity['scope_key'], 60);
 
-        if (FirewallEngine::is_ip_whitelisted($client_ip)) {
-            return $passed;
-        }
+            if ($current_hits !== null && $current_hits > $rate_limit) {
+                $target_display = $identity['display_id'];
+                $rule_triggered = [
+                    'id'          => 'WAF-WOO-CART-VELOCITY-BLOCKED',
+                    'name'        => 'WooCommerce Cart Flooding Velocity Limit (Rule #41)',
+                    'category'    => 'Behavioral Defense',
+                    'description' => sprintf(
+                        /* translators: 1: Client IP or shopper identity, 2: Rate limit count */
+                        __('Blocked rapid add-to-cart flood from %1$s (exceeded %2$d additions per minute).', 'webcare-pro-security'),
+                        $target_display,
+                        $rate_limit
+                    ),
+                    'match_type'  => 'Cart Addition Velocity',
+                    'match_value' => $target_display,
+                    'payload'     => "Identity: {$target_display} Product: {$product_id} Hits: {$current_hits} / Limit: {$rate_limit}",
+                ];
 
-        // 1. Add-to-Cart Velocity Rate-Limiting
-        $rate_limit = (int) ($settings['waf_woo_add_to_cart_rate_limit'] ?? 15);
-        $velocity_key = 'webcareproscan_cart_vel_' . md5($client_ip);
-        $current_hits = (int) get_transient($velocity_key);
+                FirewallEngine::log_incident($rule_triggered, 'blocked');
 
-        if ($current_hits >= $rate_limit) {
-            $rule_triggered = [
-                'id'          => 'WAF-WOO-CART-VELOCITY-BLOCKED',
-                'name'        => 'WooCommerce Cart Flooding Velocity Limit (Rule #41)',
-                'category'    => 'Behavioral Defense',
-                'description' => sprintf(
-                    /* translators: 1: Client IP, 2: Rate limit count */
-                    __('Blocked rapid add-to-cart flood from IP %1$s (exceeded %2$d additions per minute).', 'webcare-pro-security'),
-                    $client_ip,
-                    $rate_limit
-                ),
-                'match_type'  => 'Cart Addition Velocity',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} Product: {$product_id} Hits: {$current_hits} / Limit: {$rate_limit}",
-            ];
-
-            FirewallEngine::log_incident($rule_triggered, 'blocked');
-
-            if (function_exists('wc_add_notice')) {
-                wc_add_notice(
-                    esc_html__('You are adding items too quickly. Please pause for a moment before adding more items to your cart.', 'webcare-pro-security'),
-                    'error'
-                );
+                if (function_exists('wc_add_notice')) {
+                    wc_add_notice(
+                        esc_html__('You are adding items too quickly. Please pause for a moment before adding more items to your cart.', 'webcare-pro-security'),
+                        'error'
+                    );
+                }
+                return false;
             }
-            return false;
         }
-
-        set_transient($velocity_key, $current_hits + 1, 60);
 
         // 2. Maximum Cumulative Cart Items Check
         if (function_exists('WC') && WC()->cart) {
@@ -625,20 +741,21 @@ class CommerceVelocityGuard {
             $target_count = $current_cart_count + max(1, (int) $quantity);
 
             if ($target_count > $max_cart_items) {
+                $target_display = $identity['display_id'] !== '' ? $identity['display_id'] : 'cart-session';
                 $rule_triggered = [
                     'id'          => 'WAF-WOO-INVENTORY-HOARDING',
                     'name'        => 'WooCommerce Denial of Inventory Cap Exceeded (Rule #41)',
                     'category'    => 'Behavioral Defense',
                     'description' => sprintf(
                         /* translators: 1: Client IP, 2: Target item count, 3: Max allowed items */
-                        __('Blocked inventory hoarding attempt from IP %1$s (cart item count %2$d would exceed cap %3$d).', 'webcare-pro-security'),
-                        $client_ip,
+                        __('Blocked inventory hoarding attempt from %1$s (cart item count %2$d would exceed cap %3$d).', 'webcare-pro-security'),
+                        $target_display,
                         $target_count,
                         $max_cart_items
                     ),
                     'match_type'  => 'Cart Volume Cap',
-                    'match_value' => $client_ip,
-                    'payload'     => "IP: {$client_ip} Current: {$current_cart_count} Adding: {$quantity} Cap: {$max_cart_items}",
+                    'match_value' => $target_display,
+                    'payload'     => "Identity: {$target_display} Current: {$current_cart_count} Adding: {$quantity} Cap: {$max_cart_items}",
                 ];
 
                 FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -684,19 +801,20 @@ class CommerceVelocityGuard {
         if ($lock_error) {
             status_header(429);
             header('Retry-After: 900');
-            $client_ip = ClientIpResolver::get_client_ip();
+            $identity = self::resolve_velocity_identity();
+            $target_display = $identity['display_id'] !== '' ? $identity['display_id'] : 'visitor';
             $rule_triggered = [
                 'id'          => 'WAF-WOO-SCRAPING-BLOCKED',
                 'name'        => 'WooCommerce Catalog & Price Scraping Mitigation (Rule #42)',
                 'category'    => 'Behavioral Defense',
                 'description' => sprintf(
-                    /* translators: 1: Client IP address */
-                    __('Catalog request blocked from IP %1$s due to aggressive price/inventory scraping velocity.', 'webcare-pro-security'),
-                    $client_ip
+                    /* translators: 1: Client IP or shopper identity */
+                    __('Catalog request blocked from %1$s due to aggressive price/inventory scraping velocity.', 'webcare-pro-security'),
+                    $target_display
                 ),
                 'match_type'  => 'Catalog Scraping Velocity',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} URI: " . (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : ''),
+                'match_value' => $target_display,
+                'payload'     => "Identity: {$target_display} URI: " . (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : ''),
             ];
             FirewallEngine::log_incident($rule_triggered, 'blocked');
             wp_die(
@@ -708,7 +826,7 @@ class CommerceVelocityGuard {
     }
 
     /**
-     * Rule #42: Check if client IP is locked out or increments catalog hit velocity.
+     * Rule #42: Check if client IP/shopper is locked out or increments catalog hit velocity atomically.
      *
      * @param string $source
      * @return \WP_Error|false
@@ -719,12 +837,8 @@ class CommerceVelocityGuard {
             return false;
         }
 
-        $client_ip = ClientIpResolver::get_client_ip();
-        if (empty($client_ip)) {
-            return false;
-        }
-
-        if (FirewallEngine::is_ip_whitelisted($client_ip)) {
+        $identity = self::resolve_velocity_identity();
+        if (!$identity['can_enforce'] || self::is_identity_whitelisted($identity)) {
             return false;
         }
 
@@ -733,17 +847,16 @@ class CommerceVelocityGuard {
         }
 
         $user_agent = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-        if (class_exists(BotReconDefense::class)) {
-            if (BotReconDefense::is_genuine_search_engine($client_ip, $user_agent)) {
+        if (!$identity['is_unverified_cf'] && class_exists(BotReconDefense::class)) {
+            if (BotReconDefense::is_genuine_search_engine($identity['raw_ip'], $user_agent)) {
                 return false;
             }
-            if (BotReconDefense::is_genuine_uptime_monitor($client_ip, $user_agent, $settings)) {
+            if (BotReconDefense::is_genuine_uptime_monitor($identity['raw_ip'], $user_agent, $settings)) {
                 return false;
             }
         }
 
-        $lock_key = 'webcareproscan_scrape_lock_' . md5($client_ip);
-        if (get_transient($lock_key)) {
+        if (self::get_active_lockout('woo_scrape_lock', 'webcareproscan_scrape_lock_', $identity['scope_key'], !$identity['is_unverified_cf'])) {
             return new \WP_Error(
                 'webcareproscan_catalog_scrape_lockout',
                 esc_html__('Catalog and pricing access temporarily restricted due to high-frequency scraping. Please try again later.', 'webcare-pro-security'),
@@ -751,37 +864,42 @@ class CommerceVelocityGuard {
             );
         }
 
-        $max_requests = (int) ($settings['waf_woo_scraping_max_requests'] ?? 60);
-        $lockout_mins = (int) ($settings['waf_woo_scraping_lockout_duration'] ?? 15);
-        $velocity_key = 'webcareproscan_scrape_vel_' . md5($client_ip);
-        $current_hits = (int) get_transient($velocity_key);
-        $new_hits = $current_hits + 1;
+        $max_requests = max(1, (int) ($settings['waf_woo_scraping_max_requests'] ?? 60));
+        $lockout_mins = max(1, (int) ($settings['waf_woo_scraping_lockout_duration'] ?? 15));
+        $lock_ttl = $lockout_mins * MINUTE_IN_SECONDS;
 
-        if ($new_hits > $max_requests) {
-            set_transient($lock_key, [
-                'ip'         => $client_ip,
-                'hits'       => $new_hits,
+        $res = self::increment_and_maybe_lock(
+            'woo_scrape_vel',
+            'woo_scrape_lock',
+            $identity['scope_key'],
+            60,
+            $max_requests + 1,
+            $lock_ttl,
+            [
+                'ip'         => $identity['is_unverified_cf'] ? '' : $identity['raw_ip'],
+                'scope'      => $identity['scope_key'],
                 'locked_at'  => time(),
-                'expires_at' => time() + ($lockout_mins * MINUTE_IN_SECONDS),
+                'expires_at' => time() + $lock_ttl,
                 'source'     => $source,
-            ], $lockout_mins * MINUTE_IN_SECONDS);
+            ]
+        );
 
-            delete_transient($velocity_key);
-
+        if ($res['locked_now']) {
+            $target_display = $identity['display_id'];
             $rule_triggered = [
                 'id'          => 'WAF-WOO-SCRAPING-THRESHOLD',
                 'name'        => 'WooCommerce Catalog Scraping Threshold Exceeded (Rule #42)',
                 'category'    => 'Behavioral Defense',
                 'description' => sprintf(
-                    /* translators: 1: Client IP, 2: Hit count, 3: Lockout duration in minutes */
-                    __('IP %1$s exceeded catalog scraping threshold (%2$d requests in 1 min) - locked out for %3$d minutes.', 'webcare-pro-security'),
-                    $client_ip,
-                    $new_hits,
+                    /* translators: 1: Client IP or shopper identity, 2: Hit count, 3: Lockout duration in minutes */
+                    __('Client %1$s exceeded catalog scraping threshold (%2$d requests in 1 min) - locked out for %3$d minutes.', 'webcare-pro-security'),
+                    $target_display,
+                    $res['attempts'],
                     $lockout_mins
                 ),
                 'match_type'  => 'Scraping Threshold Exceeded',
-                'match_value' => $client_ip,
-                'payload'     => "IP: {$client_ip} Source: {$source} Hits: {$new_hits} / Limit: {$max_requests}",
+                'match_value' => $target_display,
+                'payload'     => "Identity: {$target_display} Source: {$source} Hits: {$res['attempts']} / Limit: {$max_requests}",
             ];
 
             FirewallEngine::log_incident($rule_triggered, 'blocked');
@@ -793,7 +911,6 @@ class CommerceVelocityGuard {
             );
         }
 
-        set_transient($velocity_key, $new_hits, 60);
         return false;
     }
 
@@ -817,6 +934,9 @@ class CommerceVelocityGuard {
         }
 
         $client_ip = ClientIpResolver::get_client_ip();
+        if (ClientIpResolver::is_unverified_cloudflare_peer($client_ip)) {
+            return;
+        }
 
         // 1. Skip if client IP is whitelisted by administrator
         $whitelist_ctx = FirewallEngine::check_ip_whitelist_context($client_ip, $settings);
@@ -872,9 +992,9 @@ class CommerceVelocityGuard {
             return;
         }
 
-        $threshold        = (int) ($settings['waf_404_threshold'] ?? 10);
-        $window_seconds   = (int) ($settings['waf_404_window_seconds'] ?? 60);
-        $lockout_duration = (int) ($settings['waf_404_lockout_duration'] ?? 30);
+        $threshold        = max(1, (int) ($settings['waf_404_threshold'] ?? 10));
+        $window_seconds   = max(30, (int) ($settings['waf_404_window_seconds'] ?? 60));
+        $lockout_duration = max(1, (int) ($settings['waf_404_lockout_duration'] ?? 30));
 
         $is_high_risk = FirewallEngine::is_high_risk_recon_probe($raw_uri);
 
@@ -883,36 +1003,39 @@ class CommerceVelocityGuard {
             $threshold = max($threshold, $threshold * 3);
         }
 
-        $counter_transient = 'webcareproscan_404_cnt_' . md5($client_ip);
-        $current_count     = (int) get_transient($counter_transient);
-
         $increment = $is_high_risk ? 3 : 1;
-        $new_count = $current_count + $increment;
 
         if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\ThreatScoreTracker')) {
             $event_category = $is_high_risk ? 'honeypot' : 'probe_404';
             \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event($client_ip, $event_category);
         }
 
-        if ($new_count >= $threshold) {
-            $lockout_transient = 'webcareproscan_404_lock_' . md5($client_ip);
-            set_transient($lockout_transient, [
+        $lock_ttl = $lockout_duration * MINUTE_IN_SECONDS;
+        $res = self::increment_and_maybe_lock(
+            'rl_404_cnt',
+            'rl_404_lock',
+            $client_ip,
+            $window_seconds,
+            $threshold,
+            $lock_ttl,
+            [
                 'ip'       => $client_ip,
-                'count'    => $new_count,
                 'window'   => $window_seconds,
                 'duration' => $lockout_duration,
                 'last_uri' => substr($raw_uri, 0, 200),
-            ], $lockout_duration * MINUTE_IN_SECONDS);
+            ],
+            $increment,
+            'webcareproscan_404_lock_'
+        );
 
-            delete_transient($counter_transient);
-
+        if ($res['locked_now']) {
             $rule_triggered = [
                 'id'          => 'RATE-LIMIT-404-LOCKOUT',
                 'name'        => '404 Scanner Rate Limit Enforced',
                 'category'    => '404 Scanner Rate Limit',
                 'description' => sprintf(
                     'IP triggered %d non-existent 404 endpoints within %d seconds. Enforced %d-minute automated lockout.',
-                    $new_count,
+                    $res['attempts'],
                     $window_seconds,
                     $lockout_duration
                 ),
@@ -935,8 +1058,6 @@ class CommerceVelocityGuard {
                 echo 'Too Many Requests: Temporary 404 rate limit exceeded. Please wait before retrying.';
                 exit;
             }
-        } else {
-            set_transient($counter_transient, $new_count, $window_seconds);
         }
     }
 

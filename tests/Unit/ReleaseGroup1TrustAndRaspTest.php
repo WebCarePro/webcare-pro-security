@@ -419,4 +419,103 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
             ))
         );
     }
+
+    public function test_commerce_velocity_guard_unverified_cf_isolation_atomicity_and_strict_wc_api_validation(): void {
+        // 1. Strict wc-api & active commerce REST route validation (P3):
+        // With ONLY WooCommerce core active (no Stripe/EDD/BuddyBoss plugins installed):
+        $GLOBALS['wp_mock_options']['active_plugins'] = ['woocommerce/woocommerce.php'];
+        \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::reset_runtime_cache();
+
+        $_SERVER['REQUEST_METHOD'] = 'POST';
+        $_SERVER['REQUEST_URI']    = '/?wc-api=woocommerce_nonexistent_handler';
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=woocommerce_nonexistent_handler'));
+        $this->assertFalse(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/?wc-api=woocommerce_nonexistent_handler'));
+        $this->assertFalse(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/wc-api/wc_gateway_nonexistent'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=wc_stripe_fake'));
+
+        // Uninstalled plugin REST namespaces & fake sub-routes must NEVER inherit commerce exemptions
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/fake'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/edd/v1/products'));
+        $this->assertFalse(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/buddyboss/v1/members'));
+
+        // Canonical WooCommerce core gateway & active Store API route succeed; dynamically registered hook succeeds
+        $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=wc_gateway_paypal'));
+        $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/wp-json/wc/store/v1/cart'));
+        add_action('woocommerce_api_custom_gateway_xyz', '__return_true');
+        $this->assertTrue(CommerceSessionGuard::is_commerce_or_membership_request('/?wc-api=custom_gateway_xyz'));
+        $this->assertTrue(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/?wc-api=custom_gateway_xyz'));
+
+        // 2. CommerceVelocityGuard unverified Cloudflare isolation & atomic checkout/coupon counters (P2):
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_enabled'                      => true,
+            'cloudflare_enabled'               => false,
+            'waf_cloudflare_proxy_trust_mode'  => 'disabled',
+            'waf_woo_carding_protection'       => true,
+            'waf_woo_checkout_max_attempts'    => 3,
+            'waf_woo_carding_lockout_duration' => 30,
+            'waf_woo_coupon_protection'        => true,
+            'waf_woo_coupon_max_failures'      => 3,
+            'waf_woo_coupon_lockout_duration'  => 15,
+        ];
+        \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+        $_SERVER['REMOTE_ADDR'] = '104.16.0.10';
+        unset($_SERVER['HTTP_CF_CONNECTING_IP'], $_SERVER['HTTP_X_ORIGIN_SECRET']);
+        ClientIpResolver::reset_cache();
+        unset($GLOBALS['wp_mock_current_user']);
+
+        // Anonymous unverified CF visitors never poison shared edge POP counters or trigger 30-min lockout
+        for ($i = 0; $i < 6; $i++) {
+            \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Gateway error');
+            \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_coupon_attempt('BADCODE', 100);
+        }
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_coupon_lockout());
+
+        // Order override IP pointing to a Cloudflare edge IP never locks out the shared POP IP either
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Order failed', '104.16.0.10');
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Order failed', '104.16.0.10');
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Order failed', '104.16.0.10');
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+
+        // Verified shoppers (customer 101 vs customer 102) on the same unverified CF POP get isolated counters
+        $GLOBALS['wp_mock_current_user'] = new class {
+            public int $ID = 101;
+            public string $user_login = 'cust101';
+            public array $roles = ['customer'];
+            public function has_cap(string $cap): bool {
+                return false;
+            }
+        };
+        for ($i = 0; $i < 3; $i++) {
+            \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Gateway error');
+            \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_coupon_attempt('COUPON_' . $i, 100);
+        }
+        $this->assertInstanceOf(\WP_Error::class, \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+        $this->assertInstanceOf(\WP_Error::class, \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_coupon_lockout());
+
+        $GLOBALS['wp_mock_current_user'] = new class {
+            public int $ID = 102;
+            public string $user_login = 'cust102';
+            public array $roles = ['customer'];
+            public function has_cap(string $cap): bool {
+                return false;
+            }
+        };
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout(), 'Different shopper behind unverified CF POP must remain completely unaffected');
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_coupon_lockout());
+        unset($GLOBALS['wp_mock_current_user']);
+
+        // Direct verified visitor IP increments atomic checkout/coupon counters cleanly & promotes to lockouts
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.55';
+        ClientIpResolver::reset_cache();
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Card declined');
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Card declined');
+        $this->assertSame(2, \WebCareProScanner\Firewall\AdaptiveRateLimiter::get_counter_atomic('woo_chk_fail', '198.51.100.55'));
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+        \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::record_failed_checkout_attempt('Card declined');
+        $this->assertInstanceOf(\WP_Error::class, \WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+
+        \WebCareProScanner\Firewall\Core\BlocklistRepository::remove_blocked_ip('198.51.100.55');
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
+    }
 }
