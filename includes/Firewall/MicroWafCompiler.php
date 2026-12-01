@@ -1650,7 +1650,7 @@ class MicroWafCompiler {
         $out .= "                if (\$claimed_crawl_ua) {\n";
         $out .= "                    \$ro_method = in_array(\$mod_raw_method, ['GET', 'HEAD', 'OPTIONS'], true) && in_array(\$mod_req_method, ['GET', 'HEAD', 'OPTIONS'], true);\n";
         $out .= "                    \$crawl_rest_q = is_string(\$mod_rest_q_match ?? null) ? \$mod_rest_q_match : '';\n";
-        $out .= "                    \$is_form_tok_rest = (\$mod_raw_method === 'POST' && \$mod_req_method === 'POST' && strpos(\$mod_clean_uri_lc, '..') === false) && (\n";
+        $out .= "                    \$is_form_tok_rest = (in_array(\$mod_raw_method, ['GET', 'POST'], true) && in_array(\$mod_req_method, ['GET', 'POST'], true) && strpos(\$mod_clean_uri_lc, '..') === false) && (\n";
         $out .= "                        rtrim(\$mod_clean_uri_lc, '/') === '/wp-json/webcare-pro-security/v1/form-token'\n";
         $out .= "                        || str_ends_with(rtrim(\$mod_clean_uri_lc, '/'), '/wp-json/webcare-pro-security/v1/form-token')\n";
         $out .= "                        || (\$crawl_rest_q !== '' && '/' . trim(strtolower(\$crawl_rest_q), '/') === '/webcare-pro-security/v1/form-token')\n";

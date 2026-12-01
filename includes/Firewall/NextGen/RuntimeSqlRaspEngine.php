@@ -2806,9 +2806,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * Requires:
      * 1. Target user is strictly non-privileged (never Administrator / Shop Manager / Editor).
      * 2. Call stack originates from verified WooCommerce `CustomerEmailVerification\VerificationController.php`.
-     * 3. Either canonical signon cookie verification already succeeded in this request (`$verified_login_users[$uid]`),
-     *    OR the target user currently holds a non-empty `user_activation_key` and the request carries a non-empty
-     *    `wc_verify_email` / `wc_verify_email_key` verification token.
+     * 3. Cryptographic proof that authentication or key verification actually succeeded for `$uid`:
+     *    - Either canonical WordPress auth-cookie / password sign-on succeeded in this request (`$verified_login_users[$uid]`),
+     *    - OR the supplied `wc_verify_email_key` cryptographically matches `$target_user->user_activation_key`
+     *      (never trusting URL query-parameter presence alone).
      *
      * @param \WP_User $target_user
      * @param array    $frames
@@ -2852,27 +2853,56 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return false;
         }
 
+        // Primary proof: Customer authenticated / signed on in this exact request via Core wp_set_auth_cookie / wp_check_password
         $now = time();
-        if (!empty(self::$verified_login_users[$uid]) && ($now - (int) self::$verified_login_users[$uid]) <= 120) {
+        if (
+            (!empty(self::$verified_login_users[$uid]) && ($now - (int) self::$verified_login_users[$uid]) <= 120)
+            || (!empty(self::$verified_password_users[$uid]['timestamp']) && ($now - (int) self::$verified_password_users[$uid]['timestamp']) <= 120)
+        ) {
             return true;
         }
 
+        // Secondary proof: Cryptographically verify `wc_verify_email_key` + `wc_verify_email_user` against stored `user_activation_key`
         $existing_key = trim((string) ($target_user->user_activation_key ?? ''));
         if ($existing_key === '') {
             return false;
         }
 
-        // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- RASP verification of WooCommerce email verification token presence
-        $verify_token = '';
-        foreach (['wc_verify_email_key', 'wc_verify_email', 'verify_email'] as $param_name) {
-            if (!empty($_REQUEST[$param_name]) && is_string($_REQUEST[$param_name])) {
-                $verify_token = trim(sanitize_text_field(wp_unslash($_REQUEST[$param_name])));
-                break;
-            }
-        }
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- RASP cryptographic verification of WooCommerce email verification key
+        $req_uid = isset($_REQUEST['wc_verify_email_user']) && is_scalar($_REQUEST['wc_verify_email_user'])
+            ? (int) sanitize_text_field(wp_unslash((string) $_REQUEST['wc_verify_email_user']))
+            : 0;
+        $verify_token = isset($_REQUEST['wc_verify_email_key']) && is_string($_REQUEST['wc_verify_email_key'])
+            ? trim(sanitize_text_field(wp_unslash($_REQUEST['wc_verify_email_key'])))
+            : '';
         // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
 
-        return $verify_token !== '' && strlen($verify_token) >= 16 && strlen($verify_token) <= 256;
+        if (($req_uid > 0 && $req_uid !== $uid) || !preg_match('/^[a-zA-Z0-9]{16,64}$/', $verify_token)) {
+            return false;
+        }
+
+        $hash_part = $existing_key;
+        if (str_contains($existing_key, ':')) {
+            [$key_time_str, $parsed_hash] = explode(':', $existing_key, 2);
+            if (!ctype_digit($key_time_str) || (int) $key_time_str <= 0 || $parsed_hash === '') {
+                return false;
+            }
+            if ((int) $key_time_str > ($now + 5) || ($now - (int) $key_time_str) > (7 * 86400)) {
+                return false;
+            }
+            $hash_part = $parsed_hash;
+        }
+
+        if (function_exists('wp_verify_fast_hash') && str_starts_with($hash_part, '$generic$')) {
+            return wp_verify_fast_hash($verify_token, $hash_part);
+        }
+
+        if (class_exists('\\PasswordHash') && str_starts_with($hash_part, '$P$')) {
+            $hasher = new \PasswordHash(8, true);
+            return (bool) $hasher->CheckPassword($verify_token, $hash_part);
+        }
+
+        return false;
     }
 
     /**

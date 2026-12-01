@@ -297,10 +297,15 @@ class BotReconDefense {
         }
 
         // 1. Strict Read-Only Crawl Jail:
-        // Genuine search engines, AI citation bots, SEO suites, and desktop spiders ONLY crawl public URLs with GET/HEAD/OPTIONS.
+        // Genuine search engines, AI citation bots, SEO suites, and desktop spiders ONLY crawl public URLs with GET/HEAD/OPTIONS
+        // (plus the two public Form Armor token-issuance endpoints triggered when JS-capable crawlers render pages with forms).
         // If any crawler attempts a state-mutating method (POST/PUT/DELETE) or touches auth/cart/admin endpoints,
         // it is an adversarial spoof or crawler exploit attempt - immediately block it.
-        if ($bot_label !== null && !self::is_read_only_public_crawl($request_uri, $method)) {
+        if (
+            $bot_label !== null
+            && !self::is_read_only_public_crawl($request_uri, $method)
+            && !self::is_public_form_token_issuance_request($request_uri, $method)
+        ) {
             $req_method = $method ?? (isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
             $req_uri    = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
 
@@ -487,18 +492,11 @@ class BotReconDefense {
      */
     public static function is_read_only_public_crawl(?string $request_uri = null, ?string $method = null): bool {
         $req_method = strtoupper($method ?? (isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET'));
-        $raw_uri    = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
-
-        // Stateless lazy anti-spam token fetch triggered automatically when JS-capable crawlers
-        // (Google WRS, Bingbot, meta-webindexer, Sogou) render public pages containing forms.
-        if ($req_method === 'POST' && self::is_stateless_public_form_token_request($raw_uri)) {
-            return true;
-        }
-
         if (!in_array($req_method, ['GET', 'HEAD', 'OPTIONS'], true)) {
             return false;
         }
 
+        $raw_uri = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
         $uri     = strtolower($raw_uri);
         $path    = (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
         $query   = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?: (isset($_SERVER['QUERY_STRING']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING']))) : ''));
@@ -554,22 +552,29 @@ class BotReconDefense {
     }
 
     /**
-     * Check whether a POST request strictly targets WebCare Pro's stateless lazy form-token minting
-     * endpoint (`/wp-json/webcare-pro-security/v1/form-token` or `admin-ajax.php?action=webcare_form_token`),
-     * rejecting any multi-action override or path traversal attempt.
+     * Check whether a request strictly targets WebCare Pro's public lazy form-token issuance
+     * endpoint (`/wp-json/webcare-pro-security/v1/form-token` with GET/POST or
+     * `admin-ajax.php?action=webcare_form_token` with POST), keeping token-minting velocity limits
+     * active while avoiding false `BOT-CRAWLER-MUTATION-BLOCKED` strikes on headless crawlers.
      */
-    public static function is_stateless_public_form_token_request(string $raw_uri): bool {
+    public static function is_public_form_token_issuance_request(?string $request_uri = null, ?string $method = null): bool {
+        $req_method = strtoupper($method ?? (isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET'));
+        if (!in_array($req_method, ['GET', 'POST'], true)) {
+            return false;
+        }
+
+        $raw_uri   = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
         $clean_uri = str_replace(["\0", "\r", "\n"], '', $raw_uri);
         if (str_contains($clean_uri, '..') || str_contains(rawurldecode($clean_uri), '..')) {
             return false;
         }
 
-        $path_raw   = (string) (wp_parse_url($clean_uri, PHP_URL_PATH) ?: $clean_uri);
-        $query_raw  = (string) (wp_parse_url($clean_uri, PHP_URL_QUERY) ?: (isset($_SERVER['QUERY_STRING']) ? sanitize_text_field(wp_unslash((string) $_SERVER['QUERY_STRING'])) : ''));
-        $norm_path  = '/' . ltrim(strtolower(rawurldecode($path_raw)), '/');
-        $trim_path  = rtrim($norm_path, '/');
+        $path_raw  = (string) (wp_parse_url($clean_uri, PHP_URL_PATH) ?: $clean_uri);
+        $query_raw = (string) (wp_parse_url($clean_uri, PHP_URL_QUERY) ?: (isset($_SERVER['QUERY_STRING']) ? sanitize_text_field(wp_unslash((string) $_SERVER['QUERY_STRING'])) : ''));
+        $norm_path = '/' . ltrim(strtolower(rawurldecode($path_raw)), '/');
+        $trim_path = rtrim($norm_path, '/');
 
-        // 1. Canonical REST endpoint: POST /wp-json/webcare-pro-security/v1/form-token (including subdirectory installs)
+        // 1. Canonical REST endpoint: GET/POST /wp-json/webcare-pro-security/v1/form-token (including subdirectory installs)
         if (
             $trim_path === '/wp-json/webcare-pro-security/v1/form-token'
             || str_ends_with($trim_path, '/wp-json/webcare-pro-security/v1/form-token')
@@ -589,8 +594,8 @@ class BotReconDefense {
         }
 
         // 3. Fallback Admin-AJAX endpoint: POST /wp-admin/admin-ajax.php?action=webcare_form_token
-        // Must have both query and POST `action` (if present) strictly equal to `webcare_form_token` so POST body cannot override query `action`.
-        if ($trim_path === '/wp-admin/admin-ajax.php' || str_ends_with($trim_path, '/wp-admin/admin-ajax.php')) {
+        // Must be POST and have both query and POST `action` (if present) strictly equal to `webcare_form_token`.
+        if ($req_method === 'POST' && ($trim_path === '/wp-admin/admin-ajax.php' || str_ends_with($trim_path, '/wp-admin/admin-ajax.php'))) {
             $q_action = '';
             if ($query_raw !== '') {
                 parse_str($query_raw, $q_params);

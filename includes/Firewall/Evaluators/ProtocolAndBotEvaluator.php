@@ -879,12 +879,12 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     }
 
     /**
-     * Identify passive post-redirect WordPress login status pages (`?checkemail=confirm`, `?loggedout=true`,
-     * `?registration=disabled`) that perform zero authentication work so legitimate users redirected after
-     * password-reset or logout do not consume brute-force velocity tokens.
+     * Identify the passive post-redirect WordPress password-reset confirmation screen (`GET /wp-login.php?checkemail=confirm`)
+     * so legitimate users redirected after submitting lost-password do not consume brute-force velocity tokens
+     * while global rate limiting remains active.
      */
     private static function is_passive_wp_login_status_get(RequestContext $ctx, string $method): bool {
-        if (!in_array($method, ['GET', 'HEAD'], true) || !empty($ctx->formParams)) {
+        if ($method !== 'GET' || !empty($ctx->formParams)) {
             return false;
         }
 
@@ -907,12 +907,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         $checkemail = isset($q['checkemail']) && is_string($q['checkemail']) ? strtolower(trim($q['checkemail'])) : '';
-        $loggedout  = isset($q['loggedout']) && is_string($q['loggedout']) ? strtolower(trim($q['loggedout'])) : '';
-        $reg_state  = isset($q['registration']) && is_string($q['registration']) ? strtolower(trim($q['registration'])) : '';
-
-        return in_array($checkemail, ['confirm', 'registered'], true)
-            || $loggedout === 'true'
-            || $reg_state === 'disabled';
+        return $checkemail === 'confirm';
     }
 
     /**

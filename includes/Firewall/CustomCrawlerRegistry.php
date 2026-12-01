@@ -544,7 +544,10 @@ final class CustomCrawlerRegistry {
             ];
         }
 
-        if (!BotReconDefense::is_read_only_public_crawl($request_uri, $method)) {
+        if (
+            !BotReconDefense::is_read_only_public_crawl($request_uri, $method)
+            && !BotReconDefense::is_public_form_token_issuance_request($request_uri, $method)
+        ) {
             return [
                 'matched'             => true,
                 'entry'               => $entry,

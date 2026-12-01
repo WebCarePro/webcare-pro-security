@@ -64,19 +64,22 @@ class BotReconDefenseTest extends TestCase {
         try {
             $crawlerUa = 'Mozilla/5.0 (compatible; meta-webindexer/1.1; +https://developers.facebook.com/docs/sharing/webmasters/crawler)';
 
-            // 1. Canonical REST form-token POST allowed for JS-rendering crawlers
-            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/wp-json/webcare-pro-security/v1/form-token', 'POST'));
-            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/?rest_route=/webcare-pro-security/v1/form-token', 'POST'));
+            // 1. Canonical REST form-token GET/POST allowed via dedicated public token-issuance helper, while POST is NOT classified as read-only crawl
+            $this->assertFalse(BotReconDefense::is_read_only_public_crawl('/wp-json/webcare-pro-security/v1/form-token', 'POST'));
+            $this->assertTrue(BotReconDefense::is_public_form_token_issuance_request('/wp-json/webcare-pro-security/v1/form-token', 'POST'));
+            $this->assertTrue(BotReconDefense::is_public_form_token_issuance_request('/wp-json/webcare-pro-security/v1/form-token', 'GET'));
+            $this->assertTrue(BotReconDefense::is_public_form_token_issuance_request('/?rest_route=/webcare-pro-security/v1/form-token', 'POST'));
             $this->assertNull(BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-json/webcare-pro-security/v1/form-token', 'POST'));
 
-            // 2. Fallback admin-ajax.php?action=webcare_form_token POST allowed
+            // 2. Fallback admin-ajax.php?action=webcare_form_token POST allowed via token-issuance helper
             $_POST = ['action' => 'webcare_form_token'];
-            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+            $this->assertFalse(BotReconDefense::is_read_only_public_crawl('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+            $this->assertTrue(BotReconDefense::is_public_form_token_issuance_request('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
             $this->assertNull(BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
 
             // 3. Action-override smuggling (?action=webcare_form_token with POST action=heartbeat) MUST be blocked
             $_POST = ['action' => 'heartbeat'];
-            $this->assertFalse(BotReconDefense::is_read_only_public_crawl('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+            $this->assertFalse(BotReconDefense::is_public_form_token_issuance_request('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
             $smuggled = BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST');
             $this->assertIsArray($smuggled);
             $this->assertSame('BOT-CRAWLER-MUTATION-BLOCKED', $smuggled['id'] ?? null);

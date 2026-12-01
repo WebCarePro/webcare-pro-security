@@ -539,8 +539,6 @@ class RuntimeSqlRaspEngineTest extends TestCase {
 
             // 4. WooCommerce CustomerEmailVerification\VerificationController clearing user_activation_key = ''
             \wp_set_current_user(0);
-            $_REQUEST['wc_verify_email_key'] = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
-
             $verifyClearSql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = {$otherUid}";
             $wcVerifyFrames = [
                 [
@@ -549,12 +547,33 @@ class RuntimeSqlRaspEngineTest extends TestCase {
                     'class'    => 'Automattic\\WooCommerce\\Internal\\CustomerEmailVerification\\VerificationController',
                 ],
             ];
-            $this->assertTrue(
+
+            // 4a. Unverified query parameter presence alone MUST fail closed (never trust unverified URL token)
+            $_REQUEST['wc_verify_email_key']  = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+            $_REQUEST['wc_verify_email_user'] = (string) $otherUid;
+            $this->assertFalse(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
-                'Verified WooCommerce CustomerEmailVerification clearing user_activation_key on non-privileged customer must pass.'
+                'Mere presence of wc_verify_email_key without verified signon or matching hash must fail closed.'
             );
 
-            // 5. Email verification clear MUST reject administrator targets, missing tokens, and non-WC callers
+            // 4b. Canonical in-request signon verification (wp_set_auth_cookie) authorizes VerificationController clear
+            if (!function_exists('wcp_test_emit_signon_cookie')) {
+                $corePluggable = $this->createTempFile($abRoot . '/wp-includes/pluggable.php');
+                file_put_contents(
+                    $corePluggable,
+                    "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\n"
+                );
+                require_once $corePluggable;
+            }
+            \wcp_test_emit_signon_cookie($otherUid);
+
+            $this->assertTrue(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
+                'Verified WooCommerce CustomerEmailVerification clearing user_activation_key after verified signon must pass.'
+            );
+
+            // 5. Email verification clear MUST reject administrator targets, unverified state, and non-WC callers
+            \wcp_test_emit_signon_cookie($adminUid);
             $adminClearSql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = {$adminUid}";
             $this->assertFalse(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($adminClearSql, $wcVerifyFrames),
@@ -566,10 +585,11 @@ class RuntimeSqlRaspEngineTest extends TestCase {
                 'Non-WooCommerce plugin files must never inherit CustomerEmailVerification authority.'
             );
 
-            unset($_REQUEST['wc_verify_email_key']);
+            RuntimeSqlRaspEngine::reset_runtime_auth_state();
+            unset($_REQUEST['wc_verify_email_key'], $_REQUEST['wc_verify_email_user']);
             $this->assertFalse(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
-                'Clearing user_activation_key without signon verification or a verification token must fail closed.'
+                'Clearing user_activation_key without signon verification or cryptographic hash match must fail closed.'
             );
         } finally {
             $_REQUEST = $origRequest;
