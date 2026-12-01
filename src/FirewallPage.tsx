@@ -3418,15 +3418,6 @@ export const FirewallPage = ({
 
           <button
             type="button"
-            className={`webcare-tab-link ${activeTab === 'crawlers' ? 'is-active' : ''}`}
-            onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('crawlers'); }}
-          >
-            <Globe size={16} color="#10b981" />
-            <span>Search Engines</span>
-          </button>
-
-          <button
-            type="button"
             className={`webcare-tab-link ${activeTab === 'custom_rules' ? 'is-active' : ''}`}
             onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('custom_rules'); }}
           >
@@ -3491,7 +3482,7 @@ export const FirewallPage = ({
               <div ref={moreMenuRef} style={{ position: 'relative', display: 'inline-block' }}>
                 <button
                   type="button"
-                  className={`webcare-tab-link ${['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch'].includes(activeTab) ? 'is-active' : ''}`}
+                  className={`webcare-tab-link ${['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch', 'crawlers'].includes(activeTab) ? 'is-active' : ''}`}
                   onClick={() => setIsMoreMenuOpen(!isMoreMenuOpen)}
                   style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
                   aria-expanded={isMoreMenuOpen}
@@ -3503,7 +3494,8 @@ export const FirewallPage = ({
                     {activeTab === 'server_sec' && 'Server Security'}
                     {activeTab === 'intel' && 'Cloud Threat Intel'}
                     {activeTab === 'vpatch' && 'Virtual Patching'}
-                    {!['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch'].includes(activeTab) && 'More Tools'}
+                    {activeTab === 'crawlers' && 'Search Engines'}
+                    {!['drill', 'supply_chain', 'server_sec', 'intel', 'vpatch', 'crawlers'].includes(activeTab) && 'More Tools'}
                   </span>
                   <ChevronDown size={14} style={{ transform: isMoreMenuOpen ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s ease' }} />
                 </button>
@@ -3526,6 +3518,27 @@ export const FirewallPage = ({
                       flexDirection: 'column'
                     }}
                   >
+                    <button
+                      type="button"
+                      onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('crawlers'); }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '10px',
+                        padding: '10px 16px',
+                        background: activeTab === 'crawlers' ? 'var(--webcare-bg-surface, #f8fafc)' : 'transparent',
+                        border: 'none',
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                        color: activeTab === 'crawlers' ? '#10b981' : 'var(--webcare-text-primary, #1e293b)',
+                        fontWeight: activeTab === 'crawlers' ? 600 : 500,
+                        fontSize: '13px',
+                        width: '100%'
+                      }}
+                    >
+                      <Globe size={15} color="#10b981" />
+                      <span>Search Engines</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('drill'); }}
