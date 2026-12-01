@@ -1917,6 +1917,27 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
             >
               <button
                 type="button"
+                onClick={() => handleFirewallNavigation('crawlers')}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '10px',
+                  padding: '9px 14px',
+                  background: 'transparent',
+                  color: 'inherit',
+                  fontWeight: 500,
+                  border: 'none',
+                  textAlign: 'left',
+                  cursor: 'pointer',
+                  width: '100%',
+                  fontSize: '13px'
+                }}
+              >
+                <Globe size={15} color="#10b981" />
+                <span>Search Engines</span>
+              </button>
+              <button
+                type="button"
                 onClick={() => handleFirewallNavigation('drill')}
                 style={{
                   display: 'flex',

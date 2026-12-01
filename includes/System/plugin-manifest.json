@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T11:39:45.525Z",
+  "generated_at": "2026-12-01T11:42:20.351Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "9623ce7e511699430b5f5f96b06f485b1ea5d30720e7de34e480fe2feac90519",
+      "sha256": "54c399e3560e79987bb6587820e00fd6da33c1bf7c1303d5a20581653f1fa3bf",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "0ac0f5408d412626d57caf3837fbbd91625d6e60a600b3f932afb2ebc634e835",
-      "size": 3136838
+      "sha256": "233d0d7329a5d67dd6cf3e9cc5437c6cd717f668b7c50328ece6b7b890d5d082",
+      "size": 3137215
     },
     "build/modular-waf.asset.php": {
       "sha256": "efa964e4c8d5cbdb799e0f33851e28733153525266685d6f6f2a53dd1324103e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "e541966dbf2938097507cad73f70b33a68302af5a9301d9f72c01286b27ec333",
+      "sha256": "a2b3862a5ff0d6ec14b7a0623f8f3353f0492439c1ab04d927de56751aa73d65",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "2812e05182bcf36bc7aa053102a1443272b3b1da0840a0a247219a89ea37a118",
-      "size": 3128565
+      "sha256": "2a2c26d28d33e612333028b4771cad7d43e31c984824dbe51613917682508ba2",
+      "size": 3128942
     },
     "build/settings.asset.php": {
       "sha256": "1a841e57e42e602db85f54b2a794e97d4f991ba894768d045163994e4a9e8aaa",
@@ -156,7 +156,7 @@
       "size": 26394
     },
     "build/waf-logs.asset.php": {
-      "sha256": "75cd7474f9814d3724b795a4ab72266f09bd4b5bbd0809ab0cfa547e3292fdc3",
+      "sha256": "6e24543c324175ab6ae58517c5bc74ba4cd6a6e492a30c91ded5016845503553",
       "size": 174
     },
     "build/waf-logs.css": {
@@ -164,8 +164,8 @@
       "size": 26389
     },
     "build/waf-logs.js": {
-      "sha256": "2dfb72ba2695c72d876f28b44d43583ad6e432d8bd53a27bad64d36ec68a418c",
-      "size": 744535
+      "sha256": "c7e2dde9cc97a129c2b305d7c0477a057e73dc5a7d1ee099e756d9f3afbb4ca3",
+      "size": 744913
     },
     "build/wizard.asset.php": {
       "sha256": "545af93b307cb8ba61d89fc0bf5e76a9781232df9d24ca3ae94860e2af9661f8",

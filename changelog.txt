@@ -1,6 +1,6 @@
 ﻿v:0.0.1 - 2026-12-01
-- Moved Search Engines Tab into Firewall More Tools Dropdown (`src/FirewallPage.tsx`):
-  * Moved the `Search Engines` (`crawlers`) tab button from the top-level tab strip into the `More Tools` dropdown menu so it remains accessible across all firewall pages/tabs while keeping the primary tab bar uncluttered.
+- Moved Search Engines Tab into Firewall More Tools Dropdown (`src/FirewallPage.tsx`, `src/WafLogsPage.tsx`):
+  * Moved the `Search Engines` (`crawlers`) tab button from the top-level tab strip into the `More Tools` dropdown menu on Firewall pages and added `Search Engines` to the `Advanced Modules` dropdown on `webcare-pro-logs` so it remains accessible across all firewall and logs pages.
 - Fixed WooCommerce Checkout Login False Positive in SQL RASP (`RuntimeSqlRaspEngine.php`):
   * Added `/woocommerce/includes/class-wc-form-handler.php` to `$is_wc_origin` in `RuntimeSqlRaspEngine::is_legitimate_users_table_mutation()` so WooCommerce's checkout login `user_activation_key` cleanup (`UPDATE wp_users SET user_activation_key = '' WHERE ID = ?`) is recognized as a legitimate WooCommerce origin mutation instead of triggering `WAF_SQL_RASP_UNAUTH_USERS_TABLE_MUTATION`.
 - Closed ChatGPT `70d9a6ba` P2 Finding (`CustomCrawlerRegistry.php`, `ClientIpResolver.php`):
