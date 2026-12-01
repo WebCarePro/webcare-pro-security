@@ -744,6 +744,93 @@ class ClientIpResolver {
     }
 
     /**
+     * Canonical IANA Special-Purpose & Reserved IPv4/IPv6 CIDR Registry (RFC 6890 / RFC 5737 / RFC 3849).
+     *
+     * @var array<int, string>
+     */
+    public const SPECIAL_PURPOSE_CIDRS = [
+        '0.0.0.0/8',       // RFC 1122 "This network"
+        '10.0.0.0/8',      // RFC 1918 Private-Use
+        '100.64.0.0/10',   // RFC 6598 Shared Address Space (CGNAT)
+        '127.0.0.0/8',     // RFC 1122 Loopback
+        '169.254.0.0/16',  // RFC 3927 Link-Local / Cloud Metadata
+        '172.16.0.0/12',   // RFC 1918 Private-Use
+        '192.0.0.0/24',    // RFC 6890 IETF Protocol Assignments
+        '192.0.2.0/24',    // RFC 5737 TEST-NET-1 Documentation
+        '192.88.99.0/24',  // RFC 7526 Deprecated 6to4 Relay Anycast
+        '192.168.0.0/16',  // RFC 1918 Private-Use
+        '198.18.0.0/15',   // RFC 2544 Benchmarking
+        '198.51.100.0/24', // RFC 5737 TEST-NET-2 Documentation
+        '203.0.113.0/24',  // RFC 5737 TEST-NET-3 Documentation
+        '224.0.0.0/4',     // RFC 5771 Multicast
+        '240.0.0.0/4',     // RFC 1112 Reserved for Future Use (incl. 255.255.255.255/32)
+        '::/128',          // RFC 4291 Unspecified
+        '::1/128',         // RFC 4291 Loopback
+        '64:ff9b::/96',    // RFC 6052 IPv4/IPv6 Translation
+        '64:ff9b:1::/48',  // RFC 8215 Local-Use IPv4/IPv6 Translation
+        '100::/64',        // RFC 6666 Discard-Only
+        '2001::/32',       // RFC 4380 Teredo
+        '2001:2::/48',     // RFC 5180 Benchmarking
+        '2001:db8::/32',   // RFC 3849 Documentation
+        'fc00::/7',        // RFC 4193 Unique Local Address
+        'fe80::/10',       // RFC 4291 Link-Local Unicast
+        'ff00::/8',        // RFC 4291 Multicast
+    ];
+
+    /**
+     * Check whether an IP address or CIDR network intersects any IANA special-purpose / reserved CIDR.
+     *
+     * @param string $target_ip_or_cidr
+     * @param bool   $include_documentation_nets Whether RFC 5737 / RFC 3849 documentation prefixes count as reserved.
+     */
+    public static function overlaps_special_purpose_cidr(string $target_ip_or_cidr, bool $include_documentation_nets = true): bool {
+        $target = trim($target_ip_or_cidr);
+        if ($target === '') {
+            return true;
+        }
+
+        // Reject IPv4-mapped IPv6 prefix ::ffff:0:0/96 directly if requested as a CIDR or exact address
+        if (preg_match('/^::ffff:0+:0+\/(?:96|[1-8]?\d)$/i', $target) === 1) {
+            return true;
+        }
+
+        $doc_nets = ['192.0.2.0/24', '198.51.100.0/24', '203.0.113.0/24', '2001:db8::/32'];
+        foreach (self::SPECIAL_PURPOSE_CIDRS as $reserved) {
+            if (!$include_documentation_nets && in_array($reserved, $doc_nets, true)) {
+                continue;
+            }
+            if (self::cidrs_overlap($target, $reserved)) {
+                return true;
+            }
+        }
+
+        $base_ip = str_contains($target, '/') ? explode('/', $target, 2)[0] : $target;
+        $base_ip = trim($base_ip);
+        if (filter_var($base_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            if ($include_documentation_nets || !self::ip_in_any_range($base_ip, $doc_nets)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Helper to test an IP against a list of CIDR ranges.
+     *
+     * @param string             $ip
+     * @param array<int, string> $ranges
+     */
+    private static function ip_in_any_range(string $ip, array $ranges): bool {
+        foreach ($ranges as $r) {
+            if (self::ip_in_range($ip, $r)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Parse an IP literal or CIDR notation string into binary bytes and bit-mask length.
      *
      * @return array{0: string, 1: int}|null
@@ -765,12 +852,12 @@ class ClientIpResolver {
             $bits = (int) trim($parts[1]);
         }
 
-        // Normalize IPv4-mapped IPv6 (::ffff:x.x.x.x)
-        if (stripos($addr, '::ffff:') === 0) {
+        // Normalize IPv4-mapped IPv6 (::ffff:x.x.x.x), never collapsing ::ffff:0:0/<=96 to 0.0.0.0/0
+        if (stripos($addr, '::ffff:') === 0 && ($bits === null || $bits > 96)) {
             $mapped = substr($addr, 7);
             if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
                 $addr = $mapped;
-                if ($bits !== null && $bits >= 96) {
+                if ($bits !== null) {
                     $bits -= 96;
                 }
             }

@@ -782,33 +782,11 @@ final class CustomCrawlerRegistry {
     }
 
     /**
-     * Reject RFC1918, loopback, link-local/metadata, and multicast IP literals while permitting public & TEST-NET IPs.
+     * Reject RFC1918, loopback, link-local/metadata, protocol-assignment, benchmarking, and multicast IPs
+     * using the canonical IANA Special-Purpose CIDR registry.
      */
     private static function is_disallowed_private_or_reserved_ip(string $ip): bool {
-        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE)) {
-            return true;
-        }
-
-        // Explicitly block loopback, link-local / cloud metadata, CGNAT, and unspecified/multicast ranges
-        $blocked_ranges = [
-            '0.0.0.0/8',
-            '127.0.0.0/8',
-            '169.254.0.0/16',
-            '100.64.0.0/10',
-            '224.0.0.0/4',
-            '240.0.0.0/4',
-            '::/128',
-            '::1/128',
-            'fe80::/10',
-            'ff00::/8',
-        ];
-        foreach ($blocked_ranges as $range) {
-            if (FirewallEngine::ip_in_range($ip, $range)) {
-                return true;
-            }
-        }
-
-        return false;
+        return Core\ClientIpResolver::overlaps_special_purpose_cidr($ip, false);
     }
 
     /**

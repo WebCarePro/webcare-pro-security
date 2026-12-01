@@ -1442,19 +1442,11 @@ class CloudflareService {
             $target = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? 'ip6' : 'ip';
         }
 
-        // ABSOLUTE SAFETY GUARD: Never ban local, current admin, server, allowlisted, or verified-crawler IPs/subnets
+        // ABSOLUTE SAFETY GUARD: Never ban local, IANA special-purpose/reserved, current admin, server, allowlisted, or verified-crawler IPs/subnets
         $check_ip = $is_cidr ? explode('/', $ip)[0] : $ip;
-        $is_loopback = in_array($check_ip, ['127.0.0.1', '::1'], true) || !filter_var($check_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
-        if (!$is_loopback && $is_cidr) {
-            foreach (['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8'] as $priv_cidr) {
-                if (\WebCareProScanner\Firewall\Core\ClientIpResolver::cidrs_overlap($ip, $priv_cidr)) {
-                    $is_loopback = true;
-                    break;
-                }
-            }
-        }
-        if ($is_loopback) {
-            return ['success' => false, 'message' => __('Cannot ban private/loopback IP address or subnet.', 'webcare-pro-security')];
+        $is_reserved_or_private = \WebCareProScanner\Firewall\Core\ClientIpResolver::overlaps_special_purpose_cidr($ip, true);
+        if ($is_reserved_or_private) {
+            return ['success' => false, 'message' => __('Cannot ban private, loopback, or IANA special-purpose/reserved IP address or subnet.', 'webcare-pro-security')];
         }
 
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {

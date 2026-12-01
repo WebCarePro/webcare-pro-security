@@ -226,14 +226,14 @@ final class CustomCrawlerRegistryTest extends TestCase {
         $this->assertFalse($appleOverlap['success']);
         $this->assertStringContainsString('overlaps', $appleOverlap['message']);
 
-        // 3. Custom crawler CIDR overlap guard rejects overlapping /24 ban
+        // 3. Custom crawler CIDR overlap guard rejects overlapping /24 ban (using non-reserved public block 93.184.216.0/24)
         CustomCrawlerRegistry::save_crawler([
             'name'      => 'Partner Crawl',
             'policy'    => 'allow',
             'ua_tokens' => 'PartnerBot',
-            'cidrs'     => '198.51.100.128/25',
+            'cidrs'     => '93.184.216.128/25',
         ]);
-        $customOverlap = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('198.51.100.0/24');
+        $customOverlap = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('93.184.216.0/24');
         $this->assertFalse($customOverlap['success']);
         $this->assertStringContainsString('overlaps', $customOverlap['message']);
 
@@ -241,24 +241,34 @@ final class CustomCrawlerRegistryTest extends TestCase {
         $stored = CustomCrawlerRegistry::get_stored_crawlers();
         CustomCrawlerRegistry::delete_crawler((string) $stored[0]['id']);
 
-        $broadCidrRes = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('198.51.100.0/24');
+        $broadCidrRes = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('93.184.216.0/24');
         $this->assertFalse($broadCidrRes['success']);
         $this->assertStringContainsString('FCrDNS-verified', $broadCidrRes['message']);
 
-        // 4. Exact-IP ban of a cached FCrDNS-verified Amazonbot IP is rejected
-        set_transient('webcareproscan_bot_dns_v2_' . md5('198.51.100.120_amazonbot'), 'verified', 300);
-        $amazonExact = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('198.51.100.120');
+        // 4. Special-purpose/reserved IANA ranges (including benchmarking 198.18.0.0/15, IETF protocol assignment 192.0.0.0/24,
+        // and supersets overlapping them) are rejected by full-network overlap checks
+        $benchOverlap = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('198.18.0.0/16');
+        $this->assertFalse($benchOverlap['success']);
+        $this->assertStringContainsString('special-purpose', $benchOverlap['message']);
+
+        $ietfOverlap = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('192.0.0.0/24');
+        $this->assertFalse($ietfOverlap['success']);
+        $this->assertStringContainsString('special-purpose', $ietfOverlap['message']);
+
+        // 5. Exact-IP ban of a cached FCrDNS-verified Amazonbot IP is rejected (using public test IP 93.184.216.34)
+        set_transient('webcareproscan_bot_dns_v2_' . md5('93.184.216.34_amazonbot'), 'verified', 300);
+        $amazonExact = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('93.184.216.34');
         $this->assertFalse($amazonExact['success']);
         $this->assertStringContainsString('verified legitimate search or citation crawler', $amazonExact['message']);
 
-        // 5. Ordinary exact-IP ban for a non-crawler IP proceeds past safety guards
+        // 6. Ordinary exact-IP ban for a public non-crawler IP proceeds past safety guards
         $prevHandler = \WebCareProScanner\Cloudflare\CloudflareService::$mock_request_handler;
         \WebCareProScanner\Cloudflare\CloudflareService::$mock_request_handler = static fn(string $endpoint, string $method, ?array $body) => [
             'success' => true,
             'result'  => ['id' => 'cf_rule_999'],
         ];
         try {
-            $nonCrawlerRes = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('198.51.100.77', 'Brute force attacker');
+            $nonCrawlerRes = \WebCareProScanner\Cloudflare\CloudflareService::block_ip('93.184.216.35', 'Brute force attacker');
             $this->assertTrue($nonCrawlerRes['success']);
             $this->assertSame('cf_rule_999', $nonCrawlerRes['rule_id']);
         } finally {
