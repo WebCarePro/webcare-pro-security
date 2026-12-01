@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T18:46:11.853Z",
+  "generated_at": "2026-12-01T19:13:53.580Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -584,8 +584,8 @@
       "size": 37874
     },
     "includes/Firewall/Core/CommerceSessionGuard.php": {
-      "sha256": "fecab345023003feeebfbcb3a7fe8e8fe79c070cf83aec24034a0ee8e9a499af",
-      "size": 52987
+      "sha256": "399be7be3856a85e8386c1ea30acf9929c7f1061326c836c4453baf2c387838a",
+      "size": 53718
     },
     "includes/Firewall/Core/CommerceVelocityGuard.php": {
       "sha256": "61ea1c59e378b1530127831ff39294de72ebb019e3bd9348676d4b1885caf938",
@@ -716,8 +716,8 @@
       "size": 15973
     },
     "includes/Firewall/MicroWafCompiler.php": {
-      "sha256": "62a0d09db88a48ef08e1b32d54e01fa02ebd2d7d840c9281916338287156e8a6",
-      "size": 170854
+      "sha256": "a5da7c5c6d04da2370f282ca93f61446fab036e3c93fd69a5ee56524dc0213b3",
+      "size": 171030
     },
     "includes/Firewall/NextGen/CheckoutSkimmerSentinel.php": {
       "sha256": "452eab2134888a51f5e9d0473cf90ba0ff4650055e3d46256efdf4f8b5e42a69",

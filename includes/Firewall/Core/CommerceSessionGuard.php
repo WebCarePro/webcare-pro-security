@@ -918,14 +918,20 @@ class CommerceSessionGuard {
         if (preg_match('#^/wp-json/contact-form-7/v1/contact-forms/\d+/feedback(?:/|$)#', $parsed_path)) {
             return true;
         }
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+        // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Low-level pre-auth form route classification.
+        $wpcf7_id = isset($_POST['_wpcf7']) && is_scalar($_POST['_wpcf7'])
+            ? sanitize_text_field(wp_unslash((string) $_POST['_wpcf7']))
+            : '';
+        $wpcf7_unit_tag = isset($_POST['_wpcf7_unit_tag']) && is_scalar($_POST['_wpcf7_unit_tag'])
+            ? sanitize_text_field(wp_unslash((string) $_POST['_wpcf7_unit_tag']))
+            : '';
+        // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
         if (
             !$is_admin_ajax
-            && !empty($_POST['_wpcf7'])
-            && is_scalar($_POST['_wpcf7'])
-            && ctype_digit((string) $_POST['_wpcf7'])
-            && !empty($_POST['_wpcf7_unit_tag'])
-            && preg_match('/^wpcf7-f\d+-/i', (string) $_POST['_wpcf7_unit_tag']) === 1
+            && $wpcf7_id !== ''
+            && ctype_digit($wpcf7_id)
+            && $wpcf7_unit_tag !== ''
+            && preg_match('/^wpcf7-f\d+-/i', $wpcf7_unit_tag) === 1
         ) {
             return true;
         }
@@ -993,15 +999,22 @@ class CommerceSessionGuard {
 
         // 8. Admin-Post Verified Form POST detection (same-host referer + authentic WordPress nonce)
         if ($parsed_path === '/wp-admin/admin-post.php') {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-            $ref = isset($_POST['_wp_http_referer']) && is_string($_POST['_wp_http_referer']) ? trim((string) wp_unslash($_POST['_wp_http_referer'])) : '';
-            $wpnonce = isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce']) ? trim((string) wp_unslash($_POST['_wpnonce'])) : '';
+            // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Low-level pre-auth admin-post form route classification.
+            $ref = isset($_POST['_wp_http_referer']) && is_string($_POST['_wp_http_referer'])
+                ? trim(sanitize_text_field(wp_unslash($_POST['_wp_http_referer'])))
+                : '';
+            $wpnonce = isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce'])
+                ? trim(sanitize_text_field(wp_unslash($_POST['_wpnonce'])))
+                : '';
+            $form_id_raw = isset($_POST['form_id']) && is_scalar($_POST['form_id'])
+                ? sanitize_text_field(wp_unslash((string) $_POST['form_id']))
+                : '';
+            // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
             $site_host = function_exists('home_url') ? strtolower((string) (wp_parse_url((string) home_url('/'), PHP_URL_HOST) ?? '')) : '';
             $ref_host  = $ref !== '' ? strtolower((string) (wp_parse_url($ref, PHP_URL_HOST) ?? '')) : '';
             $ref_ok    = $ref !== '' && ($ref_host === '' || ($site_host !== '' && hash_equals($site_host, $ref_host)));
             $nonce_ok  = $wpnonce !== '' && preg_match('/^[a-f0-9]{10}$/i', $wpnonce) === 1;
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-            $has_form_id = !empty($_POST['form_id']) && is_scalar($_POST['form_id']) && ctype_digit((string) $_POST['form_id']);
+            $has_form_id = $form_id_raw !== '' && ctype_digit($form_id_raw);
             if ($ref_ok && $nonce_ok && $has_form_id) {
                 return true;
             }

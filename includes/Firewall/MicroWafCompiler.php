@@ -87,6 +87,7 @@ class MicroWafCompiler {
                 return false;
             }
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- Fallback for pre-WP or unit-test probe when wp_is_writable() is not yet loaded.
         return @is_dir($probe) && (function_exists('wp_is_writable') ? @wp_is_writable($probe) : @is_writable($probe));
     }
 
