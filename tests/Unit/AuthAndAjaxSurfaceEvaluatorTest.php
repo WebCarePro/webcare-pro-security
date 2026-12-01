@@ -14,6 +14,7 @@ use WebCareProScanner\Core\RouteClassifier;
 use WebCareProScanner\Firewall\Core\AlwaysOnCoreGuard;
 use WebCareProScanner\Firewall\Core\BehavioralCampaignEngine;
 use WebCareProScanner\Firewall\Core\BlocklistRepository;
+use WebCareProScanner\Firewall\Core\RequestBodyReader;
 use WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator;
 use WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -41,8 +42,8 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $this->origServer = $_SERVER;
         $this->origGet = $_GET;
         $this->origPost = $_POST;
-        if (function_exists('webcare_reset_test_mocks')) {
-            \webcare_reset_test_mocks();
+        if (function_exists('webcare_purge_test_storage')) {
+            \webcare_purge_test_storage();
         }
         \wp_set_current_user(0);
     }
@@ -51,8 +52,8 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $_SERVER = $this->origServer;
         $_GET = $this->origGet;
         $_POST = $this->origPost;
-        if (function_exists('webcare_reset_test_mocks')) {
-            \webcare_reset_test_mocks();
+        if (function_exists('webcare_purge_test_storage')) {
+            \webcare_purge_test_storage();
         }
         \wp_set_current_user(0);
         parent::tearDown();
@@ -96,6 +97,39 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $this->assertSame(403, $verdict->statusCode);
     }
 
+    private function buildSignedJetpackUri(
+        string $rawBody = '',
+        string $tokenKey = 'testjpkey',
+        string $tokenSecret = 'testjpsecret',
+        ?int $timestamp = null,
+        string $nonce = 'nonce12345',
+        string $path = '/xmlrpc.php',
+        string $host = ''
+    ): string {
+        $ts       = $timestamp ?? time();
+        $hostName = $host !== '' ? $host : (string) (wp_parse_url(site_url('xmlrpc.php'), PHP_URL_HOST) ?: 'example.com');
+        $token    = $tokenKey . ':1:0';
+        $bodyHash = $rawBody !== '' ? base64_encode(sha1($rawBody, true)) : base64_encode(sha1('', true));
+
+        $query = [
+            'for'       => 'jetpack',
+            'token'     => $token,
+            'timestamp' => (string) $ts,
+            'nonce'     => $nonce,
+            'body-hash' => $bodyHash,
+        ];
+        $baseUri = $path . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+        $signer  = new \Jetpack_Signature($tokenSecret, 0);
+        $sig     = $signer->sign_current_request([
+            'method' => 'POST',
+            'url'    => 'http://' . $hostName . $baseUri,
+            'body'   => ($rawBody === '' ? null : $rawBody),
+        ]);
+        $query['signature'] = $sig;
+
+        return $path . '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+    }
+
     public function test_disabled_xmlrpc_blocked_while_verified_jetpack_passes(): void {
         $evaluator = new AuthAndAjaxSurfaceEvaluator();
         $settings = SettingsManager::get_settings();
@@ -104,30 +138,39 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $settings['waf_disable_xmlrpc'] = true;
         $settings['waf_allow_jetpack_xmlrpc'] = true;
         update_option('webcareproscan_settings', $settings);
+        update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
 
-        // 1. Untrusted attacker IP to /xmlrpc.php -> blocked with 403
-        $untrustedCtx = new RequestContext(
-            ip: '198.51.100.81',
-            method: 'POST',
-            uri: '/xmlrpc.php'
-        );
-        $verdict = $evaluator->evaluate_runtime_request($untrustedCtx);
-        $this->assertInstanceOf(WafVerdict::class, $verdict);
-        $this->assertSame('block', $verdict->get_action_value());
-        $this->assertSame('WAF-XMLRPC-DISABLED', $verdict->ruleId);
-        $this->assertSame(403, $verdict->statusCode);
+        try {
+            // 1. Untrusted attacker IP to /xmlrpc.php -> blocked with 403
+            $untrustedCtx = new RequestContext(
+                ip: '198.51.100.81',
+                method: 'POST',
+                uri: '/xmlrpc.php'
+            );
+            $verdict = $evaluator->evaluate_runtime_request($untrustedCtx);
+            $this->assertInstanceOf(WafVerdict::class, $verdict);
+            $this->assertSame('block', $verdict->get_action_value());
+            $this->assertSame('WAF-XMLRPC-DISABLED', $verdict->ruleId);
+            $this->assertSame(403, $verdict->statusCode);
 
-        // 2. Official Automattic Jetpack CIDR (e.g. 192.0.64.1) with ?for=jetpack and token -> passes
-        $jetpackCtx = new RequestContext(
-            ip: '192.0.64.1',
-            method: 'POST',
-            uri: '/xmlrpc.php?for=jetpack&token=valid_test_token',
-            headers: [
-                'x-jetpack-signature' => 'mock_valid_signature',
-            ]
-        );
-        $jetpackVerdict = $evaluator->evaluate_runtime_request($jetpackCtx);
-        $this->assertNull($jetpackVerdict);
+            // 2. Official Automattic Jetpack CIDR (e.g. 192.0.64.1) with valid cryptographic HMAC signature -> passes
+            $rawXml = '<?xml version="1.0"?><methodCall><methodName>jetpack.verifyAction</methodName></methodCall>';
+            RequestBodyReader::$mock_raw_body = $rawXml;
+            $signedUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret');
+            $hostName  = (string) (wp_parse_url(site_url('xmlrpc.php'), PHP_URL_HOST) ?: 'example.com');
+
+            $jetpackCtx = new RequestContext(
+                ip: '192.0.64.1',
+                method: 'POST',
+                uri: $signedUri,
+                headers: ['host' => $hostName]
+            );
+            $jetpackVerdict = $evaluator->evaluate_runtime_request($jetpackCtx);
+            $this->assertNull($jetpackVerdict);
+        } finally {
+            RequestBodyReader::reset();
+            delete_option('jetpack_private_options');
+        }
     }
 
     public function test_unauthenticated_admin_ajax_burst_rate_limit_and_cart_form_pass(): void {
@@ -294,7 +337,10 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $jetpackIp  = '192.0.64.10';
         $spoofedIp  = '198.51.100.77';
         $validHost  = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'example.org');
-        $jetpackUri = '/xmlrpc.php?for=jetpack&token=abc123&timestamp=1796088031&nonce=xyz999&body-hash=hashval&signature=sigval';
+        update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
+        $jetpackXml = '<?xml version="1.0"?><methodCall><methodName>jetpack.syncObject</methodName></methodCall>';
+        RequestBodyReader::$mock_raw_body = $jetpackXml;
+        $jetpackUri = $this->buildSignedJetpackUri($jetpackXml, 'testjpkey', 'testjpsecret', null, 'xyz999', '/xmlrpc.php', $validHost);
 
         $this->assertTrue(FirewallEngine::is_verified_jetpack_ip($jetpackIp));
         $this->assertFalse(FirewallEngine::is_verified_jetpack_ip($spoofedIp));
@@ -400,10 +446,183 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             SettingsManager::reset_settings_cache();
             $this->assertNull($coreGuard->evaluate_runtime_request($plainXmlrpcCtx), 'Learning mode must not return a terminal 403 verdict.');
         } finally {
+            RequestBodyReader::reset();
+            delete_option('jetpack_private_options');
             BehavioralCampaignEngine::reset_bucket_for_testing($jetpackIp);
             BehavioralCampaignEngine::reset_bucket_for_testing($spoofedIp);
             BlocklistRepository::remove_blocked_ip($jetpackIp);
             BlocklistRepository::remove_blocked_ip($spoofedIp);
+        }
+    }
+
+    public function test_jetpack_smart_pass_rejects_empty_stale_fake_malformed_and_non_xmlrpc_requests(): void {
+        $evaluator = new AuthAndAjaxSurfaceEvaluator();
+        $settings  = SettingsManager::get_settings();
+        $settings['waf_enabled']               = true;
+        $settings['waf_mode']                  = 'enabled';
+        $settings['waf_disable_xmlrpc']        = true;
+        $settings['waf_allow_jetpack_xmlrpc']  = true;
+        $settings['waf_rate_limit_enabled']    = true;
+        $settings['waf_rate_limit_threshold']  = 12;
+        update_option('webcareproscan_settings', $settings);
+        update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
+
+        $jetpackIp = '192.0.64.25';
+        $hostName  = (string) (wp_parse_url(site_url('xmlrpc.php'), PHP_URL_HOST) ?: 'example.com');
+        $rawXml    = '<?xml version="1.0"?><methodCall><methodName>jetpack.syncActions</methodName></methodCall>';
+        $now       = time();
+
+        try {
+            RequestBodyReader::$mock_raw_body = $rawXml;
+            $validSignedUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'nonce_01', '/xmlrpc.php', $hostName);
+
+            // Baseline sanity: genuine signed request is allowed
+            $this->assertTrue(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $validSignedUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $validSignedUri, headers: ['host' => $hostName])
+            ));
+
+            // 1. Empty timestamp fails
+            $emptyTsUri = preg_replace('/timestamp=\d+/', 'timestamp=', $validSignedUri);
+            $ctxEmptyTs = new RequestContext(ip: $jetpackIp, method: 'POST', uri: (string) $emptyTsUri, headers: ['host' => $hostName]);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, (string) $emptyTsUri, $settings, $ctxEmptyTs));
+            $this->assertSame('WAF-XMLRPC-DISABLED', $evaluator->evaluate_runtime_request($ctxEmptyTs)?->ruleId);
+
+            // 2. Expired / stale timestamp (> 600s old) fails
+            $staleUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now - 900, 'nonce_02', '/xmlrpc.php', $hostName);
+            $ctxStale = new RequestContext(ip: $jetpackIp, method: 'POST', uri: $staleUri, headers: ['host' => $hostName]);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $staleUri, $settings, $ctxStale));
+            $this->assertSame('WAF-XMLRPC-DISABLED', $evaluator->evaluate_runtime_request($ctxStale)?->ruleId);
+
+            // 3. Timestamp-only request (missing token/nonce/signature) fails
+            $tsOnlyUri = '/xmlrpc.php?for=jetpack&timestamp=' . $now;
+            $ctxTsOnly = new RequestContext(ip: $jetpackIp, method: 'POST', uri: $tsOnlyUri, headers: ['host' => $hostName]);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $tsOnlyUri, $settings, $ctxTsOnly));
+            $this->assertSame('WAF-XMLRPC-DISABLED', $evaluator->evaluate_runtime_request($ctxTsOnly)?->ruleId);
+
+            // 4. Fake signature fails
+            $fakeSigUri = preg_replace('/signature=[^&]+/', 'signature=AAAAFakeSignature123', $validSignedUri);
+            $ctxFakeSig = new RequestContext(ip: $jetpackIp, method: 'POST', uri: (string) $fakeSigUri, headers: ['host' => $hostName]);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, (string) $fakeSigUri, $settings, $ctxFakeSig));
+            $this->assertSame('WAF-XMLRPC-DISABLED', $evaluator->evaluate_runtime_request($ctxFakeSig)?->ruleId);
+
+            // 5. Unknown token key / wrong secret fails
+            $wrongSecretUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'wrong_secret', $now, 'nonce_03', '/xmlrpc.php', $hostName);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $wrongSecretUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $wrongSecretUri, headers: ['host' => $hostName])
+            ));
+
+            // 6. Tampered body (body-hash mismatch) fails
+            RequestBodyReader::reset();
+            RequestBodyReader::$mock_raw_body = $rawXml . '<!-- tampered -->';
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $validSignedUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $validSignedUri, headers: ['host' => $hostName])
+            ));
+            RequestBodyReader::reset();
+            RequestBodyReader::$mock_raw_body = $rawXml;
+
+            // 7. Malformed 'for' parameters (?for=jetpack2, ?xfor=jetpack, ?for[]=jetpack) fail
+            foreach (['jetpack2', 'wordpress'] as $badFor) {
+                $badForUri = str_replace('for=jetpack', 'for=' . $badFor, $validSignedUri);
+                $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                    $jetpackIp,
+                    $badForUri,
+                    $settings,
+                    new RequestContext(ip: $jetpackIp, method: 'POST', uri: $badForUri, headers: ['host' => $hostName])
+                ));
+            }
+            $xforUri = str_replace('?for=jetpack', '?xfor=jetpack', $validSignedUri);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $xforUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $xforUri, headers: ['host' => $hostName])
+            ));
+            $arrayForUri = str_replace('for=jetpack', 'for[]=jetpack', $validSignedUri);
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $arrayForUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $arrayForUri, headers: ['host' => $hostName])
+            ));
+
+            // 8. Non-xmlrpc paths and non-POST methods fail even with cryptographic signature
+            foreach (['/wp-json/jetpack/v4/verify', '/index.php', '/old/xmlrpc.php'] as $wrongPath) {
+                $wrongPathUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'nonce_04', $wrongPath, $hostName);
+                $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                    $jetpackIp,
+                    $wrongPathUri,
+                    $settings,
+                    new RequestContext(ip: $jetpackIp, method: 'POST', uri: $wrongPathUri, headers: ['host' => $hostName])
+                ));
+            }
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $validSignedUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'GET', uri: $validSignedUri, headers: ['host' => $hostName])
+            ));
+
+            // 9. Missing local secret fails closed
+            delete_option('jetpack_private_options');
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request(
+                $jetpackIp,
+                $validSignedUri,
+                $settings,
+                new RequestContext(ip: $jetpackIp, method: 'POST', uri: $validSignedUri, headers: ['host' => $hostName])
+            ));
+            update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
+
+            // 10. ProtocolAndBotEvaluator still enforces global rate cap on verified Jetpack sync bursts
+            $protocol = new ProtocolAndBotEvaluator();
+            $rateHit  = null;
+            for ($i = 1; $i <= 20; $i++) {
+                $res = $protocol->evaluate_runtime_request(new RequestContext(
+                    ip: $jetpackIp,
+                    method: 'POST',
+                    uri: $validSignedUri,
+                    headers: [
+                        'host'       => $hostName,
+                        'user-agent' => 'Jetpack by WordPress.com',
+                    ]
+                ));
+                if ($res !== null) {
+                    $rateHit = $res;
+                    break;
+                }
+            }
+            $this->assertInstanceOf(WafVerdict::class, $rateHit, 'Verified Jetpack sync must still remain subject to BUCKET_GLOBAL rate limits.');
+
+            // 11. ExploitSignatureEngine::check_xmlrpc_guard() preserves percent-encoded tokens/signatures and blocks invalid ones
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            $_SERVER['REMOTE_ADDR']    = $jetpackIp;
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            $_SERVER['HTTP_HOST']      = $hostName;
+            $_SERVER['REQUEST_URI']    = $validSignedUri;
+            ob_start();
+            \WebCareProScanner\Firewall\Core\ExploitSignatureEngine::check_xmlrpc_guard();
+            $allowedOut = (string) ob_get_clean();
+            $this->assertSame('', $allowedOut);
+
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            $_SERVER['REQUEST_URI'] = (string) $fakeSigUri;
+            ob_start();
+            \WebCareProScanner\Firewall\Core\ExploitSignatureEngine::check_xmlrpc_guard();
+            $blockedOut = (string) ob_get_clean();
+            $this->assertStringContainsString('XML-RPC services are disabled', $blockedOut);
+        } finally {
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::$real_ip = null;
+            RequestBodyReader::reset();
+            delete_option('jetpack_private_options');
         }
     }
 }

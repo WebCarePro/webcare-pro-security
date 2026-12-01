@@ -475,8 +475,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             return null;
         }
 
-        // Smart Pass: Exclude verified Automattic Jetpack sync requests
-        if (FirewallEngine::is_verified_jetpack_request($ctx->ip, $ctx->uri, $settings)) {
+        // Smart Pass: Exclude cryptographically verified Automattic Jetpack requests to xmlrpc.php
+        if (FirewallEngine::is_verified_jetpack_request($ctx->ip, $ctx->uri, $settings, $ctx)) {
             return null;
         }
 

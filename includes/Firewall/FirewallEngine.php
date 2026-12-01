@@ -897,7 +897,8 @@ class FirewallEngine {
     public static function check_xmlrpc_guard() {
         $settings = SettingsManager::get_settings();
         if (!empty($settings['waf_enabled']) && !empty($settings['waf_disable_xmlrpc'])) {
-            $uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserve percent-encoded query tokens/signatures for HMAC verification; parsed per-parameter downstream
+            $uri = isset($_SERVER['REQUEST_URI']) ? str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_SERVER['REQUEST_URI'])) : '';
             if (strpos($uri, 'xmlrpc.php') !== false) {
                 $client_ip = self::get_client_ip();
                 // Smart Pass: Exclude verified Automattic Jetpack sync requests
@@ -1322,56 +1323,217 @@ class FirewallEngine {
     }
 
     /**
-     * Check whether an incoming request to xmlrpc.php is a verified, authentic Jetpack sync from Automattic.
+     * Resolve local shared secret matching an incoming Jetpack token (`key:blog_id:user_id`)
+     * from Jetpack_Options or jetpack_private_options.
+     */
+    private static function resolve_jetpack_token_secret(string $incoming_token): ?string {
+        $token_key = explode(':', $incoming_token, 2)[0] ?? '';
+        if ($token_key === '') {
+            return null;
+        }
+
+        $candidates = [];
+        if (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option')) {
+            $blog_tok = \Jetpack_Options::get_option('blog_token');
+            if (is_string($blog_tok) && $blog_tok !== '') {
+                $candidates[] = $blog_tok;
+            }
+            $user_toks = \Jetpack_Options::get_option('user_tokens');
+            if (is_array($user_toks)) {
+                foreach ($user_toks as $ut) {
+                    if (is_string($ut) && $ut !== '') {
+                        $candidates[] = $ut;
+                    }
+                }
+            }
+        }
+
+        if (function_exists('get_option')) {
+            $priv = get_option('jetpack_private_options', []);
+            if (is_array($priv)) {
+                if (!empty($priv['blog_token']) && is_string($priv['blog_token'])) {
+                    $candidates[] = $priv['blog_token'];
+                }
+                if (!empty($priv['user_tokens']) && is_array($priv['user_tokens'])) {
+                    foreach ($priv['user_tokens'] as $ut) {
+                        if (is_string($ut) && $ut !== '') {
+                            $candidates[] = $ut;
+                        }
+                    }
+                }
+            }
+        }
+
+        foreach ($candidates as $stored) {
+            $parts = explode('.', $stored);
+            if (count($parts) >= 2 && $parts[0] !== '' && $parts[1] !== '' && hash_equals($parts[0], $token_key)) {
+                return $parts[1];
+            }
+        }
+
+        return null;
+    }
+
+    /**
+     * Check whether an incoming request to this site's exact xmlrpc.php endpoint is a cryptographically
+     * verified Jetpack request from Automattic's CIDR ranges.
      *
-     * Validates:
-     * 1. Setting 'waf_allow_jetpack_xmlrpc' is enabled.
-     * 2. Request targets xmlrpc.php and contains query parameter ?for=jetpack.
-     * 3. Client IP belongs strictly to Automattic's verified CIDR blocks (prevents User-Agent / parameter spoofing).
-     * 4. Essential cryptographic signature parameters (token, timestamp, nonce, signature) are present.
+     * Fails closed whenever:
+     * 1. Setting 'waf_allow_jetpack_xmlrpc' is disabled.
+     * 2. Request method is not POST or path does not exactly match WordPress xmlrpc.php.
+     * 3. Parsed query parameter 'for' is not strictly 'jetpack'.
+     * 4. Client IP is outside Automattic's verified CIDR blocks.
+     * 5. Required signed parameters (non-empty token, fresh numeric timestamp <= 600s drift, nonce, signature) are missing/invalid.
+     * 6. Jetpack_Signature or a matching local Jetpack blog/user token secret is unavailable, body-hash mismatches, or HMAC fails.
      *
      * @param string $client_ip
      * @param string $request_uri
-     * @param array $settings
-     * @return bool
+     * @param array<string, mixed> $settings
      */
-    public static function is_verified_jetpack_request(string $client_ip, string $request_uri, array $settings): bool {
+    public static function is_verified_jetpack_request(
+        string $client_ip,
+        string $request_uri,
+        array $settings,
+        ?\WebCareProScanner\Contracts\RequestContext $ctx = null
+    ): bool {
         if (empty($settings['waf_allow_jetpack_xmlrpc'])) {
             return false;
         }
 
+        // Strict HTTP method check (POST only for Jetpack XML-RPC calls)
+        $method = $ctx !== null
+            ? strtoupper($ctx->method)
+            : (isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_METHOD']))) : '');
+        if ($method !== 'POST') {
+            return false;
+        }
+
+        // Strict path binding to this site's WordPress xmlrpc.php endpoint only
+        $req_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: ''));
+        $site_xmlrpc = function_exists('site_url') ? (string) site_url('xmlrpc.php') : '/xmlrpc.php';
+        $expected_path = strtolower((string) (wp_parse_url($site_xmlrpc, PHP_URL_PATH) ?: '/xmlrpc.php'));
+        if ($expected_path === '') {
+            $expected_path = '/xmlrpc.php';
+        }
+        if ($req_path === '' || $req_path !== $expected_path) {
+            return false;
+        }
+
+        // Strict Automattic source IP verification
+        if (!self::is_verified_jetpack_ip($client_ip)) {
+            return false;
+        }
+
+        // Strict query parsing (no substring fallback)
+        $has_query_sep = str_contains($request_uri, '?');
         $query_str = wp_parse_url($request_uri, PHP_URL_QUERY);
         $uri_params = [];
         if (is_string($query_str) && $query_str !== '') {
             parse_str($query_str, $uri_params);
         }
 
-        // Must explicitly target xmlrpc.php with for=jetpack
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Jetpack pingback incoming verification
-        $for_get = isset($_GET['for']) && is_scalar($_GET['for']) ? strtolower(sanitize_key(wp_unslash((string) $_GET['for']))) : '';
-        $for_uri = isset($uri_params['for']) && is_scalar($uri_params['for']) ? strtolower(sanitize_key((string) $uri_params['for'])) : '';
-        if ($for_get !== 'jetpack' && $for_uri !== 'jetpack' && stripos($request_uri, 'for=jetpack') === false) {
+        $read_param = static function (string $key) use ($uri_params, $has_query_sep, $ctx): string {
+            if ($has_query_sep) {
+                $v = $uri_params[$key] ?? null;
+                return is_string($v) ? $v : '';
+            }
+            if ($ctx !== null && array_key_exists($key, $ctx->queryParams)) {
+                $v = $ctx->queryParams[$key];
+                return is_string($v) ? $v : '';
+            }
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-boot Jetpack query signature read
+            $v = $_GET[$key] ?? null;
+            return is_string($v) ? (string) wp_unslash($v) : '';
+        };
+
+        if ($read_param('for') !== 'jetpack') {
             return false;
         }
 
-        // 1. Strict IP Verification against Automattic's CIDRs
-        if (!self::is_verified_jetpack_ip($client_ip)) {
+        $token     = $read_param('token');
+        $ts_raw    = $read_param('timestamp');
+        $nonce     = $read_param('nonce');
+        $signature = $read_param('signature');
+        $body_hash = $read_param('body-hash');
+
+        if (
+            $token === ''
+            || strlen($token) > 256
+            || $ts_raw === ''
+            || preg_match('/^[1-9][0-9]{8,12}$/', $ts_raw) !== 1
+            || preg_match('/^[A-Za-z0-9_-]{4,64}$/', $nonce) !== 1
+            || strlen($signature) < 16
+            || strlen($signature) > 256
+        ) {
             return false;
         }
 
-        // 2. Cryptographic signature parameters check (Jetpack signs all outbound syncs)
-        // Requests must carry timestamp and/or signature/token (inspect both superglobals and request URI)
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Jetpack HMAC signature inspection
-        $has_timestamp = isset($_GET['timestamp']) || isset($_POST['timestamp']) || isset($uri_params['timestamp']);
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Jetpack token verification
-        $has_signature = isset($_GET['signature']) || isset($_POST['signature']) || isset($_GET['token']) || isset($_POST['token'])
-            || isset($uri_params['signature']) || isset($uri_params['token']);
-
-        if (!$has_timestamp && !$has_signature) {
+        $time_diff = (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option'))
+            ? (int) \Jetpack_Options::get_option('time_diff', 0)
+            : 0;
+        if (abs(time() + $time_diff - (int) $ts_raw) > 600) {
             return false;
         }
 
-        return true;
+        // Require Jetpack_Signature + matching local secret (fail closed if unavailable)
+        if (!class_exists('Jetpack_Signature')) {
+            return false;
+        }
+        $secret = self::resolve_jetpack_token_secret($token);
+        if ($secret === null) {
+            return false;
+        }
+
+        $raw_body = class_exists(Core\RequestBodyReader::class)
+            ? Core\RequestBodyReader::get_bounded_body(1048576)
+            : '';
+        if (class_exists(Core\RequestBodyReader::class) && Core\RequestBodyReader::is_truncated()) {
+            return false;
+        }
+        if ($raw_body !== '') {
+            if ($body_hash === '') {
+                return false;
+            }
+            $expected_body_hash = base64_encode(sha1($raw_body, true));
+            if (!hash_equals($expected_body_hash, $body_hash)) {
+                return false;
+            }
+        } elseif ($body_hash !== '') {
+            $expected_empty_hash = base64_encode(sha1('', true));
+            if (!hash_equals($expected_empty_hash, $body_hash)) {
+                return false;
+            }
+        }
+
+        $orig_get    = $_GET;
+        $orig_server = $_SERVER;
+        try {
+            // Ensure Jetpack_Signature inspects consistent method/URI/host/query inputs when called from RequestContext
+            if ($ctx !== null) {
+                $_SERVER['REQUEST_METHOD'] = 'POST';
+                $_SERVER['REQUEST_URI']    = $request_uri;
+                if (empty($_SERVER['HTTP_HOST']) && !empty($ctx->headers['host'])) {
+                    $_SERVER['HTTP_HOST'] = $ctx->headers['host'];
+                }
+                $_GET = $has_query_sep ? $uri_params : $orig_get;
+            }
+
+            $signer = new \Jetpack_Signature($secret, $time_diff);
+            $expected_sig = $signer->sign_current_request([
+                'body' => ($raw_body === '' ? null : $raw_body),
+            ]);
+
+            if (!is_string($expected_sig) || $expected_sig === '' || is_wp_error($expected_sig)) {
+                return false;
+            }
+
+            return hash_equals($expected_sig, $signature);
+        } catch (\Throwable $e) {
+            return false;
+        } finally {
+            $_GET    = $orig_get;
+            $_SERVER = $orig_server;
+        }
     }
 
     /**

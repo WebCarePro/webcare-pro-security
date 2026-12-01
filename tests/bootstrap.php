@@ -127,6 +127,12 @@ if (!function_exists('webcare_purge_test_storage')) {
         if (class_exists('WebCareProScanner\\System\\SettingsManager') && method_exists('WebCareProScanner\\System\\SettingsManager', 'reset_settings_cache')) {
             \WebCareProScanner\System\SettingsManager::reset_settings_cache();
         }
+        if (class_exists('WebCareProScanner\\Firewall\\Core\\RequestBodyReader') && method_exists('WebCareProScanner\\Firewall\\Core\\RequestBodyReader', 'reset')) {
+            \WebCareProScanner\Firewall\Core\RequestBodyReader::reset();
+        }
+        if (class_exists('WebCareProScanner\\Firewall\\Core\\ClientIpResolver') && method_exists('WebCareProScanner\\Firewall\\Core\\ClientIpResolver', 'reset_cache')) {
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+        }
         $rl_dir = ($GLOBALS['wp_mock_upload_dir'] ?? sys_get_temp_dir() . '/wp-uploads-mock') . '/webcare-pro-security/rate-limits';
         if (is_dir($rl_dir)) {
             foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*', 'tx_*.php*'] as $pattern) {
@@ -1862,3 +1868,80 @@ foreach ([
         require_once $includesDir . $relFile;
     }
 }
+
+if (!class_exists('Jetpack_Signature')) {
+    class Jetpack_Signature {
+        private string $secret;
+        private int $time_diff;
+
+        public function __construct(string $secret, int $time_diff = 0) {
+            if (str_contains($secret, '.')) {
+                $parts = explode('.', $secret);
+                $this->secret = (string) ($parts[1] ?? $secret);
+            } else {
+                $this->secret = $secret;
+            }
+            $this->time_diff = $time_diff;
+        }
+
+        /**
+         * Deterministic HMAC-SHA1 request signer modeling Automattic Jetpack_Signature.
+         *
+         * @param array<string, mixed> $override
+         */
+        public function sign_current_request(array $override = []): string {
+            $method = strtoupper((string) ($override['method'] ?? ($_SERVER['REQUEST_METHOD'] ?? 'GET')));
+            $rawUrl = (string) ($override['url'] ?? (
+                'http://' . ($_SERVER['HTTP_HOST'] ?? 'example.com') . ($_SERVER['REQUEST_URI'] ?? '/')
+            ));
+            $parsed = parse_url($rawUrl);
+            if (!is_array($parsed)) {
+                return '';
+            }
+            $host = strtolower((string) ($override['host'] ?? ($parsed['host'] ?? ($_SERVER['HTTP_HOST'] ?? 'example.com'))));
+            $port = (string) ($override['port'] ?? ($parsed['port'] ?? (str_starts_with($rawUrl, 'https://') ? '443' : '80')));
+            $path = (string) ($override['path'] ?? ($parsed['path'] ?? '/'));
+
+            $query = [];
+            if (!empty($parsed['query'])) {
+                parse_str((string) $parsed['query'], $query);
+            }
+            foreach (['token', 'timestamp', 'nonce', 'body-hash'] as $paramKey) {
+                if (isset($override[$paramKey])) {
+                    $query[$paramKey] = (string) $override[$paramKey];
+                } elseif (!isset($query[$paramKey]) && isset($_GET[$paramKey])) {
+                    $query[$paramKey] = (string) $_GET[$paramKey];
+                }
+            }
+            unset($query['signature']);
+
+            $token     = (string) ($query['token'] ?? '');
+            $timestamp = (string) ($query['timestamp'] ?? (string) (time() + $this->time_diff));
+            $nonce     = (string) ($query['nonce'] ?? '');
+            $body      = $override['body'] ?? null;
+            $computedBodyHash = $body !== null ? base64_encode(sha1((string) $body, true)) : '';
+            if ($body !== null && isset($query['body-hash']) && !hash_equals($computedBodyHash, (string) $query['body-hash'])) {
+                return '';
+            }
+            $bodyHash = $body !== null ? $computedBodyHash : (string) ($query['body-hash'] ?? '');
+
+            ksort($query);
+            $normalizedQuery = http_build_query($query, '', '&', PHP_QUERY_RFC3986);
+
+            $base = implode("\n", [
+                $token,
+                $timestamp,
+                $nonce,
+                $bodyHash,
+                $method,
+                $host,
+                $port,
+                $path,
+                $normalizedQuery,
+            ]) . "\n";
+
+            return base64_encode(hash_hmac('sha1', $base, $this->secret, true));
+        }
+    }
+}
+

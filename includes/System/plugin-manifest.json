@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T01:30:49.557Z",
+  "generated_at": "2026-12-01T01:54:46.677Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -564,8 +564,8 @@
       "size": 42282
     },
     "includes/Firewall/Core/AlwaysOnCoreGuard.php": {
-      "sha256": "8c186c6868c2968e2244669753c5fd05235eec2b856c2a85703aea808000d617",
-      "size": 40495
+      "sha256": "b2cc0b14e6f7178a977a57232a1cd09b3f482108f6bfeb5b9085cc3b29e8aa18",
+      "size": 40501
     },
     "includes/Firewall/Core/BehavioralCampaignEngine.php": {
       "sha256": "d7eb3c5593f4f6dfec5bba81de971239b83e3192c018746b8ca0a64a2b8847ef",
@@ -588,8 +588,8 @@
       "size": 41195
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "1f7954f5f1c89199c3ae23495d9ef92a96fa95a754cb42fefa72212e9e50f592",
-      "size": 158520
+      "sha256": "b52323d4f7b2b26a473859d9b4e7106c12ac737f7bc342f1e26245ebaec0cb4d",
+      "size": 159014
     },
     "includes/Firewall/Core/FirewallTelemetryService.php": {
       "sha256": "4634e50591dcf47a6f83fd9943321124486bac489f01cfec8d1a3672d209165e",
@@ -668,20 +668,20 @@
       "size": 27924
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
-      "sha256": "648b8d0c617df558b6fe7ae2306ceba2ed13ade44f0470faffe8aca597507296",
-      "size": 31281
+      "sha256": "7e77889c20a563a7c98c86e7dfbea40f4797f81f0d558c9adc325e6913e37c19",
+      "size": 31314
     },
     "includes/Firewall/Evaluators/CommerceAndUploadEvaluator.php": {
       "sha256": "24f22deea2811deb94c6a4cc006dc828182c53e8429871f24d6d5b9463998aa5",
       "size": 11642
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "a5fffbe43112c818a5c24eec27ddf4726e4211738463798dbddd5a7e8392c988",
-      "size": 42788
+      "sha256": "5c6465dc93d9a2008bbd3554ed932a9075db7a66b426e53416f8e10ca46cb9c5",
+      "size": 43146
     },
     "includes/Firewall/FirewallEngine.php": {
-      "sha256": "3a86fb95c25175ffc6382f3e032465fa224c26ccc3a72a0c4fa15ae55e56c261",
-      "size": 249002
+      "sha256": "97c198cd07a11f440cff79e55599c92c031cdaa1edff5a6450683336dd775148",
+      "size": 254923
     },
     "includes/Firewall/FormSpamProtectionEngine.php": {
       "sha256": "18097aee70da802c63c0301c4408d66e82104a87e1214226e85bb68caf6e2a4a",

@@ -555,7 +555,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (!empty($settings['waf_disable_xmlrpc']) && !$skip_operational_heuristics) {
             $clean_xmlrpc_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri));
             if (preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $clean_xmlrpc_path) === 1) {
-                $is_jetpack_exempt = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings);
+                $is_jetpack_exempt = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings, $ctx);
                 if (!$is_jetpack_exempt) {
                     if (($settings['waf_mode'] ?? 'enabled') === 'learning') {
                         FirewallEngine::log_incident([

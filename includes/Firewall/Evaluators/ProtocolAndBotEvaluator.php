@@ -107,13 +107,13 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        // Verified Automattic Jetpack Sync Smart Pass: skip ThreatScore PoW, H2 hints, and AUTH 5/300s throttle/ban escalation
-        if (FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings)) {
-            return null;
-        }
+        // Narrowly scoped strictly to cryptographically verified Jetpack requests targeting exact /xmlrpc.php:
+        // does NOT skip rate limits or protocol checks globally; only switches rate bucket away from strict
+        // 5/300s auth brute-force lockout and skips browser-oriented HTML PoW/client-hint challenges.
+        $is_verified_jetpack = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings, $ctx);
 
         // 1. Differential Threat Score & Behavioral Pre-Flight (CAF Phase 3)
-        if (!empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
+        if (!$is_verified_jetpack && !empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
             $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings);
             if ($threat_verdict instanceof WafVerdict) {
                 return $threat_verdict;
@@ -134,11 +134,13 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                     && !self::is_authenticated_visitor($ctx)
                     && self::is_account_portal_request($ctx, $decoded_uri);
                 if (
-                    str_contains($decoded_uri, 'wp-login.php') ||
-                    str_contains($decoded_uri, 'xmlrpc.php') ||
-                    str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
-                    str_contains($decoded_uri, 'wc-ajax=login') ||
-                    $is_unauth_account_post
+                    !$is_verified_jetpack && (
+                        str_contains($decoded_uri, 'wp-login.php') ||
+                        str_contains($decoded_uri, 'xmlrpc.php') ||
+                        str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
+                        str_contains($decoded_uri, 'wc-ajax=login') ||
+                        $is_unauth_account_post
+                    )
                 ) {
                     $bucket = AdaptiveRateLimiter::BUCKET_AUTH;
                     $limit = (int) ($rl_settings['limit_auth'] ?? AdaptiveRateLimiter::LIMIT_AUTH);
@@ -253,7 +255,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         // 3. WebCrypto PoW Enforced Suspicious IP Sentinel
-        $pow_ips = get_option('webcare_pow_enforced_ips', []);
+        $pow_ips = !$is_verified_jetpack ? get_option('webcare_pow_enforced_ips', []) : [];
         if (is_array($pow_ips) && isset($pow_ips[$client_ip])) {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
             if ($pow_exp > 0 && time() > $pow_exp) {
@@ -293,7 +295,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         // 4. HTTP/2 & HTTP/3 Pseudo-Header and Client-Hint Anomaly Sentinel (CAF Phase 3)
-        $h2_anomaly = self::check_http2_pseudo_header_anomaly_from_ctx($ctx);
+        $h2_anomaly = !$is_verified_jetpack ? self::check_http2_pseudo_header_anomaly_from_ctx($ctx) : null;
         if ($h2_anomaly !== null) {
             if (class_exists(ThreatScoreTracker::class)) {
                 ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 15.0);
