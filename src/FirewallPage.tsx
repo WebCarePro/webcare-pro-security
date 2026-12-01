@@ -68,6 +68,7 @@ import { AttackSimulationCard } from './components/AttackSimulationCard';
 import { SbomSupplyChainCard } from './components/SbomSupplyChainCard';
 import { BehavioralWafCard } from './components/BehavioralWafCard';
 import { CustomRulesStudio } from './components/CustomRulesStudio';
+import { SearchEngineRegistryCard } from './components/SearchEngineRegistryCard';
 import { TargetedAllowlistManagerCard } from './components/TargetedAllowlistManagerCard';
 import { AiDefenseCard } from './components/AiDefenseCard';
 import { SiteAdvisorCard } from './components/SiteAdvisorCard';
@@ -244,11 +245,11 @@ interface FirewallPageProps {
   onNavigateToVpatch?: () => void;
   onNavigateToSettings?: (subTab: string) => void;
   onNavigateToServerTelemetry?: () => void;
-  initialSubTab?: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules';
+  initialSubTab?: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules';
   initialSupplyChainSubTab?: 'sbom' | 'gatekeeper' | 'advisor' | 'lockfiles' | 'scripts';
   initialBehavioralSubTab?: 'learning' | 'honeytoken' | 'ratelimit' | 'distributed';
   initialAiDefenseSubTab?: 'ghost' | 'egress' | 'prompt' | 'credentials' | 'surface' | 'taint' | 'geo' | 'blocks';
-  onSubTabChange?: (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', nested?: string) => void;
+  onSubTabChange?: (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', nested?: string) => void;
 }
 
 export const FirewallPage = ({
@@ -285,9 +286,9 @@ export const FirewallPage = ({
   const [wooRulesExpanded, setWooRulesExpanded] = useState<boolean>(true);
 
   // Normalize tab aliases to canonical FirewallPage tabs
-  const normalizeFirewallTab = (tab: string | null): ('stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') | null => {
+  const normalizeFirewallTab = (tab: string | null): ('stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') | null => {
     if (!tab) return null;
-    const tabMap: Record<string, 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'> = {
+    const tabMap: Record<string, 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'> = {
       'waf-rules': 'rules',
       waf_rules: 'rules',
       protection: 'rules',
@@ -299,6 +300,10 @@ export const FirewallPage = ({
       cloudflare: 'cloudflare',
       behavioral: 'behavioral',
       bots: 'behavioral',
+      crawlers: 'crawlers',
+      'search-engines': 'crawlers',
+      search_engines: 'crawlers',
+      'custom-crawlers': 'crawlers',
       'custom-waf-rules': 'custom_rules',
       custom_waf_rules: 'custom_rules',
       'rule-builder': 'custom_rules',
@@ -327,7 +332,7 @@ export const FirewallPage = ({
   };
 
   // Initialize active tab from URL query param ?tab= if valid, else fallback to initialSubTab
-  const getStartingTab = (): 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules' => {
+  const getStartingTab = (): 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules' => {
     if (initialSubTab) {
       const normalized = normalizeFirewallTab(initialSubTab);
       if (normalized) return normalized;
@@ -341,7 +346,7 @@ export const FirewallPage = ({
     return 'stream';
   };
 
-  const [activeTab, setActiveTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'>(getStartingTab);
+  const [activeTab, setActiveTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules'>(getStartingTab);
   const [copiedIp, setCopiedIp] = useState<string | null>(null);
   const [showDevTelemetry, setShowDevTelemetry] = useState<boolean>(false);
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -721,7 +726,7 @@ export const FirewallPage = ({
     }
   }, [isSimpleMode, activeTab]);
 
-  const handleSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') => {
+  const handleSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules') => {
     if (tab === activeTab) return;
     if (isRulesDirty && activeTab === 'rules') {
       requestFirewallConfirm({
@@ -739,9 +744,9 @@ export const FirewallPage = ({
     doSwitchTab(tab);
   };
 
-  const doSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', sectionParam?: string) => {
+  const doSwitchTab = (tab: 'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'crawlers' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | 'custom_rules', sectionParam?: string) => {
     setActiveTab(tab);
-    const canonicalTabParam = tab === 'rules' ? 'rules' : tab === 'custom_rules' ? 'custom-rules' : tab === 'behavioral' ? 'bots' : tab === 'caf' ? 'adaptive' : tab === 'vpatch' ? 'virtual-patches' : tab === 'ai_defense' ? 'ai-defense' : tab === 'supply_chain' ? 'supply-chain' : tab === 'server_sec' ? 'server' : tab === 'stream' ? 'traffic' : tab;
+    const canonicalTabParam = tab === 'rules' ? 'rules' : tab === 'custom_rules' ? 'custom-rules' : tab === 'behavioral' ? 'bots' : tab === 'crawlers' ? 'crawlers' : tab === 'caf' ? 'adaptive' : tab === 'vpatch' ? 'virtual-patches' : tab === 'ai_defense' ? 'ai-defense' : tab === 'supply_chain' ? 'supply-chain' : tab === 'server_sec' ? 'server' : tab === 'stream' ? 'traffic' : tab;
     if (onSubTabChange) {
       onSubTabChange(canonicalTabParam as any, sectionParam);
       return;
@@ -3409,6 +3414,15 @@ export const FirewallPage = ({
             onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('rules'); }}
           >
             <Sliders size={16} /> Rules &amp; Presets
+          </button>
+
+          <button
+            type="button"
+            className={`webcare-tab-link ${activeTab === 'crawlers' ? 'is-active' : ''}`}
+            onClick={() => { setIsMoreMenuOpen(false); handleSwitchTab('crawlers'); }}
+          >
+            <Globe size={16} color="#10b981" />
+            <span>Search Engines</span>
           </button>
 
           <button
@@ -8699,6 +8713,21 @@ export const FirewallPage = ({
                 onSubTabChange('behavioral', childTab);
               }
             }}
+          />
+        </div>
+      )}
+
+      {/* TAB: Verified Search Engines & Custom Crawlers */}
+      {activeTab === 'crawlers' && (
+        <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="behavioral-waf-bots-and-seo-crawlers"
+            title="Managing Built-In & Custom Search Engines"
+            description="Add regional or partner search engines with spoof-proof IP/CIDR or Reverse DNS (FCrDNS) verification so legitimate indexers crawl public pages smoothly without bypassing exploit guards."
+          />
+          <SearchEngineRegistryCard
+            apiRequest={apiRequest}
+            onSectionChange={(sec) => doSwitchTab('crawlers', sec)}
           />
         </div>
       )}

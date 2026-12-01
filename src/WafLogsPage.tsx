@@ -3557,32 +3557,68 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                           Temporarily Unblock IP (15 min)
                                         </button>
 
-                                        {!isZeroToleranceExploit && (
-                                          <button
-                                            type="button"
-                                            className="webcare-btn-micro"
-                                            onClick={() => handleTrustCustomerAction(log)}
-                                            disabled={allowingTarget === `${(log.request_uri || '').split('?')[0] || '/'}:${log.matched_param_key || log.rule_id || ''}`}
-                                            style={{
-                                              display: 'inline-flex',
-                                              alignItems: 'center',
-                                              gap: '5px',
-                                              fontWeight: 700,
-                                              padding: '5px 10px',
-                                              background: 'rgba(79, 70, 229, 0.1)',
-                                              color: '#4f46e5',
-                                              border: '1px solid rgba(79, 70, 229, 0.3)'
-                                            }}
-                                            title="Trust this specific customer action permanently across its URI and parameter without lowering SQLi/RCE defenses"
-                                          >
-                                            {allowingTarget === `${(log.request_uri || '').split('?')[0] || '/'}:${log.matched_param_key || log.rule_id || ''}` ? (
-                                              <Loader2 size={12} className="webcare-spin" />
-                                            ) : (
-                                              <ShieldCheck size={12} />
-                                            )}
-                                            Trust This Customer Action
-                                          </button>
-                                        )}
+                                          {!isZeroToleranceExploit && (
+                                            <button
+                                              type="button"
+                                              className="webcare-btn-micro"
+                                              onClick={() => handleTrustCustomerAction(log)}
+                                              disabled={allowingTarget === `${(log.request_uri || '').split('?')[0] || '/'}:${log.matched_param_key || log.rule_id || ''}`}
+                                              style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                fontWeight: 700,
+                                                padding: '5px 10px',
+                                                background: 'rgba(79, 70, 229, 0.1)',
+                                                color: '#4f46e5',
+                                                border: '1px solid rgba(79, 70, 229, 0.3)'
+                                              }}
+                                              title="Trust this specific customer action permanently across its URI and parameter without lowering SQLi/RCE defenses"
+                                            >
+                                              {allowingTarget === `${(log.request_uri || '').split('?')[0] || '/'}:${log.matched_param_key || log.rule_id || ''}` ? (
+                                                <Loader2 size={12} className="webcare-spin" />
+                                              ) : (
+                                                <ShieldCheck size={12} />
+                                              )}
+                                              Trust This Customer Action
+                                            </button>
+                                          )}
+                                          {!isZeroToleranceExploit && !log.is_authenticated && log.user_agent && (
+                                            <button
+                                              type="button"
+                                              className="webcare-btn-micro"
+                                              onClick={() => {
+                                                try {
+                                                  const uaTokenMatch = log.user_agent?.match(/([A-Za-z0-9._-]{4,40}(?:bot|spider|crawler|indexer|fetcher)[A-Za-z0-9._-]*)/i);
+                                                  const suggestedToken = uaTokenMatch ? uaTokenMatch[1] : (log.user_agent || '').slice(0, 40);
+                                                  sessionStorage.setItem(
+                                                    'webcare_custom_crawler_draft',
+                                                    JSON.stringify({
+                                                      name: uaTokenMatch ? uaTokenMatch[1] : 'Custom Search Engine',
+                                                      ua_token: suggestedToken.toLowerCase(),
+                                                      ip: log.ip_address || '',
+                                                      notes: `Added from WAF log (${log.rule_id || 'WAF'})`,
+                                                    })
+                                                  );
+                                                } catch {}
+                                                window.location.href = 'admin.php?page=webcare-pro-firewall&tab=crawlers&section=custom';
+                                              }}
+                                              style={{
+                                                display: 'inline-flex',
+                                                alignItems: 'center',
+                                                gap: '5px',
+                                                fontWeight: 700,
+                                                padding: '5px 10px',
+                                                background: 'rgba(16, 185, 129, 0.1)',
+                                                color: '#059669',
+                                                border: '1px solid rgba(16, 185, 129, 0.3)'
+                                              }}
+                                              title="Register this bot as a verified custom search engine with CIDR or Reverse DNS verification"
+                                            >
+                                              <Globe size={12} />
+                                              Allow as Search Engine
+                                            </button>
+                                          )}
                                       </div>
                                     </div>
                                   </div>

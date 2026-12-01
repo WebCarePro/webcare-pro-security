@@ -39,6 +39,10 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'behavioral-waf-bots-and-seo-crawlers',
       label: 'Learn more about Bot Recon & SEO Crawlers',
     },
+    crawlers: {
+      slug: 'behavioral-waf-bots-and-seo-crawlers',
+      label: 'Learn more about Verified Search Engines & Custom Crawlers',
+    },
     'custom-rules': {
       slug: 'custom-waf-rules-studio-and-track-b',
       label: 'Learn more about Custom WAF Rules Studio',

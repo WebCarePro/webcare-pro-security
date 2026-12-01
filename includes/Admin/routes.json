@@ -56,6 +56,18 @@
           ]
         },
         {
+          "id": "crawlers",
+          "label": "Search Engines",
+          "mode": "all",
+          "description": "View verified built-in search crawlers and add your own custom search engines with IP/CIDR or FCrDNS origin verification.",
+          "default_section": "custom",
+          "sections": [
+            { "id": "custom", "label": "Custom Search Engines", "mode": "all" },
+            { "id": "directory", "label": "Built-In Verified Directory", "mode": "all" },
+            { "id": "tester", "label": "Live Verification Tester", "mode": "all" }
+          ]
+        },
+        {
           "id": "custom-rules",
           "label": "Custom Rules",
           "mode": "developer",

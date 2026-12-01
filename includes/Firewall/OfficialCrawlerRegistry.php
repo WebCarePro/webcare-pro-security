@@ -619,6 +619,30 @@ final class OfficialCrawlerRegistry {
             return [];
         }
 
+        return self::execute_feed_sync();
+    }
+
+    /**
+     * Manual administrator-initiated sync from the Search Engines REST controller.
+     * Strictly gated by manage_options capability so frontend traffic never triggers outbound fetches.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    public static function sync_all_feeds_manual(): array {
+        if (!function_exists('current_user_can') || !current_user_can('manage_options')) {
+            return [];
+        }
+
+        return self::execute_feed_sync();
+    }
+
+    /**
+     * Execute pull-only validation and persistence of all configured official JSON crawler feeds.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private static function execute_feed_sync(): array {
+
         $report = [];
         $existing_cache = self::load_cidr_cache();
         $updated_cache  = $existing_cache;
@@ -800,5 +824,67 @@ final class OfficialCrawlerRegistry {
      */
     public static function set_cache_for_testing(?array $override): void {
         self::$runtime_cidr_cache = $override;
+    }
+
+    /**
+     * Return structured directory metadata for all built-in verified crawlers & official JSON feeds.
+     *
+     * @return array{crawlers: array<int, array<string, mixed>>, last_sync_at: int}
+     */
+    public static function get_built_in_directory(): array {
+        $stored       = get_option(self::OPTION_CACHE_KEY, []);
+        $last_sync_at = is_array($stored) ? (int) ($stored['updated_at'] ?? 0) : 0;
+
+        $catalog = [
+            ['key' => 'googlebot', 'name' => 'Google Search (Googlebot)', 'category' => 'Global Search', 'tokens' => ['Googlebot', 'GoogleOther', 'Google-InspectionTool', 'Storebot-Google', 'AdsBot-Google'], 'verification' => 'Official JSON Feed + FCrDNS (*.googlebot.com, *.google.com)', 'feed_key' => 'googlebot'],
+            ['key' => 'bingbot', 'name' => 'Microsoft Bing', 'category' => 'Global Search', 'tokens' => ['Bingbot', 'AdIdxBot', 'BingPreview', 'MSNBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.search.msn.com, *.bing.com)', 'feed_key' => 'bingbot'],
+            ['key' => 'applebot', 'name' => 'Apple Search (Applebot)', 'category' => 'Global Search', 'tokens' => ['Applebot'], 'verification' => 'Official JSON Feed + FCrDNS (*.applebot.apple.com)', 'feed_key' => 'applebot'],
+            ['key' => 'duckduckbot', 'name' => 'DuckDuckGo Search', 'category' => 'Global Search', 'tokens' => ['DuckDuckBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.duckduckgo.com)', 'feed_key' => 'duckduckbot'],
+            ['key' => 'yandexbot', 'name' => 'Yandex Search', 'category' => 'Global Search', 'tokens' => ['YandexBot', 'YandexImages', 'YandexMobileBot'], 'verification' => 'Static ASN CIDRs + FCrDNS (*.yandex.ru, *.yandex.net, *.yandex.com)', 'feed_key' => null],
+            ['key' => 'baiduspider', 'name' => 'Baidu Search', 'category' => 'Global Search', 'tokens' => ['Baiduspider'], 'verification' => 'Static CIDRs + FCrDNS (*.baidu.com, *.baidu.jp)', 'feed_key' => null],
+            ['key' => 'seznambot', 'name' => 'Seznam Search', 'category' => 'Global Search', 'tokens' => ['SeznamBot'], 'verification' => 'Official CIDRs + FCrDNS (*.seznam.cz)', 'feed_key' => null],
+            ['key' => 'qwantify', 'name' => 'Qwant Search', 'category' => 'Global Search', 'tokens' => ['Qwantify', 'Qwantbot', 'Bleriot'], 'verification' => 'Official CIDRs + FCrDNS (*.qwant.com)', 'feed_key' => null],
+            ['key' => 'mojeekbot', 'name' => 'Mojeek Search', 'category' => 'Global Search', 'tokens' => ['MojeekBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.mojeek.com)', 'feed_key' => 'mojeekbot'],
+            ['key' => 'slurp', 'name' => 'Yahoo! Slurp', 'category' => 'Global Search', 'tokens' => ['Slurp'], 'verification' => 'FCrDNS (*.crawl.yahoo.net, *.yahoo.com)', 'feed_key' => null],
+            ['key' => 'yeti', 'name' => 'Naver Yeti', 'category' => 'Global Search', 'tokens' => ['Yeti/', 'NaverBot'], 'verification' => 'FCrDNS (*.naver.com, *.naver.jp)', 'feed_key' => null],
+            ['key' => 'meta-webindexer', 'name' => 'Meta AI Web Indexer', 'category' => 'AI Search', 'tokens' => ['meta-webindexer'], 'verification' => 'AS32934 IPv4/IPv6 CIDRs + FCrDNS (*.fbsv.net, *.tfbnw.net)', 'feed_key' => null],
+            ['key' => 'oai-searchbot', 'name' => 'OpenAI SearchBot', 'category' => 'AI Search', 'tokens' => ['OAI-SearchBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.openai.com)', 'feed_key' => 'oai-searchbot'],
+            ['key' => 'claude-searchbot', 'name' => 'Anthropic Claude SearchBot', 'category' => 'AI Search', 'tokens' => ['Claude-SearchBot'], 'verification' => 'Official CIDRs + FCrDNS (*.anthropic.com)', 'feed_key' => null],
+            ['key' => 'perplexitybot', 'name' => 'Perplexity SearchBot', 'category' => 'AI Search', 'tokens' => ['PerplexityBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.perplexity.ai)', 'feed_key' => 'perplexitybot'],
+            ['key' => 'duckassistbot', 'name' => 'DuckDuckGo AI Assist', 'category' => 'AI Search', 'tokens' => ['DuckAssistBot'], 'verification' => 'Official JSON Feed + FCrDNS (*.duckduckgo.com)', 'feed_key' => 'duckassistbot'],
+            ['key' => 'amazonbot', 'name' => 'Amazon Search & Alexa', 'category' => 'AI Search', 'tokens' => ['Amazonbot'], 'verification' => 'FCrDNS (*.crawl.amazonbot.amazon)', 'feed_key' => null],
+            ['key' => 'youbot', 'name' => 'You.com SearchBot', 'category' => 'AI Search', 'tokens' => ['YouBot'], 'verification' => 'FCrDNS (*.you.com)', 'feed_key' => null],
+            ['key' => 'meta-crawler', 'name' => 'Meta / Facebook Link Preview', 'category' => 'Social Preview', 'tokens' => ['facebookexternalhit', 'Facebot', 'facebookcatalog', 'meta-externalfetcher'], 'verification' => 'AS32934 IPv4/IPv6 CIDRs + FCrDNS (*.fbsv.net, *.tfbnw.net)', 'feed_key' => null],
+            ['key' => 'pinterestbot', 'name' => 'Pinterest Link Preview', 'category' => 'Social Preview', 'tokens' => ['Pinterestbot'], 'verification' => 'Official CIDRs + FCrDNS (*.pinterest.com)', 'feed_key' => null],
+            ['key' => 'linkedinbot', 'name' => 'LinkedIn Link Preview', 'category' => 'Social Preview', 'tokens' => ['LinkedInBot'], 'verification' => 'Official CIDRs + FCrDNS (*.linkedin.com)', 'feed_key' => null],
+            ['key' => 'twitterbot', 'name' => 'X / Twitter Card Fetcher', 'category' => 'Social Preview', 'tokens' => ['Twitterbot'], 'verification' => 'Official AS13414 CIDRs + FCrDNS', 'feed_key' => null],
+            ['key' => 'telegrambot', 'name' => 'Telegram Link Preview', 'category' => 'Social Preview', 'tokens' => ['TelegramBot'], 'verification' => 'Official AS62041 CIDRs + FCrDNS', 'feed_key' => null],
+            ['key' => 'geedoshopproductfinder', 'name' => 'Geedo Product Finder', 'category' => 'E-Commerce', 'tokens' => ['GeedoShopProductFinder', 'GeedoProductSearch'], 'verification' => 'Official CIDRs (83.99.206.0/24) + FCrDNS (*.geedo.com)', 'feed_key' => null],
+        ];
+
+        $rows = [];
+        foreach ($catalog as $item) {
+            $cidr_key = $item['key'] === 'meta-webindexer' ? 'meta-crawler' : $item['key'];
+            $cidrs    = self::get_effective_cidrs_for_bot($cidr_key);
+            $feed_url = ($item['feed_key'] !== null && isset(self::FEED_ENDPOINTS[$item['feed_key']]))
+                ? (string) self::FEED_ENDPOINTS[$item['feed_key']]['url']
+                : '';
+
+            $rows[] = [
+                'key'          => $item['key'],
+                'name'         => $item['name'],
+                'category'     => $item['category'],
+                'tokens'       => $item['tokens'],
+                'verification' => $item['verification'],
+                'feed_url'     => $feed_url,
+                'cidr_count'   => count($cidrs),
+                'read_only'    => true,
+            ];
+        }
+
+        return [
+            'crawlers'     => $rows,
+            'last_sync_at' => $last_sync_at,
+        ];
     }
 }

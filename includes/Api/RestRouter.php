@@ -52,6 +52,9 @@ final class RestRouter {
         'defense'              => Controllers\ModularWafController::class,
         'cve'                  => Controllers\ModularWafController::class,
 
+        // 3b. CrawlerController
+        'crawlers'             => Controllers\CrawlerController::class,
+
         // 4. AuthController
         'auth'                 => Controllers\AuthController::class,
         'identity'             => Controllers\AuthController::class,

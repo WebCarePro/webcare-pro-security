@@ -4,7 +4,9 @@ declare(strict_types=1);
 namespace WebCareProScanner\Cli;
 
 use WebCareProScanner\Core\CompiledStackManifest;
+use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\Core\BlocklistRepository;
+use WebCareProScanner\Firewall\CustomCrawlerRegistry;
 use WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 use WebCareProScanner\Firewall\RescueAssistantManager;
@@ -33,6 +35,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare waf rules', [self::class, 'cmd_rules']);
         \WP_CLI::add_command('webcare waf allowlist', [self::class, 'cmd_allowlist']);
         \WP_CLI::add_command('webcare waf unblock', [self::class, 'cmd_unblock']);
+        \WP_CLI::add_command('webcare waf crawlers', [self::class, 'cmd_crawlers']);
     }
 
     /**
@@ -205,6 +208,84 @@ final class WafCliCommand {
             \WP_CLI::success(sprintf('Unblocked %s from active WAF locks.', $ip));
         } else {
             \WP_CLI::warning(sprintf('IP %s was not found in active local WAF blocklists.', $ip));
+        }
+    }
+
+    /**
+     * Manage custom search engines (`list`, `add`, `remove <id>`, `sync`, `test <ip> <ua>`).
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_crawlers(array $args = [], array $assoc_args = []): void {
+        $sub = strtolower((string) ($args[0] ?? 'list'));
+
+        if ($sub === 'add') {
+            $res = CustomCrawlerRegistry::save_crawler([
+                'name'            => (string) ($assoc_args['name'] ?? ''),
+                'ua_tokens'       => (string) ($assoc_args['ua'] ?? ''),
+                'cidrs'           => (string) ($assoc_args['cidr'] ?? ''),
+                'fcrdns_suffixes' => (string) ($assoc_args['fcrdns'] ?? ''),
+                'feed_url'        => (string) ($assoc_args['feed'] ?? ''),
+                'policy'          => (string) ($assoc_args['policy'] ?? 'allow'),
+            ]);
+            if (!empty($res['success'])) {
+                \WP_CLI::success((string) ($res['message'] ?? 'Custom crawler added.'));
+            } else {
+                \WP_CLI::error((string) ($res['message'] ?? 'Unable to add custom crawler.'));
+            }
+            return;
+        }
+
+        if ($sub === 'remove' || $sub === 'delete') {
+            $id = (string) ($args[1] ?? '');
+            if ($id !== '' && CustomCrawlerRegistry::delete_crawler($id)) {
+                \WP_CLI::success(sprintf('Removed custom crawler %s.', $id));
+            } else {
+                \WP_CLI::error('Custom crawler not found or managed via webcare-policy.php.');
+            }
+            return;
+        }
+
+        if ($sub === 'sync') {
+            $report = CustomCrawlerRegistry::sync_all_custom_feeds_background();
+            \WP_CLI::success(sprintf('Synchronized %d custom crawler feed(s).', count($report)));
+            return;
+        }
+
+        if ($sub === 'test') {
+            $ip = (string) ($args[1] ?? '');
+            $ua = (string) ($args[2] ?? '');
+            if (!filter_var($ip, FILTER_VALIDATE_IP) || $ua === '') {
+                \WP_CLI::error('Usage: wp webcare waf crawlers test <ip> <user-agent>');
+                return;
+            }
+            $builtin = BotReconDefense::is_genuine_search_engine($ip, $ua, '/', 'GET');
+            $custom  = CustomCrawlerRegistry::inspect_request($ip, $ua, '/', 'GET');
+            \WP_CLI::line(sprintf('Built-In Verified: %s | Custom Action: %s | Custom Method: %s', $builtin ? 'yes' : 'no', $custom['action'], $custom['verification_method']));
+            return;
+        }
+
+        $items = CustomCrawlerRegistry::get_all_crawlers();
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($items, JSON_PRETTY_PRINT));
+            return;
+        }
+
+        if (empty($items)) {
+            \WP_CLI::line('No custom search engines configured.');
+            return;
+        }
+
+        foreach ($items as $entry) {
+            \WP_CLI::line(sprintf(
+                '[%s] (%s/%s) %s — UA: %s',
+                (string) $entry['id'],
+                (string) ($entry['policy'] ?? 'allow'),
+                (string) ($entry['source'] ?? 'ui'),
+                (string) ($entry['name'] ?? ''),
+                implode(', ', (array) ($entry['ua_tokens'] ?? []))
+            ));
         }
     }
 

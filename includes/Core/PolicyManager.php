@@ -74,6 +74,10 @@ final class PolicyManager {
                     }, 999);
                 }
 
+                if (!empty($policy['custom_crawlers']) && is_array($policy['custom_crawlers']) && class_exists(\WebCareProScanner\Firewall\CustomCrawlerRegistry::class)) {
+                    \WebCareProScanner\Firewall\CustomCrawlerRegistry::set_policy_crawlers($policy['custom_crawlers']);
+                }
+
                 return $policy;
             }
         } catch (\Throwable $e) {

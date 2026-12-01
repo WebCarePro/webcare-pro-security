@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall\Evaluators;
 use WebCareProScanner\Contracts\EvaluatorFailurePolicy;
 use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Contracts\RouteClass;
+use WebCareProScanner\Contracts\WafAction;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\Firewall\AdaptiveRateLimiter;
@@ -128,7 +129,22 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             }
         }
 
-        // 3. Exemption: Genuine reverse-DNS / official CIDR verified search, citation & social-preview crawlers on read-only public crawls
+        // 3. Exemption / Explicit Policy: Website-Owner Custom Crawlers & Built-In Verified Search/Citation Crawlers
+        if (class_exists('\\WebCareProScanner\\Firewall\\CustomCrawlerRegistry')) {
+            $custom_verdict = \WebCareProScanner\Firewall\CustomCrawlerRegistry::inspect_request($ctx->ip, $ua, $ctx->uri, $ctx->method);
+            if ($custom_verdict['action'] === 'block') {
+                return new WafVerdict(
+                    WafAction::Block,
+                    $custom_verdict['rule_id'] ?: 'BOT-CUSTOM-CRAWLER-BLOCKED',
+                    $custom_verdict['reason'],
+                    ['category' => 'Bot Recon Defense', 'status_code' => 403]
+                );
+            }
+            if ($custom_verdict['action'] === 'allow' && $custom_verdict['verified']) {
+                return null;
+            }
+        }
+
         $is_read_only_crawl = class_exists(BotReconDefense::class)
             ? BotReconDefense::is_read_only_public_crawl($ctx->uri, $ctx->method)
             : in_array($ctx->method, ['GET', 'HEAD', 'OPTIONS'], true);

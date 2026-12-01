@@ -259,6 +259,24 @@ class BotReconDefense {
             return null;
         }
 
+        // 0. Check Website-Owner Custom Search Engine & Crawler Registry first
+        if (class_exists(CustomCrawlerRegistry::class)) {
+            $custom_res = CustomCrawlerRegistry::inspect_request($client_ip, $user_agent, $request_uri, $method);
+            if ($custom_res['action'] === 'block') {
+                return [
+                    'id'          => $custom_res['rule_id'] ?: 'BOT-CUSTOM-CRAWLER-BLOCKED',
+                    'name'        => $custom_res['reason'],
+                    'description' => $custom_res['reason'],
+                    'category'    => 'Bot Recon Defense',
+                    'match_type'  => 'Custom Crawler Policy',
+                    'match_value' => substr($user_agent, 0, 150),
+                ];
+            }
+            if ($custom_res['action'] === 'allow' && $custom_res['verified']) {
+                return null;
+            }
+        }
+
         $ua_lower         = strtolower($user_agent);
         $claimed_search   = self::detect_claimed_search_bot($ua_lower);
         $claimed_citation = self::detect_claimed_citation_bot($ua_lower);
@@ -678,11 +696,44 @@ class BotReconDefense {
     }
 
     /**
+     * Resolve cached FCrDNS state for custom search engine entries without executing synchronous DNS.
+     *
+     * @param string             $ip
+     * @param string             $bot_key
+     * @param array<int, string> $allowed_domains
+     * @param bool               $enqueue_on_miss
+     * @return string 'verified'|'conflicting'|'unknown'
+     */
+    public static function get_cached_custom_bot_dns_state(
+        string $ip,
+        string $bot_key,
+        array $allowed_domains,
+        bool $enqueue_on_miss = true
+    ): string {
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE) || empty($allowed_domains)) {
+            return 'unknown';
+        }
+
+        $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
+        $cached        = get_transient($transient_key);
+        if (is_string($cached) && in_array($cached, ['verified', 'conflicting', 'unknown'], true)) {
+            return $cached;
+        }
+
+        if ($enqueue_on_miss && self::enqueue_background_dns_lookup($ip, $bot_key, $allowed_domains)) {
+            set_transient($transient_key, 'unknown', 300);
+        }
+
+        return 'unknown';
+    }
+
+    /**
      * Enqueue an IP/bot pair for asynchronous background FCrDNS verification under an atomic mutex lock.
      *
+     * @param array<int, string> $custom_domains Optional domain suffixes for custom crawlers.
      * @return bool True if entry is persisted in the background queue, false if lock/cap/write failed.
      */
-    private static function enqueue_background_dns_lookup(string $ip, string $bot_key): bool {
+    private static function enqueue_background_dns_lookup(string $ip, string $bot_key, array $custom_domains = []): bool {
         $lock_token = self::acquire_dns_queue_lock();
         if ($lock_token === null) {
             return false;
@@ -699,11 +750,15 @@ class BotReconDefense {
             if (isset($queue[$entry_key])) {
                 $enqueued = true;
             } elseif (count($queue) < self::MAX_DNS_QUEUE_SIZE) {
-                $queue[$entry_key] = [
+                $item = [
                     'ip'      => $ip,
                     'bot_key' => $bot_key,
                     'queued'  => time(),
                 ];
+                if (!empty($custom_domains)) {
+                    $item['domains'] = array_values($custom_domains);
+                }
+                $queue[$entry_key] = $item;
                 $enqueued = update_option(self::OPTION_DNS_QUEUE, $queue, false);
             }
         } finally {
@@ -754,6 +809,9 @@ class BotReconDefense {
             $ip      = (string) $item['ip'];
             $bot_key = (string) $item['bot_key'];
             $allowed_domains = self::SEARCH_BOTS[$bot_key] ?? self::AI_CITATION_BOTS[$bot_key] ?? self::SEO_BOTS[$bot_key] ?? [];
+            if (empty($allowed_domains) && !empty($item['domains']) && is_array($item['domains'])) {
+                $allowed_domains = array_values(array_filter(array_map('strval', $item['domains'])));
+            }
             if (empty($allowed_domains)) {
                 continue;
             }
@@ -855,6 +913,16 @@ class BotReconDefense {
             return false;
         }
 
+        if (class_exists(CustomCrawlerRegistry::class)) {
+            $custom_res = CustomCrawlerRegistry::inspect_request($ip, $user_agent, $request_uri, $method);
+            if ($custom_res['action'] === 'block') {
+                return false;
+            }
+            if ($custom_res['action'] === 'allow' && $custom_res['verified']) {
+                return true;
+            }
+        }
+
         $ua_lower = strtolower($user_agent);
         $bot_key  = self::detect_claimed_search_bot($ua_lower);
 
@@ -939,6 +1007,10 @@ class BotReconDefense {
             if (get_transient($transient_key) === 'verified') {
                 return true;
             }
+        }
+
+        if (class_exists(CustomCrawlerRegistry::class) && CustomCrawlerRegistry::is_ip_verified_custom_crawler($ip)) {
+            return true;
         }
 
         return false;
