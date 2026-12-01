@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-01
+- Fixed WooCommerce Checkout Login False Positive in SQL RASP (`RuntimeSqlRaspEngine.php`):
+  * Added `/woocommerce/includes/class-wc-form-handler.php` to `$is_wc_origin` in `RuntimeSqlRaspEngine::is_legitimate_users_table_mutation()` so WooCommerce's checkout login `user_activation_key` cleanup (`UPDATE wp_users SET user_activation_key = '' WHERE ID = ?`) is recognized as a legitimate WooCommerce origin mutation instead of triggering `WAF_SQL_RASP_UNAUTH_USERS_TABLE_MUTATION`.
 - Closed ChatGPT `70d9a6ba` P2 Finding (`CustomCrawlerRegistry.php`, `ClientIpResolver.php`):
   * **Full Candidate CIDR Overlap Validation in Custom Crawler Registry (P2):** Updated `CustomCrawlerRegistry::validate_and_normalize_cidr()` to pass the complete `$ip . '/' . $mask` candidate network (not just the base IP) to `overlaps_special_purpose_cidr()` for both IPv4 and IPv6 ranges, blocking prefixes such as `192.0.1.0/16` or `64:ff9b:2::/32` whose base address sits outside reserved space while their subnet overlaps reserved ranges; refined `ClientIpResolver::SPECIAL_PURPOSE_CIDRS` docblock accuracy and cross-family `::ffff:0:0/96` overlap handling.
 - Closed ChatGPT `c74b354c` P3 IANA Special-Purpose CIDR Hardening Follow-Up (`ClientIpResolver.php`, `CustomCrawlerRegistry.php`, `CloudflareService.php`):

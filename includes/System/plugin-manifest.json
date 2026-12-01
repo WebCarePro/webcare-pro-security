@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T05:42:04.343Z",
+  "generated_at": "2026-12-01T11:33:01.680Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -736,8 +736,8 @@
       "size": 21068
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "8cf9d74871447460099195b4e41b04fa9a29ca2d39bc00921a048ff5999d19bc",
-      "size": 106191
+      "sha256": "468fee106307dd1ff7acb40f226abe0c223a7f93d6ec570a0c5f8aae790b1ee1",
+      "size": 106288
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "6fb903f1e5f4f42372718156306b49c49f52eef97d3826a09d95e17c5bd70da6",

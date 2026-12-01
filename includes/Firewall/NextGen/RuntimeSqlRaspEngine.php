@@ -1617,6 +1617,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $is_wc_origin = self::is_verified_plugin_descendant($origin_raw, ['woocommerce'])
             && (
                 str_contains($origin_file, '/woocommerce/includes/wc-user-functions.php')
+                || str_contains($origin_file, '/woocommerce/includes/class-wc-form-handler.php')
                 || str_contains($origin_file, '/woocommerce/includes/data-stores/class-wc-customer-data-store')
                 || str_contains($origin_file, '/woocommerce/packages/')
                 || str_contains($origin_file, '/woocommerce/src/StoreApi/')
