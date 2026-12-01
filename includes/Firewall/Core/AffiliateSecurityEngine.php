@@ -1553,8 +1553,8 @@ class AffiliateSecurityEngine {
             return true;
         }
         $doing_ajax = function_exists('wp_doing_ajax') ? wp_doing_ajax() : (defined('DOING_AJAX') && DOING_AJAX);
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Checking AJAX action inside WP dispatch
-        $action = isset($_POST['action']) && is_scalar($_POST['action']) ? strtolower(trim((string) wp_unslash($_POST['action']))) : '';
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Checking AJAX action inside WP dispatch after earlier HMAC/visit verification
+        $action = isset($_POST['action']) && is_scalar($_POST['action']) ? sanitize_key((string) wp_unslash($_POST['action'])) : '';
         if (!$doing_ajax || $action !== 'affwp_track_conversion') {
             return false;
         }
@@ -1805,8 +1805,8 @@ class AffiliateSecurityEngine {
         // Cross-origin CSRF guard when Origin header is present
         $origin_hdr = trim((string) ($ctx->headers['origin'] ?? $ctx->headers['Origin'] ?? ''));
         if ($origin_hdr !== '') {
-            $origin_host = strtolower((string) parse_url($origin_hdr, PHP_URL_HOST));
-            $home_host   = function_exists('home_url') ? strtolower((string) parse_url((string) home_url(), PHP_URL_HOST)) : '';
+            $origin_host = strtolower((string) wp_parse_url($origin_hdr, PHP_URL_HOST));
+            $home_host   = function_exists('home_url') ? strtolower((string) wp_parse_url((string) home_url(), PHP_URL_HOST)) : '';
             if ($origin_host !== '' && $home_host !== '' && $origin_host !== $home_host) {
                 return self::conversion_block_verdict($ctx, 'Cross-origin affwp_track_conversion submission rejected.');
             }
@@ -1821,7 +1821,7 @@ class AffiliateSecurityEngine {
 
         // Additional defense when Referer is supplied: reject URL status overrides and disallowed dynamic amounts
         if ($ctx->referer !== '') {
-            $ref_query = parse_url($ctx->referer, PHP_URL_QUERY);
+            $ref_query = wp_parse_url($ctx->referer, PHP_URL_QUERY);
             if (is_string($ref_query) && $ref_query !== '') {
                 $ref_params = [];
                 parse_str($ref_query, $ref_params);

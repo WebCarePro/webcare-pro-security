@@ -1441,9 +1441,8 @@ class FirewallEngine {
                 $v = $ctx->queryParams[$key];
                 return is_string($v) ? $v : '';
             }
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-boot Jetpack query signature read
-            $v = $_GET[$key] ?? null;
-            return is_string($v) ? (string) wp_unslash($v) : '';
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Pre-boot Jetpack HMAC parameter validated strictly downstream via regex and hash_equals()
+            return isset($_GET[$key]) && is_string($_GET[$key]) ? (string) wp_unslash($_GET[$key]) : '';
         };
 
         if ($read_param('for') !== 'jetpack') {
@@ -1505,6 +1504,7 @@ class FirewallEngine {
             }
         }
 
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Snapshot superglobal before scoped Jetpack_Signature invocation and restore in finally
         $orig_get    = $_GET;
         $orig_server = $_SERVER;
         try {
