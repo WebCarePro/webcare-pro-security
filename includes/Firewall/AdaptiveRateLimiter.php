@@ -63,6 +63,15 @@ class AdaptiveRateLimiter {
      */
     public static bool $simulate_storage_contention_in_tests = false;
 
+    /** @var bool Deterministic short-write test hook for locked shard writer */
+    public static bool $simulate_short_write_in_tests = false;
+
+    /** @var bool Deterministic flush-failure test hook for locked shard writer */
+    public static bool $simulate_flush_failure_in_tests = false;
+
+    /** @var bool Deterministic rename-failure test hook for locked shard writer */
+    public static bool $simulate_rename_failure_in_tests = false;
+
     // Bucket Default Thresholds
     public const LIMIT_AUTH           = 5;   // 5 hits per 300s (5 min)
     public const WINDOW_AUTH          = 300;
@@ -706,13 +715,15 @@ class AdaptiveRateLimiter {
     }
 
     /**
-     * Execute a single-transaction locked JSON shard update under flock(LOCK_EX).
+     * Execute a crash-atomic single-transaction JSON shard update via persistent sidecar lock +
+     * same-directory temp file + complete write verification + fflush() + checked chmod + rename().
      *
      * @param string $base_key
-     * @param callable(array<string, mixed>, int): array{store: array<string, mixed>, result: mixed} $mutator
-     * @return mixed|null Returns mutator result or null on I/O or lock contention failure.
+     * @param callable(array<string, mixed>, int): array{store: array<string, mixed>, result: mixed, write?: bool} $mutator
+     * @param string $shard_prefix Namespace shard file prefix ('rl', 'claim', or 'ticket').
+     * @return mixed|null Returns mutator result or null on I/O, corruption, or lock contention failure.
      */
-    private static function with_locked_shard(string $base_key, callable $mutator): mixed {
+    private static function with_locked_shard(string $base_key, callable $mutator, string $shard_prefix = 'rl'): mixed {
         if (self::$simulate_storage_contention_in_tests && defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
             return null;
         }
@@ -720,20 +731,28 @@ class AdaptiveRateLimiter {
             return null;
         }
 
-        $dir = self::get_rate_limit_storage_dir();
-        $shard = substr(md5($base_key), 0, 2);
-        $file = $dir . "/rl_{$shard}.php";
+        $safe_prefix = match ($shard_prefix) {
+            'claim'  => 'claim',
+            'ticket' => 'ticket',
+            default  => 'rl',
+        };
+        $dir       = self::get_rate_limit_storage_dir();
+        $shard     = substr(md5($base_key), 0, 2);
+        $file      = $dir . "/{$safe_prefix}_{$shard}.php";
+        $lock_file = $file . '.lock';
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $fp = @fopen($file, 'c+');
-        if (!$fp) {
+        $lock_fp = @fopen($lock_file, 'c+');
+        if (!$lock_fp) {
             return null;
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($lock_file, 0600);
 
-        // Bounded blocking wait (up to 50ms) to safely arbitrate concurrent requests
+        // Bounded blocking wait (up to 50ms) on persistent lock inode
         $locked = false;
         for ($i = 0; $i < 5; $i++) {
-            if (@flock($fp, LOCK_EX | LOCK_NB)) {
+            if (@flock($lock_fp, LOCK_EX | LOCK_NB)) {
                 $locked = true;
                 break;
             }
@@ -742,91 +761,137 @@ class AdaptiveRateLimiter {
 
         if (!$locked) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
+            @fclose($lock_fp);
             return null;
         }
 
-        $raw = '';
-        while (!feof($fp)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $chunk = fread($fp, 8192);
-            if ($chunk === false) {
-                @flock($fp, LOCK_UN);
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                @fclose($fp);
-                return null;
-            }
-            $raw .= $chunk;
-        }
-
-        $store = [];
-        if ($raw !== '') {
-            if (str_starts_with($raw, "<?php exit; ?>\n")) {
-                $json = substr($raw, 15);
-                $parsed = json_decode($json, true);
-                if (is_array($parsed)) {
-                    $store = $parsed;
-                } else {
-                    @flock($fp, LOCK_UN);
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    @fclose($fp);
+        try {
+            $store = [];
+            if (is_file($file)) {
+                if (!is_readable($file)) {
                     return null;
                 }
-            } else {
-                @flock($fp, LOCK_UN);
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                @fclose($fp);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+                $raw = @file_get_contents($file);
+                if (!is_string($raw) || $raw === '' || !str_starts_with($raw, "<?php exit; ?>\n")) {
+                    return null;
+                }
+                $parsed = json_decode(substr($raw, 15), true);
+                if (json_last_error() !== JSON_ERROR_NONE || !is_array($parsed)) {
+                    return null;
+                }
+                $store = $parsed;
+            }
+
+            $now = time();
+            foreach ($store as $k => $v) {
+                if (!is_array($v) || (int) ($v['exp'] ?? 0) <= $now) {
+                    unset($store[$k]);
+                }
+            }
+
+            $outcome       = $mutator($store, $now);
+            $updated_store = $outcome['store'];
+            $result        = $outcome['result'];
+            $should_write  = !array_key_exists('write', $outcome) || !empty($outcome['write']);
+
+            if (!$should_write) {
+                return $result;
+            }
+
+            $encoded_json = json_encode($updated_store);
+            if (!is_string($encoded_json) || $encoded_json === '') {
                 return null;
             }
-        }
 
-        $now = time();
-        foreach ($store as $k => $v) {
-            if (($v['exp'] ?? 0) <= $now) {
-                unset($store[$k]);
+            $payload      = "<?php exit; ?>\n" . $encoded_json;
+            $expected_len = strlen($payload);
+            $tmp_file     = $file . '.tmp.' . bin2hex(random_bytes(6));
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $tmp_fp = @fopen($tmp_file, 'wb');
+            if (!$tmp_fp) {
+                return null;
             }
-        }
 
-        $outcome = $mutator($store, $now);
-        $updated_store = $outcome['store'];
-        $result = $outcome['result'];
+            $is_testing    = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+            $write_target  = ($is_testing && self::$simulate_short_write_in_tests)
+                ? substr($payload, 0, max(1, $expected_len - 5))
+                : $payload;
+            $target_len    = strlen($write_target);
+            $total_written = 0;
+            $write_ok      = true;
 
-        $encoded_json = json_encode($updated_store);
-        if ($encoded_json === false) {
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-            return null;
-        }
+            while ($total_written < $target_len) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                $chunk = @fwrite($tmp_fp, substr($write_target, $total_written));
+                if (!is_int($chunk) || $chunk <= 0) {
+                    $write_ok = false;
+                    break;
+                }
+                $total_written += $chunk;
+            }
 
-        $payload = "<?php exit; ?>\n" . $encoded_json;
-        rewind($fp);
-        if (!ftruncate($fp, 0)) {
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-            return null;
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-        $written = fwrite($fp, $payload);
-        if ($written === false || $written < strlen($payload)) {
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-            return null;
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fflush
-        if (!fflush($fp)) {
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-            return null;
-        }
-        @flock($fp, LOCK_UN);
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-        @fclose($fp);
+            if (!$write_ok || $total_written !== $expected_len) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($tmp_fp);
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($tmp_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($tmp_file);
+                }
+                return null;
+            }
 
-        return $result;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fflush
+            $flushed = ($is_testing && self::$simulate_flush_failure_in_tests) ? false : @fflush($tmp_fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            $closed  = @fclose($tmp_fp);
+            if (!$flushed || !$closed) {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($tmp_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($tmp_file);
+                }
+                return null;
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            if (!@chmod($tmp_file, 0600)) {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($tmp_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($tmp_file);
+                }
+                return null;
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+            $renamed = ($is_testing && self::$simulate_rename_failure_in_tests) ? false : @rename($tmp_file, $file);
+            if (!$renamed) {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($tmp_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($tmp_file);
+                }
+                return null;
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            if (!@chmod($file, 0600)) {
+                return null;
+            }
+
+            return $result;
+        } finally {
+            @flock($lock_fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($lock_fp);
+        }
     }
 
     /**
@@ -940,13 +1005,14 @@ class AdaptiveRateLimiter {
     }
 
     /**
-     * Atomically verify and claim a single-use token inside an exclusive flock(LOCK_EX) shard transaction.
-     * Fails closed under storage or lock contention so concurrent requests cannot both claim the same token.
+     * Atomically verify and claim a single-use token inside an isolated exclusive flock(LOCK_EX) claim shard.
+     * NEVER evicts unexpired active claims: when saturated at $cap, rejects cleanly with 'capacity_exhausted'
+     * and preserves all existing active claims. Fails closed under lock or storage contention.
      *
      * @param string $bucket Namespace bucket.
      * @param string $key Raw identifier/hash to reserve exclusively.
      * @param int $ttl_seconds Reservation lifetime in seconds.
-     * @param int $cap Maximum active claims retained per 1/256 shard before oldest-entry pruning.
+     * @param int $cap Maximum active unexpired claims retained per isolated 1/256 claim shard.
      * @return array{claimed: bool, reason: string}
      */
     public static function claim_single_use_key_atomic(string $bucket, string $key, int $ttl_seconds, int $cap = 2048): array {
@@ -960,12 +1026,16 @@ class AdaptiveRateLimiter {
                     return [
                         'store'  => $store,
                         'result' => ['claimed' => false, 'reason' => 'already_claimed'],
+                        'write'  => false,
                     ];
                 }
 
-                if ($cap > 1 && count($store) >= $cap) {
-                    uasort($store, static fn(array $a, array $b): int => ((int) ($a['exp'] ?? 0)) <=> ((int) ($b['exp'] ?? 0)));
-                    $store = array_slice($store, -($cap - 1), null, true);
+                if ($cap > 0 && count($store) >= $cap) {
+                    return [
+                        'store'  => $store,
+                        'result' => ['claimed' => false, 'reason' => 'capacity_exhausted'],
+                        'write'  => false,
+                    ];
                 }
 
                 $store[$base_key] = [
@@ -976,15 +1046,18 @@ class AdaptiveRateLimiter {
                 return [
                     'store'  => $store,
                     'result' => ['claimed' => true, 'reason' => 'claimed'],
+                    'write'  => true,
                 ];
-            }
+            },
+            'claim'
         );
 
         return is_array($res) ? $res : ['claimed' => false, 'reason' => 'storage_unavailable'];
     }
 
     /**
-     * Atomically store a short-lived server-issued authorization ticket inside a locked shard.
+     * Atomically store a short-lived server-issued authorization ticket inside an isolated ticket shard.
+     * Never evicts active unexpired tickets on saturation.
      *
      * @param array<string, mixed> $payload
      */
@@ -995,9 +1068,12 @@ class AdaptiveRateLimiter {
         $res = self::with_locked_shard(
             $base_key,
             static function (array $store, int $now) use ($base_key, $payload, $ttl, $cap): array {
-                if ($cap > 1 && count($store) >= $cap) {
-                    uasort($store, static fn(array $a, array $b): int => ((int) ($a['exp'] ?? 0)) <=> ((int) ($b['exp'] ?? 0)));
-                    $store = array_slice($store, -($cap - 1), null, true);
+                if (!isset($store[$base_key]) && $cap > 0 && count($store) >= $cap) {
+                    return [
+                        'store'  => $store,
+                        'result' => false,
+                        'write'  => false,
+                    ];
                 }
 
                 $store[$base_key] = [
@@ -1008,15 +1084,17 @@ class AdaptiveRateLimiter {
                 return [
                     'store'  => $store,
                     'result' => true,
+                    'write'  => true,
                 ];
-            }
+            },
+            'ticket'
         );
 
         return $res === true;
     }
 
     /**
-     * Atomically verify and consume (single-use) a server-issued ticket inside a locked shard.
+     * Atomically verify and consume (single-use) a server-issued ticket inside its isolated ticket shard.
      *
      * @return array<string, mixed>|null Null when missing, expired, or storage contended.
      */
@@ -1027,10 +1105,12 @@ class AdaptiveRateLimiter {
             $base_key,
             static function (array $store, int $now) use ($base_key): array {
                 if (!isset($store[$base_key]) || !is_array($store[$base_key]) || (int) ($store[$base_key]['exp'] ?? 0) <= $now) {
+                    $had_stale = isset($store[$base_key]);
                     unset($store[$base_key]);
                     return [
                         'store'  => $store,
                         'result' => null,
+                        'write'  => $had_stale,
                     ];
                 }
 
@@ -1040,8 +1120,10 @@ class AdaptiveRateLimiter {
                 return [
                     'store'  => $store,
                     'result' => is_array($data) ? $data : null,
+                    'write'  => true,
                 ];
-            }
+            },
+            'ticket'
         );
 
         return is_array($res) ? $res : null;

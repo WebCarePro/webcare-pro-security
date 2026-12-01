@@ -21,6 +21,10 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
 
     protected function setUp(): void {
         parent::setUp();
+        AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
+        AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
+        AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
         $this->testUploadDir = sys_get_temp_dir() . '/webcare_test_rl_' . bin2hex(random_bytes(6));
         $GLOBALS['wp_mock_upload_dir'] = $this->testUploadDir;
         $GLOBALS['wp_mock_options'] = [];
@@ -30,6 +34,10 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
     }
 
     protected function tearDown(): void {
+        AdaptiveRateLimiter::$simulate_storage_contention_in_tests = false;
+        AdaptiveRateLimiter::$simulate_short_write_in_tests = false;
+        AdaptiveRateLimiter::$simulate_flush_failure_in_tests = false;
+        AdaptiveRateLimiter::$simulate_rename_failure_in_tests = false;
         if (!empty($this->testUploadDir) && is_dir($this->testUploadDir)) {
             $this->recursiveRmdir($this->testUploadDir);
         }
@@ -163,5 +171,128 @@ final class AdaptiveRateLimiterConcurrencyTest extends TestCase {
 
         $this->assertSame(4, $allowed);
         $this->assertSame(6, $blocked);
+    }
+
+    /**
+     * Find N deterministic keys whose shard hash prefix matches target 2-hex prefix.
+     *
+     * @return list<string>
+     */
+    private function findKeysInSameShard(string $bucket, string $typePrefix = 'once_', string $prefix = '00', int $count = 3): array {
+        $refConst = (new \ReflectionClass(AdaptiveRateLimiter::class))->getConstant('TRANSIENT_PREFIX');
+        $transientPrefix = is_string($refConst) ? $refConst : 'wcp_rl_';
+        $matches = [];
+        for ($i = 0; $i < 8000 && count($matches) < $count; $i++) {
+            $candidate = 'key_' . $i;
+            $baseKey = $transientPrefix . $typePrefix . $bucket . '_' . substr(hash('sha256', $candidate), 0, 24);
+            if (substr(md5($baseKey), 0, 2) === $prefix) {
+                $matches[] = $candidate;
+            }
+        }
+        $this->assertCount($count, $matches, 'Must locate keys hashing into the same shard.');
+        return $matches;
+    }
+
+    /**
+     * Verify single-use claims and atomic tickets occupy isolated shard namespaces (`claim_*` / `ticket_*`)
+     * distinct from `rl_*` velocity shards, and never evict unexpired active entries when saturated.
+     */
+    public function test_single_use_claims_and_tickets_use_isolated_shards_and_never_evict_when_saturated(): void {
+        $GLOBALS['wp_mock_ext_object_cache'] = false;
+
+        $claimBucket = 'affwp_conv_visit';
+        [$k1, $k2, $k3] = $this->findKeysInSameShard($claimBucket, 'once_', 'aa', 3);
+
+        $r1 = AdaptiveRateLimiter::claim_single_use_key_atomic($claimBucket, $k1, 3600, 2);
+        $r2 = AdaptiveRateLimiter::claim_single_use_key_atomic($claimBucket, $k2, 3600, 2);
+        $this->assertTrue($r1['claimed']);
+        $this->assertTrue($r2['claimed']);
+
+        // 3rd active claim in same shard at cap=2 must fail closed without evicting k1 or k2
+        $r3 = AdaptiveRateLimiter::claim_single_use_key_atomic($claimBucket, $k3, 3600, 2);
+        $this->assertFalse($r3['claimed']);
+        $this->assertSame('capacity_exhausted', $r3['reason']);
+
+        // Replay of k1 and k2 must still report already_claimed (active claims remain intact!)
+        $replay1 = AdaptiveRateLimiter::claim_single_use_key_atomic($claimBucket, $k1, 3600, 2);
+        $replay2 = AdaptiveRateLimiter::claim_single_use_key_atomic($claimBucket, $k2, 3600, 2);
+        $this->assertFalse($replay1['claimed']);
+        $this->assertSame('already_claimed', $replay1['reason']);
+        $this->assertFalse($replay2['claimed']);
+        $this->assertSame('already_claimed', $replay2['reason']);
+
+        // Same non-eviction invariant for store_atomic_ticket()
+        $ticketBucket = 'affwp_conv_ticket';
+        [$t1, $t2, $t3] = $this->findKeysInSameShard($ticketBucket, 'tkt_', 'bb', 3);
+        $this->assertTrue(AdaptiveRateLimiter::store_atomic_ticket($ticketBucket, $t1, ['id' => 1], 600, 2));
+        $this->assertTrue(AdaptiveRateLimiter::store_atomic_ticket($ticketBucket, $t2, ['id' => 2], 600, 2));
+        $this->assertFalse(AdaptiveRateLimiter::store_atomic_ticket($ticketBucket, $t3, ['id' => 3], 600, 2));
+
+        // Consuming t1 leaves active ticket intact until read, then frees a slot cleanly for t3
+        $got1 = AdaptiveRateLimiter::consume_atomic_ticket($ticketBucket, $t1);
+        $this->assertSame(['id' => 1], $got1);
+        $this->assertTrue(AdaptiveRateLimiter::store_atomic_ticket($ticketBucket, $t3, ['id' => 3], 600, 2));
+        $this->assertSame(['id' => 2], AdaptiveRateLimiter::consume_atomic_ticket($ticketBucket, $t2));
+        $this->assertSame(['id' => 3], AdaptiveRateLimiter::consume_atomic_ticket($ticketBucket, $t3));
+
+        // Verify shard namespaces are physically separated on disk (rl_*.php vs claim_*.php vs ticket_*.php)
+        AdaptiveRateLimiter::check_bucket_velocity('auth', '198.51.100.77', 5, 60);
+        $rfDir = new \ReflectionMethod(AdaptiveRateLimiter::class, 'get_rate_limit_storage_dir');
+        $rfDir->setAccessible(true);
+        $rlDir = (string) $rfDir->invoke(null);
+
+        $this->assertNotEmpty(glob($rlDir . '/claim_aa.php') ?: [], 'Claim shard file must use claim_* prefix.');
+        $this->assertNotEmpty(glob($rlDir . '/ticket_bb.php') ?: [], 'Ticket shard file must use ticket_* prefix.');
+        $this->assertNotEmpty(glob($rlDir . '/rl_*.php') ?: [], 'Velocity rate limits must use rl_* prefix.');
+    }
+
+    /**
+     * Verify crash-atomic write failures (short write, flush failure, rename failure) fail closed,
+     * preserve previously committed shard contents intact, and leave zero orphaned temp files.
+     */
+    public function test_crash_atomic_shard_writes_preserve_prior_state_on_short_write_flush_and_rename_failures(): void {
+        $GLOBALS['wp_mock_ext_object_cache'] = false;
+
+        $keepClaim = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', 'keep_key_1', 3600);
+        $this->assertTrue($keepClaim['claimed']);
+
+        $keepTicket = AdaptiveRateLimiter::store_atomic_ticket('affwp_conv_ticket', 'keep_ticket_1', ['visit_id' => 11], 600);
+        $this->assertTrue($keepTicket);
+
+        $rfDir = new \ReflectionMethod(AdaptiveRateLimiter::class, 'get_rate_limit_storage_dir');
+        $rfDir->setAccessible(true);
+        $rlDir = (string) $rfDir->invoke(null);
+
+        foreach ([
+            'short_write'   => 'simulate_short_write_in_tests',
+            'flush_failure' => 'simulate_flush_failure_in_tests',
+            'rename_fail'   => 'simulate_rename_failure_in_tests',
+        ] as $label => $flag) {
+            AdaptiveRateLimiter::${$flag} = true;
+            try {
+                $claimFail = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', 'fail_' . $label, 3600);
+                $this->assertFalse($claimFail['claimed'], "Claim must fail closed on {$label}.");
+                $this->assertSame('storage_unavailable', $claimFail['reason']);
+
+                $ticketFail = AdaptiveRateLimiter::store_atomic_ticket('affwp_conv_ticket', 'fail_ticket_' . $label, ['visit_id' => 99], 600);
+                $this->assertFalse($ticketFail, "Ticket write must fail closed on {$label}.");
+
+                $velFail = AdaptiveRateLimiter::check_bucket_velocity('auth', '198.51.100.55', 5, 60);
+                $this->assertFalse($velFail['allowed'], "Fail-closed auth velocity bucket must block on {$label}.");
+            } finally {
+                AdaptiveRateLimiter::${$flag} = false;
+            }
+
+            $leftoverTmp = glob($rlDir . '/*.tmp.*') ?: [];
+            $this->assertSame([], $leftoverTmp, "Zero orphaned temp files may remain after {$label}.");
+        }
+
+        // Prior persisted claim and ticket must survive all failed writes completely intact!
+        $replay = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', 'keep_key_1', 3600);
+        $this->assertFalse($replay['claimed']);
+        $this->assertSame('already_claimed', $replay['reason']);
+
+        $recoveredTicket = AdaptiveRateLimiter::consume_atomic_ticket('affwp_conv_ticket', 'keep_ticket_1');
+        $this->assertSame(['visit_id' => 11], $recoveredTicket);
     }
 }

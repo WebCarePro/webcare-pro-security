@@ -129,10 +129,12 @@ if (!function_exists('webcare_purge_test_storage')) {
         }
         $rl_dir = ($GLOBALS['wp_mock_upload_dir'] ?? sys_get_temp_dir() . '/wp-uploads-mock') . '/webcare-pro-security/rate-limits';
         if (is_dir($rl_dir)) {
-            $files = glob($rl_dir . '/rl_*.php');
-            if (is_array($files)) {
-                foreach ($files as $f) {
-                    @unlink($f);
+            foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*'] as $pattern) {
+                $files = glob($rl_dir . '/' . $pattern);
+                if (is_array($files)) {
+                    foreach ($files as $f) {
+                        @unlink($f);
+                    }
                 }
             }
         }
@@ -1563,7 +1565,7 @@ if (!function_exists('wp_send_json_success')) {
 
 if (!function_exists('wp_doing_ajax')) {
     function wp_doing_ajax(): bool {
-        return defined('DOING_AJAX') && DOING_AJAX;
+        return !empty($GLOBALS['wp_mock_doing_ajax']) || (defined('DOING_AJAX') && DOING_AJAX);
     }
 }
 
@@ -1627,6 +1629,36 @@ if (!function_exists('plugins_url')) {
 if (!function_exists('affiliate_wp')) {
     function affiliate_wp(): mixed {
         return $GLOBALS['wp_mock_affiliate_wp'] ?? null;
+    }
+}
+
+if (!function_exists('wc_get_order')) {
+    function wc_get_order(mixed $order_id = 0): mixed {
+        return $GLOBALS['wp_mock_wc_orders'][(int) $order_id] ?? false;
+    }
+}
+
+if (!function_exists('WC')) {
+    function WC(): mixed {
+        return $GLOBALS['wp_mock_wc'] ?? null;
+    }
+}
+
+if (!function_exists('edd_get_payment')) {
+    function edd_get_payment(mixed $payment_id = 0): mixed {
+        return $GLOBALS['wp_mock_edd_payments'][(int) $payment_id] ?? false;
+    }
+}
+
+if (!function_exists('edd_get_payment_meta')) {
+    function edd_get_payment_meta(mixed $payment_id = 0, string $meta_key = '', bool $single = true): mixed {
+        return $GLOBALS['wp_mock_edd_payment_meta'][(int) $payment_id][$meta_key] ?? ($single ? '' : []);
+    }
+}
+
+if (!function_exists('edd_get_purchase_session')) {
+    function edd_get_purchase_session(): mixed {
+        return $GLOBALS['wp_mock_edd_purchase_session'] ?? false;
     }
 }
 
