@@ -581,14 +581,15 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             ));
             update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
 
-            // 10. ProtocolAndBotEvaluator still enforces global rate cap on verified Jetpack sync bursts
+            // 10. ProtocolAndBotEvaluator still enforces global rate cap on verified Jetpack sync bursts (unique nonces per HTTP request)
             $protocol = new ProtocolAndBotEvaluator();
             $rateHit  = null;
             for ($i = 1; $i <= 20; $i++) {
+                $burstUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'burst_' . $i, '/xmlrpc.php', $hostName);
                 $res = $protocol->evaluate_runtime_request(new RequestContext(
                     ip: $jetpackIp,
                     method: 'POST',
-                    uri: $validSignedUri,
+                    uri: $burstUri,
                     headers: [
                         'host'       => $hostName,
                         'user-agent' => 'Jetpack by WordPress.com',
@@ -602,11 +603,12 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             $this->assertInstanceOf(WafVerdict::class, $rateHit, 'Verified Jetpack sync must still remain subject to BUCKET_GLOBAL rate limits.');
 
             // 11. ExploitSignatureEngine::check_xmlrpc_guard() preserves percent-encoded tokens/signatures and blocks invalid ones
+            $guardSignedUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'guard_ok_01', '/xmlrpc.php', $hostName);
             \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
             $_SERVER['REMOTE_ADDR']    = $jetpackIp;
             $_SERVER['REQUEST_METHOD'] = 'POST';
             $_SERVER['HTTP_HOST']      = $hostName;
-            $_SERVER['REQUEST_URI']    = $validSignedUri;
+            $_SERVER['REQUEST_URI']    = $guardSignedUri;
             ob_start();
             \WebCareProScanner\Firewall\Core\ExploitSignatureEngine::check_xmlrpc_guard();
             $allowedOut = (string) ob_get_clean();
@@ -621,6 +623,118 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         } finally {
             \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
             FirewallEngine::$real_ip = null;
+            RequestBodyReader::reset();
+            delete_option('jetpack_private_options');
+        }
+    }
+
+    public function test_jetpack_smart_pass_rejects_nonce_replay_and_scopes_threat_score(): void {
+        $coreGuard = new AlwaysOnCoreGuard();
+        $authEval  = new AuthAndAjaxSurfaceEvaluator();
+        $protoEval = new ProtocolAndBotEvaluator();
+        $settings  = SettingsManager::get_defaults();
+        $settings['waf_enabled']              = true;
+        $settings['waf_mode']                 = 'enabled';
+        $settings['waf_disable_xmlrpc']       = true;
+        $settings['waf_allow_jetpack_xmlrpc'] = true;
+        $settings['caf_threat_score_enabled'] = true;
+        update_option('webcareproscan_settings', $settings);
+        SettingsManager::reset_settings_cache();
+        update_option('jetpack_private_options', ['blog_token' => 'testjpkey.testjpsecret']);
+
+        $jetpackIp = '192.0.64.42';
+        $hostName  = (string) (wp_parse_url(site_url('xmlrpc.php'), PHP_URL_HOST) ?: 'example.com');
+        $rawXml    = '<?xml version="1.0"?><methodCall><methodName>jetpack.syncObject</methodName></methodCall>';
+        $now       = time();
+
+        \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::reset_ip($jetpackIp);
+
+        try {
+            RequestBodyReader::$mock_raw_body = $rawXml;
+            $signedUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'replay_nonce_1', '/xmlrpc.php', $hostName);
+
+            // 1. Multi-layer evaluation sharing ONE RequestContext passes without double-consuming its nonce
+            $singleCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $signedUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertNull($coreGuard->evaluate_runtime_request($singleCtx));
+            $this->assertNull($protoEval->evaluate_runtime_request($singleCtx));
+            $this->assertNull($authEval->evaluate_runtime_request($singleCtx));
+
+            // 2. Replaying the captured signed (token, timestamp, nonce) in a separate RequestContext fails closed
+            $replayCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $signedUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $signedUri, $settings, $replayCtx));
+            $this->assertSame('WAF-XMLRPC-DISABLED', $authEval->evaluate_runtime_request($replayCtx)?->ruleId);
+            $this->assertSame('WAF-XMLRPC-DISABLED', $coreGuard->evaluate_runtime_request($replayCtx)?->ruleId);
+
+            // Direct $ctx=null replay check also rejects even with POST globals set
+            $_SERVER['REQUEST_METHOD'] = 'POST';
+            $_SERVER['HTTP_HOST']      = $hostName;
+            $_SERVER['REQUEST_URI']    = $signedUri;
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $signedUri, $settings));
+
+            // 3. Invalid HMAC NEVER burns an unused nonce
+            $freshUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'unburned_nonce_2', '/xmlrpc.php', $hostName);
+            $tamperedSigUri = (string) preg_replace('/signature=[^&]+/', 'signature=AAAAInvalidSignature999', $freshUri);
+            $_SERVER['REQUEST_URI'] = $tamperedSigUri;
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $tamperedSigUri, $settings));
+            $_SERVER['REQUEST_URI'] = $freshUri;
+            $this->assertTrue(FirewallEngine::is_verified_jetpack_request($jetpackIp, $freshUri, $settings));
+            // Immediate second call with $ctx=null rejects as nonce replay
+            $this->assertFalse(FirewallEngine::is_verified_jetpack_request($jetpackIp, $freshUri, $settings));
+
+            // 4. Scoped ThreatScore: moderate score (40 <= score < 85) challenges browser traffic while skipping PoW for verified Jetpack,
+            // and severe ThreatScore (>= 85) STILL triggers WAF-BEHAVIORAL-THREAT-SCORE rate limit for verified Jetpack!
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event($jetpackIp, 'header_anomaly', 25.0);
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event($jetpackIp, 'header_anomaly', 25.0);
+
+            $browserModerateVerdict = $protoEval->evaluate_runtime_request(new RequestContext(
+                ip: $jetpackIp,
+                method: 'GET',
+                uri: '/',
+                headers: ['host' => $hostName, 'user-agent' => 'Mozilla/5.0'],
+                userAgent: 'Mozilla/5.0'
+            ));
+            $this->assertSame('WAF-THREAT-SCORE-POW-CHALLENGE', $browserModerateVerdict?->ruleId);
+
+            $moderateUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'ts_moderate_1', '/xmlrpc.php', $hostName);
+            $moderateCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $moderateUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $this->assertNull($protoEval->evaluate_runtime_request($moderateCtx), 'Moderate ThreatScore should skip browser-only PoW challenge on verified Jetpack XML-RPC.');
+
+            // Escalate ThreatScore >= 85 threshold -> ThreatScoreTracker must STILL rate-limit verified Jetpack traffic
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event($jetpackIp, 'header_anomaly', 25.0);
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event($jetpackIp, 'header_anomaly', 25.0);
+            $severeUri = $this->buildSignedJetpackUri($rawXml, 'testjpkey', 'testjpsecret', $now, 'ts_severe_1', '/xmlrpc.php', $hostName);
+            $severeCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $severeUri,
+                headers: ['host' => $hostName, 'user-agent' => 'Jetpack by WordPress.com'],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $severeVerdict = $protoEval->evaluate_runtime_request($severeCtx);
+            $this->assertInstanceOf(WafVerdict::class, $severeVerdict);
+            $this->assertSame('WAF-BEHAVIORAL-THREAT-SCORE', $severeVerdict->ruleId);
+            $this->assertSame(429, $severeVerdict->statusCode);
+        } finally {
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::reset_ip($jetpackIp);
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
             RequestBodyReader::reset();
             delete_option('jetpack_private_options');
         }

@@ -327,12 +327,16 @@ class ThreatScoreTracker {
      * Evaluate current client's decayed ThreatScore into a pipeline-safe WafVerdict.
      * Exempts loopback, allowlisted IPs, administrators/builders, active Woo/EDD shoppers,
      * and clients holding a valid solved WebCrypto PoW clearance cookie/header (below throttle ceiling).
+     * Non-browser machine traffic with `skip_pow_challenge` skips browser PoW challenges while
+     * still enforcing severe (`>= THRESHOLD_THROTTLE`) behavioral throttles.
      *
      * @param RequestContext       $ctx
      * @param array<string, mixed> $settings
+     * @param array<string, mixed> $options
      * @return WafVerdict|null
      */
-    public static function evaluate_client_verdict(RequestContext $ctx, array $settings = []): ?WafVerdict {
+    public static function evaluate_client_verdict(RequestContext $ctx, array $settings = [], array $options = []): ?WafVerdict {
+        $skip_pow_challenge = !empty($options['skip_pow_challenge']);
         $ip = $ctx->ip;
         if ($ip === '' || $ip === '127.0.0.1' || $ip === '::1') {
             return null;
@@ -386,6 +390,10 @@ class ThreatScoreTracker {
                 );
             }
 
+            if ($skip_pow_challenge) {
+                return null;
+            }
+
             return WafVerdict::challenge(
                 'WAF-THREAT-SCORE-UNAVAILABLE',
                 function_exists('did_action') && did_action('init')
@@ -422,6 +430,9 @@ class ThreatScoreTracker {
 
         // Tier 2: Suspicious behavioral velocity (40 <= score < 85) -> Step-up invisible WebCrypto PoW (or 429 on JSON APIs)
         if ($score >= self::THRESHOLD_POW) {
+            if ($skip_pow_challenge) {
+                return null;
+            }
             if (self::has_solved_pow_clearance($ip, $ctx->userAgent)) {
                 return null;
             }

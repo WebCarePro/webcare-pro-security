@@ -21,6 +21,7 @@ class FirewallEngine {
     public static $last_incident_id = null;
     public static $last_ref_code = null;
     public static array $wc_session_cache = [];
+    private static ?string $sapi_verified_jetpack_digest = null;
 
     /**
      * Generate a short, unambiguous Customer Support Reference Code (#WEBCARE-XXXX).
@@ -1527,7 +1528,56 @@ class FirewallEngine {
                 return false;
             }
 
-            return hash_equals($expected_sig, $signature);
+            if (!hash_equals($expected_sig, $signature)) {
+                return false;
+            }
+
+            // Compute full request-binding digest so multi-stage evaluators sharing the same request
+            // succeed without double-consuming the single-use nonce, while replays fail closed.
+            $token_key  = explode(':', $token, 2)[0] ?? '';
+            $req_digest = hash(
+                'sha256',
+                implode("\0", [
+                    $client_ip,
+                    $method,
+                    $request_uri,
+                    hash('sha256', $raw_body),
+                    $token_key,
+                    $ts_raw,
+                    $nonce,
+                    $signature,
+                ])
+            );
+
+            if ($ctx !== null && is_string($ctx->verifiedJetpackDigest) && hash_equals($ctx->verifiedJetpackDigest, $req_digest)) {
+                return true;
+            }
+
+            $is_live_http = (php_sapi_name() !== 'cli') && (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING);
+            if ($is_live_http && self::$sapi_verified_jetpack_digest !== null && hash_equals(self::$sapi_verified_jetpack_digest, $req_digest)) {
+                if ($ctx !== null) {
+                    $ctx->verifiedJetpackDigest = $req_digest;
+                }
+                return true;
+            }
+
+            if (!class_exists(AdaptiveRateLimiter::class)) {
+                return false;
+            }
+            $nonce_claim_key = hash('sha256', $token_key . '|' . $ts_raw . '|' . $nonce);
+            $claim = AdaptiveRateLimiter::claim_single_use_key_atomic('jetpack_nonce', $nonce_claim_key, 650);
+            if (empty($claim['claimed'])) {
+                return false;
+            }
+
+            if ($ctx !== null) {
+                $ctx->verifiedJetpackDigest = $req_digest;
+            }
+            if ($is_live_http) {
+                self::$sapi_verified_jetpack_digest = $req_digest;
+            }
+
+            return true;
         } catch (\Throwable $e) {
             return false;
         } finally {

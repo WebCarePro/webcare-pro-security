@@ -105,6 +105,9 @@ class RequestContext {
     /** @var bool */
     public bool $cf_proxied = false;
 
+    /** @var string|null Request-scoped cryptographic digest once Jetpack Smart Pass claims nonce */
+    public ?string $verifiedJetpackDigest = null;
+
     /**
      * Optional constructor for synthetic / test contexts.
      *

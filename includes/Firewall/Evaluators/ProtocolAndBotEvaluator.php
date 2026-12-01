@@ -108,13 +108,15 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         // Narrowly scoped strictly to cryptographically verified Jetpack requests targeting exact /xmlrpc.php:
-        // does NOT skip rate limits or protocol checks globally; only switches rate bucket away from strict
-        // 5/300s auth brute-force lockout and skips browser-oriented HTML PoW/client-hint challenges.
+        // does NOT skip ThreatScore high-threshold behavioral throttling or global rate limiting;
+        // switches rate bucket away from strict 5/300s auth brute-force lockout and skips only browser-oriented HTML PoW/client-hint checks.
         $is_verified_jetpack = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings, $ctx);
 
         // 1. Differential Threat Score & Behavioral Pre-Flight (CAF Phase 3)
-        if (!$is_verified_jetpack && !empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
-            $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings);
+        if (!empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
+            $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings, [
+                'skip_pow_challenge' => $is_verified_jetpack,
+            ]);
             if ($threat_verdict instanceof WafVerdict) {
                 return $threat_verdict;
             }
