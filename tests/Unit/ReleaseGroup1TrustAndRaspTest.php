@@ -567,4 +567,49 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
         \WebCareProScanner\Firewall\Core\BlocklistRepository::remove_blocked_ip('198.51.100.55');
         $this->assertFalse(\WebCareProScanner\Firewall\Core\CommerceVelocityGuard::check_woo_carding_lockout());
     }
+
+    public function testWooCommerceProcessLoginActivationKeyClearanceViaWpHookIsAuthorized(): void
+    {
+        RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        RuntimeSqlRaspEngine::reset_query_shape_cache();
+
+        $wpRoot   = defined('ABSPATH') ? rtrim((string) ABSPATH, '/\\') : sys_get_temp_dir();
+        $wcFile   = $wpRoot . '/wp-content/plugins/woocommerce/includes/class-wc-form-handler.php';
+        $hookFile = $wpRoot . '/wp-includes/class-wp-hook.php';
+        $wcDir    = dirname($wcFile);
+        $hookDir  = dirname($hookFile);
+        if (!is_dir($wcDir)) {
+            mkdir($wcDir, 0777, true);
+        }
+        if (!is_dir($hookDir)) {
+            mkdir($hookDir, 0777, true);
+        }
+        if (!file_exists($wcFile)) {
+            file_put_contents($wcFile, "<?php\n");
+        }
+        if (!file_exists($hookFile)) {
+            file_put_contents($hookFile, "<?php\n");
+        }
+
+        $mockUser = new class(42, 'customer42', ['customer']) extends \WP_User {
+            public string $user_pass = '$P$Bmockhash42';
+        };
+        $GLOBALS['wp_mock_users'][42] = $mockUser;
+
+        // Simulate verified signon cookie issuance inside wp_set_auth_cookie()
+        $ref = new \ReflectionProperty(RuntimeSqlRaspEngine::class, 'verified_login_users');
+        $ref->setValue(null, [42 => time()]);
+
+        // Real PHP debug_backtrace shape when WP_Hook invokes WC_Form_Handler::process_login()
+        $frames = [
+            ['file' => $wcFile, 'line' => 1247, 'class' => 'wpdb', 'function' => 'update'],
+            ['file' => $hookFile, 'line' => 324, 'class' => 'WC_Form_Handler', 'function' => 'process_login'],
+        ];
+
+        $sql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = 42";
+        $this->assertTrue(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($sql, $frames),
+            'WooCommerce process_login clearing user_activation_key via WP_Hook must not trigger UNAUTH_USERS_TABLE_MUTATION.'
+        );
+    }
 }

@@ -326,6 +326,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                 'heartbeat',
                 'rest-nonce',
                 'webcare_ast_bg_tick',
+                'webcare_form_token',
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',
                 'woocommerce_apply_coupon',

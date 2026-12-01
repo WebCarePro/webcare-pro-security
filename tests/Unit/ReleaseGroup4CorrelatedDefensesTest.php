@@ -474,4 +474,50 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         $this->assertSame('subnet', $subnet_state['scope']);
         $this->assertFalse(BlocklistRepository::is_ip_blocked($fresh_nat_peer), 'Shared /64 stuffing triggers PoW, not an IP block');
     }
+
+    public function testOwnFormTokenEndpointsAndDeclaredCrawlersDoNotFalsePositive(): void
+    {
+        // 1. AuthAndAjaxSurfaceEvaluator permits guest webcare_form_token AJAX fallback
+        $ajaxCtx = new RequestContext(
+            ip: '198.51.100.77',
+            method: 'POST',
+            uri: '/wp-admin/admin-ajax.php?action=webcare_form_token',
+            userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36',
+            queryParams: ['action' => 'webcare_form_token'],
+            formParams: ['action' => 'webcare_form_token'],
+            headers: ['referer' => 'https://example.com/contact/'],
+            server: ['REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/wp-admin/admin-ajax.php?action=webcare_form_token', 'HTTP_REFERER' => 'https://example.com/contact/'],
+        );
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = array_merge(
+            $GLOBALS['wp_mock_options']['webcareproscan_settings'] ?? [],
+            [
+                'firewall_enabled'         => true,
+                'waf_guest_ajax_policy'    => 'block',
+                'waf_strict_sec_fetch_pow' => true,
+            ]
+        );
+        SettingsManager::reset_settings_cache();
+
+        $ajaxEval = new \WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator();
+        $this->assertNull($ajaxEval->evaluate_runtime_request($ajaxCtx));
+
+        // 2. FirewallEngine::is_safe_guest_rest_mutation_route permits POST /webcare-pro-security/v1/form-token
+        $restMethod = new \ReflectionMethod(FirewallEngine::class, 'is_safe_guest_rest_mutation_route');
+        $this->assertTrue($restMethod->invoke(null, '/webcare-pro-security/v1/form-token', 'POST', []));
+        $this->assertFalse($restMethod->invoke(null, '/webcare-pro-security/v1/form-token', 'DELETE', []));
+
+        // 3. ProtocolAndBotEvaluator does not challenge declared Amazonbot crawler with WAF-SEC-FETCH-POW
+        $botCtx = new RequestContext(
+            ip: '54.243.63.52',
+            method: 'GET',
+            uri: '/sample-post/',
+            userAgent: 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot) Chrome/119.0.6045.214 Safari/537.36',
+            queryParams: [],
+            formParams: [],
+            headers: [],
+            server: ['HTTPS' => 'on', 'SERVER_PORT' => '443', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/sample-post/'],
+        );
+        $protoEval = new ProtocolAndBotEvaluator();
+        $this->assertNull($protoEval->evaluate_runtime_request($botCtx));
+    }
 }

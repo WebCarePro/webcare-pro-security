@@ -2705,8 +2705,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $wpinc_rel   = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
         $has_core_fn = false;
         foreach ($frames as $fr) {
-            $fn   = (string) ($fr['function'] ?? '');
-            $file = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
+            $fn    = (string) ($fr['function'] ?? '');
+            $class = (string) ($fr['class'] ?? '');
+            $file  = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
             if (
                 ($fn === 'wp_signon' || $fn === 'reset_password')
                 && self::matches_core_file_path($file, $wpinc_rel . '/user.php')
@@ -2716,8 +2717,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
             if (
                 $fn === 'process_login'
-                && str_ends_with($file, '/woocommerce/includes/class-wc-form-handler.php')
-                && self::is_verified_plugin_descendant($file, ['woocommerce'])
+                && (
+                    $class === 'WC_Form_Handler'
+                    || (
+                        str_ends_with($file, '/woocommerce/includes/class-wc-form-handler.php')
+                        && self::is_verified_plugin_descendant($file, ['woocommerce'])
+                    )
+                )
             ) {
                 $has_core_fn = true;
                 break;

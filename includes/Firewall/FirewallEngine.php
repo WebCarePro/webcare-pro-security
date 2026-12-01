@@ -4144,6 +4144,8 @@ class FirewallEngine {
                 // WordPress Core & Heartbeat
                 'heartbeat',
                 'rest-nonce',
+                'webcare_ast_bg_tick',
+                'webcare_form_token',
                 // WooCommerce Customer & Cart Lifecycle (Always permitted for guests regardless of session)
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_add_to_cart',
@@ -4327,6 +4329,9 @@ class FirewallEngine {
      * @return bool
      */
     private static function is_safe_guest_rest_mutation_route(string $route, string $method, array $safe_prefixes): bool {
+        if ($route === '/webcare-pro-security/v1/form-token' && $method === 'POST') {
+            return true;
+        }
         foreach ($safe_prefixes as $prefix) {
             if ($prefix === '/wp/v2/comments') {
                 // Precise boundary matching: only exact /wp/v2/comments or child paths for POST

@@ -1096,7 +1096,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
      * Excludes WebViews and embedded in-app browsers.
      */
     private static function is_modern_sec_fetch_browser_ua(string $ua): bool {
-        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome)\b/i', $ua)) {
+        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome|Amazonbot|Googlebot|Bingbot|Applebot|DuckDuckBot|GPTBot|ClaudeBot|PerplexityBot|OAI-SearchBot|YandexBot|Baiduspider|Bytespider|facebookexternalhit|Twitterbot|LinkedInBot|Slackbot)\b/i', $ua)) {
             return false;
         }
         if (preg_match('/\b(?:Chrome|Edg)\/(1\d{2})\./i', $ua)) {
