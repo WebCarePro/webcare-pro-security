@@ -14,6 +14,7 @@ use WebCareProScanner\Firewall\CAF\ThreatScoreTracker;
 use WebCareProScanner\Firewall\Core\AllowlistManager;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Firewall\OfficialCrawlerRegistry;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -132,11 +133,13 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $window = (int) ($rl_settings['window_global'] ?? AdaptiveRateLimiter::WINDOW_GLOBAL);
 
                 $decoded_uri = AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri);
+                $is_passive_wp_login_status = str_contains($decoded_uri, 'wp-login.php')
+                    && self::is_passive_wp_login_status_get($ctx, $method);
                 $is_unauth_account_post = ($method === 'POST')
                     && !self::is_authenticated_visitor($ctx)
                     && self::is_account_portal_request($ctx, $decoded_uri);
                 if (
-                    !$is_verified_jetpack && (
+                    !$is_verified_jetpack && !$is_passive_wp_login_status && (
                         str_contains($decoded_uri, 'wp-login.php') ||
                         str_contains($decoded_uri, 'xmlrpc.php') ||
                         str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
@@ -876,6 +879,43 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     }
 
     /**
+     * Identify passive post-redirect WordPress login status pages (`?checkemail=confirm`, `?loggedout=true`,
+     * `?registration=disabled`) that perform zero authentication work so legitimate users redirected after
+     * password-reset or logout do not consume brute-force velocity tokens.
+     */
+    private static function is_passive_wp_login_status_get(RequestContext $ctx, string $method): bool {
+        if (!in_array($method, ['GET', 'HEAD'], true) || !empty($ctx->formParams)) {
+            return false;
+        }
+
+        $q = $ctx->queryParams;
+        if (empty($q)) {
+            $raw_query = (string) (wp_parse_url($ctx->uri, PHP_URL_QUERY) ?? '');
+            if ($raw_query !== '') {
+                parse_str($raw_query, $q);
+            }
+        }
+        if (empty($q) || !is_array($q)) {
+            return false;
+        }
+
+        // Reject if any active authentication or token-bearing parameter is present
+        foreach (['action', 'key', 'rp_key', 'login', 'log', 'pwd'] as $active_key) {
+            if (isset($q[$active_key]) && $q[$active_key] !== '') {
+                return false;
+            }
+        }
+
+        $checkemail = isset($q['checkemail']) && is_string($q['checkemail']) ? strtolower(trim($q['checkemail'])) : '';
+        $loggedout  = isset($q['loggedout']) && is_string($q['loggedout']) ? strtolower(trim($q['loggedout'])) : '';
+        $reg_state  = isset($q['registration']) && is_string($q['registration']) ? strtolower(trim($q['registration'])) : '';
+
+        return in_array($checkemail, ['confirm', 'registered'], true)
+            || $loggedout === 'true'
+            || $reg_state === 'disabled';
+    }
+
+    /**
      * Evaluate modern Fetch Metadata (`Sec-Fetch-*`) integrity and cross-site POST consistency.
      *
      * - Authenticated `POST` requests carrying `Sec-Fetch-Site: cross-site` to sensitive admin/API
@@ -977,6 +1017,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             && (
                 BotReconDefense::is_genuine_search_engine($client_ip, $ctx->userAgent, $ctx->uri, $method)
                 || BotReconDefense::is_verified_ai_citation_bot($client_ip, $ctx->userAgent, $ctx->uri, $method)
+                || (
+                    class_exists(OfficialCrawlerRegistry::class)
+                    && BotReconDefense::is_read_only_public_crawl($ctx->uri, $method)
+                    && OfficialCrawlerRegistry::get_verified_crawler_identity($client_ip, $ctx->userAgent) !== null
+                )
             )
         ) {
             return null;

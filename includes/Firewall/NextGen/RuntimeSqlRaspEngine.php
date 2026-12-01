@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall\NextGen;
 
 use WebCareProScanner\Contracts\SecurityModuleInterface;
@@ -2174,6 +2176,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 || str_contains($origin_file, '/woocommerce/includes/data-stores/class-wc-customer-data-store')
                 || str_contains($origin_file, '/woocommerce/packages/')
                 || str_contains($origin_file, '/woocommerce/src/StoreApi/')
+                || str_contains($origin_file, '/woocommerce/src/Internal/CustomerEmailVerification/')
             );
 
         $verified_registration_slugs = [
@@ -2437,32 +2440,67 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     }
                 }
 
-                // 5A-bis. Post-login activation-key clearing inside Core wp_signon() (wp-includes/user.php):
-                // Core wp_signon() (called both by wp-login.php and WooCommerce WC_Form_Handler::process_login)
-                // clears user_activation_key = '' immediately after wp_set_auth_cookie() succeeds.
+                // 5A-bis. Post-login or verified customer email-verification activation-key clearing:
+                // Core wp_signon(), WC_Form_Handler::process_login(), and WooCommerce CustomerEmailVerification
+                // clear user_activation_key = '' on a single verified user ID.
                 if (
                     ($is_core_origin || $is_wc_origin)
                     && $pred_col === 'id'
                     && $mutated_cols === ['user_activation_key']
                     && preg_match('/^\s*`?user_activation_key`?\s*=\s*(?:\'\'|"")\s*$/i', trim($set_clause_raw))
-                    && self::is_verified_signon_activation_clear_authorized($target_uid, $frames)
+                    && (
+                        self::is_verified_signon_activation_clear_authorized($target_uid, $frames)
+                        || self::is_verified_wc_email_verification_clear_authorized($target_user, $frames)
+                    )
                 ) {
                     return true;
                 }
 
                 // 5B. Password Rehash, Verified Password Reset, or Logged-In Verified Self-Password Change:
-                if (in_array('user_pass', $mutated_cols, true) || in_array('user_activation_key', $mutated_cols, true)) {
+                // Note: Core wp_update_user() / WC_Customer_Data_Store::update() merge existing user_pass and
+                // user_activation_key fields into SET even during non-credential profile updates (e.g. checkout).
+                // Only treat user_pass / user_activation_key as credential mutations if at least one column is actually modified.
+                $alters_credential_cols = false;
+                if ($mutated_cols === ['user_pass'] || $mutated_cols === ['user_activation_key']) {
+                    // Standalone credential-only UPDATE (SET user_pass = ... or SET user_activation_key = ...)
+                    // is ALWAYS treated as a credential mutation — never as a wp_insert_user() profile update.
+                    $alters_credential_cols = true;
+                } else {
+                    if (in_array('user_pass', $mutated_cols, true)) {
+                        $written_pass  = self::extract_set_column_string_literal($set_clause_raw, 'user_pass');
+                        $existing_pass = isset($target_user->user_pass) ? (string) $target_user->user_pass : '';
+                        if ($written_pass === null || $existing_pass === '' || !hash_equals($existing_pass, $written_pass)) {
+                            $alters_credential_cols = true;
+                        }
+                    }
+                    if (!$alters_credential_cols && in_array('user_activation_key', $mutated_cols, true)) {
+                        $written_key  = self::extract_set_column_string_literal($set_clause_raw, 'user_activation_key');
+                        $existing_key = isset($target_user->user_activation_key) ? (string) $target_user->user_activation_key : null;
+                        if ($written_key === null || $existing_key === null || !hash_equals($existing_key, $written_key)) {
+                            $alters_credential_cols = true;
+                        }
+                    }
+                }
+
+                if ($alters_credential_cols) {
                     if ($is_core_origin && self::is_verified_password_mutation_authorized($target_user)) {
                         return true;
                     }
 
                     // Logged-in user changing their OWN user_pass (not another user's and not user_activation_key)
                     // ONLY after a verified authentication transition (Core wp_check_password, 2FA, WebAuthn, or opted-in SSO — NEVER cookie issuance alone).
+                    $activation_key_unchanged = !in_array('user_activation_key', $mutated_cols, true);
+                    if (!$activation_key_unchanged) {
+                        $written_key  = self::extract_set_column_string_literal($set_clause_raw, 'user_activation_key');
+                        $existing_key = isset($target_user->user_activation_key) ? (string) $target_user->user_activation_key : null;
+                        $activation_key_unchanged = ($written_key !== null && $existing_key !== null && hash_equals($existing_key, $written_key));
+                    }
+
                     if (
                         $is_logged_in
                         && $target_uid === $current_uid
-                        && $is_core_origin
-                        && !in_array('user_activation_key', $mutated_cols, true)
+                        && ($is_core_origin || $is_wc_origin)
+                        && $activation_key_unchanged
                         && !empty(self::$verified_auth_users[$current_uid])
                         && (time() - (int) self::$verified_auth_users[$current_uid]) <= 120
                     ) {
@@ -2746,6 +2784,95 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         return false;
+    }
+
+    /**
+     * Extract a single quoted string literal assigned to `$column` in a SQL `SET` clause.
+     * Fails closed (`null`) if the column is assigned via an expression, placeholder, NULL, or duplicate assignment.
+     */
+    private static function extract_set_column_string_literal(string $set_clause_raw, string $column): ?string {
+        $pattern = '/(?:^|,)\s*`?' . preg_quote($column, '/') . '`?\s*=\s*([\'"])((?:\\\\.|(?!\1).)*)\1\s*(?=,|$)/is';
+        if (preg_match_all($pattern, $set_clause_raw, $matches, PREG_SET_ORDER) !== 1) {
+            return null;
+        }
+
+        return stripslashes($matches[0][2]);
+    }
+
+    /**
+     * Authorize clearing `user_activation_key = ''` when executed inside WooCommerce's canonical
+     * `CustomerEmailVerification\VerificationController` for a non-privileged customer account.
+     *
+     * Requires:
+     * 1. Target user is strictly non-privileged (never Administrator / Shop Manager / Editor).
+     * 2. Call stack originates from verified WooCommerce `CustomerEmailVerification\VerificationController.php`.
+     * 3. Either canonical signon cookie verification already succeeded in this request (`$verified_login_users[$uid]`),
+     *    OR the target user currently holds a non-empty `user_activation_key` and the request carries a non-empty
+     *    `wc_verify_email` / `wc_verify_email_key` verification token.
+     *
+     * @param \WP_User $target_user
+     * @param array    $frames
+     * @return bool
+     */
+    private static function is_verified_wc_email_verification_clear_authorized(\WP_User $target_user, array $frames): bool {
+        $uid = (int) $target_user->ID;
+        if ($uid <= 0) {
+            return false;
+        }
+
+        if (
+            (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
+            || $target_user->has_cap('manage_options')
+            || $target_user->has_cap('administrator')
+            || $target_user->has_cap('edit_users')
+        ) {
+            return false;
+        }
+
+        $has_wc_verification_controller = false;
+        foreach ($frames as $fr) {
+            $class = ltrim((string) ($fr['class'] ?? ''), '\\');
+            $file  = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
+
+            if (
+                $file !== ''
+                && str_ends_with($file, '/woocommerce/src/Internal/CustomerEmailVerification/VerificationController.php')
+                && self::is_verified_plugin_descendant($file, ['woocommerce'])
+            ) {
+                $has_wc_verification_controller = true;
+                break;
+            }
+            if ($class === 'Automattic\\WooCommerce\\Internal\\CustomerEmailVerification\\VerificationController' && $file !== '' && self::is_verified_plugin_descendant($file, ['woocommerce'])) {
+                $has_wc_verification_controller = true;
+                break;
+            }
+        }
+
+        if (!$has_wc_verification_controller) {
+            return false;
+        }
+
+        $now = time();
+        if (!empty(self::$verified_login_users[$uid]) && ($now - (int) self::$verified_login_users[$uid]) <= 120) {
+            return true;
+        }
+
+        $existing_key = trim((string) ($target_user->user_activation_key ?? ''));
+        if ($existing_key === '') {
+            return false;
+        }
+
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- RASP verification of WooCommerce email verification token presence
+        $verify_token = '';
+        foreach (['wc_verify_email_key', 'wc_verify_email', 'verify_email'] as $param_name) {
+            if (!empty($_REQUEST[$param_name]) && is_string($_REQUEST[$param_name])) {
+                $verify_token = trim(sanitize_text_field(wp_unslash($_REQUEST[$param_name])));
+                break;
+            }
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
+
+        return $verify_token !== '' && strlen($verify_token) >= 16 && strlen($verify_token) <= 256;
     }
 
     /**

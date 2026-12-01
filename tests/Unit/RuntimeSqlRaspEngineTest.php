@@ -455,4 +455,127 @@ class RuntimeSqlRaspEngineTest extends TestCase {
             RuntimeSqlRaspEngine::reset_runtime_auth_state();
         }
     }
+
+    public function testWooCommerceCheckoutUnchangedCredentialSelfProfileUpdateAndEmailVerification(): void {
+        $abRoot       = rtrim(str_replace('\\', '/', (string) ABSPATH), '/');
+        $pluginRoot   = rtrim(str_replace('\\', '/', (string) WP_PLUGIN_DIR), '/');
+        $coreUserFile = $this->createTempFile($abRoot . '/wp-includes/user.php');
+        $wcStoreFile  = $this->createTempFile($pluginRoot . '/woocommerce/includes/data-stores/class-wc-customer-data-store.php');
+        $wcVerifyFile = $this->createTempFile($pluginRoot . '/woocommerce/src/Internal/CustomerEmailVerification/VerificationController.php');
+        $rogueFile    = $this->createTempFile($pluginRoot . '/rogue-addon/exploit.php');
+
+        $customerUid = 5101;
+        $otherUid    = 5102;
+        $adminUid    = 5103;
+
+        $customerUser = new \WP_User($customerUid, 'customer5101');
+        $customerUser->user_pass           = '$wp$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ0123';
+        $customerUser->user_activation_key = '';
+        $customerUser->roles               = ['customer'];
+
+        $otherUser = new \WP_User($otherUid, 'customer5102');
+        $otherUser->user_pass           = '$wp$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ0123';
+        $otherUser->user_activation_key = '1796000000:pendingverifytoken';
+        $otherUser->roles               = ['customer'];
+
+        $adminUser = new \WP_User($adminUid, 'admin5103');
+        $adminUser->user_pass           = '$wp$2y$10$abcdefghijklmnopqrstuuABCDEFGHIJKLMNOPQRSTUVWXYZ9999';
+        $adminUser->user_activation_key = '1796000000:admintoken';
+        $adminUser->roles               = ['administrator'];
+
+        $GLOBALS['wp_mock_users'][$customerUid] = $customerUser;
+        $GLOBALS['wp_mock_users'][$otherUid]    = $otherUser;
+        $GLOBALS['wp_mock_users'][$adminUid]    = $adminUser;
+
+        $origRequest = $_REQUEST ?? [];
+
+        try {
+            \wp_set_current_user($customerUid);
+
+            $wcCheckoutFrames = [
+                ['file' => $coreUserFile, 'function' => 'wp_insert_user'],
+                ['file' => $wcStoreFile, 'function' => 'update', 'class' => 'WC_Customer_Data_Store'],
+            ];
+            $directWcStoreFrames = [
+                ['file' => $wcStoreFile, 'function' => 'update', 'class' => 'WC_Customer_Data_Store'],
+            ];
+
+            // 1. Logged-in customer updating own profile during checkout where wp_insert_user includes unchanged user_pass & user_activation_key
+            $checkoutSelfUpdateSql = sprintf(
+                "UPDATE `wp_users` SET `user_pass` = '%s', `user_nicename` = 'customer5101', `user_email` = 'customer5101@example.com', `user_activation_key` = '', `display_name` = 'Alex Shopper' WHERE `ID` = %d",
+                $customerUser->user_pass,
+                $customerUid
+            );
+            $this->assertTrue(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($checkoutSelfUpdateSql, $wcCheckoutFrames),
+                'wp_update_user self-profile update with unchanged user_pass and user_activation_key must pass.'
+            );
+            $this->assertTrue(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($checkoutSelfUpdateSql, $directWcStoreFrames),
+                'Direct WC_Customer_Data_Store::update() self-profile update with unchanged credentials must pass.'
+            );
+
+            // 2. Altered user_pass without verified auth transition MUST remain blocked
+            $tamperedPassSql = sprintf(
+                "UPDATE `wp_users` SET `user_pass` = '%s', `display_name` = 'Alex Shopper' WHERE `ID` = %d",
+                '$wp$2y$10$TAMPEREDPASSWORDHASH00000000000000000000000000000000',
+                $customerUid
+            );
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($tamperedPassSql, $wcCheckoutFrames),
+                'Changing user_pass without a verified password/2FA/WebAuthn transition must fail closed.'
+            );
+
+            // 3. Cross-user customer mutation MUST remain blocked even if user_pass matches target's hash
+            $crossUserSql = sprintf(
+                "UPDATE `wp_users` SET `user_pass` = '%s', `display_name` = 'Hijacked' WHERE `ID` = %d",
+                $otherUser->user_pass,
+                $otherUid
+            );
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($crossUserSql, $wcCheckoutFrames),
+                'Cross-user profile update by a logged-in customer must always be blocked.'
+            );
+
+            // 4. WooCommerce CustomerEmailVerification\VerificationController clearing user_activation_key = ''
+            \wp_set_current_user(0);
+            $_REQUEST['wc_verify_email_key'] = 'a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6';
+
+            $verifyClearSql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = {$otherUid}";
+            $wcVerifyFrames = [
+                [
+                    'file'     => $wcVerifyFile,
+                    'function' => 'maybe_verify_customer_email',
+                    'class'    => 'Automattic\\WooCommerce\\Internal\\CustomerEmailVerification\\VerificationController',
+                ],
+            ];
+            $this->assertTrue(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
+                'Verified WooCommerce CustomerEmailVerification clearing user_activation_key on non-privileged customer must pass.'
+            );
+
+            // 5. Email verification clear MUST reject administrator targets, missing tokens, and non-WC callers
+            $adminClearSql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = {$adminUid}";
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($adminClearSql, $wcVerifyFrames),
+                'Privileged administrator accounts must never have user_activation_key cleared via guest email verification.'
+            );
+
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, [['file' => $rogueFile, 'function' => 'verify']]),
+                'Non-WooCommerce plugin files must never inherit CustomerEmailVerification authority.'
+            );
+
+            unset($_REQUEST['wc_verify_email_key']);
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
+                'Clearing user_activation_key without signon verification or a verification token must fail closed.'
+            );
+        } finally {
+            $_REQUEST = $origRequest;
+            \wp_set_current_user(0);
+            unset($GLOBALS['wp_mock_users'][$customerUid], $GLOBALS['wp_mock_users'][$otherUid], $GLOBALS['wp_mock_users'][$adminUid]);
+            RuntimeSqlRaspEngine::reset_runtime_auth_state();
+        }
+    }
 }

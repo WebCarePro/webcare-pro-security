@@ -329,8 +329,8 @@ final class ViolationResponder {
             : $t('Your connection was temporarily held to protect this website against automated abusive traffic or repeated invalid requests.');
 
         $appeal_text = $is_warning
-            ? $t('Are you a legitimate visitor or customer experiencing an issue? You can reach out directly with this code and we will resolve it immediately.')
-            : $t('Are you a legitimate customer having trouble checking out or logging in? Share this code with the site owner or support team to restore access in 1 click.');
+            ? $t('Are you a legitimate visitor or customer experiencing an issue? Share this reference code with the site owner or support contact to resolve it right away.')
+            : $t('Are you a legitimate customer having trouble checking out or logging in? Share this code with the site owner or support contact to restore access in 1 click.');
 
         // Strike counter indicator for progressive warnings
         $strike_html = '';
@@ -342,7 +342,7 @@ final class ViolationResponder {
                 '<span>%1$s %2$d / %3$d</span>' .
                 '<span>%4$d %5$s</span>' .
                 '</div>' .
-                '<div style="width:100%; height:6px; background:#fef3c7; border-radius:3px; overflow:hidden;">' .
+                '<div style="width:100%%; height:6px; background:#fef3c7; border-radius:3px; overflow:hidden;">' .
                 '<div style="width:%6$d%%; height:100%%; background:#f59e0b; border-radius:3px;"></div>' .
                 '</div>' .
                 '</div>',

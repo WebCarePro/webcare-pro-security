@@ -487,11 +487,18 @@ class BotReconDefense {
      */
     public static function is_read_only_public_crawl(?string $request_uri = null, ?string $method = null): bool {
         $req_method = strtoupper($method ?? (isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET'));
+        $raw_uri    = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
+
+        // Stateless lazy anti-spam token fetch triggered automatically when JS-capable crawlers
+        // (Google WRS, Bingbot, meta-webindexer, Sogou) render public pages containing forms.
+        if ($req_method === 'POST' && self::is_stateless_public_form_token_request($raw_uri)) {
+            return true;
+        }
+
         if (!in_array($req_method, ['GET', 'HEAD', 'OPTIONS'], true)) {
             return false;
         }
 
-        $raw_uri = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
         $uri     = strtolower($raw_uri);
         $path    = (string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri);
         $query   = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?: (isset($_SERVER['QUERY_STRING']) ? strtolower(sanitize_text_field(wp_unslash($_SERVER['QUERY_STRING']))) : ''));
@@ -544,6 +551,77 @@ class BotReconDefense {
         }
 
         return true;
+    }
+
+    /**
+     * Check whether a POST request strictly targets WebCare Pro's stateless lazy form-token minting
+     * endpoint (`/wp-json/webcare-pro-security/v1/form-token` or `admin-ajax.php?action=webcare_form_token`),
+     * rejecting any multi-action override or path traversal attempt.
+     */
+    public static function is_stateless_public_form_token_request(string $raw_uri): bool {
+        $clean_uri = str_replace(["\0", "\r", "\n"], '', $raw_uri);
+        if (str_contains($clean_uri, '..') || str_contains(rawurldecode($clean_uri), '..')) {
+            return false;
+        }
+
+        $path_raw   = (string) (wp_parse_url($clean_uri, PHP_URL_PATH) ?: $clean_uri);
+        $query_raw  = (string) (wp_parse_url($clean_uri, PHP_URL_QUERY) ?: (isset($_SERVER['QUERY_STRING']) ? sanitize_text_field(wp_unslash((string) $_SERVER['QUERY_STRING'])) : ''));
+        $norm_path  = '/' . ltrim(strtolower(rawurldecode($path_raw)), '/');
+        $trim_path  = rtrim($norm_path, '/');
+
+        // 1. Canonical REST endpoint: POST /wp-json/webcare-pro-security/v1/form-token (including subdirectory installs)
+        if (
+            $trim_path === '/wp-json/webcare-pro-security/v1/form-token'
+            || str_ends_with($trim_path, '/wp-json/webcare-pro-security/v1/form-token')
+        ) {
+            return true;
+        }
+
+        // 2. Plain-permalink REST endpoint: ?rest_route=/webcare-pro-security/v1/form-token
+        if (($trim_path === '' || $trim_path === '/' || str_ends_with($trim_path, '/index.php')) && $query_raw !== '') {
+            parse_str($query_raw, $q_params);
+            if (isset($q_params['rest_route']) && is_string($q_params['rest_route'])) {
+                $rest_route = '/' . trim(strtolower($q_params['rest_route']), '/');
+                if ($rest_route === '/webcare-pro-security/v1/form-token') {
+                    return true;
+                }
+            }
+        }
+
+        // 3. Fallback Admin-AJAX endpoint: POST /wp-admin/admin-ajax.php?action=webcare_form_token
+        // Must have both query and POST `action` (if present) strictly equal to `webcare_form_token` so POST body cannot override query `action`.
+        if ($trim_path === '/wp-admin/admin-ajax.php' || str_ends_with($trim_path, '/wp-admin/admin-ajax.php')) {
+            $q_action = '';
+            if ($query_raw !== '') {
+                parse_str($query_raw, $q_params);
+                if (isset($q_params['action'])) {
+                    if (!is_string($q_params['action'])) {
+                        return false;
+                    }
+                    $q_action = strtolower(trim($q_params['action']));
+                }
+            }
+
+            // phpcs:disable WordPress.Security.NonceVerification.Missing -- Pre-auth crawler read-only check verifying exact stateless token action
+            $post_action = '';
+            if (isset($_POST['action'])) {
+                if (!is_string($_POST['action'])) {
+                    // phpcs:enable WordPress.Security.NonceVerification.Missing
+                    return false;
+                }
+                $post_action = strtolower(trim(sanitize_text_field(wp_unslash($_POST['action']))));
+            }
+            // phpcs:enable WordPress.Security.NonceVerification.Missing
+
+            if ($q_action !== '' && $post_action !== '' && $q_action !== $post_action) {
+                return false;
+            }
+
+            $effective_action = $post_action !== '' ? $post_action : $q_action;
+            return $effective_action === 'webcare_form_token';
+        }
+
+        return false;
     }
 
     /**

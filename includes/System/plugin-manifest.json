@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-01T20:01:18.422Z",
+  "generated_at": "2026-12-01T23:14:27.976Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -512,8 +512,8 @@
       "size": 89537
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "f54ee1d2ca7130be9bda9b53ea60b476f5c399824c3f6a028d959be8592afd2d",
-      "size": 74316
+      "sha256": "ea6e43510c3cded085624229701d755282aabda4932dad6cbfadc49f53e7d45f",
+      "size": 78219
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "4b2c30b47e6b94d6a63c14fc99590ca790cb905648dc7ab81bbc204b4763ec6b",
@@ -620,8 +620,8 @@
       "size": 10110
     },
     "includes/Firewall/Core/ViolationResponder.php": {
-      "sha256": "ad7a0ad0a99b22f4b403b8a840599397bdcca1e3c8b1052eb43b2359782bd539",
-      "size": 62289
+      "sha256": "01ca3099b01722748ed81a1ea56185eb059c5725efd66b4f15ada3162a62b544",
+      "size": 62306
     },
     "includes/Firewall/Core/WafVaultManager.php": {
       "sha256": "2c0ce8c1fcaf8900f0f4117f1e638311e2411ed771f0daeea88bc4db8930ca0a",
@@ -684,8 +684,8 @@
       "size": 11642
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "97c986eec6d600475c4759e959febc7bec09d96f86003dde0644aa351142b55a",
-      "size": 57484
+      "sha256": "5564c77cf6d7f3426f712e2465cac7f9aa4f9798fad31fc4ab9d434a3a95d131",
+      "size": 59715
     },
     "includes/Firewall/FirewallEngine.php": {
       "sha256": "8abffcf8fcf8ec19312cac9552d437670057aee38196b9cf254a69d77cab16cf",
@@ -716,8 +716,8 @@
       "size": 15973
     },
     "includes/Firewall/MicroWafCompiler.php": {
-      "sha256": "a5da7c5c6d04da2370f282ca93f61446fab036e3c93fd69a5ee56524dc0213b3",
-      "size": 171030
+      "sha256": "ef073adbed57503e39e77150814cdfd98d91b3b626667028492a7c3f3ff57b81",
+      "size": 172979
     },
     "includes/Firewall/NextGen/CheckoutSkimmerSentinel.php": {
       "sha256": "452eab2134888a51f5e9d0473cf90ba0ff4650055e3d46256efdf4f8b5e42a69",
@@ -736,8 +736,8 @@
       "size": 21068
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "d5dd34534aeee55d534859c397ac530934d63ef32a2a9a48dff788b7d1480040",
-      "size": 131345
+      "sha256": "ec0afd27f16ea75efd7006e80a25c5ff787a4bfb060f23d61dd2fd774331bb79",
+      "size": 138159
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "6fb903f1e5f4f42372718156306b49c49f52eef97d3826a09d95e17c5bd70da6",

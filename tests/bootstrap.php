@@ -430,7 +430,13 @@ if (!class_exists('WP_User')) {
     class WP_User {
         public int $ID = 0;
         public string $user_login = '';
+        public string $user_pass = '';
+        public string $user_nicename = '';
         public string $user_email = '';
+        public string $user_url = '';
+        public string $user_registered = '';
+        public string $user_activation_key = '';
+        public int $user_status = 0;
         public string $display_name = '';
         public array $roles = [];
         public array $allcaps = [];

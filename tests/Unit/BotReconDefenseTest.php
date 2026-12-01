@@ -58,4 +58,73 @@ class BotReconDefenseTest extends TestCase {
         $isValid = BotReconDefense::verify_pow_solution($prevChallenge, (string) $nonce, $ip, $ua);
         $this->assertTrue($isValid, 'Valid PoW solution from previous window (window - 1) must be accepted during rollover.');
     }
+
+    public function testCrawlerStatelessFormTokenEndpointsAllowedWhileStateMutationsBlocked(): void {
+        $origPost = $_POST;
+        try {
+            $crawlerUa = 'Mozilla/5.0 (compatible; meta-webindexer/1.1; +https://developers.facebook.com/docs/sharing/webmasters/crawler)';
+
+            // 1. Canonical REST form-token POST allowed for JS-rendering crawlers
+            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/wp-json/webcare-pro-security/v1/form-token', 'POST'));
+            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/?rest_route=/webcare-pro-security/v1/form-token', 'POST'));
+            $this->assertNull(BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-json/webcare-pro-security/v1/form-token', 'POST'));
+
+            // 2. Fallback admin-ajax.php?action=webcare_form_token POST allowed
+            $_POST = ['action' => 'webcare_form_token'];
+            $this->assertTrue(BotReconDefense::is_read_only_public_crawl('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+            $this->assertNull(BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+
+            // 3. Action-override smuggling (?action=webcare_form_token with POST action=heartbeat) MUST be blocked
+            $_POST = ['action' => 'heartbeat'];
+            $this->assertFalse(BotReconDefense::is_read_only_public_crawl('/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST'));
+            $smuggled = BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-admin/admin-ajax.php?action=webcare_form_token', 'POST');
+            $this->assertIsArray($smuggled);
+            $this->assertSame('BOT-CRAWLER-MUTATION-BLOCKED', $smuggled['id'] ?? null);
+
+            // 4. Other REST/login POSTs from crawlers MUST remain blocked
+            $_POST = [];
+            $loginPost = BotReconDefense::inspect_bot('163.70.128.15', $crawlerUa, [], '/wp-login.php', 'POST');
+            $this->assertIsArray($loginPost);
+            $this->assertSame('BOT-CRAWLER-MUTATION-BLOCKED', $loginPost['id'] ?? null);
+        } finally {
+            $_POST = $origPost;
+        }
+    }
+
+    public function testProgressiveWarningBlockPageRendersWithoutSprintfValueError(): void {
+        $origServer = $_SERVER;
+        try {
+            $_SERVER['REQUEST_METHOD']  = 'POST';
+            $_SERVER['REQUEST_URI']     = '/contact/';
+            $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36';
+
+            $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+            $settings['waf_enable_progressive_warnings'] = true;
+            update_option('webcareproscan_settings', $settings);
+
+            $rule = [
+                'id'          => 'RATE-LIMIT-GLOBAL-BURST',
+                'name'        => 'Traffic Velocity Checkpoint',
+                'category'    => 'Rate Limiting',
+                'description' => 'Unusual burst detected.',
+                'is_warning'  => true,
+                'strike_info' => [
+                    'strike'            => 1,
+                    'max_strikes'       => 4,
+                    'is_terminal_ban'   => false,
+                    'remaining_strikes' => 3,
+                ],
+            ];
+
+            ob_start();
+            \WebCareProScanner\Firewall\Core\ViolationResponder::render_block_page($rule, '192.0.2.44', 'WEBCARE-TESTWARN');
+            $html = (string) ob_get_clean();
+
+            $this->assertStringContainsString('Security Warning Level:', $html);
+            $this->assertStringContainsString('width:100%; height:6px;', $html);
+            $this->assertStringContainsString('width:25%; height:100%;', $html);
+        } finally {
+            $_SERVER = $origServer;
+        }
+    }
 }
