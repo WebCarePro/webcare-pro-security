@@ -522,9 +522,9 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         // 7. Check Bot Recon Defense & AI Scraper Shield
         if (class_exists(BotReconDefense::class) && trim($ctx->userAgent) !== '') {
             $ua = $ctx->userAgent;
-            $is_legit_search = BotReconDefense::is_genuine_search_engine($client_ip, $ua);
+            $is_legit_search = BotReconDefense::is_genuine_search_engine($client_ip, $ua, $request_uri, $method);
             if (!$is_legit_search) {
-                $bot_rule = BotReconDefense::inspect_bot($client_ip, $ua, $settings);
+                $bot_rule = BotReconDefense::inspect_bot($client_ip, $ua, $settings, $request_uri, $method);
                 if ($bot_rule !== null && is_array($bot_rule)) {
                     $rule_id = (string) ($bot_rule['id'] ?? 'WAF-BOT-DEFENSE');
                     $rule_desc = (string) ($bot_rule['description'] ?? $bot_rule['name'] ?? 'Malicious scraper or unverified bot rejected.');

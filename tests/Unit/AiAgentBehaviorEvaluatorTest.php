@@ -224,4 +224,118 @@ final class AiAgentBehaviorEvaluatorTest extends TestCase {
         $this->assertNotNull($postVerdict, 'Crawler CIDR exemption must never bypass AI agent checks on POST requests.');
         $this->assertSame('WAF-AI-AGENT-STEPUP', $postVerdict->ruleId);
     }
+
+    public function test_verified_meta_and_known_search_engines_pass_high_velocity_get_while_spoofed_ips_and_training_bots_do_not(): void {
+        \WebCareProScanner\Firewall\OfficialCrawlerRegistry::set_cache_for_testing(null);
+        $_SERVER['HTTPS'] = 'on';
+
+        // 1. Verified Meta meta-webindexer/1.1 & facebookexternalhit/1.1 over IPv6/IPv4 pass even across 50 rapid GET hits
+        $metaWebIndexerUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))';
+        for ($i = 0; $i < 50; $i++) {
+            $metaCtx = new RequestContext(
+                ip: '2a03:2880:f80e:69::',
+                method: 'GET',
+                uri: '/course-topic-' . $i . '/',
+                userAgent: $metaWebIndexerUa,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/course-topic-' . $i . '/']
+            );
+            $this->assertNull($this->evaluator->evaluate_runtime_request($metaCtx), 'Verified Meta IPv6 meta-webindexer GET crawl must never be challenged.');
+        }
+
+        // 2. Verified global search engines & major link-preview crawlers pass cleanly on read-only public crawls
+        $verifiedCrawlers = [
+            ['31.13.24.10', 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)'],
+            ['2a03:2880:f80e:2::', 'meta-externalfetcher/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)'],
+            ['66.249.66.1', 'Mozilla/5.0 (Linux; Android 6.0.1; Nexus 5X Build/MMB29P) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Mobile Safari/537.36 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)'],
+            ['157.55.39.10', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/145.0.0.0 Safari/537.36'],
+            ['2603:1030::10', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/145.0.0.0 Safari/537.36'],
+            ['17.241.208.161', 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15 (Applebot/0.1; +http://www.apple.com/go/applebot)'],
+            ['104.43.54.127', 'Mozilla/5.0 (compatible; DuckDuckBot-Https/1.1; https://duckduckgo.com/duckduckbot)'],
+            ['104.43.54.127', 'Mozilla/5.0 (compatible; DuckAssistBot/1.0; +https://duckduckgo.com/duckassistbot)'],
+            ['5.255.253.77', 'Mozilla/5.0 (compatible; YandexBot/3.0; +http://yandex.com/bots) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0'],
+            ['180.76.15.14', 'Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)'],
+            ['77.75.76.1', 'Mozilla/5.0 (compatible; SeznamBot/4.0; +http://napoveda.seznam.cz/en/seznambot-intro/) Chrome/140.0.0.0'],
+            ['37.72.32.10', 'Mozilla/5.0 (compatible; Qwantify/2.4w; +https://www.qwant.com/)'],
+            ['5.102.173.66', 'Mozilla/5.0 (compatible; MojeekBot/0.11; +https://www.mojeek.com/bot.html)'],
+            ['20.169.77.10', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko); compatible; OAI-SearchBot/1.0; +https://openai.com/searchbot'],
+            ['160.79.104.50', 'Mozilla/5.0 (compatible; Claude-SearchBot/1.0; +https://www.anthropic.com)'],
+            ['107.20.236.150', 'Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; PerplexityBot/1.0; +https://perplexity.ai/perplexitybot)'],
+            ['209.140.188.10', 'Mozilla/5.0 (compatible; Pinterestbot/1.0; +https://www.pinterest.com/bot.html)'],
+            ['108.174.10.10', 'LinkedInBot/1.0 (compatible; Mozilla/5.0; Apache-HttpClient +http://www.linkedin.com)'],
+            ['199.16.156.10', 'Twitterbot/1.0'],
+            ['149.154.160.10', 'TelegramBot (like TwitterBot)'],
+        ];
+
+        foreach ($verifiedCrawlers as [$ip, $ua]) {
+            $ctx = new RequestContext(
+                ip: $ip,
+                method: 'GET',
+                uri: '/public-article/',
+                userAgent: $ua,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/public-article/']
+            );
+            $this->assertNull($this->evaluator->evaluate_runtime_request($ctx), "Verified crawler {$ua} from {$ip} must pass.");
+        }
+
+        // 3. Spoofed meta-webindexer/1.1 from unverified IP 198.51.100.91 is NOT exempted under high velocity
+        $spoofedIp = '198.51.100.91';
+        $lastVerdict = null;
+        for ($i = 0; $i < 30; $i++) {
+            $spoofCtx = new RequestContext(
+                ip: $spoofedIp,
+                method: 'GET',
+                uri: '/scrape-page-' . $i . '/',
+                userAgent: $metaWebIndexerUa,
+                server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'GET', 'REQUEST_URI' => '/scrape-page-' . $i . '/']
+            );
+            $lastVerdict = $this->evaluator->evaluate_runtime_request($spoofCtx);
+        }
+        $this->assertNotNull($lastVerdict, 'Spoofed meta-webindexer from unverified IP must not receive crawler exemption.');
+        $this->assertSame('WAF-CRAWLER-VELOCITY-THROTTLE', $lastVerdict->ruleId);
+
+        // 4. Verified Meta IP attempting POST or /wp-login.php is NEVER exempted
+        $metaPostCtx = new RequestContext(
+            ip: '2a03:2880:f80e:69::',
+            method: 'POST',
+            uri: '/wp-comments-post.php',
+            userAgent: $metaWebIndexerUa,
+            server: ['HTTPS' => 'on', 'REQUEST_METHOD' => 'POST', 'REQUEST_URI' => '/wp-comments-post.php']
+        );
+        $metaPostVerdict = $this->evaluator->evaluate_runtime_request($metaPostCtx);
+        $this->assertNotNull($metaPostVerdict, 'POST request claiming meta-webindexer must never be exempted.');
+        $this->assertSame('WAF-AI-AGENT-STEPUP', $metaPostVerdict->ruleId);
+
+        $botMutation = \WebCareProScanner\Firewall\BotReconDefense::inspect_bot(
+            '2a03:2880:f80e:69::',
+            $metaWebIndexerUa,
+            ['waf_block_fake_bots' => true],
+            '/wp-login.php',
+            'GET'
+        );
+        $this->assertIsArray($botMutation);
+        $this->assertSame('BOT-CRAWLER-MUTATION-BLOCKED', $botMutation['id']);
+
+        // 5. AI foundation-model training bots (meta-externalagent, Applebot-Extended) do NOT qualify as search crawlers
+        $this->assertFalse(
+            \WebCareProScanner\Firewall\OfficialCrawlerRegistry::is_verified_search_or_preview_crawler(
+                '2a03:2880:f80e:69::',
+                'meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)'
+            )
+        );
+        $this->assertFalse(
+            \WebCareProScanner\Firewall\OfficialCrawlerRegistry::is_verified_search_or_preview_crawler(
+                '17.241.208.161',
+                'Mozilla/5.0 (Applebot-Extended/0.1; +http://www.apple.com/go/applebot)'
+            )
+        );
+        $blockedTraining = \WebCareProScanner\Firewall\BotReconDefense::inspect_bot(
+            '2a03:2880:f80e:69::',
+            'meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)',
+            ['waf_block_ai_scrapers' => true],
+            '/public-article/',
+            'GET'
+        );
+        $this->assertIsArray($blockedTraining);
+        $this->assertSame('BOT-AI-SCRAPER-BLOCKED', $blockedTraining['id']);
+    }
 }

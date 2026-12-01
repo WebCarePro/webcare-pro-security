@@ -128,20 +128,23 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             }
         }
 
-        // 3. Exemption: Genuine reverse-DNS / official CIDR verified search & shopping crawlers on read-only crawls
-        if (in_array($ctx->method, ['GET', 'HEAD', 'OPTIONS'], true)) {
+        // 3. Exemption: Genuine reverse-DNS / official CIDR verified search, citation & social-preview crawlers on read-only public crawls
+        $is_read_only_crawl = class_exists(BotReconDefense::class)
+            ? BotReconDefense::is_read_only_public_crawl($ctx->uri, $ctx->method)
+            : in_array($ctx->method, ['GET', 'HEAD', 'OPTIONS'], true);
+
+        if ($is_read_only_crawl) {
+            $allow_citations = !array_key_exists('waf_ai_allow_search_citations', $settings) || !empty($settings['waf_ai_allow_search_citations']);
             if (class_exists(BotReconDefense::class)) {
-                if (BotReconDefense::is_genuine_search_engine($ctx->ip, $ua)) {
+                if (BotReconDefense::is_genuine_search_engine($ctx->ip, $ua, $ctx->uri, $ctx->method)) {
                     return null;
                 }
-                if (!empty($settings['waf_ai_allow_search_citations'])) {
-                    if (BotReconDefense::is_verified_ai_citation_bot($ctx->ip, $ua)) {
-                        return null;
-                    }
+                if ($allow_citations && BotReconDefense::is_verified_ai_citation_bot($ctx->ip, $ua, $ctx->uri, $ctx->method)) {
+                    return null;
                 }
             }
             if (class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')) {
-                if (\WebCareProScanner\Firewall\OfficialCrawlerRegistry::get_verified_crawler_identity($ctx->ip, $ua) !== null) {
+                if (\WebCareProScanner\Firewall\OfficialCrawlerRegistry::is_verified_search_or_preview_crawler($ctx->ip, $ua, $allow_citations)) {
                     return null;
                 }
             }
@@ -190,7 +193,10 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             // iOS privacy browsers (Aloha, DuckDuckGo, Focus, GSA), Samsung/UC mobile browsers,
             // and older browser milestones (Chrome/Firefox < 90, Safari < 16.4) legitimately omit Sec-Fetch-*.
             $is_inapp_or_privacy_browser = preg_match('/\b(?:FBAN|FBAV|Instagram|BytedanceWebview|TikTok|Line\/|Snapchat|LinkedInApp|MicroMessenger|Pinterest|AlohaBrowser|Ddg|DuckDuckGo|GSA|FxiOS|CriOS|EdgiOS|Focus|Klar|UCBrowser|SamsungBrowser|Whale)\b/i', $ua) === 1;
-            $is_declared_crawler = preg_match('/\b(?:PetalBot|Bytespider|Sogou|YandexBot|Baiduspider|SemrushBot|AhrefsBot|DotBot|MJ12bot|BLEXBot|AdsBot-Google|Mediapartners-Google|Google-InspectionTool|GoogleOther|Applebot|BingPreview|facebookexternalhit|meta-externalagent|Twitterbot|LinkedInBot|Slackbot|WhatsApp)\b/i', $ua) === 1;
+            // Only skip Sec-Fetch-* for crawlers already governed by SubnetSwarmGuard/AI_SCRAPERS or non-browser chat expanders.
+            // Search & social crawlers (Googlebot, Bingbot, Applebot, meta-webindexer, facebookexternalhit, etc.) MUST pass
+            // authoritative CIDR/FCrDNS verification in Step 3 above; unverified spoofed IPs do NOT get a UA-only Sec-Fetch-* exemption.
+            $is_declared_crawler = preg_match('/\b(?:PetalBot|Bytespider|SemrushBot|AhrefsBot|DotBot|MJ12bot|BLEXBot|meta-externalagent|GPTBot|ClaudeBot|Slackbot|Discordbot|WhatsApp)\b/i', $ua) === 1;
 
             $supports_sec_fetch = false;
             if (preg_match('/Chrome\/(\d+)\./i', $ua, $cm)) {
@@ -381,9 +387,9 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                 ? __('Browser integrity validation required (signals: %s).', 'webcare-pro-security')
                 : 'Browser integrity validation required (signals: %s).';
 
-            // Check if this is an API / REST / AJAX call or a declared non-JS crawler (which cannot solve WebCrypto PoW)
+            // Check if this is an API / REST / AJAX call or a declared non-JS crawler on a read-only crawl (which cannot solve WebCrypto PoW)
             $is_api_or_rest = str_contains($ctx->uri, '/wp-json/') || str_contains($ctx->uri, 'rest_route=') || (function_exists('wp_doing_ajax') && wp_doing_ajax());
-            $is_non_js_crawler = $ua !== '' && preg_match('/\b(?:PetalBot|Bytespider|Sogou|YandexBot|Baiduspider|SemrushBot|AhrefsBot|DotBot|MJ12bot|BLEXBot)\b/i', $ua) === 1;
+            $is_non_js_crawler = $is_read_only_crawl && $ua !== '' && preg_match('/\b(?:PetalBot|Bytespider|Sogou|YandexBot|YandexImages|YandexMobileBot|Baiduspider|SemrushBot|AhrefsBot|DotBot|MJ12bot|BLEXBot|Googlebot|AdsBot-Google|Mediapartners-Google|Google-InspectionTool|GoogleOther|Storebot-Google|Bingbot|AdIdxBot|BingPreview|MSNBot|Applebot|DuckDuckBot|DuckAssistBot|Slurp|SeznamBot|Qwantify|Qwantbot|MojeekBot|Yeti|NaverBot|Bravebot|Amazonbot|YouBot|OAI-SearchBot|Claude-SearchBot|PerplexityBot|meta-webindexer|meta-externalfetcher|meta-externalagent|facebookexternalhit|facebookcatalog|Facebot|Pinterestbot|LinkedInBot|Twitterbot|TelegramBot|Slackbot|Discordbot)\b/i', $ua) === 1;
             if ($is_api_or_rest || $is_non_js_crawler) {
                 // Return lightweight 429 rate limit verdict instead of rendering HTML PoW challenge
                 return new WafVerdict(

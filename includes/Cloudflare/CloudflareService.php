@@ -1460,13 +1460,19 @@ class CloudflareService {
                 return ['success' => false, 'message' => sprintf(__('Safety Guard: IP %s belongs to server origin, administrator, or active whitelist; cannot ban.', 'webcare-pro-security'), $ip)];
             }
 
-            // CRITICAL SAFETY GUARD: Immutable protection for verified search engine crawlers (Googlebot, Bingbot).
+            // CRITICAL SAFETY GUARD: Immutable protection for verified search engine & official crawlers.
             // Never push legitimate search crawler IPs to Cloudflare Edge IP block rules.
             if (class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
                 $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
+                $is_verified_registry_crawler = class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')
+                    && \WebCareProScanner\Firewall\OfficialCrawlerRegistry::is_verified_search_or_preview_crawler($check_ip, $ua);
                 if (\WebCareProScanner\Firewall\BotReconDefense::is_genuine_search_engine($check_ip, $ua) ||
+                    $is_verified_registry_crawler ||
                     \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'googlebot') ||
-                    \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'bingbot')) {
+                    \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'bingbot') ||
+                    \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'applebot') ||
+                    \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'duckduckbot') ||
+                    \WebCareProScanner\Firewall\BotReconDefense::is_search_bot_in_official_cidrs($check_ip, 'meta-crawler')) {
                     // translators: %s: IP address
                     return ['success' => false, 'message' => sprintf(__('Safety Guard: IP %s is a verified legitimate search crawler (Googlebot / Bingbot) and cannot be blocked.', 'webcare-pro-security'), $ip)];
                 }

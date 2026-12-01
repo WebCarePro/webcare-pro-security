@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall;
 
 use WebCareProScanner\System\SettingsManager;
@@ -12,13 +14,13 @@ if (!defined('ABSPATH')) {
  *
  * Provides:
  * 1. Fake Search Engine Crawler Detection:
- *    Detects requests claiming to be Googlebot, Bingbot, Yahoo Slurp, or DuckDuckBot.
- *    Validates authenticity via reverse DNS lookup (PTR) followed by forward DNS confirmation (A/AAAA).
+ *    Detects requests claiming to be Googlebot, Bingbot, Applebot, Yahoo Slurp, DuckDuckBot, Yandex, Baidu, etc.
+ *    Validates authenticity via official vendor CIDRs and reverse DNS lookup (PTR) followed by forward DNS confirmation (A/AAAA).
  *    Results are transiently cached for 24 hours to prevent repeated DNS resolution overhead.
- *    Any crawler impersonating genuine search engines is blocked as an adversarial reconnaissance probe.
+ *    Any crawler impersonating genuine FCrDNS search engines is blocked as an adversarial reconnaissance probe.
  *
  * 2. AI Scraper & Unethical Harvester Shield:
- *    Identifies and blocks aggressive AI model scrapers (e.g. GPTBot, CCBot, Bytespider, ClaudeBot, PerplexityBot).
+ *    Identifies and blocks aggressive AI model scrapers (e.g. GPTBot, CCBot, Bytespider, ClaudeBot, meta-externalagent).
  *
  * 3. Dynamic Virtual robots.txt Ingestion:
  *    Automatically injects standard Disallow directives for AI scrapers into WordPress virtual robots.txt.
@@ -26,7 +28,7 @@ if (!defined('ABSPATH')) {
 class BotReconDefense {
 
     /**
-     * Map of supported search engine bots and their authorized host suffixes.
+     * Map of supported search engine, indexing & social link-preview crawlers and their authorized FCrDNS host suffixes.
      */
     private const SEARCH_BOTS = [
         'googlebot'             => ['googlebot.com', 'google.com'],
@@ -36,16 +38,82 @@ class BotReconDefense {
         'google-inspectiontool' => ['googlebot.com', 'google.com'],
         'googleother'           => ['googlebot.com', 'google.com'],
         'storebot-google'       => ['googlebot.com', 'google.com'],
+        'google-read-aloud'     => ['googlebot.com', 'google.com'],
+        'feedfetcher-google'    => ['googlebot.com', 'google.com'],
         'bingbot'               => ['search.msn.com', 'bing.com'],
         'adidxbot'              => ['search.msn.com', 'bing.com'],
+        'bingpreview'           => ['search.msn.com', 'bing.com'],
+        'msnbot'                => ['search.msn.com', 'bing.com'],
         'applebot'              => ['applebot.apple.com', 'apple.com'],
-        'slurp'                 => ['crawl.yahoo.net', 'yahoo.com'],
+        'slurp'                 => ['crawl.yahoo.net', 'yahoo.com', 'yahoodns.net'],
         'duckduckbot'           => ['duckduckgo.com'],
         'yandex'                => ['yandex.ru', 'yandex.net', 'yandex.com'],
         'baiduspider'           => ['baidu.com', 'baidu.jp'],
-        'oai-searchbot'         => ['openai.com'],
-        'perplexitybot'         => ['perplexity.ai'],
-        'claude-searchbot'      => ['anthropic.com'],
+        'seznambot'             => ['seznam.cz'],
+        'qwantify'              => ['qwant.com'],
+        'qwantbot'              => ['qwant.com'],
+        'bleriot'               => ['qwant.com'],
+        'mojeekbot'             => ['mojeek.com'],
+        'yeti/'                 => ['naver.com', 'naver.jp'],
+        'naverbot'              => ['naver.com', 'naver.jp'],
+        'sogou web spider'      => ['sogou.com'],
+        'sogou inst spider'     => ['sogou.com'],
+        'sogou pic spider'      => ['sogou.com'],
+        'bravebot'              => ['brave.com'],
+        'ecosia'                => ['ecosia.org'],
+        'kagibot'               => ['kagi.com'],
+        'meta-webindexer'       => ['fbsv.net', 'tfbnw.net', 'facebook.com'],
+        'meta-externalfetcher'  => ['fbsv.net', 'tfbnw.net', 'facebook.com'],
+        'facebookexternalhit'   => ['fbsv.net', 'tfbnw.net', 'facebook.com'],
+        'facebookcatalog'       => ['fbsv.net', 'tfbnw.net', 'facebook.com'],
+        'facebot'               => ['fbsv.net', 'tfbnw.net', 'facebook.com'],
+        'pinterestbot'          => ['pinterest.com', 'pinterestcrawler.com'],
+        'linkedinbot'           => ['linkedin.com', 'fwd.linkedin.com'],
+        'telegrambot'           => ['telegram.org'],
+        'twitterbot'            => ['twttr.com', 'twitter.com'],
+    ];
+
+    /**
+     * Map of AI search citation & answer-engine crawlers (governed by waf_ai_allow_search_citations).
+     */
+    private const AI_CITATION_BOTS = [
+        'oai-searchbot'    => ['openai.com'],
+        'perplexitybot'    => ['perplexity.ai'],
+        'claude-searchbot' => ['anthropic.com'],
+        'duckassistbot'    => ['duckduckgo.com'],
+        'amazonbot'        => ['crawl.amazonbot.amazon'],
+        'youbot'           => ['you.com'],
+    ];
+
+    /**
+     * Crawlers whose genuine infrastructure uses cloud Elastic IPs / transit subnets without guaranteed
+     * brand-matching PTR records. These bots require official CIDR or positive FCrDNS to become 'verified',
+     * and generic upstream cloud PTRs resolve to 'unknown' (not verified) rather than false 'conflicting' bans.
+     */
+    private const CIDR_PRIMARY_BOTS = [
+        'duckduckbot',
+        'duckassistbot',
+        'seznambot',
+        'qwantify',
+        'qwantbot',
+        'bleriot',
+        'mojeekbot',
+        'bravebot',
+        'ecosia',
+        'kagibot',
+        'meta-webindexer',
+        'meta-externalfetcher',
+        'facebookexternalhit',
+        'facebookcatalog',
+        'facebot',
+        'pinterestbot',
+        'linkedinbot',
+        'twitterbot',
+        'telegrambot',
+        'oai-searchbot',
+        'perplexitybot',
+        'claude-searchbot',
+        'youbot',
     ];
 
     /**
@@ -142,17 +210,20 @@ class BotReconDefense {
      * Known AI scrapers & training harvesters User-Agent signatures.
      */
     private const AI_SCRAPERS = [
-        'gptbot'         => 'OpenAI GPTBot',
-        'chatgpt-user'   => 'ChatGPT Web Crawler',
-        'ccbot'          => 'Common Crawl Bot',
-        'bytespider'     => 'ByteDance Spider',
-        'anthropic-ai'   => 'Anthropic AI Crawler',
-        'claudebot'      => 'ClaudeBot',
-        'perplexitybot'  => 'Perplexity AI Bot',
-        'diffbot'        => 'Diffbot Harvester',
-        'cohere-ai'      => 'Cohere AI Harvester',
-        'omgili'         => 'Omgili Web Scraper',
-        'facebookexternalhit' => false, // Leave Facebook unfrozen unless specified
+        'gptbot'              => 'OpenAI GPTBot',
+        'chatgpt-user'        => 'ChatGPT Web Crawler',
+        'ccbot'               => 'Common Crawl Bot',
+        'bytespider'          => 'ByteDance Spider',
+        'anthropic-ai'        => 'Anthropic AI Crawler',
+        'claudebot'           => 'ClaudeBot',
+        'perplexitybot'       => 'Perplexity AI Bot',
+        'meta-externalagent'  => 'Meta AI Training Scraper',
+        'applebot-extended'   => 'Apple AI Training Scraper',
+        'google-extended'     => 'Google AI Training Scraper',
+        'diffbot'             => 'Diffbot Harvester',
+        'cohere-ai'           => 'Cohere AI Harvester',
+        'omgili'              => 'Omgili Web Scraper',
+        'facebookexternalhit' => false, // Verified Meta link-preview crawler
     ];
 
     public const CRON_HOOK_DNS_VERIFY = 'webcareproscan_verify_bot_dns_bg';
@@ -170,24 +241,35 @@ class BotReconDefense {
     /**
      * Inspect Bot / User-Agent against Fake Search Engine and AI Scraper Shields
      *
-     * @param string $client_ip
-     * @param string $user_agent
-     * @param array $settings
+     * @param string      $client_ip
+     * @param string      $user_agent
+     * @param array       $settings
+     * @param string|null $request_uri
+     * @param string|null $method
      * @return array|null Returns rule definition if suspicious/blocked, or null if allowed.
      */
-    public static function inspect_bot(string $client_ip, string $user_agent, array $settings): ?array {
+    public static function inspect_bot(
+        string $client_ip,
+        string $user_agent,
+        array $settings,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): ?array {
         if (empty($user_agent)) {
             return null;
         }
 
-        $ua_lower        = strtolower($user_agent);
-        $claimed_search  = self::detect_claimed_search_bot($ua_lower);
-        $claimed_seo     = self::detect_claimed_seo_bot($ua_lower);
-        $claimed_desktop = self::detect_claimed_desktop_spider($ua_lower);
+        $ua_lower         = strtolower($user_agent);
+        $claimed_search   = self::detect_claimed_search_bot($ua_lower);
+        $claimed_citation = self::detect_claimed_citation_bot($ua_lower);
+        $claimed_seo      = self::detect_claimed_seo_bot($ua_lower);
+        $claimed_desktop  = self::detect_claimed_desktop_spider($ua_lower);
 
         $bot_label = null;
         if ($claimed_search !== null) {
-            $bot_label = ucfirst($claimed_search);
+            $bot_label = ucfirst(rtrim($claimed_search, '/'));
+        } elseif ($claimed_citation !== null) {
+            $bot_label = ucfirst($claimed_citation);
         } elseif ($claimed_seo !== null) {
             $bot_label = ucfirst($claimed_seo);
         } elseif ($claimed_desktop !== null) {
@@ -195,12 +277,12 @@ class BotReconDefense {
         }
 
         // 1. Strict Read-Only Crawl Jail:
-        // Genuine search engines, SEO suites, and desktop spiders ONLY crawl public URLs with GET/HEAD/OPTIONS.
+        // Genuine search engines, AI citation bots, SEO suites, and desktop spiders ONLY crawl public URLs with GET/HEAD/OPTIONS.
         // If any crawler attempts a state-mutating method (POST/PUT/DELETE) or touches auth/cart/admin endpoints,
         // it is an adversarial spoof or crawler exploit attempt - immediately block it.
-        if ($bot_label !== null && !self::is_read_only_public_crawl()) {
-            $req_method = isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET';
-            $req_uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
+        if ($bot_label !== null && !self::is_read_only_public_crawl($request_uri, $method)) {
+            $req_method = $method ?? (isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
+            $req_uri    = $request_uri ?? (isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/');
 
             return [
                 'id'          => 'BOT-CRAWLER-MUTATION-BLOCKED',
@@ -214,9 +296,9 @@ class BotReconDefense {
         // 2. Check AI Scrapers & Crawler Policy (3-Switch Controls)
         $ai_bot_matched = self::match_ai_scraper($ua_lower);
         if ($ai_bot_matched) {
-            // Switch 1: Allow ONLY IP/rDNS-verified search & citation assistants (OAI-SearchBot, PerplexityBot, Claude-SearchBot)
+            // Switch 1: Allow ONLY IP/rDNS-verified search & citation assistants (OAI-SearchBot, PerplexityBot, Claude-SearchBot, etc.)
             $allow_citations = !empty($settings['waf_ai_allow_search_citations']);
-            if ($allow_citations && self::is_verified_ai_citation_bot($client_ip, $user_agent)) {
+            if ($allow_citations && self::is_verified_ai_citation_bot($client_ip, $user_agent, $request_uri, $method)) {
                 return null;
             }
 
@@ -271,13 +353,15 @@ class BotReconDefense {
         // Treat 'unknown' strictly as pending verification (never verified, never auto-blocked as spoofing).
         // Block as BOT-FAKE-CRAWLER-SPOOF only when background FCrDNS has confirmed a 'conflicting' PTR/forward-DNS verdict.
         if (!empty($settings['waf_block_fake_bots'])) {
-            if ($claimed_search !== null) {
-                $dns_state = self::get_cached_bot_dns_state($client_ip, $claimed_search);
+            $spoof_check_bot = $claimed_search ?? $claimed_citation;
+            if ($spoof_check_bot !== null) {
+                $dns_state = self::get_cached_bot_dns_state($client_ip, $spoof_check_bot);
                 if ($dns_state === 'conflicting') {
+                    $clean_label = ucfirst(rtrim($spoof_check_bot, '/'));
                     return [
                         'id'          => 'BOT-FAKE-CRAWLER-SPOOF',
-                        'name'        => 'Fake Search Engine Crawler Spoofing Detected (' . ucfirst($claimed_search) . ')',
-                        'description' => 'Fake Search Engine Crawler Spoofing Detected (' . ucfirst($claimed_search) . ')',
+                        'name'        => 'Fake Search Engine Crawler Spoofing Detected (' . $clean_label . ')',
+                        'description' => 'Fake Search Engine Crawler Spoofing Detected (' . $clean_label . ')',
                         'category'    => 'Bot Recon Defense',
                         'match_type'  => 'Reverse DNS Verification Failure',
                         'match_value' => 'IP: ' . $client_ip . ' claiming UA: ' . substr($user_agent, 0, 100),
@@ -316,10 +400,31 @@ class BotReconDefense {
     }
 
     /**
-     * Detect if User Agent claims to be a well-known search crawler
+     * Detect if User Agent claims to be a well-known search or link-preview crawler
+     * (excluding foundation-model training opt-out tokens like applebot-extended / google-extended / meta-externalagent).
      */
     public static function detect_claimed_search_bot(string $ua_lower): ?string {
+        if (
+            str_contains($ua_lower, 'applebot-extended')
+            || str_contains($ua_lower, 'google-extended')
+            || str_contains($ua_lower, 'meta-externalagent')
+        ) {
+            return null;
+        }
+
         foreach (self::SEARCH_BOTS as $bot_key => $domains) {
+            if (str_contains($ua_lower, $bot_key)) {
+                return $bot_key;
+            }
+        }
+        return null;
+    }
+
+    /**
+     * Detect if User Agent claims to be a recognized AI search citation crawler.
+     */
+    public static function detect_claimed_citation_bot(string $ua_lower): ?string {
+        foreach (self::AI_CITATION_BOTS as $bot_key => $domains) {
             if (str_contains($ua_lower, $bot_key)) {
                 return $bot_key;
             }
@@ -547,7 +652,7 @@ class BotReconDefense {
             return 'unknown';
         }
 
-        $allowed_domains = self::SEARCH_BOTS[$bot_key] ?? self::SEO_BOTS[$bot_key] ?? [];
+        $allowed_domains = self::SEARCH_BOTS[$bot_key] ?? self::AI_CITATION_BOTS[$bot_key] ?? self::SEO_BOTS[$bot_key] ?? [];
         if (empty($allowed_domains)) {
             return 'unknown';
         }
@@ -648,7 +753,7 @@ class BotReconDefense {
             }
             $ip      = (string) $item['ip'];
             $bot_key = (string) $item['bot_key'];
-            $allowed_domains = self::SEARCH_BOTS[$bot_key] ?? self::SEO_BOTS[$bot_key] ?? [];
+            $allowed_domains = self::SEARCH_BOTS[$bot_key] ?? self::AI_CITATION_BOTS[$bot_key] ?? self::SEO_BOTS[$bot_key] ?? [];
             if (empty($allowed_domains)) {
                 continue;
             }
@@ -671,6 +776,9 @@ class BotReconDefense {
                 if ($domain_matches && self::forward_dns_matches_ip($hostname, $ip)) {
                     $state = 'verified';
                     $ttl   = DAY_IN_SECONDS;
+                } elseif (in_array($bot_key, self::CIDR_PRIMARY_BOTS, true)) {
+                    $state = 'unknown';
+                    $ttl   = 3600;
                 } else {
                     $state = 'conflicting';
                     $ttl   = DAY_IN_SECONDS;
@@ -694,13 +802,22 @@ class BotReconDefense {
      */
     public static function is_search_bot_in_official_cidrs(string $ip, string $bot_key): bool {
         $normalized_key = match ($bot_key) {
-            'adsbot-google', 'mediapartners-google', 'apis-google', 'google-inspectiontool', 'googleother', 'storebot-google' => 'googlebot',
-            'adidxbot' => 'bingbot',
-            default    => $bot_key,
+            'adsbot-google', 'mediapartners-google', 'apis-google', 'google-read-aloud', 'feedfetcher-google' => 'google-special',
+            'google-inspectiontool', 'googleother', 'storebot-google' => 'googlebot',
+            'adidxbot', 'bingpreview', 'msnbot' => 'bingbot',
+            'duckassistbot' => 'duckduckbot',
+            'yandex' => 'yandexbot',
+            'qwantbot', 'bleriot' => 'qwantify',
+            'meta-webindexer', 'meta-externalfetcher', 'facebookexternalhit', 'facebookcatalog', 'facebot' => 'meta-crawler',
+            default => $bot_key,
         };
 
         if (class_exists('\\WebCareProScanner\\Firewall\\OfficialCrawlerRegistry')) {
-            if (OfficialCrawlerRegistry::is_ip_in_crawler_cidrs($ip, $bot_key) || OfficialCrawlerRegistry::is_ip_in_crawler_cidrs($ip, $normalized_key)) {
+            if (
+                OfficialCrawlerRegistry::is_ip_in_crawler_cidrs($ip, $bot_key)
+                || OfficialCrawlerRegistry::is_ip_in_crawler_cidrs($ip, $normalized_key)
+                || ($normalized_key === 'google-special' && OfficialCrawlerRegistry::is_ip_in_crawler_cidrs($ip, 'googlebot'))
+            ) {
                 return true;
             }
         }
@@ -720,18 +837,21 @@ class BotReconDefense {
     }
 
     /**
-     * Check whether an incoming request belongs to an authenticated, verified search engine crawler.
+     * Check whether an incoming request belongs to an authenticated, verified search engine or link-preview crawler.
      *
-     * Examines the User-Agent string, and if it claims to be a recognized search engine (Google, Bing, DuckDuckGo,
-     * Yandex, Baidu, Yahoo), executes full Reverse DNS (PTR) + Forward DNS (A/AAAA) confirmation.
-     * Returns true ONLY if DNS cryptographic hostname confirmation succeeds.
-     *
-     * @param string $ip Client IP address.
-     * @param string $user_agent Client User-Agent string.
-     * @return bool True if genuine search engine, false otherwise.
+     * @param string      $ip Client IP address.
+     * @param string      $user_agent Client User-Agent string.
+     * @param string|null $request_uri Optional URI to evaluate.
+     * @param string|null $method Optional HTTP method to evaluate.
+     * @return bool True if genuine search/preview crawler, false otherwise.
      */
-    public static function is_genuine_search_engine(string $ip, string $user_agent): bool {
-        if (empty($user_agent) || !self::is_read_only_public_crawl()) {
+    public static function is_genuine_search_engine(
+        string $ip,
+        string $user_agent,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): bool {
+        if (empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
             return false;
         }
 
@@ -752,30 +872,32 @@ class BotReconDefense {
 
     /**
      * Check whether an incoming request belongs to an authenticated, verified AI citation bot
-     * (OAI-SearchBot, PerplexityBot, Claude-SearchBot).
+     * (OAI-SearchBot, PerplexityBot, Claude-SearchBot, DuckAssistBot, Amazonbot, YouBot, meta-webindexer).
      *
      * Validates:
      * 1. Request is strictly a read-only public crawl (GET/HEAD/OPTIONS).
      * 2. Client IP matches verified vendor IP ranges or passes cached FCrDNS confirmation.
      *
-     * @param string $ip Client IP address.
-     * @param string $user_agent Client User-Agent string.
+     * @param string      $ip Client IP address.
+     * @param string      $user_agent Client User-Agent string.
+     * @param string|null $request_uri Optional URI to evaluate.
+     * @param string|null $method Optional HTTP method to evaluate.
      * @return bool True if verified AI citation bot, false otherwise.
      */
-    public static function is_verified_ai_citation_bot(string $ip, string $user_agent): bool {
-        if (empty($user_agent) || !self::is_read_only_public_crawl()) {
+    public static function is_verified_ai_citation_bot(
+        string $ip,
+        string $user_agent,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): bool {
+        if (empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
             return false;
         }
 
         $ua_lower = strtolower($user_agent);
-        $citation_keys = ['oai-searchbot', 'perplexitybot', 'claude-searchbot'];
-        $matched_bot = null;
-
-        foreach ($citation_keys as $cit_key) {
-            if (str_contains($ua_lower, $cit_key)) {
-                $matched_bot = $cit_key;
-                break;
-            }
+        $matched_bot = self::detect_claimed_citation_bot($ua_lower);
+        if ($matched_bot === null && str_contains($ua_lower, 'meta-webindexer')) {
+            $matched_bot = 'meta-webindexer';
         }
 
         if ($matched_bot === null) {
@@ -789,19 +911,21 @@ class BotReconDefense {
      * Check whether an incoming request belongs to an authenticated, verified uptime monitoring service
      * (UptimeRobot, Pingdom, StatusCake, BetterUptime, GTmetrix).
      *
-     * Validates:
-     * 1. Setting 'waf_allow_uptime_monitors' is active.
-     * 2. Request is strictly a read-only public crawl (GET/HEAD/OPTIONS).
-     * 3. User-Agent matches recognized monitoring service signature.
-     * 4. Forward & reverse DNS confirmation against official domain suffix (cached for 24 hours).
-     *
-     * @param string $ip
-     * @param string $user_agent
-     * @param array $settings
+     * @param string      $ip
+     * @param string      $user_agent
+     * @param array       $settings
+     * @param string|null $request_uri
+     * @param string|null $method
      * @return bool
      */
-    public static function is_genuine_uptime_monitor(string $ip, string $user_agent, array $settings): bool {
-        if (empty($settings['waf_allow_uptime_monitors']) || empty($user_agent) || !self::is_read_only_public_crawl()) {
+    public static function is_genuine_uptime_monitor(
+        string $ip,
+        string $user_agent,
+        array $settings,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): bool {
+        if (empty($settings['waf_allow_uptime_monitors']) || empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
             return false;
         }
 
@@ -860,13 +984,17 @@ class BotReconDefense {
      * Check whether an incoming request belongs to a recognized synthetic performance audit tool
      * (WebPageTest, Chrome Lighthouse, Google PageSpeed, GTmetrix, SpeedCurve, Pingdom TMS).
      *
-     * Validates that the request is strictly a read-only public crawl (GET/HEAD/OPTIONS).
-     *
-     * @param string $user_agent
+     * @param string      $user_agent
+     * @param string|null $request_uri
+     * @param string|null $method
      * @return bool
      */
-    public static function is_synthetic_performance_tool(string $user_agent): bool {
-        if (empty($user_agent) || !self::is_read_only_public_crawl()) {
+    public static function is_synthetic_performance_tool(
+        string $user_agent,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): bool {
+        if (empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
             return false;
         }
 
@@ -901,7 +1029,7 @@ class BotReconDefense {
     /**
      * Append AI Scraper blocking rules to virtual robots.txt
      */
-    public static function filter_dynamic_robots_txt(string $output, bool $public): string {
+    public static function filter_dynamic_robots_txt(string $output, bool|string|int $public = true): string {
         $settings = SettingsManager::get_settings();
 
         $throttle_training = !empty($settings['waf_ai_throttle_training_scrapers']);
@@ -913,7 +1041,11 @@ class BotReconDefense {
 
         $ai_rules = "\n# WebCare Pro Security - AI Content Harvester Rules\n";
         // Bulk training scrapers
-        $training_scrapers = ['GPTBot', 'ChatGPT-User', 'CCBot', 'Bytespider', 'anthropic-ai', 'ClaudeBot', 'Diffbot', 'Cohere-ai'];
+        $training_scrapers = [
+            'GPTBot', 'ChatGPT-User', 'CCBot', 'Bytespider', 'anthropic-ai',
+            'ClaudeBot', 'meta-externalagent', 'Applebot-Extended', 'Google-Extended',
+            'Diffbot', 'Cohere-ai',
+        ];
 
         foreach ($training_scrapers as $bot) {
             $ai_rules .= "User-agent: " . $bot . "\n";
@@ -924,6 +1056,8 @@ class BotReconDefense {
         if (empty($settings['waf_ai_allow_search_citations'])) {
             $ai_rules .= "User-agent: PerplexityBot\nDisallow: /\n\n";
             $ai_rules .= "User-agent: OAI-SearchBot\nDisallow: /\n\n";
+            $ai_rules .= "User-agent: Claude-SearchBot\nDisallow: /\n\n";
+            $ai_rules .= "User-agent: DuckAssistBot\nDisallow: /\n\n";
         }
 
         return $output . $ai_rules;
