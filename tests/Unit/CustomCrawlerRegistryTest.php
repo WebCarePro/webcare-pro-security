@@ -56,8 +56,8 @@ final class CustomCrawlerRegistryTest extends TestCase {
         ]);
         $this->assertFalse($genericTok['success']);
 
-        // 3. Overly broad IPv4 (< /16) or private/cloud-metadata CIDR must be rejected
-        foreach (['198.0.0.0/8', '169.254.169.254', '127.0.0.1', '10.0.0.0/24', '2001:db8::/16'] as $badCidr) {
+        // 3. Overly broad IPv4 (< /16), private/cloud-metadata IPs, or CIDRs whose base IP is outside reserved space yet overlap reserved space must be rejected
+        foreach (['198.0.0.0/8', '169.254.169.254', '127.0.0.1', '10.0.0.0/24', '2001:db8::/16', '192.0.1.0/16', '64:ff9b:2::/32', '::ffff:0:0/96'] as $badCidr) {
             $res = CustomCrawlerRegistry::save_crawler([
                 'name'      => 'Bad CIDR Bot',
                 'policy'    => 'allow',

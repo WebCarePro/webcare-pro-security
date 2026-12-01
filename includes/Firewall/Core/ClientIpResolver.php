@@ -712,11 +712,20 @@ class ClientIpResolver {
      * the same first min(maskA, maskB) prefix bits.
      */
     public static function cidrs_overlap(string $range_a, string $range_b): bool {
-        $parsed_a = self::parse_cidr_to_binary_and_mask($range_a);
-        $parsed_b = self::parse_cidr_to_binary_and_mask($range_b);
+        $parsed_a = self::parse_cidr_to_binary_and_mask($range_a, false);
+        $parsed_b = self::parse_cidr_to_binary_and_mask($range_b, false);
 
         if ($parsed_a === null || $parsed_b === null) {
             return false;
+        }
+
+        // Only normalize IPv4-mapped IPv6 (::ffff:x.x.x.x) when comparing across IPv4 and IPv6
+        if (strlen($parsed_a[0]) !== strlen($parsed_b[0])) {
+            $parsed_a = self::parse_cidr_to_binary_and_mask($range_a, true);
+            $parsed_b = self::parse_cidr_to_binary_and_mask($range_b, true);
+            if ($parsed_a === null || $parsed_b === null) {
+                return false;
+            }
         }
 
         [$bin_a, $bits_a] = $parsed_a;
@@ -744,7 +753,7 @@ class ClientIpResolver {
     }
 
     /**
-     * Canonical IANA Special-Purpose & Reserved IPv4/IPv6 CIDR Registry (RFC 6890 / RFC 5737 / RFC 3849).
+     * Curated Special-Purpose & Reserved IPv4/IPv6 CIDR Prefixes (RFC 6890 / RFC 5737 / RFC 3849).
      *
      * @var array<int, string>
      */
@@ -766,6 +775,7 @@ class ClientIpResolver {
         '240.0.0.0/4',     // RFC 1112 Reserved for Future Use (incl. 255.255.255.255/32)
         '::/128',          // RFC 4291 Unspecified
         '::1/128',         // RFC 4291 Loopback
+        '::ffff:0:0/96',   // RFC 4291 IPv4-mapped IPv6
         '64:ff9b::/96',    // RFC 6052 IPv4/IPv6 Translation
         '64:ff9b:1::/48',  // RFC 8215 Local-Use IPv4/IPv6 Translation
         '100::/64',        // RFC 6666 Discard-Only
@@ -778,7 +788,7 @@ class ClientIpResolver {
     ];
 
     /**
-     * Check whether an IP address or CIDR network intersects any IANA special-purpose / reserved CIDR.
+     * Check whether an IP address or CIDR network intersects any curated special-purpose / reserved CIDR.
      *
      * @param string $target_ip_or_cidr
      * @param bool   $include_documentation_nets Whether RFC 5737 / RFC 3849 documentation prefixes count as reserved.
@@ -786,11 +796,6 @@ class ClientIpResolver {
     public static function overlaps_special_purpose_cidr(string $target_ip_or_cidr, bool $include_documentation_nets = true): bool {
         $target = trim($target_ip_or_cidr);
         if ($target === '') {
-            return true;
-        }
-
-        // Reject IPv4-mapped IPv6 prefix ::ffff:0:0/96 directly if requested as a CIDR or exact address
-        if (preg_match('/^::ffff:0+:0+\/(?:96|[1-8]?\d)$/i', $target) === 1) {
             return true;
         }
 
@@ -835,7 +840,7 @@ class ClientIpResolver {
      *
      * @return array{0: string, 1: int}|null
      */
-    private static function parse_cidr_to_binary_and_mask(string $range): ?array {
+    private static function parse_cidr_to_binary_and_mask(string $range, bool $unwrap_v4_mapped = true): ?array {
         $range = trim($range);
         if ($range === '') {
             return null;
@@ -852,8 +857,8 @@ class ClientIpResolver {
             $bits = (int) trim($parts[1]);
         }
 
-        // Normalize IPv4-mapped IPv6 (::ffff:x.x.x.x), never collapsing ::ffff:0:0/<=96 to 0.0.0.0/0
-        if (stripos($addr, '::ffff:') === 0 && ($bits === null || $bits > 96)) {
+        // Normalize IPv4-mapped IPv6 (::ffff:x.x.x.x) when requested, never collapsing ::ffff:0:0/<=96 to 0.0.0.0/0
+        if ($unwrap_v4_mapped && stripos($addr, '::ffff:') === 0 && ($bits === null || $bits > 96)) {
             $mapped = substr($addr, 7);
             if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
                 $addr = $mapped;

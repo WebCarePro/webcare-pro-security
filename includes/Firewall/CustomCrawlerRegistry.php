@@ -765,17 +765,25 @@ final class CustomCrawlerRegistry {
         $mask = (int) $mask_s;
 
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            if ($mask < 16 || $mask > 32 || self::is_disallowed_private_or_reserved_ip($ip)) {
+            if ($mask < 16 || $mask > 32) {
                 return null;
             }
-            return $ip . '/' . $mask;
+            $network = $ip . '/' . $mask;
+            if (self::is_disallowed_private_or_reserved_ip($network)) {
+                return null;
+            }
+            return $network;
         }
 
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            if ($mask < 32 || $mask > 128 || self::is_disallowed_private_or_reserved_ip($ip)) {
+            if ($mask < 32 || $mask > 128) {
                 return null;
             }
-            return $ip . '/' . $mask;
+            $network = $ip . '/' . $mask;
+            if (self::is_disallowed_private_or_reserved_ip($network)) {
+                return null;
+            }
+            return $network;
         }
 
         return null;
