@@ -2807,7 +2807,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * 1. Target user is strictly non-privileged (never Administrator / Shop Manager / Editor).
      * 2. Call stack originates from verified WooCommerce `CustomerEmailVerification\VerificationController.php`.
      * 3. Cryptographic proof that authentication or key verification actually succeeded for `$uid`:
-     *    - Either canonical WordPress auth-cookie / password sign-on succeeded in this request (`$verified_login_users[$uid]`),
+     *    - Either a verified Core password / 2FA / WebAuthn / opted-in SSO transition succeeded in this request (`$verified_auth_users[$uid]` — NEVER bare `wp_set_auth_cookie()`),
      *    - OR the supplied `wc_verify_email_key` cryptographically matches `$target_user->user_activation_key`
      *      (never trusting URL query-parameter presence alone).
      *
@@ -2853,10 +2853,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return false;
         }
 
-        // Primary proof: Customer authenticated / signed on in this exact request via Core wp_set_auth_cookie / wp_check_password
+        // Primary proof: Verified Core password / 2FA / WebAuthn / opted-in SSO authentication in this request
+        // (Bare wp_set_auth_cookie() without password/cryptographic verification is NOT sufficient).
         $now = time();
         if (
-            (!empty(self::$verified_login_users[$uid]) && ($now - (int) self::$verified_login_users[$uid]) <= 120)
+            (!empty(self::$verified_auth_users[$uid]) && ($now - (int) self::$verified_auth_users[$uid]) <= 120)
             || (!empty(self::$verified_password_users[$uid]['timestamp']) && ($now - (int) self::$verified_password_users[$uid]['timestamp']) <= 120)
         ) {
             return true;

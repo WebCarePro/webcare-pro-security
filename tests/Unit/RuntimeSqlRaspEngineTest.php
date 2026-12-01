@@ -553,27 +553,42 @@ class RuntimeSqlRaspEngineTest extends TestCase {
             $_REQUEST['wc_verify_email_user'] = (string) $otherUid;
             $this->assertFalse(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
-                'Mere presence of wc_verify_email_key without verified signon or matching hash must fail closed.'
+                'Mere presence of wc_verify_email_key without verified auth or matching hash must fail closed.'
             );
 
-            // 4b. Canonical in-request signon verification (wp_set_auth_cookie) authorizes VerificationController clear
+            // 4b. Bare wp_set_auth_cookie() alone MUST fail closed (cookie issuance is not password/auth verification)
             if (!function_exists('wcp_test_emit_signon_cookie')) {
                 $corePluggable = $this->createTempFile($abRoot . '/wp-includes/pluggable.php');
                 file_put_contents(
                     $corePluggable,
-                    "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\n"
+                    "<?php\nfunction wcp_test_emit_signon_cookie(int \$uid): void {\n    \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_signon_cookie('tok', time() + 3600, time() + 3600, \$uid, 'auth', 'sess');\n}\nfunction wcp_test_verify_password_check(string \$hash, int \$uid): bool {\n    return (bool) \\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine::observe_verified_password_check(true, 'pw', \$hash, \$uid);\n}\n"
                 );
                 require_once $corePluggable;
             }
             \wcp_test_emit_signon_cookie($otherUid);
+            $this->assertFalse(
+                RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
+                'Bare wp_set_auth_cookie() without verified password/2FA/WebAuthn auth transition must fail closed.'
+            );
+
+            // 4c. Verified Core password check (wp_check_password -> $verified_auth_users) authorizes VerificationController clear
+            if (function_exists('wcp_test_verify_password_check')) {
+                \wcp_test_verify_password_check($otherUser->user_pass, $otherUid);
+            } else {
+                add_filter('webcareproscan_rasp_verified_auth_transition', static fn($ok, $uid) => ((int) $uid === $otherUid), 10, 2);
+                RuntimeSqlRaspEngine::observe_verified_wp_login($otherUser->user_login, $otherUser);
+            }
 
             $this->assertTrue(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($verifyClearSql, $wcVerifyFrames),
-                'Verified WooCommerce CustomerEmailVerification clearing user_activation_key after verified signon must pass.'
+                'Verified WooCommerce CustomerEmailVerification clearing user_activation_key after verified Core auth must pass.'
             );
 
             // 5. Email verification clear MUST reject administrator targets, unverified state, and non-WC callers
-            \wcp_test_emit_signon_cookie($adminUid);
+            RuntimeSqlRaspEngine::reset_runtime_auth_state();
+            if (function_exists('wcp_test_verify_password_check')) {
+                \wcp_test_verify_password_check($adminUser->user_pass, $adminUid);
+            }
             $adminClearSql = "UPDATE `wp_users` SET `user_activation_key` = '' WHERE `ID` = {$adminUid}";
             $this->assertFalse(
                 RuntimeSqlRaspEngine::is_legitimate_users_table_mutation($adminClearSql, $wcVerifyFrames),
