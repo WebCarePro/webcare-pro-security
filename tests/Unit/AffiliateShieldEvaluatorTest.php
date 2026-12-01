@@ -1445,14 +1445,17 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
                 ]
             );
 
+            // Case C: Phase-2 visit commit failure AFTER durable coordinator commit succeeds ->
+            // coordinator persists & recovers forward (no abort rollback), keeping all 3 participants committed/consumed!
             AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = 'affwp_conv_visit';
             $failedCommit = $affiliateEval->evaluate_runtime_request($ctx122);
             AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
             $this->assertNotNull($failedCommit, 'Phase-2 visit commit failure must fail closed.');
 
-            // Retry must succeed cleanly once, then block on replay!
-            $this->assertNull($affiliateEval->evaluate_runtime_request($ctx122), 'Retry after phase-2 visit commit failure must recover cleanly.');
-            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx122), 'Replay after recovered phase-2 conversion must block.');
+            $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac122 . '|122', 'post_fail_check', 15)['status']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac122, 3600)['reason']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '122', 3600)['reason']);
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx122), 'Forward-recovered committed transaction must consistently block retry.');
 
             // Case D: Durable tx coordinator commit failure (`affwp_conv_tx`) rolls back both pending claims and ticket lease
             $trackingHelper->visitId = 123;
@@ -1652,6 +1655,182 @@ final class AffiliateShieldEvaluatorTest extends TestCase {
             $zeroMatVisit = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '132', 3600);
             $this->assertFalse($zeroMatVisit['claimed']);
             $this->assertSame('already_claimed', $zeroMatVisit['reason']);
+        } finally {
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $GLOBALS['wp_mock_affiliate_wp'] = null;
+        }
+    }
+
+    public function test_conversion_crash_during_post_commit_rollback_preserves_consistent_transaction_state(): void {
+        SettingsManager::save_settings([
+            'waf_enabled'                  => true,
+            'waf_mode'                     => 'enabled',
+            'waf_affiliate_shield_enabled' => true,
+        ]);
+        SettingsManager::reset_settings_cache();
+        update_option('active_plugins', ['affiliate-wp/affiliate-wp.php'], false);
+        AffiliateSecurityEngine::invalidate_detection_cache();
+        CompiledStackManifest::compile();
+
+        $affiliateEval = new AffiliateShieldEvaluator();
+        $trackingHelper = new class {
+            public int $visitId = 140;
+            public string $salt = 'post-commit-forward-salt';
+
+            public function get_conversion_hash($amount, $description, $reference, $context, $status, $campaign, $type = 'sale'): string {
+                $data = '';
+                foreach ([(string) $amount, (string) $description, (string) $reference, (string) $context, (string) $status, (string) $campaign, (string) $type] as $val) {
+                    $data .= strlen($val) . ':' . $val . '|';
+                }
+                return hash_hmac('sha256', $data, $this->salt);
+            }
+
+            public function get_visit_id(): int {
+                return $this->visitId;
+            }
+
+            public function visit_id_is_signed($visit_id): bool {
+                return (int) $visit_id === $this->visitId && $this->visitId > 0;
+            }
+
+            public function get_expiration_time(): int {
+                return 30;
+            }
+        };
+
+        $expirePendingLeasesOnDisk = static function (): void {
+            $rfDir = new \ReflectionMethod(AdaptiveRateLimiter::class, 'get_rate_limit_storage_dir');
+            $rfDir->setAccessible(true);
+            $rlDir = (string) $rfDir->invoke(null);
+            foreach (['claim_*.php', 'ticket_*.php'] as $globPat) {
+                foreach (glob($rlDir . '/' . $globPat) ?: [] as $shardFile) {
+                    $raw = (string) file_get_contents($shardFile);
+                    if (!str_starts_with($raw, "<?php exit; ?>\n")) {
+                        continue;
+                    }
+                    $decoded = json_decode(substr($raw, 15), true);
+                    if (!is_array($decoded)) {
+                        continue;
+                    }
+                    $changed = false;
+                    foreach ($decoded as $k => $v) {
+                        if (is_array($v) && isset($v['lease_exp'])) {
+                            $decoded[$k]['lease_exp'] = time() - 5;
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        file_put_contents($shardFile, "<?php exit; ?>\n" . json_encode($decoded));
+                    }
+                }
+            }
+        };
+
+        try {
+            $GLOBALS['wp_mock_affiliate_wp'] = (object) ['version' => '2.36.4', 'tracking' => $trackingHelper];
+
+            // 1) Coordinator commit succeeds, HMAC materialization succeeds, Visit materialization fails,
+            //    and process terminates before any cleanup. After lease expiry, forward recovery MUST keep ALL 3 committed/consumed!
+            $trackingHelper->visitId = 140;
+            $hmac140 = $trackingHelper->get_conversion_hash('65.00', 'Post-Commit Visit Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '65.00', 'description' => 'Post-Commit Visit Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac140);
+
+            $ctx140 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '65.00',
+                    'description' => 'Post-Commit Visit Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac140,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = 'affwp_conv_visit';
+            $postCommitFail = $affiliateEval->evaluate_runtime_request($ctx140);
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $this->assertNotNull($postCommitFail, 'Failure after durable coordinator commit must fail closed.');
+            $this->assertSame('WAF-AFFILIATE-PAYOUT-ABUSE', $postCommitFail->ruleId);
+
+            // Simulate process termination before any cleanup & expire remaining participant leases
+            $expirePendingLeasesOnDisk();
+
+            // Retry & reconcile: ALL 3 participants must resolve consistently as committed/consumed!
+            $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac140 . '|140', 'retry_140', 15)['status']);
+            $hashState = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac140, 3600);
+            $this->assertFalse($hashState['claimed']);
+            $this->assertSame('already_claimed', $hashState['reason']);
+            $visitState = AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '140', 3600);
+            $this->assertFalse($visitState['claimed']);
+            $this->assertSame('already_claimed', $visitState['reason']);
+            $this->assertNotNull($affiliateEval->evaluate_runtime_request($ctx140), 'Retry must remain blocked consistently once coordinator committed.');
+
+            // 2) Case where ticket commit/consumption or cleanup fails AFTER coordinator + hash + visit committed
+            $trackingHelper->visitId = 141;
+            $hmac141 = $trackingHelper->get_conversion_hash('75.00', 'Post-Commit Ticket Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '75.00', 'description' => 'Post-Commit Ticket Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac141);
+
+            $ctx141 = new RequestContext(
+                ip: '198.51.100.89',
+                method: 'POST',
+                uri: '/wp-admin/admin-ajax.php',
+                formParams: [
+                    'action'      => 'affwp_track_conversion',
+                    'amount'      => '75.00',
+                    'description' => 'Post-Commit Ticket Fail',
+                    'reference'   => '',
+                    'context'     => '',
+                    'status'      => 'pending',
+                    'campaign'    => '',
+                    'type'        => 'sale',
+                    'md5'         => $hmac141,
+                ]
+            );
+
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = 'affwp_conv_ticket';
+            $ticketFailVerdict = $affiliateEval->evaluate_runtime_request($ctx141);
+            AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;
+            $this->assertNotNull($ticketFailVerdict, 'Ticket finalization failure after commit must fail closed.');
+
+            $expirePendingLeasesOnDisk();
+
+            // Ticket must reconcile forward to consumed/missing (not restored to ready!), and hash+visit remain committed
+            $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac141 . '|141', 'retry_141', 15)['status']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac141, 3600)['reason']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '141', 3600)['reason']);
+
+            // 3) Case where ticket IS already consumed before visit materialization or cleanup fails
+            $trackingHelper->visitId = 142;
+            $hmac142 = $trackingHelper->get_conversion_hash('85.00', 'Ticket Consumed Before Visit Fail', '', '', 'pending', '', 'sale');
+            AffiliateSecurityEngine::record_conversion_script_provenance([
+                'amount' => '85.00', 'description' => 'Ticket Consumed Before Visit Fail', 'reference' => '', 'context' => '', 'status' => 'pending',
+            ], $hmac142);
+
+            $tx142 = 'tx_consumed_ticket_' . bin2hex(random_bytes(8));
+            $this->assertSame('acquired', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac142 . '|142', $tx142, 15)['status']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $hmac142, $tx142, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', '142', $tx142, 3600, 15)['claimed']);
+            $this->assertTrue(AdaptiveRateLimiter::commit_transaction_atomic($tx142, 3600));
+            $this->assertTrue(AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $hmac142 . '|142', $tx142));
+            $this->assertTrue(AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', $hmac142, $tx142, 3600));
+            // Simulate visit materialization + coordinator compaction failing / crashing before visit commits
+
+            $expirePendingLeasesOnDisk();
+
+            $this->assertSame('missing', AdaptiveRateLimiter::acquire_atomic_ticket_lease('affwp_conv_ticket', $hmac142 . '|142', 'retry_142', 15)['status']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_hash', $hmac142, 3600)['reason']);
+            $this->assertSame('already_claimed', AdaptiveRateLimiter::claim_single_use_key_atomic('affwp_conv_visit', '142', 3600)['reason']);
         } finally {
             AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
             AdaptiveRateLimiter::$simulate_commit_failure_bucket_in_tests = null;

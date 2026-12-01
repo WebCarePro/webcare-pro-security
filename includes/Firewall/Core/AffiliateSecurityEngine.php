@@ -1946,27 +1946,22 @@ class AffiliateSecurityEngine {
             }
 
             // Phase 1 & 2 durable-coordinator conversion replay transaction:
-            // All three participants remain strictly in recoverable pending/leased states until ONE atomic
-            // transaction commit decision (`commit_transaction_atomic`) lands in an isolated `tx_*` shard.
-            // Pre-commit crashes reconcile to aborted (retryable); post-commit crashes reconcile all 3 to committed.
-            $ttl            = self::resolve_conversion_replay_ttl($affwp);
-            $hash_reserved  = false;
-            $visit_reserved = false;
-            $tx_committed   = false;
-            $rollback       = static function () use (
+            // Before `commit_transaction_atomic()` succeeds, any failure or abort rolls back `$tx_id` leases/pending claims.
+            // Once `commit_transaction_atomic()` persists, NEVER undo or delete the coordinator on partial failure:
+            // recover forward so all three participants consistently settle as committed/consumed.
+            $ttl              = self::resolve_conversion_replay_ttl($affwp);
+            $hash_reserved    = false;
+            $visit_reserved   = false;
+            $tx_committed     = false;
+            $abort_pre_commit = static function () use (
                 $ticket_acquired,
                 $ticket_key,
                 $tx_id,
                 $posted_hash,
                 $visit_id,
                 &$hash_reserved,
-                &$visit_reserved,
-                &$tx_committed
+                &$visit_reserved
             ): void {
-                if ($tx_committed) {
-                    AdaptiveRateLimiter::delete_transaction_atomic($tx_id);
-                    $tx_committed = false;
-                }
                 if ($visit_reserved) {
                     AdaptiveRateLimiter::release_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id);
                     $visit_reserved = false;
@@ -1983,42 +1978,40 @@ class AffiliateSecurityEngine {
             try {
                 $hash_claim = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id, $ttl);
                 if (empty($hash_claim['claimed'])) {
-                    $rollback();
+                    $abort_pre_commit();
                     return self::conversion_claim_block_verdict($ctx, (string) ($hash_claim['reason'] ?? 'hash_claimed'));
                 }
                 $hash_reserved = true;
 
                 $visit_claim = AdaptiveRateLimiter::reserve_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl);
                 if (empty($visit_claim['claimed'])) {
-                    $rollback();
+                    $abort_pre_commit();
                     return self::conversion_claim_block_verdict($ctx, (string) ($visit_claim['reason'] ?? 'visit_claimed'));
                 }
                 $visit_reserved = true;
 
-                // Single atomic commit decision before materializing individual shards
+                // Single irreversible commit decision; failure here aborts cleanly before commit
                 if (!AdaptiveRateLimiter::commit_transaction_atomic($tx_id, $ttl)) {
-                    $rollback();
+                    $abort_pre_commit();
                     return self::conversion_claim_block_verdict($ctx, 'storage_unavailable');
                 }
                 $tx_committed = true;
 
+                // Forward-only participant materialization: never call abort or delete coordinator on partial failure
                 $hash_committed   = AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_hash', $posted_hash, $tx_id, $ttl);
-                $visit_committed  = $hash_committed
-                    ? AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl)
-                    : false;
-                $ticket_committed = $visit_committed
-                    ? (!$ticket_acquired || AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id))
-                    : false;
+                $visit_committed  = AdaptiveRateLimiter::commit_single_use_key_atomic('affwp_conv_visit', (string) $visit_id, $tx_id, $ttl);
+                $ticket_committed = !$ticket_acquired || AdaptiveRateLimiter::commit_atomic_ticket('affwp_conv_ticket', $ticket_key, $tx_id);
 
                 if (!$hash_committed || !$visit_committed || !$ticket_committed) {
-                    $rollback();
                     return self::conversion_claim_block_verdict($ctx, 'storage_unavailable');
                 }
 
-                // All participant shards are durably materialized; compact finished coordinator entry
+                // All three participant shards settled; compact finished coordinator entry cleanly (failure is safe to ignore)
                 AdaptiveRateLimiter::delete_transaction_atomic($tx_id);
             } catch (\Throwable $inner) {
-                $rollback();
+                if (!$tx_committed) {
+                    $abort_pre_commit();
+                }
                 throw $inner;
             }
 
