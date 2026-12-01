@@ -64,6 +64,7 @@ import { RemediationTransactionsCard } from './components/RemediationTransaction
 import { FindingForensicsDrawer } from './components/FindingForensicsDrawer';
 import { ScanOptionsModal } from './components/ScanOptionsModal';
 import ExportResultsDropdown from './ExportResultsDropdown';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import { SafeErrorBoundary } from './App';
 import {
   parseWpDate,
@@ -552,6 +553,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
 
   return (
     <Fragment>
+      <TabDocsBanner
+        slug="memory-safe-malware-scanner-and-auto-cure"
+        title="Using the Memory-Safe Malware Scanner & 1-Click Auto-Cure"
+        description="Runs progressive file, database, and heuristic threat audits within safe memory ceilings—always preview code diffs or create a backup snapshot before quarantining unfamiliar files."
+      />
       {/* =========================================================
           HERO STATUS CARD & LATEST AUDIT GAUGE
           ========================================================= */}

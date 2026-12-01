@@ -1,5 +1,6 @@
 import { Fragment, useState, useEffect } from '@wordpress/element';
 import { EmptyStateCard } from './components/ui/EmptyStateCard';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -340,6 +341,13 @@ const VulnerabilitiesPage = ({ apiRequest, onInspectCve }: VulnerabilitiesPagePr
           </button>
         </div>
       </div>
+
+      <TabDocsBanner
+        slug="cve-vulnerabilities-and-update-advisor"
+        title="How CVE Vulnerability & Checksum Auditing Works"
+        description="Checks active WordPress plugins, themes, and Core files against official WP.org checksums and known CVE vulnerability feeds—pair with Virtual Patching when updates aren't available yet."
+        marginBottom="18px"
+      />
 
       {/* Modern Executive Stat Cards */}
       {report && (

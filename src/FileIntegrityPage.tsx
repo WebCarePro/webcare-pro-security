@@ -38,6 +38,7 @@ import {
 import VisualDiffModal from './VisualDiffModal';
 import FilesystemPermissionHardeningCard from './components/FilesystemPermissionHardeningCard';
 import { ConfirmDialog } from './components/ConfirmDialog';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import { formatRelativeTime } from './timeUtils';
 import { toast } from './utils/dialog';
 
@@ -864,6 +865,20 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
           <span>Filesystem Permissions & Ownership</span>
         </button>
       </div>
+
+      {activeTab === 'fim' ? (
+        <TabDocsBanner
+          slug="real-time-fim-and-visual-diff"
+          title="Understanding File Integrity (FIM), Visual Diff & Auto-Cure"
+          description="Compare modified Core, Plugin, and Theme files line-by-line against official WordPress.org manifests and restore tampered files safely with automatic rollback."
+        />
+      ) : (
+        <TabDocsBanner
+          slug="quarantine-vault-and-permissions"
+          title="Hardening WordPress Directory (0755) & File (0644) Permissions"
+          description="Audit writable PHP targets, spot foreign file ownership mismatches, and apply standard chmod/chown hardening cleanly."
+        />
+      )}
 
       {activeTab === 'fim' && (
         <>

@@ -31,6 +31,10 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'live-waf-traffic-stream',
       label: 'Learn more about Live WAF Traffic Stream',
     },
+    stream: {
+      slug: 'live-waf-traffic-stream',
+      label: 'Learn more about Live WAF Traffic Stream',
+    },
     cloudflare: {
       slug: 'cloudflare-4-plus-1-edge-proxy-trust',
       label: 'Learn more about Cloudflare "4 + 1" Edge Rules',
@@ -39,19 +43,43 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'behavioral-waf-bots-and-seo-crawlers',
       label: 'Learn more about Bot Recon & SEO Crawlers',
     },
+    behavioral: {
+      slug: 'caf-2-and-zero-ban-commerce',
+      label: 'Learn more about CAF 2.0 & Behavioral WAF',
+    },
     crawlers: {
       slug: 'behavioral-waf-bots-and-seo-crawlers',
       label: 'Learn more about Verified Search Engines & Custom Crawlers',
+    },
+    'form-quarantine': {
+      slug: 'behavioral-waf-bots-and-seo-crawlers',
+      label: 'Learn more about Form Quarantine & Anti-Spam',
+    },
+    form_quarantine: {
+      slug: 'behavioral-waf-bots-and-seo-crawlers',
+      label: 'Learn more about Form Quarantine & Anti-Spam',
     },
     'custom-rules': {
       slug: 'custom-waf-rules-studio-and-track-b',
       label: 'Learn more about Custom WAF Rules Studio',
     },
+    custom_rules: {
+      slug: 'custom-waf-rules-studio-and-track-b',
+      label: 'Learn more about Custom WAF Rules Studio',
+    },
     adaptive: {
       slug: 'caf-2-and-zero-ban-commerce',
-      label: 'Learn more about CAF 2.0 & Zero-Ban Commerce',
+      label: 'Learn more about CAF 2.0 & StackGuard',
+    },
+    caf: {
+      slug: 'caf-2-and-zero-ban-commerce',
+      label: 'Learn more about CAF 2.0 & StackGuard',
     },
     'virtual-patches': {
+      slug: 'virtual-patching-and-stackguard',
+      label: 'Learn more about Virtual Patching & StackGuard',
+    },
+    vpatch: {
       slug: 'virtual-patching-and-stackguard',
       label: 'Learn more about Virtual Patching & StackGuard',
     },
@@ -59,11 +87,23 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'ai-era-mcp-and-prompt-injection-defense',
       label: 'Learn more about AI & MCP Prompt Injection Defense',
     },
+    ai_defense: {
+      slug: 'ai-era-mcp-and-prompt-injection-defense',
+      label: 'Learn more about AI & MCP Prompt Injection Defense',
+    },
     'supply-chain': {
       slug: 'supply-chain-ssrf-egress-and-js-skimmers',
       label: 'Learn more about Supply-Chain, SSRF & JS Skimmers',
     },
+    supply_chain: {
+      slug: 'supply-chain-ssrf-egress-and-js-skimmers',
+      label: 'Learn more about Supply-Chain, SSRF & JS Skimmers',
+    },
     server: {
+      slug: 'server-armor-http-headers-and-htaccess-vault',
+      label: 'Learn more about Server Armor & .htaccess Vault',
+    },
+    server_sec: {
       slug: 'server-armor-http-headers-and-htaccess-vault',
       label: 'Learn more about Server Armor & .htaccess Vault',
     },
@@ -153,9 +193,21 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'admin-protection-and-app-passwords',
       label: 'Learn more about Admin Protection',
     },
+    zero_trust: {
+      slug: 'active-sessions-sentinel',
+      label: 'Learn more about Zero-Trust Identity & Session Forensics',
+    },
     'app-passwords': {
       slug: 'rest-application-passwords-sentinel',
       label: 'Learn more about REST Application Passwords',
+    },
+    app_passwords: {
+      slug: 'rest-application-passwords-sentinel',
+      label: 'Learn more about REST Application Passwords',
+    },
+    settings: {
+      slug: 'brute-force-lockouts-and-active-sessions',
+      label: 'Learn more about Login Rate Limits & Spray Defense',
     },
   },
   'webcare-pro-backups': {
@@ -197,21 +249,41 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'system-doctor-and-safe-mode',
       label: 'Learn more about System Doctor & Conflict Check',
     },
+    troubleshooter: {
+      slug: 'system-doctor-and-safe-mode',
+      label: 'Learn more about System Doctor & Conflict Check',
+    },
     lockdown: {
       slug: 'zero-lockout-and-emergency-recovery',
       label: 'Learn more about Emergency Lockdown & Safe Mode',
+    },
+    containment: {
+      slug: 'zero-lockout-and-emergency-recovery',
+      label: 'Learn more about Emergency Containment',
     },
     alerts: {
       slug: 'notifications-schedules-and-webhooks',
       label: 'Learn more about 68-Event Alerts',
     },
+    email: {
+      slug: 'notifications-schedules-and-webhooks',
+      label: 'Learn more about Email Notification Settings',
+    },
     schedules: {
+      slug: 'cron-manager-and-scheduled-scans',
+      label: 'Learn more about Scan Schedules',
+    },
+    schedule: {
       slug: 'cron-manager-and-scheduled-scans',
       label: 'Learn more about Scan Schedules',
     },
     webhooks: {
       slug: 'notifications-schedules-and-webhooks',
       label: 'Learn more about Async Webhooks',
+    },
+    cloudflare: {
+      slug: 'cloudflare-4-plus-1-edge-proxy-trust',
+      label: 'Learn more about Cloudflare Integration',
     },
     cron: {
       slug: 'cron-manager-and-scheduled-scans',
@@ -241,6 +313,10 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
       slug: 'ai-forensics-mcp-server-and-wp-cli',
       label: 'Learn more about Import & Export',
     },
+    import_export: {
+      slug: 'ai-forensics-mcp-server-and-wp-cli',
+      label: 'Learn more about Import & Export',
+    },
     updates: {
       slug: 'installation-and-system-requirements',
       label: 'Learn more about Plugin Updates & Requirements',
@@ -248,6 +324,14 @@ const PAGE_TAB_DOCS_MAP: Record<string, Record<string, DocEntry>> = {
     data: {
       slug: 'installation-and-system-requirements',
       label: 'Learn more about Data & Clean Uninstall',
+    },
+    cleanup: {
+      slug: 'installation-and-system-requirements',
+      label: 'Learn more about Data Retention & Clean Uninstall',
+    },
+    activity_logs: {
+      slug: 'cloudflare-logs-activity-ledger-and-scan-history',
+      label: 'Learn more about Activity Ledger',
     },
     support: {
       slug: 'zero-lockout-and-emergency-recovery',

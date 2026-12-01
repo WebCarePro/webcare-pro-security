@@ -643,22 +643,44 @@ export const WebCareVaultPage = ({
 
       {/* VIEW 1: QUARANTINE VAULT */}
       {activeTab === 'quarantine' && (
-        <QuarantinePage
-          key={`quarantine-${vaultRefreshNonce}`}
-          apiRequest={apiRequest}
-          isEmbedded={true}
-          onNavigateToDashboard={onNavigateToDashboard}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="quarantine-vault-and-permissions"
+            title="Inspecting & Restoring Files in the Quarantine Vault"
+            description="Review malicious or suspicious PHP files safely isolated out of executable directories, inspect diffs before restoring, or purge them permanently."
+            marginBottom="0"
+          />
+          <QuarantinePage
+            key={`quarantine-${vaultRefreshNonce}`}
+            apiRequest={apiRequest}
+            isEmbedded={true}
+            onNavigateToDashboard={onNavigateToDashboard}
+          />
+        </div>
       )}
 
       {/* VIEW 2: DATABASE BACKUP VAULT */}
       {activeTab === 'database' && (
-        <DatabaseBackupVault key={`database-${vaultRefreshNonce}`} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="database-backups-and-file-rollback"
+            title="Atomic Database Snapshots & Point-in-Time Restore"
+            description="Create compressed pre-cleanup database backups before malware remediation or bulk updates, download SQL dumps safely, or restore a previous state cleanly."
+            marginBottom="0"
+          />
+          <DatabaseBackupVault key={`database-${vaultRefreshNonce}`} />
+        </div>
       )}
 
       {/* VIEW 3: ROLLBACK & TRANSACTION VAULT (WITH USER ACCOUNT RECOVERY) */}
       {activeTab === 'rollback' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <TabDocsBanner
+            slug="database-backups-and-file-rollback"
+            title="Undoing Cleanup Actions & Rolling Back File Repairs"
+            description="Every automated file repair or user cleanup creates a reversible snapshot so you can undo any intervention in one click."
+            marginBottom="0"
+          />
           <RemediationTransactionsCard
             key={`rollback-${vaultRefreshNonce}`}
             apiRequest={apiRequest}
@@ -987,24 +1009,40 @@ export const WebCareVaultPage = ({
 
       {/* VIEW 5: DEEP SYSTEM FORENSICS */}
       {activeTab === 'forensics' && (
-        <ForensicsPage
-          apiRequest={apiRequest}
-          initialSubTab={forensicsSubTab}
-          onSubTabChange={(sub) => {
-            setForensicsSubTab(sub);
-          }}
-          onNavigateToDashboard={onNavigateToDashboard || (() => { window.location.href = 'admin.php?page=webcare-pro-security'; })}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="object-cache-sentinel"
+            title="Deep Persistence Forensics & MU-Plugin Drop-In Audit"
+            description="Inspect startup watchdogs, hidden persistence hooks, behavioral baselines, and plugin self-defense manifest integrity across your WordPress environment."
+            marginBottom="0"
+          />
+          <ForensicsPage
+            apiRequest={apiRequest}
+            initialSubTab={forensicsSubTab}
+            onSubTabChange={(sub) => {
+              setForensicsSubTab(sub);
+            }}
+            onNavigateToDashboard={onNavigateToDashboard || (() => { window.location.href = 'admin.php?page=webcare-pro-security'; })}
+          />
+        </div>
       )}
 
       {/* VIEW 6: SERVER & HOST INFRASTRUCTURE TELEMETRY */}
       {activeTab === 'server' && (
-        <ServerTelemetryPage
-          apiRequest={apiRequest}
-          onNavigateToDashboard={onNavigateToDashboard}
-          onNavigateToFirewall={(subTab) => { window.location.href = `admin.php?page=webcare-pro-firewall${subTab ? `&tab=${subTab}` : ''}`; }}
-          onNavigateToSettings={(subTab) => { window.location.href = `admin.php?page=webcare-pro-settings${subTab ? `&tab=${subTab}` : ''}`; }}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="quarantine-vault-and-permissions"
+            title="Understanding Server Health, OPcache & Host Telemetry"
+            description="Review PHP runtime configuration, OPcache status, filesystem permissions, memory ceilings, and active host protections."
+            marginBottom="0"
+          />
+          <ServerTelemetryPage
+            apiRequest={apiRequest}
+            onNavigateToDashboard={onNavigateToDashboard}
+            onNavigateToFirewall={(subTab) => { window.location.href = `admin.php?page=webcare-pro-firewall${subTab ? `&tab=${subTab}` : ''}`; }}
+            onNavigateToSettings={(subTab) => { window.location.href = `admin.php?page=webcare-pro-settings${subTab ? `&tab=${subTab}` : ''}`; }}
+          />
+        </div>
       )}
 
       {/* Confirmation Modal */}

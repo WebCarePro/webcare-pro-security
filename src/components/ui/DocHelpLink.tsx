@@ -23,20 +23,13 @@ export const DocHelpLink: React.FC<DocHelpLinkProps> = ({
         href={href}
         target="_blank"
         rel="noopener noreferrer"
-        className={`webcare-doc-inline-link ${className}`}
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '5px',
-          fontSize: '12px',
-          fontWeight: 600,
-          color: 'var(--webcare-accent-indigo, #4f46e5)',
-          textDecoration: 'none',
-        }}
+        className={`webcare-doc-inline-link ${className}`.trim()}
+        aria-label={`${label} (opens documentation in a new tab)`}
+        title={href}
       >
-        <BookOpen size={13} />
+        <BookOpen size={13} aria-hidden="true" />
         <span>{label}</span>
-        <ExternalLink size={11} />
+        <ExternalLink size={11} aria-hidden="true" />
       </a>
     );
   }
@@ -46,23 +39,14 @@ export const DocHelpLink: React.FC<DocHelpLinkProps> = ({
       href={href}
       target="_blank"
       rel="noopener noreferrer"
-      className={`webcare-btn-micro ${className}`}
-      style={{
-        display: 'inline-flex',
-        alignItems: 'center',
-        gap: '6px',
-        fontSize: '11.5px',
-        fontWeight: 600,
-        padding: '4px 10px',
-        borderRadius: '9999px',
-        textDecoration: 'none',
-        whiteSpace: 'nowrap',
-      }}
+      className={`webcare-doc-pill-btn ${className}`.trim()}
+      aria-label={`${label} (opens documentation in a new tab)`}
       title={href}
     >
-      <BookOpen size={12} />
+      <BookOpen size={13} aria-hidden="true" />
+      <span className="webcare-doc-pill-tag">DOCS</span>
       <span>{label}</span>
-      <ExternalLink size={11} />
+      <ExternalLink size={11} aria-hidden="true" />
     </a>
   );
 };

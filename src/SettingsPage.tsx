@@ -189,6 +189,94 @@ export type SettingsSubTab =
   | 'activity_logs'
   | 'support';
 
+const SETTINGS_TAB_DOCS: Record<SettingsSubTab, { slug: string; title: string; description: string }> = {
+  troubleshooter: {
+    slug: 'system-doctor-and-safe-mode',
+    title: 'How System Doctor & 15-Minute Safe Mode Works',
+    description: 'Run one-click diagnostics to check PHP extensions, file permissions, and plugin conflicts. If anything ever blocks legitimate traffic, Safe Mode pauses heuristic rules for 15 minutes.',
+  },
+  containment: {
+    slug: 'zero-lockout-and-emergency-recovery',
+    title: 'Emergency Incident Containment & Lockdown Protocol',
+    description: 'Immediately restrict access to administrators, terminate suspicious sessions, and isolate active compromise indicators while keeping emergency recovery intact.',
+  },
+  schedule: {
+    slug: 'cron-manager-and-scheduled-scans',
+    title: 'Automated Background Scan Schedules',
+    description: 'Set daily or weekly off-peak malware and file integrity scan windows tuned for shared hosting, VPS, or dedicated servers.',
+  },
+  cron: {
+    slug: 'cron-manager-and-scheduled-scans',
+    title: 'Understanding Cron Manager & Scheduled Scans',
+    description: 'Inspect, run, or pause WordPress background cron jobs and verify whether WP-Cron or real server cron executes your security tasks.',
+  },
+  email: {
+    slug: 'notifications-schedules-and-webhooks',
+    title: 'Configuring Email Alert Recipients & Delivery',
+    description: 'Choose which security severity events trigger email summaries, test WordPress SMTP delivery, and prevent inbox noise.',
+  },
+  alerts: {
+    slug: 'notifications-schedules-and-webhooks',
+    title: 'Managing the 68-Event Notification Matrix',
+    description: 'Fine-tune alert severity routing across email and webhooks for firewall bans, admin logins, file integrity alerts, and malware detections.',
+  },
+  webhooks: {
+    slug: 'notifications-schedules-and-webhooks',
+    title: 'Async HTTPS Webhooks (Slack, Discord & Custom)',
+    description: 'Stream real-time security notifications asynchronously via SSRF-safe HTTPS webhooks without adding latency to live visitor requests.',
+  },
+  threat_intel: {
+    slug: 'attack-simulation-drill-and-threat-intel',
+    title: 'Threat Intelligence Feeds & NIST NVD API Sync',
+    description: 'Configure background CVE synchronization and public reputation blocklist feeds to keep vulnerability signatures current.',
+  },
+  cloudflare: {
+    slug: 'cloudflare-4-plus-1-edge-proxy-trust',
+    title: 'Connecting Cloudflare Edge API & Origin Secret',
+    description: 'Link your Cloudflare Zone ID and scoped API Token so verified firewall bans sync cleanly to Cloudflare Edge and origin IP headers stay spoof-proof.',
+  },
+  headers: {
+    slug: 'http-security-headers',
+    title: 'What Are HTTP Security Headers? Read the Plain-English Guide',
+    description: 'Security headers (HSTS, CSP, X-Frame-Options) instruct browsers how to prevent clickjacking, MIME sniffing, and injected scripts. Start cleanly with Safe Mode.',
+  },
+  ai: {
+    slug: 'ai-forensics-mcp-server-and-wp-cli',
+    title: 'Configuring Multi-Provider AI Forensics',
+    description: 'Connect OpenAI, Gemini, or Anthropic keys (stored encrypted in SecretVault) to summarize suspicious PHP findings with prompt-injection fencing.',
+  },
+  mcp: {
+    slug: 'mcp-agent-surface',
+    title: 'New to Model Context Protocol (MCP)? Read the Plain-English Guide',
+    description: 'MCP lets trusted AI assistants (like Claude or Cursor) run read-only security audits or approved checks on your site using scoped bearer tokens.',
+  },
+  performance: {
+    slug: 'ai-forensics-mcp-server-and-wp-cli',
+    title: 'Scanner Memory Safety Envelope & Batch Tuning',
+    description: 'Adjust scan batch sizes, inter-batch yields, and upload scan policies to keep malware audits fast while preventing PHP memory exhaustion.',
+  },
+  import_export: {
+    slug: 'ai-forensics-mcp-server-and-wp-cli',
+    title: 'Exporting & Importing Hardening Configurations',
+    description: 'Back up or replicate your non-secret firewall, header, and scanner policies cleanly across staging and production WordPress environments.',
+  },
+  cleanup: {
+    slug: 'installation-and-system-requirements',
+    title: 'Data Retention, Updates & Clean Uninstall Options',
+    description: 'Control WAF log retention windows, inspect storage footprint, and configure whether uninstalling deletes database tables and security logs.',
+  },
+  activity_logs: {
+    slug: 'cloudflare-logs-activity-ledger-and-scan-history',
+    title: 'Audit History Retention & Uninstall Governance',
+    description: 'Manage retention windows for administrative activity trails and database cleanup preferences safely.',
+  },
+  support: {
+    slug: 'zero-lockout-and-emergency-recovery',
+    title: 'Documentation Hub, Updates & 1-on-1 Expert Support',
+    description: 'Browse full plain-English documentation, check plugin compatibility, or reach Mir Alamin (WebCare Pro) directly for 1-on-1 WordPress security assistance.',
+  },
+};
+
 
 interface SettingsPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -2068,6 +2156,15 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         </div>
       </div>
 
+      {SETTINGS_TAB_DOCS[activeSubTab] && (
+        <TabDocsBanner
+          slug={SETTINGS_TAB_DOCS[activeSubTab].slug}
+          title={SETTINGS_TAB_DOCS[activeSubTab].title}
+          description={SETTINGS_TAB_DOCS[activeSubTab].description}
+          marginBottom="18px"
+        />
+      )}
+
       {/* =========================================================================
           TAB 0: EMERGENCY INCIDENT CONTAINMENT PROTOCOL
           ========================================================================= */}
@@ -2076,11 +2173,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'troubleshooter' && (
         <>
-          <TabDocsBanner
-            slug="system-doctor-and-safe-mode"
-            title="How System Doctor & 15-Minute Safe Mode Works"
-            description="Run one-click diagnostics to check PHP extensions, file permissions, and plugin conflicts. If anything ever blocks legitimate traffic, Safe Mode temporarily pauses enforcement for 15 minutes."
-          />
           <DoctorRescueCenter apiRequest={apiRequest} />
           <PluginConflictCheckerCard apiRequest={apiRequest} />
         </>
@@ -2405,11 +2497,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'cron' && (
         <div style={{ marginTop: '4px' }}>
-          <TabDocsBanner
-            slug="cron-manager-and-scheduled-scans"
-            title="Understanding Cron Manager & Scheduled Scans"
-            description="Inspect, run, or pause WordPress background cron jobs and automated security scans—and verify whether WP-Cron or a real server cron is running your tasks."
-          />
           <CronManagerPage apiRequest={apiRequest} />
         </div>
       )}
@@ -4275,12 +4362,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'mcp' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
-          <TabDocsBanner
-            slug="mcp-agent-surface"
-            title="New to Model Context Protocol (MCP)? Read the Plain-English Guide"
-            description="MCP lets trusted AI assistants (like Claude or Cursor) run read-only security audits or approved checks on your WordPress site using scoped bearer tokens."
-            marginBottom="0"
-          />
           <MCPAgentServiceCard
             settings={settings}
             onUpdateSetting={(key, val) => setSettings({ ...settings, [key]: val })}
@@ -4294,12 +4375,6 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'headers' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
-          <TabDocsBanner
-            slug="http-security-headers"
-            title="What Are HTTP Security Headers? Read the Plain-English Guide"
-            description="Security headers (HSTS, CSP, X-Frame-Options) tell visitors' browsers how to protect against clickjacking, MIME sniffing, and injected scripts. Start with Safe Mode if unsure."
-            marginBottom="0"
-          />
           {/* Top Banner: Score Card & 1-Click A+ Preset Action */}
           <div className="webcare-card" style={{
             background: 'linear-gradient(135deg, #ffffff 0%, #f8fafc 100%)',

@@ -3799,6 +3799,11 @@ export const FirewallPage = ({
       {/* TAB 1: Live Incident Stream */}
       {activeTab === 'stream' && (
         <>
+          <TabDocsBanner
+            slug="live-waf-traffic-stream"
+            title="Understanding Live WAF Traffic & Quick Inspection"
+            description="Watch real-time requests intercepted by the firewall before WordPress boots, verify customer lockouts, and allowlist legitimate requests with one click."
+          />
           <CustomerLockoutCard apiRequest={apiRequest} />
           <div className="webcare-firewall-card">
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
@@ -8858,6 +8863,12 @@ export const FirewallPage = ({
       {/* TAB: Context-Adaptive Firewall (CAF) & StackGuard Cockpit */}
       {activeTab === 'caf' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '24px' }}>
+          <TabDocsBanner
+            slug="caf-2-and-zero-ban-commerce"
+            title="How Context-Adaptive Firewall (CAF) & StackGuard Works"
+            description="Profiles your installed plugins, themes, and inactive code surface to apply 1-click protection profiles with zero checkout or page-builder false positives."
+            marginBottom="0"
+          />
           {/* Phase 1: Smart Protection Profiles & StackGuard Engine */}
           <CafAdvisorPanel
             apiRequest={apiRequest}
@@ -8877,6 +8888,11 @@ export const FirewallPage = ({
       {/* TAB: Red Team Attack Drill & Defensibility Benchmarking */}
       {activeTab === 'drill' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="attack-simulation-drill-and-threat-intel"
+            title="Running Safe Red Team Firewall Drills"
+            description="Send safe simulated SQLi, XSS, SSRF, and path-traversal probes against your own site to verify that your preload and runtime firewall layers block every vector."
+          />
           <AttackSimulationCard apiRequest={apiRequest} />
         </div>
       )}
@@ -8884,6 +8900,11 @@ export const FirewallPage = ({
       {/* TAB: Supply-Chain Defense & SBOM Sentinel */}
       {activeTab === 'supply_chain' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            slug="supply-chain-ssrf-egress-and-js-skimmers"
+            title="Supply-Chain SBOM, External Scripts & Update Gatekeeper"
+            description="Track dependency manifests (SBOM), monitor external front-end script domains for checkout skimmers, and verify plugin/theme integrity before updates go live."
+          />
           <SbomSupplyChainCard
               apiRequest={apiRequest}
               initialSubTab={initialSupplyChainSubTab}
@@ -8937,6 +8958,12 @@ export const FirewallPage = ({
       {/* TAB: 14-Day Form Quarantine Vault */}
       {activeTab === 'form_quarantine' && (
         <div style={{ marginTop: '10px' }}>
+          <TabDocsBanner
+            page="webcare-pro-firewall"
+            tab="form-quarantine"
+            title="Inspecting & Restoring Quarantined Form Submissions"
+            description="Review PII-redacted submissions caught by cross-IP spam campaign fingerprinting or excessive-link rules over the past 14 days without risking lost legitimate leads."
+          />
           <FormQuarantineVaultCard
             apiRequest={apiRequest}
             onBackToRules={() => handleSwitchTab('rules')}
@@ -8967,6 +8994,11 @@ export const FirewallPage = ({
       {/* TAB 3: Cloud Threat Intelligence & Botnet Feeds */}
       {activeTab === 'intel' && (
         <>
+          <TabDocsBanner
+            slug="attack-simulation-drill-and-threat-intel"
+            title="Public Threat Feeds, KEV & IP Reputation Lookup"
+            description="Synchronize community abuse feeds and CISA Known Exploited Vulnerabilities (KEV) locally while testing any visitor IP against active reputation lists."
+          />
           <PublicThreatIntelSettingsCard apiRequest={apiRequest} />
           <ThreatIntelCockpitCard
             apiRequest={apiRequest}
@@ -10368,11 +10400,19 @@ export const FirewallPage = ({
 
       {/* TAB: Server Security (Nginx / Apache Web Server Armor) */}
       {activeTab === 'server_sec' && (
-        <ServerSecurityTab
-          apiRequest={apiRequest}
-          serverSoftwareType={status?.server_telemetry?.server_software_type || 'nginx'}
-          serverSoftwareRaw={status?.server_telemetry?.server_software || 'Web Server'}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="server-armor-http-headers-and-htaccess-vault"
+            title="Server Armor, .htaccess Vault & Web Server Hardening"
+            description="Deploy Apache .htaccess rules or copy-paste Nginx blocks to isolate wp-content/webcare-waf, block PHP execution in uploads, and shield redirect hijack vectors."
+            marginBottom="0"
+          />
+          <ServerSecurityTab
+            apiRequest={apiRequest}
+            serverSoftwareType={status?.server_telemetry?.server_software_type || 'nginx'}
+            serverSoftwareRaw={status?.server_telemetry?.server_software || 'Web Server'}
+          />
+        </div>
       )}
 
       {/* TAB 5: Virtual Patching & Zero-Day Shield */}

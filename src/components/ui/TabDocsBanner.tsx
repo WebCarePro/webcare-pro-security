@@ -25,67 +25,27 @@ export const TabDocsBanner: React.FC<TabDocsBannerProps> = ({
   tab,
   title = 'New to this feature? Read the Plain-English Guide',
   description,
-  buttonText = 'Read Plain-English Guide',
+  buttonText = 'Read Guide',
   marginBottom = '18px',
 }) => {
   const entry = slug ? { slug, label: buttonText } : getDocsEntry(page, tab);
   const href = getDocsUrl(entry.slug);
+  const ctaLabel = buttonText || entry.label || 'Read Guide';
 
   return (
     <div
       className="webcare-tab-docs-banner"
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        flexWrap: 'wrap',
-        gap: '14px',
-        padding: '14px 18px',
-        marginBottom,
-        borderRadius: '12px',
-        background: 'var(--webcare-bg-panel, #ffffff)',
-        border: '1px solid var(--webcare-border, #e2e8f0)',
-        borderLeft: '4px solid var(--webcare-primary, #4f46e5)',
-        boxShadow: '0 2px 8px rgba(15, 23, 42, 0.04)',
-      }}
+      style={{ marginBottom }}
     >
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', flex: '1 1 360px', minWidth: 0 }}>
-        <div
-          style={{
-            width: '36px',
-            height: '36px',
-            borderRadius: '10px',
-            background: 'rgba(79, 70, 229, 0.1)',
-            color: 'var(--webcare-primary, #4f46e5)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexShrink: 0,
-            marginTop: '2px',
-          }}
-        >
+        <div className="webcare-tab-docs-icon" aria-hidden="true">
           <BookOpen size={18} />
         </div>
         <div style={{ minWidth: 0 }}>
-          <div
-            style={{
-              fontSize: '13.5px',
-              fontWeight: 700,
-              color: 'var(--webcare-text-title, #0f172a)',
-              marginBottom: '3px',
-              lineHeight: 1.35,
-            }}
-          >
+          <div className="webcare-tab-docs-title">
             {title}
           </div>
-          <p
-            style={{
-              margin: 0,
-              fontSize: '12.5px',
-              color: 'var(--webcare-text-secondary, #475569)',
-              lineHeight: 1.5,
-            }}
-          >
+          <p className="webcare-tab-docs-desc">
             {description}
           </p>
         </div>
@@ -96,27 +56,14 @@ export const TabDocsBanner: React.FC<TabDocsBannerProps> = ({
         target="_blank"
         rel="noopener noreferrer"
         className="webcare-tab-docs-cta"
-        style={{
-          display: 'inline-flex',
-          alignItems: 'center',
-          gap: '7px',
-          padding: '10px 18px',
-          borderRadius: '10px',
-          background: 'linear-gradient(135deg, #4f46e5 0%, #4338ca 100%)',
-          color: '#ffffff',
-          fontSize: '13px',
-          fontWeight: 700,
-          textDecoration: 'none',
-          whiteSpace: 'nowrap',
-          boxShadow: '0 4px 12px rgba(79, 70, 229, 0.28)',
-          flexShrink: 0,
-        }}
+        aria-label={`${ctaLabel} (opens documentation in a new tab)`}
+        title={href}
       >
-        <span>{buttonText}</span>
-        <ArrowUpRight size={15} />
+        <BookOpen size={15} aria-hidden="true" />
+        <span className="webcare-tab-docs-tag">DOCS</span>
+        <span>{ctaLabel}</span>
+        <ArrowUpRight size={15} aria-hidden="true" />
       </a>
     </div>
   );
 };
-
-export default TabDocsBanner;

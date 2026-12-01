@@ -36,6 +36,7 @@ import {
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { buildAdminUrl } from '../utils/routeRegistry';
+import { DocHelpLink } from './ui/DocHelpLink';
 import './DashboardOverview.css';
 
 export interface DashboardOverviewProps {
@@ -695,6 +696,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
         <div className="wcp-dash-topbar-right">
           <span>{resolvedSiteHost} &bull; On-Premise Shield</span>
+          <DocHelpLink
+            slug="security-command-center-and-quick-jump"
+            label="Security Guide"
+          />
           <a href={urlAlerts} className="wcp-dash-notify-pill">
             <Bell size={13} />
             <span>Email &amp; Alert Settings</span>

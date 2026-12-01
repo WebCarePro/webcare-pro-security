@@ -4,6 +4,7 @@ import { ActivityLogsPage } from './ActivityLogs/ActivityLogsPage';
 import { ScanLogsPage } from './ScanLogsPage';
 import { ShieldAlert, Activity, History } from 'lucide-react';
 import { buildAdminUrl, navigateToRoute, parseCurrentRoute, updateDocumentTitle } from './utils/routeRegistry';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 interface LogsAndActivityUnifiedPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -134,14 +135,28 @@ export const LogsAndActivityUnifiedPage: React.FC<LogsAndActivityUnifiedPageProp
         )}
 
         {activeTab === 'activity' && (
-          <ActivityLogsPage apiRequest={apiRequest} />
+          <>
+            <TabDocsBanner
+              slug="cloudflare-logs-activity-ledger-and-scan-history"
+              title="Reviewing the Immutable 7-Day Admin Activity Ledger"
+              description="Audit administrator logins, role changes, WAF rule updates, and remediation actions recorded with tamper-evident hash chaining."
+            />
+            <ActivityLogsPage apiRequest={apiRequest} />
+          </>
         )}
 
         {activeTab === 'scans' && (
-          <ScanLogsPage
-            apiRequest={apiRequest}
-            onNavigateToScanner={() => navigateToRoute('webcare-pro-scanner', 'malware')}
-          />
+          <>
+            <TabDocsBanner
+              slug="cloudflare-logs-activity-ledger-and-scan-history"
+              title="Inspecting Malware & Integrity Scan History"
+              description="Compare past scan durations, threat counts, risk scores, and downloadable forensic reports across scheduled and manual runs."
+            />
+            <ScanLogsPage
+              apiRequest={apiRequest}
+              onNavigateToScanner={() => navigateToRoute('webcare-pro-scanner', 'malware')}
+            />
+          </>
         )}
       </div>
     </div>

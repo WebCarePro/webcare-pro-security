@@ -1772,6 +1772,12 @@ export const AuthSecurityPage = ({
       {/* TAB: ADMINISTRATOR 2FA GOVERNANCE, USERS DIRECTORY & ENFORCEMENT POLICY */}
       {activeTab === 'admins' && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
+          <TabDocsBanner
+            slug="admin-protection-and-app-passwords"
+            title="Managing Administrator 2FA Policy & Grace Periods"
+            description="Require Two-Factor Authentication across all WordPress Administrator accounts immediately or after a configurable grace period, and reset user credentials safely."
+            marginBottom="0"
+          />
           {/* Policy Enforce Control Banner */}
           <div className="webcare-admin-card">
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', flexWrap: 'wrap', gap: '16px', marginBottom: '20px' }}>
@@ -2280,11 +2286,19 @@ export const AuthSecurityPage = ({
 
       {/* TAB: ZERO-TRUST IDENTITY & SESSION FORENSICS */}
       {activeTab === 'zero_trust' && (
-        <IdentityForensicsCard
-          apiRequest={apiRequest}
-          initialSubTab={(initialNestedSubTab as any) || (new URLSearchParams(window.location.search).get('subtab') as any) || 'sessions'}
-          onSubTabChange={(sub) => handleTabSwitch('zero_trust', sub)}
-        />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="active-sessions-sentinel"
+            title="Zero-Trust Identity & Breached Password Forensics"
+            description="Audit active administrator sessions, trace anomalous IP transitions, and check accounts against known leaked password digests cleanly."
+            marginBottom="0"
+          />
+          <IdentityForensicsCard
+            apiRequest={apiRequest}
+            initialSubTab={(initialNestedSubTab as any) || (new URLSearchParams(window.location.search).get('subtab') as any) || 'sessions'}
+            onSubTabChange={(sub) => handleTabSwitch('zero_trust', sub)}
+          />
+        </div>
       )}
 
       {/* TAB 1.5: ACTIVE SESSIONS SENTINEL */}
@@ -3283,7 +3297,14 @@ export const AuthSecurityPage = ({
 
       {/* TAB 3: RATE-LIMIT SETTINGS */}
       {activeTab === 'settings' && (
-        <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #fff)', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', maxWidth: '680px' }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+          <TabDocsBanner
+            slug="brute-force-lockouts-and-active-sessions"
+            title="Configuring Login Rate Limits & Distributed Password-Spray PoW"
+            description="Tune pre-authentication brute-force retry caps, lockout durations, and invisible WebCrypto Proof-of-Work thresholds for credential stuffing without locking out real site owners."
+            marginBottom="0"
+          />
+          <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #fff)', borderRadius: '12px', border: '1px solid #e2e8f0', padding: '24px', maxWidth: '680px' }}>
           <h3 style={{ margin: '0 0 16px 0', fontSize: '16px', color: '#0f172a', display: 'flex', alignItems: 'center', gap: '8px' }}>
             <Sliders size={18} color="#0284c7" /> Login Rate-Limiting &amp; Protection Parameters
           </h3>
@@ -3578,6 +3599,7 @@ export const AuthSecurityPage = ({
               {savingSettings ? <Loader2 size={15} className="webcare-spin-icon" /> : <Check size={15} />}
               {savingSettings ? 'Saving Settings...' : 'Save Settings'}
             </button>
+          </div>
           </div>
         </div>
       )}

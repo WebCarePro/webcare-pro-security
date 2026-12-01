@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { generateStandardLogFilename } from './exportUtils';
+import { TabDocsBanner } from './components/ui/TabDocsBanner';
 import {
   Archive,
   ShieldAlert,
@@ -2118,6 +2119,26 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           </button>
         </div>
       </div>
+
+      {activeLogTab === 'rules' ? (
+        <TabDocsBanner
+          slug="bans-allowlists-and-scoped-policies"
+          title="Managing IP Bans, Admin Allowlists & Scoped Bypass Rules"
+          description="Block malicious subnets across origin and Cloudflare Edge, exempt trusted admin or payment webhook routes cleanly, and prevent accidental self-lockouts."
+        />
+      ) : activeLogTab === 'cloudflare' ? (
+        <TabDocsBanner
+          slug="cloudflare-logs-activity-ledger-and-scan-history"
+          title="Understanding Cloudflare Anycast Edge Firewall Logs"
+          description="Inspect requests challenged or blocked at Cloudflare Edge before they even touch your WordPress origin server."
+        />
+      ) : (
+        <TabDocsBanner
+          slug="waf-incident-logs-and-kill-chain"
+          title="Understanding WAF Incident Logs & Plain-English Forensics"
+          description="Inspect blocked and monitored requests with full payload evidence, kill-chain context, and 1-click false-positive allowlisting."
+        />
+      )}
 
       {/* Action Notification Alert Bar */}
       {actionMessage && (
