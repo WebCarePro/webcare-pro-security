@@ -226,9 +226,11 @@ class BotReconDefense {
         'facebookexternalhit' => false, // Verified Meta link-preview crawler
     ];
 
-    public const CRON_HOOK_DNS_VERIFY = 'webcareproscan_verify_bot_dns_bg';
-    public const OPTION_DNS_QUEUE     = 'webcareproscan_bot_dns_queue';
-    private const MAX_DNS_QUEUE_SIZE  = 20;
+    public const CRON_HOOK_DNS_VERIFY       = 'webcareproscan_verify_bot_dns_bg';
+    public const OPTION_DNS_QUEUE           = 'webcareproscan_bot_dns_queue';
+    public const OPTION_VERIFIED_DNS_INDEX  = 'webcareproscan_verified_bot_dns_index';
+    private const MAX_DNS_QUEUE_SIZE        = 20;
+    private const MAX_VERIFIED_INDEX_SIZE   = 500;
 
     /**
      * Initialize Dynamic robots.txt Hook and Background Crawler DNS Verification Worker.
@@ -834,6 +836,7 @@ class BotReconDefense {
                 if ($domain_matches && self::forward_dns_matches_ip($hostname, $ip)) {
                     $state = 'verified';
                     $ttl   = DAY_IN_SECONDS;
+                    self::record_verified_dns_ip_index($ip, $bot_key, time() + $ttl);
                 } elseif (in_array($bot_key, self::CIDR_PRIMARY_BOTS, true)) {
                     $state = 'unknown';
                     $ttl   = 3600;
@@ -1014,6 +1017,117 @@ class BotReconDefense {
         }
 
         return false;
+    }
+
+    /**
+     * Check whether an IP or CIDR target overlaps any verified crawler CIDR
+     * (official built-in crawlers, custom search engines, or enumerable positive FCrDNS IPs).
+     *
+     * @param string $target_ip_or_cidr
+     * @return bool
+     */
+    public static function is_target_overlapping_verified_crawler(string $target_ip_or_cidr): bool {
+        $target = trim($target_ip_or_cidr);
+        if ($target === '') {
+            return false;
+        }
+
+        if (!str_contains($target, '/')) {
+            return self::is_ip_verified_crawler($target);
+        }
+
+        if (
+            class_exists(OfficialCrawlerRegistry::class)
+            && OfficialCrawlerRegistry::does_target_overlap_search_or_preview_crawler($target)
+        ) {
+            return true;
+        }
+
+        if (
+            class_exists(CustomCrawlerRegistry::class)
+            && CustomCrawlerRegistry::does_target_overlap_verified_custom_crawler($target)
+        ) {
+            return true;
+        }
+
+        $index = get_option(self::OPTION_VERIFIED_DNS_INDEX, []);
+        if (is_array($index) && !empty($index['entries']) && is_array($index['entries'])) {
+            $now = time();
+            foreach ($index['entries'] as $row) {
+                if (!is_array($row) || empty($row['ip']) || (int) ($row['expires_at'] ?? 0) < $now) {
+                    continue;
+                }
+                if (Core\ClientIpResolver::cidrs_overlap($target, (string) $row['ip'])) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Determine whether cached FCrDNS-only crawler identities (e.g. Amazonbot, YouBot, Yahoo Slurp, Yeti,
+     * or custom FCrDNS engines whose positive transients cannot be safely enumerated in a complete IP index)
+     * require conservatively disallowing broad CIDR bans.
+     *
+     * @param array<string, mixed> $settings
+     * @return bool
+     */
+    public static function has_unenumerable_fcrdns_crawlers(array $settings = []): bool {
+        if (!empty($settings['waf_ai_allow_search_citations']) || !empty($settings['waf_block_fake_bots'])) {
+            return true;
+        }
+
+        if (class_exists(CustomCrawlerRegistry::class)) {
+            foreach (CustomCrawlerRegistry::get_all_crawlers() as $entry) {
+                if (!empty($entry['enabled']) && ($entry['policy'] ?? 'allow') === 'allow' && !empty($entry['fcrdns_suffixes'])) {
+                    return true;
+                }
+            }
+        }
+
+        $index = get_option(self::OPTION_VERIFIED_DNS_INDEX, []);
+        return is_array($index) && (!empty($index['overflowed']) || !empty($index['entries']));
+    }
+
+    /**
+     * Record a positively FCrDNS-verified crawler IP in the enumerable index under mutex lock.
+     */
+    private static function record_verified_dns_ip_index(string $ip, string $bot_key, int $expires_at): void {
+        $lock_token = self::acquire_dns_queue_lock();
+        if ($lock_token === null) {
+            return;
+        }
+
+        try {
+            $now   = time();
+            $index = get_option(self::OPTION_VERIFIED_DNS_INDEX, []);
+            if (!is_array($index) || empty($index['entries']) || !is_array($index['entries'])) {
+                $index = ['entries' => [], 'overflowed' => false];
+            }
+
+            $entries = array_filter(
+                $index['entries'],
+                static fn($row): bool => is_array($row) && !empty($row['ip']) && (int) ($row['expires_at'] ?? 0) >= $now
+            );
+
+            $key = md5($ip . '_' . $bot_key);
+            if (!isset($entries[$key]) && count($entries) >= self::MAX_VERIFIED_INDEX_SIZE) {
+                $index['overflowed'] = true;
+            } else {
+                $entries[$key] = [
+                    'ip'         => $ip,
+                    'bot_key'    => $bot_key,
+                    'expires_at' => $expires_at,
+                ];
+            }
+
+            $index['entries'] = $entries;
+            update_option(self::OPTION_VERIFIED_DNS_INDEX, $index, false);
+        } finally {
+            self::release_dns_queue_lock($lock_token);
+        }
     }
 
     /**

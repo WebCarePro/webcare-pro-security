@@ -703,4 +703,97 @@ class ClientIpResolver {
 
         return false;
     }
+
+    /**
+     * Determine whether two IP addresses or CIDR ranges overlap in either direction
+     * (exact match, subset, superset, or partial intersection).
+     *
+     * Two networks of the same address family overlap if and only if they share
+     * the same first min(maskA, maskB) prefix bits.
+     */
+    public static function cidrs_overlap(string $range_a, string $range_b): bool {
+        $parsed_a = self::parse_cidr_to_binary_and_mask($range_a);
+        $parsed_b = self::parse_cidr_to_binary_and_mask($range_b);
+
+        if ($parsed_a === null || $parsed_b === null) {
+            return false;
+        }
+
+        [$bin_a, $bits_a] = $parsed_a;
+        [$bin_b, $bits_b] = $parsed_b;
+
+        if (strlen($bin_a) !== strlen($bin_b)) {
+            return false;
+        }
+
+        $common_bits = min($bits_a, $bits_b);
+        $bytes       = intdiv($common_bits, 8);
+        if ($bytes > 0 && substr($bin_a, 0, $bytes) !== substr($bin_b, 0, $bytes)) {
+            return false;
+        }
+
+        $rem_bits = $common_bits % 8;
+        if ($rem_bits > 0) {
+            $mask = (0xFF << (8 - $rem_bits)) & 0xFF;
+            if ((ord($bin_a[$bytes]) & $mask) !== (ord($bin_b[$bytes]) & $mask)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    /**
+     * Parse an IP literal or CIDR notation string into binary bytes and bit-mask length.
+     *
+     * @return array{0: string, 1: int}|null
+     */
+    private static function parse_cidr_to_binary_and_mask(string $range): ?array {
+        $range = trim($range);
+        if ($range === '') {
+            return null;
+        }
+
+        $addr = $range;
+        $bits = null;
+        if (str_contains($range, '/')) {
+            $parts = explode('/', $range, 2);
+            if (count($parts) !== 2 || !ctype_digit(trim($parts[1]))) {
+                return null;
+            }
+            $addr = trim($parts[0]);
+            $bits = (int) trim($parts[1]);
+        }
+
+        // Normalize IPv4-mapped IPv6 (::ffff:x.x.x.x)
+        if (stripos($addr, '::ffff:') === 0) {
+            $mapped = substr($addr, 7);
+            if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $addr = $mapped;
+                if ($bits !== null && $bits >= 96) {
+                    $bits -= 96;
+                }
+            }
+        }
+
+        if (filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+            $mask = $bits ?? 32;
+            if ($mask < 0 || $mask > 32) {
+                return null;
+            }
+            $bin = @inet_pton($addr);
+            return is_string($bin) && strlen($bin) === 4 ? [$bin, $mask] : null;
+        }
+
+        if (filter_var($addr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+            $mask = $bits ?? 128;
+            if ($mask < 0 || $mask > 128) {
+                return null;
+            }
+            $bin = @inet_pton($addr);
+            return is_string($bin) && strlen($bin) === 16 ? [$bin, $mask] : null;
+        }
+
+        return null;
+    }
 }

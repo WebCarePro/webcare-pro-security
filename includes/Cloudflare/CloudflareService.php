@@ -1442,36 +1442,60 @@ class CloudflareService {
             $target = filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) ? 'ip6' : 'ip';
         }
 
-        // ABSOLUTE SAFETY GUARD: Never ban local, current admin, or whitelisted IPs
+        // ABSOLUTE SAFETY GUARD: Never ban local, current admin, server, allowlisted, or verified-crawler IPs/subnets
         $check_ip = $is_cidr ? explode('/', $ip)[0] : $ip;
         $is_loopback = in_array($check_ip, ['127.0.0.1', '::1'], true) || !filter_var($check_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+        if (!$is_loopback && $is_cidr) {
+            foreach (['0.0.0.0/8', '10.0.0.0/8', '100.64.0.0/10', '127.0.0.0/8', '169.254.0.0/16', '172.16.0.0/12', '192.168.0.0/16', '224.0.0.0/4', '::1/128', 'fc00::/7', 'fe80::/10', 'ff00::/8'] as $priv_cidr) {
+                if (\WebCareProScanner\Firewall\Core\ClientIpResolver::cidrs_overlap($ip, $priv_cidr)) {
+                    $is_loopback = true;
+                    break;
+                }
+            }
+        }
         if ($is_loopback) {
             return ['success' => false, 'message' => __('Cannot ban private/loopback IP address or subnet.', 'webcare-pro-security')];
         }
 
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
             $current_client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
-            $is_admin = \WebCareProScanner\Firewall\FirewallEngine::is_authenticated_administrator();
-            $is_whitelisted = \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($check_ip, $settings['waf_whitelisted_ips'] ?? '');
+            $is_whitelisted    = \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($check_ip, $settings['waf_whitelisted_ips'] ?? '');
+            if (!$is_whitelisted && $is_cidr && !empty($settings['waf_whitelisted_ips'])) {
+                $wl_entries = array_filter(array_map('trim', preg_split('/[\r\n,]+/', (string) $settings['waf_whitelisted_ips']) ?: []));
+                foreach ($wl_entries as $wl_item) {
+                    if ($wl_item !== '' && \WebCareProScanner\Firewall\FirewallEngine::cidrs_overlap($ip, $wl_item)) {
+                        $is_whitelisted = true;
+                        break;
+                    }
+                }
+            }
             $server_ip = class_exists('\\WebCareProScanner\\System\\ServerInfo') ? \WebCareProScanner\System\ServerInfo::get_server_ip() : (isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR'])) : '');
 
-            if ($check_ip === $current_client_ip || ($is_admin && $check_ip === $current_client_ip) || $is_whitelisted || (!empty($server_ip) && $check_ip === $server_ip)) {
+            $overlaps_client = $current_client_ip !== '' && \WebCareProScanner\Firewall\FirewallEngine::cidrs_overlap($ip, $current_client_ip);
+            $overlaps_server = !empty($server_ip) && \WebCareProScanner\Firewall\FirewallEngine::cidrs_overlap($ip, (string) $server_ip);
+
+            if ($overlaps_client || $is_whitelisted || $overlaps_server) {
                 // translators: %s: IP address
-                return ['success' => false, 'message' => sprintf(__('Safety Guard: IP %s belongs to server origin, administrator, or active whitelist; cannot ban.', 'webcare-pro-security'), $ip)];
+                return ['success' => false, 'message' => sprintf(__('Safety Guard: IP %s belongs to or overlaps server origin, administrator, or active whitelist; cannot ban.', 'webcare-pro-security'), $ip)];
             }
 
             // CRITICAL SAFETY GUARD: Immutable protection for verified search engine, AI citation & official crawlers.
-            // Evaluates the target IP independently of the administrator/cron User-Agent so legitimate crawlers
-            // (including CIDR-verified bots and FCrDNS-verified Amazonbot/YouBot) can never be pushed to Cloudflare Edge bans.
+            // Evaluates exact IPs and full CIDR network overlaps independently of the current request's User-Agent,
+            // and conservatively blocks broad CIDR bans when cached FCrDNS identities (e.g. Amazonbot/YouBot) cannot be completely enumerated.
             if (class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
                 $ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
                 if (
-                    \WebCareProScanner\Firewall\BotReconDefense::is_ip_verified_crawler($check_ip)
-                    || \WebCareProScanner\Firewall\BotReconDefense::is_genuine_search_engine($check_ip, $ua)
-                    || \WebCareProScanner\Firewall\BotReconDefense::is_verified_ai_citation_bot($check_ip, $ua)
+                    \WebCareProScanner\Firewall\BotReconDefense::is_target_overlapping_verified_crawler($ip)
+                    || (!$is_cidr && \WebCareProScanner\Firewall\BotReconDefense::is_genuine_search_engine($check_ip, $ua))
+                    || (!$is_cidr && \WebCareProScanner\Firewall\BotReconDefense::is_verified_ai_citation_bot($check_ip, $ua))
                 ) {
-                    // translators: %s: IP address
-                    return ['success' => false, 'message' => sprintf(__('Safety Guard: IP %s is a verified legitimate search or citation crawler and cannot be blocked.', 'webcare-pro-security'), $ip)];
+                    // translators: %s: IP address or CIDR
+                    return ['success' => false, 'message' => sprintf(__('Safety Guard: %s matches or overlaps a verified legitimate search or citation crawler and cannot be blocked.', 'webcare-pro-security'), $ip)];
+                }
+
+                if ($is_cidr && \WebCareProScanner\Firewall\BotReconDefense::has_unenumerable_fcrdns_crawlers($settings)) {
+                    // translators: %s: CIDR subnet
+                    return ['success' => false, 'message' => sprintf(__('Safety Guard: Broad Cloudflare CIDR ban for %s rejected because active FCrDNS-verified crawlers (such as Amazonbot, YouBot, or regional search engines) use dynamic IPs stored in hashed transients that cannot be exhaustively enumerated across a subnet. Ban the specific offending IP instead.', 'webcare-pro-security'), $ip)];
                 }
             }
         }

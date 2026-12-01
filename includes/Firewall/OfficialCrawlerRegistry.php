@@ -511,6 +511,34 @@ final class OfficialCrawlerRegistry {
     }
 
     /**
+     * Verified search, AI citation, e-commerce, and social link-preview crawler CIDR keys
+     * (excludes AI foundation-model training scrapers).
+     */
+    private const SEARCH_OR_PREVIEW_CIDR_KEYS = [
+        'googlebot',
+        'google-special',
+        'bingbot',
+        'applebot',
+        'duckduckbot',
+        'duckassistbot',
+        'yandexbot',
+        'baiduspider',
+        'seznambot',
+        'qwantify',
+        'mojeekbot',
+        'meta-crawler',
+        'pinterestbot',
+        'linkedinbot',
+        'twitterbot',
+        'telegrambot',
+        'dotbot',
+        'geedoshopproductfinder',
+        'oai-searchbot',
+        'claude-searchbot',
+        'perplexitybot',
+    ];
+
+    /**
      * Check whether an IP belongs to any officially verified search, citation, shopping,
      * or link-preview crawler CIDR range (excluding AI bulk training scrapers),
      * independently of the current HTTP request's User-Agent.
@@ -523,33 +551,33 @@ final class OfficialCrawlerRegistry {
             return false;
         }
 
-        $crawler_keys = [
-            'googlebot',
-            'google-special',
-            'bingbot',
-            'applebot',
-            'duckduckbot',
-            'duckassistbot',
-            'yandexbot',
-            'baiduspider',
-            'seznambot',
-            'qwantify',
-            'mojeekbot',
-            'meta-crawler',
-            'pinterestbot',
-            'linkedinbot',
-            'twitterbot',
-            'telegrambot',
-            'dotbot',
-            'geedoshopproductfinder',
-            'oai-searchbot',
-            'claude-searchbot',
-            'perplexitybot',
-        ];
-
-        foreach ($crawler_keys as $bot_key) {
+        foreach (self::SEARCH_OR_PREVIEW_CIDR_KEYS as $bot_key) {
             if (self::is_ip_in_crawler_cidrs($ip, $bot_key)) {
                 return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * Check whether an IP address or CIDR range overlaps any verified official search,
+     * citation, shopping, or social-preview crawler CIDR prefix.
+     *
+     * @param string $target_ip_or_cidr
+     * @return bool
+     */
+    public static function does_target_overlap_search_or_preview_crawler(string $target_ip_or_cidr): bool {
+        $target = trim($target_ip_or_cidr);
+        if ($target === '') {
+            return false;
+        }
+
+        foreach (self::SEARCH_OR_PREVIEW_CIDR_KEYS as $bot_key) {
+            foreach (self::get_effective_cidrs_for_bot($bot_key) as $cidr) {
+                if (Core\ClientIpResolver::cidrs_overlap($target, $cidr)) {
+                    return true;
+                }
             }
         }
 

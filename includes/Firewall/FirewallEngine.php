@@ -1251,6 +1251,10 @@ class FirewallEngine {
         return ClientIpResolver::ip_in_range($ip, $range);
     }
 
+    public static function cidrs_overlap(string $range_a, string $range_b): bool {
+        return ClientIpResolver::cidrs_overlap($range_a, $range_b);
+    }
+
     /**
      * Automattic / WordPress.com Jetpack Official IP CIDR Ranges
      * Source: Automattic official Jetpack documentation & ARIN/RIPE allocations.

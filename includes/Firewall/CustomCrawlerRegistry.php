@@ -642,6 +642,30 @@ final class CustomCrawlerRegistry {
     }
 
     /**
+     * Check whether an IP or CIDR target overlaps any enabled 'allow' custom search engine's
+     * configured CIDRs or synced feed CIDRs.
+     */
+    public static function does_target_overlap_verified_custom_crawler(string $target_ip_or_cidr): bool {
+        $target = trim($target_ip_or_cidr);
+        if ($target === '') {
+            return false;
+        }
+
+        foreach (self::get_all_crawlers() as $entry) {
+            if (empty($entry['enabled']) || ($entry['policy'] ?? 'allow') !== 'allow') {
+                continue;
+            }
+            foreach (array_merge($entry['cidrs'] ?? [], $entry['feed_cidrs'] ?? []) as $cidr) {
+                if (Core\ClientIpResolver::cidrs_overlap($target, (string) $cidr)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Verify whether an IP originates from the specified custom crawler's CIDRs, synced feed, or FCrDNS.
      *
      * @param string               $ip
