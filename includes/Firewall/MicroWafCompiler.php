@@ -37,7 +37,8 @@ class MicroWafCompiler {
 
     /**
      * Get the absolute path to the compiled Micro-WAF directory.
-     * Isolated in WP_CONTENT_DIR with 0600 permissions, away from uploads.
+     * Prefers a verified directory strictly outside BOTH ABSPATH and DOCUMENT_ROOT when writable;
+     * falls back to WP_CONTENT_DIR . '/webcare-waf' ONLY so compile_internal() can enforce isolation checks.
      *
      * @return string
      */
@@ -45,8 +46,48 @@ class MicroWafCompiler {
         if (defined('WEBCARE_WAF_STORAGE_DIR') && !empty(WEBCARE_WAF_STORAGE_DIR)) {
             return wp_normalize_path(untrailingslashit(WEBCARE_WAF_STORAGE_DIR));
         }
+        $recommended = self::get_recommended_storage_dir();
+        if (
+            $recommended !== ''
+            && self::is_storage_outside_docroot($recommended)
+            && self::is_path_creatable_and_writable($recommended)
+        ) {
+            return wp_normalize_path($recommended);
+        }
         $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
         return wp_normalize_path(trailingslashit($content_dir) . self::COMPILED_DIR_REL);
+    }
+
+    /**
+     * Verify whether a target directory exists and is writable, or its parent can safely create it
+     * within any active PHP open_basedir restriction.
+     */
+    private static function is_path_creatable_and_writable(string $dir): bool {
+        $probe = is_dir($dir) ? $dir : dirname(rtrim(str_replace('\\', '/', $dir), '/'));
+        if ($probe === '' || $probe === '.') {
+            return false;
+        }
+        $open_basedir = (string) ini_get('open_basedir');
+        if ($open_basedir !== '') {
+            $sep     = DIRECTORY_SEPARATOR === '\\' ? ';' : ':';
+            $allowed = false;
+            $norm_p  = wp_normalize_path(@realpath($probe) ?: $probe);
+            foreach (explode($sep, $open_basedir) as $base) {
+                $base = trim($base);
+                if ($base === '') {
+                    continue;
+                }
+                $norm_b = rtrim(wp_normalize_path(@realpath($base) ?: $base), '/');
+                if ($norm_b !== '' && ($norm_p === $norm_b || str_starts_with($norm_p . '/', $norm_b . '/'))) {
+                    $allowed = true;
+                    break;
+                }
+            }
+            if (!$allowed) {
+                return false;
+            }
+        }
+        return @is_dir($probe) && (function_exists('wp_is_writable') ? @wp_is_writable($probe) : @is_writable($probe));
     }
 
     /**
@@ -418,8 +459,34 @@ class MicroWafCompiler {
         }
 
         $dir = self::get_compiled_dir();
+        $allow_docroot_storage = defined('WEBCARE_WAF_ALLOW_DOCROOT_STORAGE') && WEBCARE_WAF_ALLOW_DOCROOT_STORAGE;
+        if (!self::is_storage_outside_docroot($dir) && !$allow_docroot_storage) {
+            return [
+                'success' => false,
+                'code'    => 'storage_inside_docroot',
+                'message' => sprintf(
+                    /* translators: 1: current resolved storage directory path, 2: recommended private storage directory path */
+                    __('Micro-WAF compilation refused: storage directory (%1$s) resolves inside the public web root. Define WEBCARE_WAF_STORAGE_DIR outside your document root (e.g. %2$s) before compiling.', 'webcare-pro-security'),
+                    $dir,
+                    self::get_recommended_storage_dir()
+                ),
+            ];
+        }
+
         if (!file_exists($dir)) {
             wp_mkdir_p($dir);
+        }
+        $resolved_dir = @realpath($dir) ?: $dir;
+        if (!self::is_storage_outside_docroot($resolved_dir) && !$allow_docroot_storage) {
+            return [
+                'success' => false,
+                'code'    => 'storage_inside_docroot',
+                'message' => sprintf(
+                    /* translators: %s: resolved storage directory path */
+                    __('Micro-WAF compilation refused: resolved path (%s) points inside the public web root.', 'webcare-pro-security'),
+                    $resolved_dir
+                ),
+            ];
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($dir, 0755);
@@ -862,8 +929,9 @@ class MicroWafCompiler {
         $out .= "                \$pre_cf_trusted = false;\n";
         $out .= "            }\n";
         $out .= "        }\n";
-        $out .= "        \$pre_cf_verified = (\$cf_enabled && \$is_cf_ip && \$pre_cf_trusted);\n";
+        $out .= "        \$pre_cf_verified = false;\n";
         $out .= "        if (\$cf_enabled && \$is_cf_ip && isset(\$_SERVER['HTTP_CF_CONNECTING_IP']) && \$pre_cf_trusted && filter_var(\$_SERVER['HTTP_CF_CONNECTING_IP'], FILTER_VALIDATE_IP)) {\n";
+        $out .= "            \$pre_cf_verified = true;\n";
         $out .= "            \$ip = trim(\$_SERVER['HTTP_CF_CONNECTING_IP']);\n";
         $out .= "            if (stripos(\$ip, '::ffff:') === 0) {\n";
         $out .= "                \$mapped_cf = substr(\$ip, 7);\n";
@@ -895,7 +963,9 @@ class MicroWafCompiler {
         $out .= "            if (\$resolved_proxy_client !== '') {\n";
         $out .= "                \$ip = \$resolved_proxy_client;\n";
         $out .= "            }\n";
-        $out .= "        }\n\n";
+        $out .= "        }\n";
+        $out .= "        \$pre_cf_unverified = (\$is_cf_ip && !\$pre_cf_verified);\n";
+        $out .= "        \$pre_proxy_trust_state = \$is_cf_ip ? (\$pre_cf_verified ? 'trusted_cf' : 'unverified_cf') : (\$is_custom_proxy || \$is_local_proxy ? 'trusted_proxy' : 'direct');\n\n";
         $out .= "        // Emergency Ed25519 asymmetric / SHA-256 single-use bypass verification (NO signing secret ever compiled here)\n";
         $out .= "        \$bypass_candidate = '';\n";
         $out .= "        if (isset(\$_GET['webcare_waf_bypass']) && is_string(\$_GET['webcare_waf_bypass'])) {\n";
@@ -971,7 +1041,7 @@ class MicroWafCompiler {
         $out .= "        }\n\n";
         $out .= "        \$mod_has_login_cookie = false;\n";
         $out .= "        \$mod_is_admin_user    = false;\n";
-        $out .= "        if (!empty(\$_COOKIE['webcare_preload_auth']) && is_string(\$_COOKIE['webcare_preload_auth'])) {\n";
+        $out .= "        if (!\$pre_cf_unverified && !empty(\$_COOKIE['webcare_preload_auth']) && is_string(\$_COOKIE['webcare_preload_auth'])) {\n";
         $out .= "            \$raw_preload_auth = trim((string) \$_COOKIE['webcare_preload_auth']);\n";
         $out .= "            if (strpos(\$raw_preload_auth, '|') === false) {\n";
         $out .= "                \$raw_preload_auth = (string) @base64_decode(\$raw_preload_auth, true);\n";
@@ -992,13 +1062,13 @@ class MicroWafCompiler {
         $out .= "                }\n";
         $out .= "            }\n";
         $out .= "        }\n";
-        $out .= "        if (!empty(\$whitelisted_ips) && \$webcare_match_ip_list(\$ip, \$whitelisted_ips) && (!\$wl_require_admin || \$mod_is_admin_user)) {\n";
+        $out .= "        if (!\$pre_cf_unverified && !empty(\$whitelisted_ips) && \$webcare_match_ip_list(\$ip, \$whitelisted_ips) && (!\$wl_require_admin || \$mod_is_admin_user)) {\n";
         $out .= "            return;\n";
         $out .= "        }\n\n";
 
-        $out .= "        // 2. Fast IP & CIDR match (only exempt CF proxy CIDRs when Cloudflare trust is enabled & verified)\n";
-        $out .= "        \$ip_is_trusted_proxy = (\$pre_cf_trusted && \$webcare_match_ip_list(\$ip, \$cf_cidrs)) || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
-        $out .= "        \$ip_blocked = !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
+        $out .= "        // 2. Fast IP & CIDR match (unverified Cloudflare edge IPs must never be allowlisted or self-banned)\n";
+        $out .= "        \$ip_is_trusted_proxy = \$is_cf_ip || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
+        $out .= "        \$ip_blocked = !\$pre_cf_unverified && !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
 
         $out .= "        if (\$ip_blocked) {\n";
         $out .= "            webcare_micro_waf_block(\$ip, 'IP-BLOCKLIST', 'Connecting IP is present in WebCare Blacklist / Threat Intel', \$fail2ban_log);\n";

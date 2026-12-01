@@ -28,17 +28,138 @@ final class PolicyManager {
         return wp_normalize_path(trailingslashit($content_dir) . self::POLICY_FILE_NAME);
     }
 
+    /**
+     * Explicit allowlist of non-destructive, safe tuning settings permitted via `webcare-policy.php`.
+     * Core WAF rules, authentication/2FA gates, allowlists/blocklists, MCP governance, API keys, and
+     * uninstall data-deletion flags can NEVER be overridden through `settings_overrides`.
+     */
+    public const ALLOWED_SETTINGS_OVERRIDES = [
+        'waf_forms_safe_mode',
+        'waf_ecommerce_safe_mode',
+        'waf_allow_page_builders',
+        'waf_allow_jetpack_xmlrpc',
+        'waf_allow_uptime_monitors',
+        'waf_allow_central_management',
+        'waf_ai_allow_search_citations',
+        'waf_ai_throttle_training_scrapers',
+        'waf_ai_challenge_stealth_agents',
+        'waf_404_threshold',
+        'waf_404_window_seconds',
+        'waf_404_lockout_duration',
+        'waf_admin_ajax_limit_per_min',
+        'waf_max_inspected_body_bytes',
+        'waf_log_retention_days',
+        'waf_woo_checkout_max_attempts',
+        'waf_woo_carding_lockout_duration',
+        'waf_woo_coupon_max_failures',
+        'waf_woo_coupon_lockout_duration',
+        'waf_woo_reg_max_per_ip',
+        'waf_woo_reg_window_hours',
+        'waf_woo_max_cart_items',
+        'waf_woo_add_to_cart_rate_limit',
+        'waf_woo_scraping_max_requests',
+        'waf_woo_scraping_lockout_duration',
+        'form_min_interaction_seconds',
+        'form_max_submits_per_window',
+        'form_flood_window_minutes',
+        'form_max_urls_allowed',
+        'form_quarantine_enabled',
+        'form_shadow_drop_campaigns',
+        'login_spray_unique_users_threshold',
+        'login_spray_dist_ips_threshold',
+        'scan_batch_size',
+        'scan_batch_delay_ms',
+        'scan_adaptive_throttling',
+        'scan_memory_safety_envelope',
+        'cron_log_retention_days',
+        'header_hsts',
+        'header_hsts_preload',
+        'header_x_frame_options',
+        'header_x_frame_options_mode',
+        'header_nosniff',
+        'header_referrer_policy',
+        'header_referrer_policy_value',
+        'header_permissions_policy',
+        'header_permissions_policy_value',
+        'header_xss_protection',
+    ];
+
+    /**
+     * Explicit denylist of core enforcement, identity, allowlist/blocklist, secret, and uninstall keys
+     * rejected unconditionally before allowlist intersection.
+     */
     public const PROTECTED_SETTINGS_DENYLIST = [
         'waf_enabled',
+        'waf_mode',
+        'waf_complementary_mode',
         'waf_block_sqli',
         'waf_block_xss',
+        'waf_block_traversal',
+        'waf_block_php_injection',
         'waf_block_ssrf_metadata',
+        'waf_block_malicious_uploads',
+        'waf_block_uploads_php_exec',
+        'waf_block_sensitive_file_probes',
+        'waf_block_null_byte_attacks',
+        'waf_block_unsafe_http_methods',
+        'waf_block_open_redirects',
+        'waf_block_install_php',
+        'waf_block_empty_user_agent',
+        'waf_block_empty_post_ua_referer',
+        'waf_block_rest_user_enum',
+        'waf_block_author_scan',
         'waf_runtime_rasp_privilege_guard',
+        'waf_upload_deep_mime_sanitizer',
         'waf_enforce_host_allowlist',
+        'waf_allowed_host_aliases',
+        'waf_whitelisted_ips',
+        'waf_whitelist_require_admin',
+        'waf_blocked_ips',
+        'waf_whitelisted_urls',
+        'waf_targeted_allowlist_rules',
+        'waf_trusted_proxies',
+        'waf_cloudflare_proxy_trust_mode',
+        'waf_cloudflare_origin_secret',
+        'waf_rewrite_server_remote_addr',
+        'waf_sec_fetch_consistency_enabled',
+        'waf_strict_sec_fetch_pow',
+        'waf_block_ai_prompt_injection',
+        'login_hardening_enabled',
+        'login_max_retries',
+        'login_lockout_duration',
+        'login_spray_defense_enabled',
+        'form_spam_protection_enabled',
+        'form_block_headless_browsers',
+        'form_honeypot_enabled',
+        'form_speed_gate_enabled',
+        'form_flood_limit_enabled',
+        'form_content_filtering',
+        'form_campaign_fingerprinting_enabled',
         'auth_2fa_enabled',
         'auth_2fa_enforce_admins',
+        'twofa_block_app_passwords',
         'self_defense_watchdog_enabled',
+        'mcp_enabled',
+        'mcp_token',
+        'mcp_permission_scope',
+        'mcp_allowed_cidrs',
+        'delete_data_on_uninstall',
+        'uninstall_drop_tables',
+        'uninstall_delete_options',
+        'uninstall_delete_crons',
+        'uninstall_delete_uploads',
     ];
+
+    /**
+     * Filter a settings_overrides map through both protected denylist and explicit safe allowlist.
+     *
+     * @param array<string, mixed> $overrides
+     * @return array<string, mixed>
+     */
+    public static function sanitize_settings_overrides(array $overrides): array {
+        $without_denied = array_diff_key($overrides, array_flip(self::PROTECTED_SETTINGS_DENYLIST));
+        return array_intersect_key($without_denied, array_flip(self::ALLOWED_SETTINGS_OVERRIDES));
+    }
 
     /**
      * Check if a developer-defined policy file exists.
@@ -49,7 +170,7 @@ final class PolicyManager {
 
     /**
      * Load developer policy configuration and register custom hooks.
-     * Enforces strict protection: strips core security keys from settings overrides.
+     * Enforces strict governance: permits ONLY explicitly allowlisted tuning keys in settings_overrides.
      *
      * @return array<string, mixed>
      */
@@ -62,16 +183,14 @@ final class PolicyManager {
         try {
             $policy = @include $path;
             if (is_array($policy)) {
-                // If policy declares settings overrides, sanitize against denylist and apply via filter
+                // If policy declares settings overrides, intersect strictly with safe allowlist and strip protected keys
                 if (!empty($policy['settings_overrides']) && is_array($policy['settings_overrides'])) {
-                    $sanitized_overrides = array_diff_key(
-                        $policy['settings_overrides'],
-                        array_flip(self::PROTECTED_SETTINGS_DENYLIST)
-                    );
-
-                    add_filter('webcareproscan_settings', static function (array $settings) use ($sanitized_overrides): array {
-                        return array_merge($settings, $sanitized_overrides);
-                    }, 999);
+                    $sanitized_overrides = self::sanitize_settings_overrides($policy['settings_overrides']);
+                    if (!empty($sanitized_overrides)) {
+                        add_filter('webcareproscan_settings', static function (array $settings) use ($sanitized_overrides): array {
+                            return array_merge($settings, $sanitized_overrides);
+                        }, 999);
+                    }
                 }
 
                 if (!empty($policy['custom_crawlers']) && is_array($policy['custom_crawlers']) && class_exists(\WebCareProScanner\Firewall\CustomCrawlerRegistry::class)) {

@@ -611,13 +611,18 @@ final class SystemDoctor {
                 $proxy_current = sprintf('%s (Server Real-IP + Cloudflare Trust)', $remote_norm);
                 $proxy_msg     = __('Client IP resolution verified: server real-IP restoration matches CF-Connecting-IP with Cloudflare Proxy Trust enabled.', 'webcare-pro-security');
             }
-        } elseif ($has_cf_header && !$cf_trusted) {
-            $proxy_misconfig = true;
-            $proxy_msg = __('CF-Connecting-IP header is arriving from a non-Cloudflare origin IP or unverified origin secret. Configure Cloudflare Origin Secret or Trusted Proxies to preserve real client IP detection.', 'webcare-pro-security');
-        } elseif ($has_cf_header && $cf_trusted && $cf_trust_mode === 'disabled') {
+        } elseif (
+            $has_cf_header
+            && $cf_trust_mode === 'disabled'
+            && class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
+            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($remote_norm)
+        ) {
             $proxy_misconfig           = true;
             $proxy_can_enable_cf_trust = true;
             $proxy_msg = __('Verified Cloudflare proxy traffic detected while Cloudflare Proxy Trust Mode is disabled. Enable Proxy Trust so visitor logs and rate limits use real visitor IPs instead of Cloudflare edge IPs.', 'webcare-pro-security');
+        } elseif ($has_cf_header && !$cf_trusted) {
+            $proxy_misconfig = true;
+            $proxy_msg = __('CF-Connecting-IP header is arriving from a non-Cloudflare origin IP or unverified origin secret. Configure Cloudflare Origin Secret or Trusted Proxies to preserve real client IP detection.', 'webcare-pro-security');
         }
 
         $checks['proxy_ip_integrity'] = [
@@ -656,6 +661,19 @@ final class SystemDoctor {
         $mw_exp_fix      = '';
         $mw_exp_label    = '';
         $mw_exp_snippet  = '';
+
+        $legacy_docroot_waf_path = wp_normalize_path($waf_parent_dir . '/micro-waf-compiled.php');
+        $has_legacy_docroot_waf  = $waf_outside_docroot
+            && wp_normalize_path($compiled_waf_path) !== $legacy_docroot_waf_path
+            && file_exists($legacy_docroot_waf_path)
+            && !(class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
+                && \WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($legacy_docroot_waf_path));
+
+        if ($has_legacy_docroot_waf) {
+            $compiled_waf_path           = $legacy_docroot_waf_path;
+            $is_compiled_waf_active_file = true;
+            $waf_outside_docroot         = false;
+        }
 
         if ($waf_outside_docroot) {
             $mw_exp_status  = 'pass';

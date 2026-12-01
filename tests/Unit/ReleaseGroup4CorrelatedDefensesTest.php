@@ -185,7 +185,31 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         $this->assertSame('WAF-CROSS-SITE-POST-ANOMALY', $verdict->ruleId);
         $this->assertSame(403, $verdict->statusCode);
 
-        // Cross-site POST with valid WP nonce is preserved (e.g. authorized embed/REST action)
+        // Cross-site POST with fabricated nonces MUST be rejected (G4.1 cryptographic validation)
+        $forgedCases = [
+            ['headers' => ['x-wp-nonce' => 'validnonce123'], 'formParams' => []],
+            ['headers' => [], 'formParams' => ['_wpnonce' => 'forgedadminnonce456']],
+        ];
+        foreach ($forgedCases as $case) {
+            $forged_ctx = new RequestContext(
+                ip: $ip,
+                method: 'POST',
+                uri: '/wp-json/wp/v2/posts/10',
+                userAgent: $ua,
+                headers: array_merge([
+                    'sec-fetch-site' => 'cross-site',
+                    'origin'         => 'https://partner.example',
+                ], $case['headers']),
+                formParams: $case['formParams'],
+                server: ['HTTPS' => 'on', 'HTTP_HOST' => 'example.com', 'REQUEST_METHOD' => 'POST']
+            );
+            $forged_verdict = $evaluator->evaluate_runtime_request($forged_ctx);
+            $this->assertInstanceOf(WafVerdict::class, $forged_verdict, 'Fabricated nonce must NEVER bypass cross-site POST guard.');
+            $this->assertSame('WAF-CROSS-SITE-POST-ANOMALY', $forged_verdict->ruleId);
+        }
+
+        // Cross-site POST with a genuine cryptographic WP REST nonce passes
+        $valid_wp_rest_nonce = wp_create_nonce('wp_rest');
         $nonced_ctx = new RequestContext(
             ip: $ip,
             method: 'POST',
@@ -193,7 +217,7 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
             userAgent: $ua,
             headers: [
                 'sec-fetch-site' => 'cross-site',
-                'x-wp-nonce'     => 'validnonce123',
+                'x-wp-nonce'     => $valid_wp_rest_nonce,
                 'origin'         => 'https://partner.example',
             ],
             server: ['HTTPS' => 'on', 'HTTP_HOST' => 'example.com', 'REQUEST_METHOD' => 'POST']
@@ -279,7 +303,55 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
             $this->assertTrue($v6_res, 'Multiple SLAAC hosts in one /64 must not count as 3 cross-IP botnets');
         }
 
-        // 5. WooCommerce Checkout & Order sources are NEVER quarantined
+        // 5. Three distinct legitimate messages sharing one common outbound domain MUST NOT quarantine (G4.2)
+        $distinct_legit = [
+            '192.0.2.41' => 'We would like to book an accessibility audit for our nonprofit portal; reference doc is at https://shared-partner.invalid/specs',
+            '192.0.2.42' => 'Please send an enterprise maintenance quote for next quarter per https://shared-partner.invalid/pricing',
+            '192.0.2.43' => 'Hi team, can you review the migration checklist on https://shared-partner.invalid/checklist and call me back Monday?',
+        ];
+        foreach ($distinct_legit as $legit_ip => $legit_msg) {
+            $_SERVER['REMOTE_ADDR'] = $legit_ip;
+            FirewallEngine::reset_client_ip_cache();
+            $this->assertTrue(
+                FormSpamProtectionEngine::evaluate_submission([
+                    'webcare_time_gate'       => $this->signFormToken(time() - 8),
+                    'webcare_human_telemetry' => $telemetry,
+                    'message'                 => $legit_msg,
+                ], 'Contact Form 7'),
+                'Common outbound domain with distinct legitimate message content must NOT quarantine.'
+            );
+        }
+
+        // 6. Shadow-drop disposition on Contact Form 7 & WP Comments emits neutral HTTP 200 disposition + quarantines (G4.3)
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.15';
+        $_POST = [
+            'webcare_time_gate'       => $this->signFormToken(time() - 6),
+            'webcare_human_telemetry' => $telemetry,
+            'message'                 => 'Grow your agency revenue rapidly with our curated outreach service at https://campaign-promo.invalid/deal-99',
+        ];
+        FirewallEngine::reset_client_ip_cache();
+        $cf7_is_spam = FormSpamProtectionEngine::validate_cf7_form(false);
+        $this->assertFalse($cf7_is_spam, 'Shadow-drop CF7 campaign spam must return false (HTTP 200 mail_sent) with wpcf7_skip_mail enabled.');
+        $this->assertTrue((bool) (FormSpamProtectionEngine::$last_shadow_drop_disposition['shadow_dropped'] ?? false));
+        $this->assertSame(200, FormSpamProtectionEngine::$last_shadow_drop_disposition['status_code'] ?? 0);
+        $this->assertTrue((bool) apply_filters('wpcf7_skip_mail', false));
+
+        $_SERVER['REMOTE_ADDR'] = '203.0.113.16';
+        $campaign_msg = 'Grow your agency revenue rapidly with our curated outreach service at https://campaign-promo.invalid/deal-99';
+        $_POST = [
+            'webcare_time_gate'       => $this->signFormToken(time() - 6),
+            'webcare_human_telemetry' => $telemetry,
+        ];
+        FirewallEngine::reset_client_ip_cache();
+        $comment_out = FormSpamProtectionEngine::validate_comment_submission([
+            'comment_post_ID' => 1,
+            'comment_content' => $campaign_msg,
+        ]);
+        $this->assertTrue((bool) ($comment_out['webcare_shadow_dropped'] ?? false));
+        $this->assertSame(200, FormSpamProtectionEngine::$last_shadow_drop_disposition['status_code'] ?? 0);
+        $_POST = [];
+
+        // 7. WooCommerce Checkout & Order sources are NEVER quarantined
         $this->assertFalse(FormSpamProtectionEngine::is_quarantine_eligible_source('WooCommerce Checkout'));
         $this->assertFalse(FormSpamProtectionEngine::is_quarantine_eligible_source('Payment Callback Order'));
     }
@@ -289,7 +361,11 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         $GLOBALS['wp_mock_current_user_can'] = true;
 
         $qid = FormSpamProtectionEngine::quarantine_submission(
-            ['message' => 'Sample quarantined form msg from alice@example.com'],
+            [
+                'your-name' => 'Alice Buyer',
+                'email'     => 'alice@example.com',
+                'message'   => 'Sample quarantined form msg from alice@example.com about billing',
+            ],
             'Gravity Forms',
             '198.51.100.77',
             'spam_keyword_matched'
@@ -301,12 +377,17 @@ final class ReleaseGroup4CorrelatedDefensesTest extends TestCase {
         $list_req  = new \WP_REST_Request();
         $list_data = $unwrap(FirewallController::get_form_quarantine($list_req));
         $this->assertSame(1, $list_data['total']);
+        $this->assertArrayNotHasKey('recovery_ciphertext', $list_data['items'][0], 'Summary endpoint must never leak raw ciphertext.');
+        $this->assertTrue((bool) ($list_data['items'][0]['has_recovery_payload'] ?? false));
 
         $restore_req = new \WP_REST_Request();
         $restore_req->set_param('id', $qid);
         $restore_data = $unwrap(FirewallController::restore_form_quarantine_entry($restore_req));
         $this->assertTrue($restore_data['success']);
         $this->assertSame('restored', $restore_data['entry']['status']);
+        $this->assertIsArray($restore_data['restored_payload'] ?? null);
+        $this->assertSame('Alice Buyer', $restore_data['restored_payload']['your-name'] ?? null);
+        $this->assertSame('alice@example.com', $restore_data['restored_payload']['email'] ?? null);
 
         // Active quarantine list excludes restored item unless all=1
         $this->assertCount(0, FormSpamProtectionEngine::get_quarantined_submissions(false));

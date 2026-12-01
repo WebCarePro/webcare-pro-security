@@ -301,4 +301,69 @@ final class ReleaseGroup5PolicyAndAuditTest extends TestCase {
         ExploitSignatureEngine::enforce_xmlrpc_call_limits('system.multicall');
         $this->assertTrue(true);
     }
+
+    public function testPolicyManagerAllowlistBlocksProtectedEnforcementAndSecretOverrides(): void {
+        $policy_path = PolicyManager::get_policy_file_path();
+        $dir         = dirname($policy_path);
+        if (!is_dir($dir)) {
+            @mkdir($dir, 0777, true);
+        }
+
+        // Attempt to tamper core enforcement, IP allowlists/blocklists, MCP governance & uninstall flags via policy overrides
+        $policy_php = "<?php\nreturn [\n"
+            . "  'settings_overrides' => [\n"
+            . "    'waf_enabled'                     => false,\n"
+            . "    'waf_mode'                        => 'disabled',\n"
+            . "    'waf_whitelisted_ips'             => '198.51.100.99',\n"
+            . "    'waf_blocked_ips'                 => '127.0.0.1',\n"
+            . "    'waf_cloudflare_origin_secret'    => 'forged',\n"
+            . "    'login_hardening_enabled'         => false,\n"
+            . "    'form_spam_protection_enabled'    => false,\n"
+            . "    'auth_2fa_enabled'                => false,\n"
+            . "    'mcp_enabled'                     => true,\n"
+            . "    'mcp_token'                       => 'stolen',\n"
+            . "    'delete_data_on_uninstall'        => true,\n"
+            . "    'waf_404_threshold'               => 25,\n"
+            . "    'form_min_interaction_seconds'    => 4,\n"
+            . "  ],\n"
+            . "];\n";
+        file_put_contents($policy_path, $policy_php);
+
+        try {
+            update_option('webcareproscan_settings', array_merge(SettingsManager::get_defaults(), [
+                'waf_enabled'                  => true,
+                'waf_mode'                     => 'enabled',
+                'waf_whitelisted_ips'          => '',
+                'login_hardening_enabled'      => true,
+                'form_spam_protection_enabled' => true,
+                'mcp_enabled'                  => false,
+                'delete_data_on_uninstall'     => false,
+                'waf_404_threshold'            => 10,
+                'form_min_interaction_seconds' => 2,
+            ]));
+            SettingsManager::reset_settings_cache();
+
+            PolicyManager::load_policy();
+            SettingsManager::reset_settings_cache();
+            $effective = SettingsManager::get_settings();
+
+            $this->assertTrue((bool) $effective['waf_enabled']);
+            $this->assertSame('enabled', $effective['waf_mode']);
+            $this->assertSame('', $effective['waf_whitelisted_ips']);
+            $this->assertSame('', $effective['waf_blocked_ips']);
+            $this->assertSame('', $effective['waf_cloudflare_origin_secret']);
+            $this->assertTrue((bool) $effective['login_hardening_enabled']);
+            $this->assertTrue((bool) $effective['form_spam_protection_enabled']);
+            $this->assertFalse((bool) $effective['mcp_enabled']);
+            $this->assertFalse((bool) $effective['delete_data_on_uninstall']);
+
+            // Explicit safe tuning settings ARE applied
+            $this->assertSame(25, (int) $effective['waf_404_threshold']);
+            $this->assertSame(4, (int) $effective['form_min_interaction_seconds']);
+        } finally {
+            if (file_exists($policy_path)) {
+                @unlink($policy_path);
+            }
+        }
+    }
 }

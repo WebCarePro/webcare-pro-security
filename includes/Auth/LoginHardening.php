@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Auth;
 
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -62,6 +63,11 @@ class LoginHardening {
         }
 
         $ip = FirewallEngine::get_client_ip();
+
+        // Unverified Cloudflare edge peer IPs must NEVER become shared visitor lockout identities.
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+            return $user;
+        }
 
         // Check user IP whitelist
         if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
@@ -123,13 +129,22 @@ class LoginHardening {
 
         $ip = FirewallEngine::get_client_ip();
 
+        // Unverified Cloudflare edge peer IPs must NEVER trigger per-IP lockouts across unrelated visitors.
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+            if (!empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
+                self::record_spray_correlation($ip, $username, $settings);
+            }
+            return;
+        }
+
         // Check if IP is whitelisted (whitelisted IPs bypass login brute force lockouts with telemetry)
         if (!empty($settings['waf_whitelisted_ips']) && FirewallEngine::is_ip_whitelisted($ip, $settings['waf_whitelisted_ips'])) {
             $log_telemetry = isset($settings['waf_whitelist_log_telemetry']) ? !empty($settings['waf_whitelist_log_telemetry']) : true;
             if ($log_telemetry) {
-                $fail_key = self::TRANSIENT_FAIL_PREFIX . md5($ip);
-                $attempts = (int) get_transient($fail_key) + 1;
-                set_transient($fail_key, $attempts, 3600);
+                $attempts = AdaptiveRateLimiter::increment_counter_atomic('login_fail', $ip, 3600, 1);
+                if ($attempts === null) {
+                    return;
+                }
                 $max_retries = (int) ($settings['login_max_retries'] ?? 5);
                 if ($attempts >= $max_retries) {
                     FirewallEngine::log_incident([
@@ -149,11 +164,11 @@ class LoginHardening {
         $lockout_seconds  = max(60, $lockout_duration * 60);
 
         $fail_key = self::TRANSIENT_FAIL_PREFIX . md5($ip);
-        $attempts = (int) get_transient($fail_key);
-        $attempts++;
-
-        // Store failed count with a sliding 1-hour window
-        set_transient($fail_key, $attempts, 3600);
+        $attempts = AdaptiveRateLimiter::increment_counter_atomic('login_fail', $ip, 3600, 1);
+        if ($attempts === null) {
+            // Fail closed on lock/storage unavailability so concurrent brute-force workers cannot slip past limits.
+            $attempts = $max_retries;
+        }
 
         // Determine specific failure diagnosis (wrong password vs non-existent account)
         $reason_label = __('Unknown failure reason', 'webcare-pro-security');
@@ -248,6 +263,7 @@ class LoginHardening {
 
             update_option(self::OPTION_LOCKOUTS, $lockouts, false);
             delete_transient($fail_key);
+            AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
 
             // Log security incident to WAF Forensic incident log
             if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
@@ -340,6 +356,7 @@ class LoginHardening {
         $ip = FirewallEngine::get_client_ip();
         $fail_key = self::TRANSIENT_FAIL_PREFIX . md5($ip);
         delete_transient($fail_key);
+        AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
 
         // Stream successful login to WAF Forensic Incident Log
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
@@ -425,6 +442,7 @@ class LoginHardening {
         $ip = trim($ip);
         delete_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($ip));
         delete_transient(self::TRANSIENT_FAIL_PREFIX . md5($ip));
+        AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
         $lockouts = get_option(self::OPTION_LOCKOUTS, []);
         if (is_array($lockouts) && isset($lockouts[$ip])) {
             unset($lockouts[$ip]);
@@ -709,6 +727,12 @@ class LoginHardening {
             }
         }
 
+        $is_unverified_cf = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip);
+        if ($is_unverified_cf) {
+            // Never accumulate shared CF POP IP or /64 spray buckets on unverified Cloudflare traffic.
+            return ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
+        }
+
         // Axis 1A: Exact IP unique usernames
         $ip_pow = self::track_unique_usernames_bucket(self::TRANSIENT_IP_USERS_PREFIX . $ip_hash, $user_hash, $now, $ip_window, $unique_thresh);
         if ($ip_pow) {
@@ -731,60 +755,43 @@ class LoginHardening {
             }
         }
 
-        // Axis 2: Cross-IP failures targeting this specific username
-        $ukey  = self::TRANSIENT_USER_SPRAY_IP . $user_hash;
-        $state = get_transient($ukey);
-        if (!is_array($state) || (int) ($state['window_start'] ?? 0) < ($now - $user_window)) {
-            $state = [
-                'nets'         => [],
-                'fails'        => 0,
-                'window_start' => $now,
-                'logged'       => false,
-            ];
-        }
-
-        $fresh_nets = [];
-        $cutoff     = $now - $user_window;
-        foreach ((array) ($state['nets'] ?? []) as $nh => $ts) {
-            if (is_string($nh) && is_numeric($ts) && (int) $ts >= $cutoff) {
-                $fresh_nets[$nh] = (int) $ts;
-            }
-        }
-        $fresh_nets[$net_hash] = $now;
-        if (count($fresh_nets) > 64) {
-            asort($fresh_nets);
-            $fresh_nets = array_slice($fresh_nets, -64, 64, true);
-        }
-
-        $state['nets']  = $fresh_nets;
-        $state['fails'] = ((int) ($state['fails'] ?? 0)) + 1;
-
-        $username_pow = count($fresh_nets) >= $dist_thresh && $state['fails'] >= $fail_thresh;
-        if ($username_pow) {
+        // Axis 2: Cross-IP failures targeting this specific username (atomic sliding-window shard)
+        $dist_res = AdaptiveRateLimiter::record_sliding_member_atomic('login_spray_dist', $user_hash, $net_hash, $user_window, 64);
+        if ($dist_res === null) {
+            // Fail closed under storage contention by requiring username-scoped PoW challenge.
+            $username_pow = true;
             set_transient(self::TRANSIENT_USER_POW_ACTIVE . $user_hash, [
                 'activated_at'  => $now,
-                'distinct_nets' => count($fresh_nets),
-                'failures'      => $state['fails'],
+                'distinct_nets' => $dist_thresh,
+                'failures'      => $fail_thresh,
             ], $user_window);
+        } else {
+            $distinct_nets = (int) ($dist_res['members_count'] ?? 0);
+            $total_fails   = (int) ($dist_res['total_hits'] ?? 0);
+            $username_pow  = $distinct_nets >= $dist_thresh && $total_fails >= $fail_thresh;
+            if ($username_pow) {
+                set_transient(self::TRANSIENT_USER_POW_ACTIVE . $user_hash, [
+                    'activated_at'  => $now,
+                    'distinct_nets' => $distinct_nets,
+                    'failures'      => $total_fails,
+                ], $user_window);
 
-            if (empty($state['logged']) && class_exists(FirewallEngine::class)) {
-                $state['logged'] = true;
-                FirewallEngine::log_incident([
-                    'id'          => 'WAF-AUTH-DISTRIBUTED-SPRAY',
-                    'name'        => 'Distributed Password-Spray Challenge Activated',
-                    'category'    => 'Identity Defense',
-                    'description' => sprintf(
-                        /* translators: 1: distinct source networks, 2: failure count */
-                        __('Username-scoped WebCrypto PoW enabled after %1$d distinct networks logged %2$d failed login attempts.', 'webcare-pro-security'),
-                        count($fresh_nets),
-                        (int) $state['fails']
-                    ),
-                    'payload'     => sprintf('UserHash: %s DistinctNets: %d Failures: %d', $user_hash, count($fresh_nets), (int) $state['fails']),
-                ], 'challenged');
+                if (empty($dist_res['already_logged']) && AdaptiveRateLimiter::mark_sliding_bucket_logged_atomic('login_spray_dist', $user_hash, $user_window) && class_exists(FirewallEngine::class)) {
+                    FirewallEngine::log_incident([
+                        'id'          => 'WAF-AUTH-DISTRIBUTED-SPRAY',
+                        'name'        => 'Distributed Password-Spray Challenge Activated',
+                        'category'    => 'Identity Defense',
+                        'description' => sprintf(
+                            /* translators: 1: distinct source networks, 2: failure count */
+                            __('Username-scoped WebCrypto PoW enabled after %1$d distinct networks logged %2$d failed login attempts.', 'webcare-pro-security'),
+                            $distinct_nets,
+                            $total_fails
+                        ),
+                        'payload'     => sprintf('UserHash: %s DistinctNets: %d Failures: %d', $user_hash, $distinct_nets, $total_fails),
+                    ], 'challenged');
+                }
             }
         }
-
-        set_transient($ukey, $state, $user_window);
 
         return [
             'ip_pow'       => $ip_pow,
@@ -827,27 +834,15 @@ class LoginHardening {
     }
 
     /**
-     * Track unique hashed usernames within a sliding transient bucket.
+     * Track unique hashed usernames within an atomic sliding shard bucket.
+     * Fails closed (returns true -> triggers PoW challenge) under storage contention.
      */
     private static function track_unique_usernames_bucket(string $transient_key, string $user_hash, int $now, int $window, int $threshold): bool {
-        $bucket = get_transient($transient_key);
-        if (!is_array($bucket)) {
-            $bucket = [];
+        $res = AdaptiveRateLimiter::record_sliding_member_atomic('login_spray_users', $transient_key, $user_hash, $window, 64);
+        if ($res === null) {
+            return true;
         }
-        $cutoff = $now - $window;
-        $fresh  = [];
-        foreach ($bucket as $uh => $ts) {
-            if (is_string($uh) && is_numeric($ts) && (int) $ts >= $cutoff) {
-                $fresh[$uh] = (int) $ts;
-            }
-        }
-        $fresh[$user_hash] = $now;
-        if (count($fresh) > 64) {
-            asort($fresh);
-            $fresh = array_slice($fresh, -64, 64, true);
-        }
-        set_transient($transient_key, $fresh, $window);
-        return count($fresh) >= $threshold;
+        return ((int) ($res['members_count'] ?? 0)) >= $threshold;
     }
 
     /**

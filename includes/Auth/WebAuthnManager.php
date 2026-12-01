@@ -741,6 +741,9 @@ class WebAuthnManager {
             ? (bool) \WebCareProScanner\System\SettingsManager::get('webauthn_remember_session', false)
             : false;
         $remember = (bool) apply_filters('webcareproscan_webauthn_remember_session', $default_remember, $matched_user_id);
+        if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::observe_verified_internal_auth($matched_user_id, 'webauthn');
+        }
         wp_set_auth_cookie($matched_user_id, $remember);
 
         // Notify plugins and hooks

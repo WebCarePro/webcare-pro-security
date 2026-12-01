@@ -38,6 +38,9 @@ class FormSpamProtectionEngine {
     const CAMPAIGN_WINDOW_SECONDS   = 3600;
     const CAMPAIGN_DISTINCT_NETS    = 3;
 
+    /** @var array<string, mixed>|null Last shadow-drop disposition observed in current PHP request */
+    public static ?array $last_shadow_drop_disposition = null;
+
     /**
      * Common high-confidence spam dictionary patterns.
      */
@@ -60,12 +63,23 @@ class FormSpamProtectionEngine {
             return;
         }
 
-        // 1. Frontend Asset Enqueue & Lazy Cache-Safe Token Minting Endpoints
+        // 1. Frontend Asset Enqueue & Lazy Cache-Safe Token Minting Endpoints + No-JS SSR Hidden Field Rendering
         add_action('wp_enqueue_scripts', [__CLASS__, 'enqueue_frontend_armor']);
         add_action('login_enqueue_scripts', [__CLASS__, 'enqueue_frontend_armor']);
         add_action('rest_api_init', [__CLASS__, 'register_rest_routes']);
         add_action('wp_ajax_webcare_form_token', [__CLASS__, 'ajax_mint_form_token']);
         add_action('wp_ajax_nopriv_webcare_form_token', [__CLASS__, 'ajax_mint_form_token']);
+
+        // No-JS accessible SSR form token hooks across supported form plugins & WordPress native surfaces
+        add_filter('wpcf7_form_hidden_fields', [__CLASS__, 'filter_cf7_hidden_fields'], 10, 1);
+        add_action('wpforms_frontend_output', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_action('fluentform/rendering_form', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_filter('gform_form_tag', [__CLASS__, 'inject_token_into_form_tag'], 10, 1);
+        add_action('frm_entry_form', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_action('elementor_pro/forms/render/form', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_action('comment_form_top', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_action('register_form', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
+        add_action('woocommerce_register_form_end', [__CLASS__, 'render_form_hidden_fields'], 20, 0);
 
         // 2. Elementor Pro Forms Interception
         add_action('elementor_pro/forms/validation', [__CLASS__, 'validate_elementor_form'], 10, 2);
@@ -331,6 +345,54 @@ class FormSpamProtectionEngine {
     }
 
     /**
+     * Output server-rendered SSR time-gate and honeypot hidden inputs so visitors with JavaScript
+     * disabled or blocked lazy-token fetches can still submit legitimate forms.
+     */
+    public static function render_form_hidden_fields(): void {
+        $settings = self::get_settings();
+        if (empty($settings['form_spam_protection_enabled'])) {
+            return;
+        }
+        static $cached_ssr_token = null;
+        if ($cached_ssr_token === null) {
+            $cached_ssr_token = self::generate_time_gate_token(false);
+        }
+        $hp_name = self::get_honeypot_field_name();
+
+        echo '<span class="webcare-ssr-armor" style="position:absolute!important;left:-9999px!important;top:-9999px!important;height:0!important;width:0!important;overflow:hidden!important;opacity:0!important;" aria-hidden="true">';
+        echo '<input type="hidden" name="webcare_time_gate" value="' . esc_attr($cached_ssr_token) . '" />';
+        echo '<input type="text" name="' . esc_attr($hp_name) . '" value="" tabindex="-1" autocomplete="new-password" data-webcare-hp="1" />';
+        echo '</span>';
+    }
+
+    /**
+     * Add server-rendered time-gate token into Contact Form 7 hidden fields for no-JS support.
+     *
+     * @param mixed $fields
+     * @return array<string, mixed>
+     */
+    public static function filter_cf7_hidden_fields(mixed $fields): array {
+        $arr = is_array($fields) ? $fields : [];
+        $settings = self::get_settings();
+        if (!empty($settings['form_spam_protection_enabled'])) {
+            $arr['webcare_time_gate'] = self::generate_time_gate_token(false);
+        }
+        return $arr;
+    }
+
+    /**
+     * Inject server-rendered time-gate input right after Gravity Forms `<form>` tag for no-JS support.
+     */
+    public static function inject_token_into_form_tag(string $form_tag): string {
+        $settings = self::get_settings();
+        if (empty($settings['form_spam_protection_enabled'])) {
+            return $form_tag;
+        }
+        $token = self::generate_time_gate_token(false);
+        return $form_tag . '<input type="hidden" name="webcare_time_gate" value="' . esc_attr($token) . '" />';
+    }
+
+    /**
      * Generates the zero-dependency client-side human telemetry and injection script.
      *
      * @param array $config
@@ -406,28 +468,36 @@ class FormSpamProtectionEngine {
             '    )) return;',
             '    if (form.closest && form.closest(".wp-block-woocommerce-checkout, .wp-block-woocommerce-cart, .wc-block-checkout, .widget_product_search, .woocommerce-widget-layered-nav")) return;',
             '    form.setAttribute("data-webcare-armored", "1");',
-            '    var hpWrap = document.createElement("div");',
-            '    hpWrap.style.cssText = "position:absolute!important;left:-9999px!important;top:-9999px!important;opacity:0!important;height:0!important;width:0!important;overflow:hidden!important;pointer-events:none!important;";',
-            '    hpWrap.setAttribute("aria-hidden", "true");',
-            '    hpWrap.setAttribute("tabindex", "-1");',
-            '    var hpInput = document.createElement("input");',
-            '    hpInput.type = "text";',
-            '    hpInput.name = cfg.hpName;',
-            '    hpInput.value = "";',
-            '    hpInput.autocomplete = "new-password";',
-            '    hpInput.setAttribute("data-webcare-hp", "1");',
-            '    hpInput.setAttribute("data-1p-ignore", "true");',
-            '    hpInput.setAttribute("data-lpignore", "true");',
-            '    hpInput.setAttribute("data-bwignore", "true");',
-            '    hpInput.setAttribute("data-form-type", "other");',
-            '    hpInput.tabIndex = -1;',
-            '    hpWrap.appendChild(hpInput);',
-            '    form.appendChild(hpWrap);',
-            '    var tokenInput = document.createElement("input");',
-            '    tokenInput.type = "hidden";',
-            '    tokenInput.name = "webcare_time_gate";',
-            '    tokenInput.value = cfg.token;',
-            '    form.appendChild(tokenInput);',
+            '    var existingHp = form.querySelector("input[data-webcare-hp=\'1\']");',
+            '    if (!existingHp) {',
+            '      var hpWrap = document.createElement("div");',
+            '      hpWrap.style.cssText = "position:absolute!important;left:-9999px!important;top:-9999px!important;opacity:0!important;height:0!important;width:0!important;overflow:hidden!important;pointer-events:none!important;";',
+            '      hpWrap.setAttribute("aria-hidden", "true");',
+            '      hpWrap.setAttribute("tabindex", "-1");',
+            '      var hpInput = document.createElement("input");',
+            '      hpInput.type = "text";',
+            '      hpInput.name = cfg.hpName;',
+            '      hpInput.value = "";',
+            '      hpInput.autocomplete = "new-password";',
+            '      hpInput.setAttribute("data-webcare-hp", "1");',
+            '      hpInput.setAttribute("data-1p-ignore", "true");',
+            '      hpInput.setAttribute("data-lpignore", "true");',
+            '      hpInput.setAttribute("data-bwignore", "true");',
+            '      hpInput.setAttribute("data-form-type", "other");',
+            '      hpInput.tabIndex = -1;',
+            '      hpWrap.appendChild(hpInput);',
+            '      form.appendChild(hpWrap);',
+            '    }',
+            '    var tokenInput = form.querySelector("input[name=\'webcare_time_gate\']");',
+            '    if (!tokenInput) {',
+            '      tokenInput = document.createElement("input");',
+            '      tokenInput.type = "hidden";',
+            '      tokenInput.name = "webcare_time_gate";',
+            '      form.appendChild(tokenInput);',
+            '    }',
+            '    if (!tokenInput.value || lazyFetched) {',
+            '      tokenInput.value = cfg.token;',
+            '    }',
             '    var entropyInput = document.createElement("input");',
             '    entropyInput.type = "hidden";',
             '    entropyInput.name = "webcare_human_telemetry";',
@@ -457,8 +527,13 @@ class FormSpamProtectionEngine {
             '  });',
             '  function scanForms() {',
             '    var forms = document.querySelectorAll("form");',
+            '    var found = false;',
             '    for (var i = 0; i < forms.length; i++) {',
             '      injectArmor(forms[i]);',
+            '      if (forms[i].getAttribute("data-webcare-armored") === "1") found = true;',
+            '    }',
+            '    if (found && !lazyFetched && !lazyPending) {',
+            '      refreshLazyToken(false);',
             '    }',
             '  }',
             '  if (document.readyState === "loading") {',
@@ -619,12 +694,69 @@ class FormSpamProtectionEngine {
                 }
 
                 if (class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
-                    $claim = AdaptiveRateLimiter::claim_single_use_key_atomic('form_gate', hash('sha256', $raw_token), $max_ttl);
-                    $claim_reason = (string) ($claim['reason'] ?? '');
-                    if (empty($claim['claimed']) && in_array($claim_reason, ['already_claimed', 'capacity_exhausted'], true)) {
-                        self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
-                        return new \WP_Error('webcare_spam_replay_token', __('This form security token has already been used. Please refresh the page and resubmit.', 'webcare-pro-security'));
+                    if ($token_mode === 'lazy') {
+                        // On-demand lazy tokens are per-visitor uncached credentials: strictly single-use globally, failing closed on storage error.
+                        $claim = AdaptiveRateLimiter::claim_single_use_key_atomic('form_gate', hash('sha256', $raw_token), $max_ttl);
+                        $claim_reason = (string) ($claim['reason'] ?? '');
+                        if (empty($claim['claimed'])) {
+                            if ($claim_reason === 'already_claimed' || $claim_reason === 'capacity_exhausted') {
+                                self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
+                                return new \WP_Error('webcare_spam_replay_token', __('This form security token has already been used. Please refresh the page and resubmit.', 'webcare-pro-security'));
+                            }
+                            if (!$has_pow_clearance) {
+                                self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
+                                return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
+                            }
+                        }
+                    } else {
+                        // Cached SSR / No-JS fallback tokens may be delivered to multiple visitors from full-page caches:
+                        // bind single-use replay prevention per (visitor IP + User-Agent) plus tight per-(token, network) ceiling
+                        // so independent visitors on cached pages succeed while same-visitor or single-network bot replays fail closed.
+                        $ua_digest  = substr(hash('sha256', self::get_user_agent()), 0, 16);
+                        $net_bucket = (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class))
+                            ? (ClientIpResolver::get_bucket_ip($client_ip) ?: $client_ip)
+                            : $client_ip;
+                        $visitor_scope = (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip))
+                            ? ('cf_unverified|' . $ua_digest)
+                            : ($client_ip . '|' . $ua_digest);
+
+                        $ssr_claim = AdaptiveRateLimiter::claim_single_use_key_atomic(
+                            'form_gate_ssr',
+                            hash('sha256', $raw_token . '|' . $visitor_scope),
+                            $max_ttl
+                        );
+                        $ssr_reason = (string) ($ssr_claim['reason'] ?? '');
+                        if (empty($ssr_claim['claimed'])) {
+                            if ($ssr_reason === 'already_claimed' || $ssr_reason === 'capacity_exhausted') {
+                                self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
+                                return new \WP_Error('webcare_spam_replay_token', __('This form security token has already been used. Please refresh the page and resubmit.', 'webcare-pro-security'));
+                            }
+                            if (!$has_pow_clearance) {
+                                self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
+                                return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
+                            }
+                        }
+
+                        if (!(class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip))) {
+                            $net_hits = AdaptiveRateLimiter::increment_counter_atomic(
+                                'form_gate_ssr_net',
+                                hash('sha256', $raw_token . '|' . $net_bucket),
+                                $max_ttl
+                            );
+                            if ($net_hits === null) {
+                                if (!$has_pow_clearance) {
+                                    self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
+                                    return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
+                                }
+                            } elseif ($net_hits > 3) {
+                                self::record_spam_drop('replayed_time_gate', $form_source, $client_ip);
+                                return new \WP_Error('webcare_spam_replay_token', __('This form security token has already been used. Please refresh the page and resubmit.', 'webcare-pro-security'));
+                            }
+                        }
                     }
+                } elseif (!$has_pow_clearance) {
+                    self::record_spam_drop('token_claim_storage_unavailable', $form_source, $client_ip);
+                    return new \WP_Error('webcare_spam_token_storage_unavailable', __('Unable to verify security token at the moment. Please try submitting again.', 'webcare-pro-security'));
                 }
 
                 $token_elapsed = $elapsed;
@@ -658,7 +790,9 @@ class FormSpamProtectionEngine {
         }
 
         // Tier 5: Multi-Signal Content & Keyword Heuristics (quarantines spam, never bans CGNAT IPs)
-        $campaign_fp = (!empty($settings['form_content_filtering']) || !empty($settings['form_campaign_fingerprinting_enabled']))
+        $url_count    = 0;
+        $pattern_hits = 0;
+        $campaign_fp  = (!empty($settings['form_content_filtering']) || !empty($settings['form_campaign_fingerprinting_enabled']))
             ? self::compute_campaign_fingerprint($request_data)
             : ['campaign_hash' => '', 'simhash_band_hashes' => [], 'domain_hashes' => [], 'domains' => []];
 
@@ -728,7 +862,14 @@ class FormSpamProtectionEngine {
 
         // Tier 5.5: Privacy-Preserving Cross-IP Spam Campaign Fingerprinting (Release Group 4)
         if (!empty($settings['form_campaign_fingerprinting_enabled']) && self::is_quarantine_eligible_source($form_source)) {
-            $camp_check = self::record_and_check_campaign($campaign_fp, $client_ip);
+            $corroboration = [
+                'url_count'         => $url_count,
+                'pattern_hits'      => $pattern_hits,
+                'has_pow_clearance' => $has_pow_clearance,
+                'low_entropy'       => ($decoded_telemetry !== null && (int) ($decoded_telemetry['entropy'] ?? 1) === 0),
+                'fast_submission'   => ($token_elapsed !== null && $token_elapsed <= 3),
+            ];
+            $camp_check = self::record_and_check_campaign($campaign_fp, $client_ip, self::CAMPAIGN_DISTINCT_NETS, $corroboration);
             if (!empty($camp_check['campaign_hit'])) {
                 return self::reject_and_quarantine(
                     'webcare_spam_campaign',
@@ -775,6 +916,7 @@ class FormSpamProtectionEngine {
      * @return bool
      */
     public static function validate_cf7_form(mixed $spam, mixed $submission = null): bool {
+        self::$last_shadow_drop_disposition = null;
         if ((bool) $spam) {
             return true;
         }
@@ -788,6 +930,26 @@ class FormSpamProtectionEngine {
 
         $check = self::evaluate_submission($data, 'Contact Form 7');
         if (is_wp_error($check)) {
+            $err_data = is_array($check->get_error_data()) ? $check->get_error_data() : [];
+            if (!empty($err_data['shadow_drop'])) {
+                self::$last_shadow_drop_disposition = [
+                    'shadow_dropped' => true,
+                    'form_source'    => 'Contact Form 7',
+                    'status_code'    => 200,
+                    'quarantine_id'  => $err_data['quarantine_id'] ?? null,
+                    'skip_mail'      => true,
+                ];
+                if (function_exists('add_filter')) {
+                    add_filter('wpcf7_skip_mail', '__return_true', 999);
+                }
+                if (is_object($submission) && method_exists($submission, 'add_spam_log')) {
+                    $submission->add_spam_log([
+                        'agent'  => 'webcare_pro_security_shadow_drop',
+                        'reason' => 'Quarantined via silent HTTP 200 campaign shadow-drop.',
+                    ]);
+                }
+                return false;
+            }
             if (is_object($submission) && method_exists($submission, 'add_spam_log')) {
                 $submission->add_spam_log([
                     'agent'  => 'webcare_pro_security',
@@ -904,11 +1066,44 @@ class FormSpamProtectionEngine {
      * @return array
      */
     public static function validate_comment_submission($commentdata) {
+        self::$last_shadow_drop_disposition = null;
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $data = !empty($_POST) ? wp_unslash($_POST) : [];
+        if (is_array($commentdata) && empty($data['comment']) && !empty($commentdata['comment_content'])) {
+            $data = array_merge($commentdata, $data);
+        }
         $check = self::evaluate_submission($data, 'WordPress Comments / Reviews');
 
         if (is_wp_error($check)) {
+            $err_data = is_array($check->get_error_data()) ? $check->get_error_data() : [];
+            if (!empty($err_data['shadow_drop'])) {
+                self::$last_shadow_drop_disposition = [
+                    'shadow_dropped' => true,
+                    'form_source'    => 'WordPress Comments / Reviews',
+                    'status_code'    => 200,
+                    'quarantine_id'  => $err_data['quarantine_id'] ?? null,
+                    'db_skipped'     => true,
+                ];
+                if (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) {
+                    if (function_exists('wp_is_json_request') && wp_is_json_request()) {
+                        wp_send_json_success(['status' => 'accepted'], 200);
+                    }
+                    $post_id  = is_array($commentdata) ? (int) ($commentdata['comment_post_ID'] ?? 0) : 0;
+                    $redirect = $post_id > 0 && function_exists('get_permalink') ? (string) get_permalink($post_id) : '';
+                    if ($redirect === '' && function_exists('home_url')) {
+                        $redirect = (string) home_url('/');
+                    }
+                    if (function_exists('wp_safe_redirect')) {
+                        wp_safe_redirect($redirect !== '' ? $redirect : '/');
+                        exit;
+                    }
+                }
+                if (is_array($commentdata)) {
+                    $commentdata['comment_approved']      = 'trash';
+                    $commentdata['webcare_shadow_dropped'] = true;
+                }
+                return $commentdata;
+            }
             wp_die(
                 esc_html($check->get_error_message()),
                 esc_html__('Comment Submission Blocked', 'webcare-pro-security'),
@@ -1119,8 +1314,10 @@ class FormSpamProtectionEngine {
      * Extract user-authored message content excluding CSRF/honeypot/anti-bot control fields.
      *
      * @param array<string, mixed> $data
+     * @param bool                 $prose_only When true, also exclude form structural IDs and contact metadata
+     *                                         (email/phone/author) so cross-plugin campaigns match uniformly.
      */
-    private static function extract_content_text_for_campaign(array $data): string {
+    private static function extract_content_text_for_campaign(array $data, bool $prose_only = false): string {
         $skip_keys = [
             'webcare_time_gate',
             'webcare_human_telemetry',
@@ -1133,18 +1330,44 @@ class FormSpamProtectionEngine {
             '_wpcf7_locale',
             '_wpcf7_unit_tag',
             '_wpcf7_container_post',
+            'comment_post_id',
+            'comment_parent',
+            'post_id',
+            'form_id',
+            'wpforms_id',
             'g-recaptcha-response',
             'h-captcha-response',
             'cf-turnstile-response',
             'woocommerce-login-nonce',
             'woocommerce-register-nonce',
         ];
+        $contact_meta_keys = [
+            'email',
+            'your-email',
+            'comment_author_email',
+            'user_email',
+            'phone',
+            'your-phone',
+            'tel',
+            'author',
+            'comment_author',
+            'comment_author_url',
+            'name',
+            'your-name',
+        ];
 
         $parts = [];
-        $walker = static function (array $items) use (&$walker, &$parts, $skip_keys): void {
+        $walker = static function (array $items) use (&$walker, &$parts, $skip_keys, $contact_meta_keys, $prose_only): void {
             foreach ($items as $k => $v) {
                 $key_str = is_string($k) ? strtolower($k) : '';
-                if ($key_str !== '' && (in_array($key_str, $skip_keys, true) || str_starts_with($key_str, 'webcare_hp_'))) {
+                if (
+                    $key_str !== ''
+                    && (
+                        in_array($key_str, $skip_keys, true)
+                        || str_starts_with($key_str, 'webcare_hp_')
+                        || ($prose_only && in_array($key_str, $contact_meta_keys, true))
+                    )
+                ) {
                     continue;
                 }
                 if (is_array($v)) {
@@ -1170,7 +1393,11 @@ class FormSpamProtectionEngine {
      * @return array{campaign_hash: string, simhash_band_hashes: list<string>, domain_hashes: list<string>, domains: list<string>}
      */
     public static function compute_campaign_fingerprint(array $request_data): array {
-        $raw_text = self::extract_content_text_for_campaign($request_data);
+        $raw_text   = self::extract_content_text_for_campaign($request_data, false);
+        $prose_text = self::extract_content_text_for_campaign($request_data, true);
+        if (strlen(trim($prose_text)) < 18) {
+            $prose_text = $raw_text;
+        }
         if ($raw_text === '') {
             return [
                 'campaign_hash'       => '',
@@ -1180,7 +1407,7 @@ class FormSpamProtectionEngine {
             ];
         }
 
-        // Extract outbound external domains before normalizing URLs
+        // Extract outbound external domains across all non-control fields before normalizing URLs
         $site_host = '';
         if (function_exists('home_url')) {
             $site_host = strtolower((string) (wp_parse_url((string) home_url(), PHP_URL_HOST) ?: ''));
@@ -1208,8 +1435,8 @@ class FormSpamProtectionEngine {
         }
         $domain_list = array_values($domains);
 
-        // Unicode NFKC normalization + structural canonicalization
-        $norm = wp_strip_all_tags($raw_text);
+        // Unicode NFKC normalization + structural canonicalization on message prose
+        $norm = wp_strip_all_tags($prose_text);
         if (class_exists('\Normalizer') && method_exists(\Normalizer::class, 'normalize')) {
             $nfkc = \Normalizer::normalize($norm, \Normalizer::FORM_KC);
             if (is_string($nfkc) && $nfkc !== '') {
@@ -1279,19 +1506,24 @@ class FormSpamProtectionEngine {
     }
 
     /**
-     * Track distinct source networks sharing the same spam template or domain signature.
+     * Track distinct source networks sharing the same spam template or corroborated domain signature atomically.
+     * An outbound domain match alone NEVER quarantines without content template/SimHash overlap or abuse signals.
      *
      * @param array{campaign_hash: string, simhash_band_hashes: list<string>, domain_hashes: list<string>, domains: list<string>} $fp
-     * @return array{campaign_hit: bool, distinct_ips: int, campaign_key: string}
+     * @param array<string, mixed> $corroboration Optional independent risk signals from evaluate_submission().
+     * @return array{campaign_hit: bool, distinct_ips: int, campaign_key: string, hit_reason?: string}
      */
-    public static function record_and_check_campaign(array $fp, string $client_ip, int $threshold = self::CAMPAIGN_DISTINCT_NETS): array {
-        $keys = array_values(array_unique(array_filter(array_merge(
-            [$fp['campaign_hash'] ?? ''],
-            $fp['simhash_band_hashes'] ?? [],
-            $fp['domain_hashes'] ?? []
-        ))));
+    public static function record_and_check_campaign(
+        array $fp,
+        string $client_ip,
+        int $threshold = self::CAMPAIGN_DISTINCT_NETS,
+        array $corroboration = []
+    ): array {
+        $template_key = is_string($fp['campaign_hash'] ?? null) ? trim((string) $fp['campaign_hash']) : '';
+        $band_keys    = array_values(array_unique(array_filter(array_map('strval', (array) ($fp['simhash_band_hashes'] ?? [])))));
+        $domain_keys  = array_values(array_unique(array_filter(array_map('strval', (array) ($fp['domain_hashes'] ?? [])))));
 
-        if (empty($keys)) {
+        if ($template_key === '' && empty($band_keys) && empty($domain_keys)) {
             return ['campaign_hit' => false, 'distinct_ips' => 0, 'campaign_key' => ''];
         }
 
@@ -1307,51 +1539,84 @@ class FormSpamProtectionEngine {
             }
         }
         $key      = self::get_campaign_hmac_key();
-        $net_hash = substr(hash_hmac('sha256', 'net:' . $net_identity, $key), 0, 16);
-        $now      = time();
-        $cutoff   = $now - self::CAMPAIGN_WINDOW_SECONDS;
+        $net_hash = (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip))
+            ? substr(hash_hmac('sha256', 'cf_unv:' . self::get_user_agent(), $key), 0, 16)
+            : substr(hash_hmac('sha256', 'net:' . $net_identity, $key), 0, 16);
+
+        $record_key = static function (string $ckey) use ($net_hash): int {
+            if (class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'record_sliding_member_atomic')) {
+                $res = AdaptiveRateLimiter::record_sliding_member_atomic('form_campaign', $ckey, $net_hash, self::CAMPAIGN_WINDOW_SECONDS, 64);
+                return is_array($res) ? (int) ($res['members_count'] ?? 0) : 0;
+            }
+            return 0;
+        };
 
         $best_count = 0;
         $hit_key    = '';
         $hit        = false;
+        $hit_reason = '';
 
-        foreach ($keys as $ckey) {
-            $tkey   = self::TRANSIENT_CAMPAIGN_PREFIX . $ckey;
-            $bucket = get_transient($tkey);
-            if (!is_array($bucket)) {
-                $bucket = [];
+        // 1. Normalized full-content template signature
+        if ($template_key !== '') {
+            $tpl_count  = $record_key($template_key);
+            $best_count = max($best_count, $tpl_count);
+            if ($tpl_count >= $threshold) {
+                $hit        = true;
+                $hit_key    = $template_key;
+                $hit_reason = 'template_match';
             }
+        }
 
-            $fresh = [];
-            foreach ($bucket as $nh => $ts) {
-                if (is_string($nh) && is_numeric($ts) && (int) $ts >= $cutoff) {
-                    $fresh[$nh] = (int) $ts;
-                }
+        // 2. 64-bit word-shingle SimHash LSH bands (require both bands at threshold OR 1 band >= 2 as domain corroboration)
+        $simhash_max         = 0;
+        $simhash_bands_at_th = 0;
+        $best_band_key       = '';
+        foreach ($band_keys as $bkey) {
+            $bcount = $record_key($bkey);
+            $best_count = max($best_count, $bcount);
+            if ($bcount > $simhash_max) {
+                $simhash_max   = $bcount;
+                $best_band_key = $bkey;
             }
-            $fresh[$net_hash] = $now;
-            if (count($fresh) > 32) {
-                asort($fresh);
-                $fresh = array_slice($fresh, -32, 32, true);
+            if ($bcount >= $threshold) {
+                $simhash_bands_at_th++;
             }
-            set_transient($tkey, $fresh, self::CAMPAIGN_WINDOW_SECONDS);
+        }
+        if (!$hit && count($band_keys) >= 2 && $simhash_bands_at_th >= 2) {
+            $hit        = true;
+            $hit_key    = $best_band_key;
+            $hit_reason = 'simhash_match';
+        }
 
-            $count = count($fresh);
-            if ($count > $best_count) {
-                $best_count = $count;
-                if (!$hit) {
-                    $hit_key = $ckey;
-                }
+        // 3. Outbound link domains: NEVER trigger campaign quarantine alone; require independent content/spam/automation corroboration
+        $dom_max      = 0;
+        $best_dom_key = '';
+        foreach ($domain_keys as $dkey) {
+            $dcount = $record_key($dkey);
+            $best_count = max($best_count, $dcount);
+            if ($dcount > $dom_max) {
+                $dom_max      = $dcount;
+                $best_dom_key = $dkey;
             }
-            if ($count >= $threshold) {
-                $hit     = true;
-                $hit_key = $ckey;
-            }
+        }
+
+        $has_corroboration = ($simhash_max >= 2)
+            || !empty($corroboration['pattern_hits'])
+            || ((int) ($corroboration['url_count'] ?? 0) >= 2)
+            || !empty($corroboration['low_entropy'])
+            || !empty($corroboration['fast_submission']);
+
+        if (!$hit && $dom_max >= $threshold && $has_corroboration) {
+            $hit        = true;
+            $hit_key    = $best_dom_key;
+            $hit_reason = 'corroborated_domain';
         }
 
         return [
             'campaign_hit' => $hit,
             'distinct_ips' => $best_count,
-            'campaign_key' => $hit_key,
+            'campaign_key' => $hit_key !== '' ? $hit_key : ($best_band_key !== '' ? $best_band_key : $best_dom_key),
+            'hit_reason'   => $hit_reason,
         ];
     }
 
@@ -1384,7 +1649,74 @@ class FormSpamProtectionEngine {
     }
 
     /**
-     * Store a privacy-scrubbed filtered form submission inside the 14-day review Quarantine Vault.
+     * Sanitize and bound original form submission fields prior to SecretVault encryption.
+     * Never stores internal anti-bot tokens or payment/password secrets.
+     *
+     * @param array<string, mixed> $request_data
+     * @return array<string, mixed>
+     */
+    private static function sanitize_quarantine_payload_fields(array $request_data): array {
+        $blocked_keys = [
+            'webcare_time_gate',
+            'webcare_human_telemetry',
+            'password',
+            'pass1',
+            'pass2',
+            'pwd',
+            'user_pass',
+            'card_number',
+            'cvv',
+            'cvc',
+            'cardnumber',
+            'credit_card',
+            'recovery_ciphertext',
+        ];
+        $clean = [];
+        $count = 0;
+        $sanitize_node = static function (mixed $val, int $depth = 0) use (&$sanitize_node): mixed {
+            if ($depth > 4) {
+                return '';
+            }
+            if (is_array($val)) {
+                $out = [];
+                foreach (array_slice($val, 0, 25, true) as $k => $v) {
+                    $sk = is_string($k) ? sanitize_key($k) : (int) $k;
+                    $out[$sk] = $sanitize_node($v, $depth + 1);
+                }
+                return $out;
+            }
+            if (is_scalar($val)) {
+                $str = sanitize_textarea_field(wp_unslash((string) $val));
+                return function_exists('mb_substr') ? mb_substr($str, 0, 2000) : substr($str, 0, 2000);
+            }
+            return '';
+        };
+
+        foreach ($request_data as $raw_key => $raw_val) {
+            if ($count >= 40) {
+                break;
+            }
+            $k_str = is_string($raw_key) ? strtolower(trim($raw_key)) : (string) $raw_key;
+            if (
+                $k_str === ''
+                || in_array($k_str, $blocked_keys, true)
+                || str_starts_with($k_str, 'webcare_hp_')
+                || str_contains($k_str, 'nonce')
+                || str_contains($k_str, 'password')
+                || str_contains($k_str, 'cvv')
+            ) {
+                continue;
+            }
+            $clean[sanitize_text_field((string) $raw_key)] = $sanitize_node($raw_val, 0);
+            $count++;
+        }
+
+        return $clean;
+    }
+
+    /**
+     * Store a privacy-scrubbed summary alongside a SecretVault AES-encrypted full recovery payload
+     * inside the 14-day review Quarantine Vault.
      *
      * @param array<string, mixed> $request_data
      * @param array<string, mixed> $extra
@@ -1410,6 +1742,15 @@ class FormSpamProtectionEngine {
         $excerpt  = trim((string) preg_replace('/\s+/', ' ', $excerpt));
         $excerpt  = function_exists('mb_substr') ? mb_substr($excerpt, 0, 180) : substr($excerpt, 0, 180);
 
+        $safe_fields = self::sanitize_quarantine_payload_fields($request_data);
+        $json_fields = (string) wp_json_encode($safe_fields);
+        if (strlen($json_fields) > 16384) {
+            $json_fields = (string) wp_json_encode(['excerpt' => $excerpt, 'truncated' => true]);
+        }
+        $recovery_ciphertext = class_exists(SecretVault::class)
+            ? SecretVault::encrypt($json_fields)
+            : '';
+
         $masked_net = 'masked';
         if (str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
             $masked_net = ClientIpResolver::get_bucket_ip($client_ip) . '/64';
@@ -1420,18 +1761,20 @@ class FormSpamProtectionEngine {
         $now   = time();
         $id    = 'wfq_' . bin2hex(random_bytes(6));
         $entry = [
-            'id'             => $id,
-            'form_source'    => sanitize_text_field($form_source),
-            'reason'         => sanitize_key($reason),
-            'excerpt'        => $excerpt,
-            'domains'        => array_values(array_slice(array_map('sanitize_text_field', (array) ($extra['domains'] ?? [])), 0, 5)),
-            'network'        => $masked_net,
-            'ip_hash'        => substr(hash_hmac('sha256', 'q:' . $client_ip, self::get_campaign_hmac_key()), 0, 16),
-            'campaign_key'   => sanitize_key((string) ($extra['campaign_key'] ?? '')),
-            'shadow_drop'    => !empty($extra['shadow_drop']),
-            'quarantined_at' => $now,
-            'expires_at'     => $now + self::QUARANTINE_TTL_SECONDS,
-            'status'         => 'quarantined',
+            'id'                  => $id,
+            'form_source'         => sanitize_text_field($form_source),
+            'reason'              => sanitize_key($reason),
+            'excerpt'             => $excerpt,
+            'domains'             => array_values(array_slice(array_map('sanitize_text_field', (array) ($extra['domains'] ?? [])), 0, 5)),
+            'network'             => $masked_net,
+            'ip_hash'             => substr(hash_hmac('sha256', 'q:' . $client_ip, self::get_campaign_hmac_key()), 0, 16),
+            'campaign_key'        => sanitize_key((string) ($extra['campaign_key'] ?? '')),
+            'shadow_drop'         => !empty($extra['shadow_drop']),
+            'has_recovery_payload'=> $recovery_ciphertext !== '',
+            'recovery_ciphertext' => $recovery_ciphertext,
+            'quarantined_at'      => $now,
+            'expires_at'          => $now + self::QUARANTINE_TTL_SECONDS,
+            'status'              => 'quarantined',
         ];
 
         $items = self::load_pruned_quarantine_list($now);
@@ -1445,41 +1788,98 @@ class FormSpamProtectionEngine {
     }
 
     /**
-     * Load active (unexpired) quarantined form submissions.
+     * Load active (unexpired) quarantined form submissions (scrubbing raw ciphertext from summary output).
      *
      * @return list<array<string, mixed>>
      */
     public static function get_quarantined_submissions(bool $include_all_statuses = false): array {
         $now    = time();
         $pruned = self::load_pruned_quarantine_list($now, true);
-        if ($include_all_statuses) {
-            return $pruned;
-        }
-        return array_values(array_filter(
-            $pruned,
-            static fn(array $item): bool => ($item['status'] ?? 'quarantined') === 'quarantined'
-        ));
+        $list   = $include_all_statuses
+            ? $pruned
+            : array_values(array_filter(
+                $pruned,
+                static fn(array $item): bool => ($item['status'] ?? 'quarantined') === 'quarantined'
+            ));
+
+        return array_values(array_map(static function (array $item): array {
+            $has_payload = !empty($item['has_recovery_payload']) || !empty($item['recovery_ciphertext']);
+            unset($item['recovery_ciphertext']);
+            $item['has_recovery_payload'] = $has_payload;
+            return $item;
+        }, $list));
     }
 
     /**
-     * Mark a quarantined form submission as restored for administrator review/recovery.
+     * Decrypt and recover a quarantined form submission for administrator recovery/reprocessing.
      *
-     * @return array{success: bool, entry: array<string, mixed>|null}
+     * @return array{success: bool, entry: array<string, mixed>|null, restored_payload?: array<string, mixed>|null}
      */
     public static function restore_quarantined_submission(string $id): array {
         $items = self::load_pruned_quarantine_list(time());
         foreach ($items as $idx => $entry) {
             if (($entry['id'] ?? '') === $id) {
+                $restored_payload = null;
+                $cipher = (string) ($entry['recovery_ciphertext'] ?? '');
+                if ($cipher !== '' && class_exists(SecretVault::class)) {
+                    $json = SecretVault::decrypt($cipher);
+                    if (is_string($json) && $json !== '') {
+                        $decoded = json_decode($json, true);
+                        if (is_array($decoded)) {
+                            $restored_payload = $decoded;
+                        }
+                    }
+                }
+
+                $was_quarantined = ($entry['status'] ?? 'quarantined') === 'quarantined';
                 $items[$idx]['status']      = 'restored';
                 $items[$idx]['restored_at'] = time();
-                update_option(self::OPTION_QUARANTINE, $items, false);
-                if (function_exists('do_action')) {
-                    do_action('webcareproscan_form_quarantine_restored', $items[$idx]);
+
+                $restored_comment_id = null;
+                if (
+                    $was_quarantined
+                    && ($entry['form_source'] ?? '') === 'WordPress Comments / Reviews'
+                    && is_array($restored_payload)
+                    && function_exists('wp_insert_comment')
+                ) {
+                    $comment_content = (string) ($restored_payload['comment'] ?? ($restored_payload['comment_content'] ?? ''));
+                    if ($comment_content !== '') {
+                        $inserted = wp_insert_comment([
+                            'comment_post_ID'      => (int) ($restored_payload['comment_post_ID'] ?? 0),
+                            'comment_author'       => sanitize_text_field((string) ($restored_payload['author'] ?? ($restored_payload['comment_author'] ?? ''))),
+                            'comment_author_email' => sanitize_email((string) ($restored_payload['email'] ?? ($restored_payload['comment_author_email'] ?? ''))),
+                            'comment_author_url'   => esc_url_raw((string) ($restored_payload['url'] ?? ($restored_payload['comment_author_url'] ?? ''))),
+                            'comment_content'      => $comment_content,
+                            'comment_approved'     => 0,
+                        ]);
+                        if (is_int($inserted) && $inserted > 0) {
+                            $restored_comment_id = $inserted;
+                            $items[$idx]['restored_comment_id'] = $inserted;
+                        }
+                    }
                 }
-                return ['success' => true, 'entry' => $items[$idx]];
+
+                update_option(self::OPTION_QUARANTINE, $items, false);
+
+                $public_entry = $items[$idx];
+                unset($public_entry['recovery_ciphertext']);
+                $public_entry['has_recovery_payload'] = is_array($restored_payload);
+                $public_entry['restored_payload']     = $restored_payload;
+                if ($restored_comment_id !== null) {
+                    $public_entry['restored_comment_id'] = $restored_comment_id;
+                }
+
+                if (function_exists('do_action')) {
+                    do_action('webcareproscan_form_quarantine_restored', $public_entry, $restored_payload);
+                }
+                return [
+                    'success'          => true,
+                    'entry'            => $public_entry,
+                    'restored_payload' => $restored_payload,
+                ];
             }
         }
-        return ['success' => false, 'entry' => null];
+        return ['success' => false, 'entry' => null, 'restored_payload' => null];
     }
 
     /**

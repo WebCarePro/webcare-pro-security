@@ -323,21 +323,64 @@ class CommerceSessionGuard {
             || (bool) preg_match('#^/(?:shop|product|product-category|cart|checkout|my-account|order-received|member-account|membership-account|membership-checkout|register-membership|user-profile|my-profile|client-portal|donations|donate|give)(?:/|$)#', $parsed_path)
         );
 
-        // 1. Direct E-Commerce AJAX & API parameters (strictly bound to canonical storefront/root paths)
+        // 1. Direct E-Commerce AJAX & API parameters (strictly bound to canonical storefront/root paths & known handlers)
         if ($is_storefront_or_root_path) {
             if (!empty($merged_query['wc-ajax']) && is_string($merged_query['wc-ajax'])) {
-                return true;
+                $wc_ajax = strtolower(trim($merged_query['wc-ajax']));
+                $canonical_wc_ajax = [
+                    'get_refreshed_fragments',
+                    'add_to_cart',
+                    'remove_from_cart',
+                    'apply_coupon',
+                    'remove_coupon',
+                    'update_shipping_method',
+                    'update_order_review',
+                    'checkout',
+                    'get_variation',
+                    'get_customer_location',
+                    'feature_product',
+                    'ajax_endpoint',
+                ];
+                if (
+                    preg_match('/^[a-z0-9_-]{2,48}$/', $wc_ajax) === 1
+                    && (
+                        in_array($wc_ajax, $canonical_wc_ajax, true)
+                        || (function_exists('has_action') && has_action('wc_ajax_' . $wc_ajax) !== false)
+                    )
+                ) {
+                    return true;
+                }
             }
             if (!empty($merged_query['surecart_action']) && is_string($merged_query['surecart_action'])) {
-                return true;
+                $sc_action = strtolower(trim($merged_query['surecart_action']));
+                $has_surecart = defined('SURECART_PLUGIN_FILE') || class_exists('SureCart') || (function_exists('has_action') && has_action('surecart/' . $sc_action) !== false);
+                if ($has_surecart && preg_match('/^[a-z0-9_-]{2,48}$/', $sc_action) === 1) {
+                    return true;
+                }
             }
             if (!empty($merged_query['give-api']) && is_string($merged_query['give-api'])) {
-                return true;
+                $give_api = strtolower(trim($merged_query['give-api']));
+                $has_give = defined('GIVE_VERSION') || class_exists('Give') || (function_exists('has_action') && has_action('give_api_' . $give_api) !== false);
+                if ($has_give && preg_match('/^[a-z0-9_-]{2,48}$/', $give_api) === 1) {
+                    return true;
+                }
             }
-            // WooCommerce wc-api listener callbacks require POST on storefront/root path
+            // WooCommerce wc-api listener callbacks require POST on storefront/root path + verified gateway handler
             $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
             if ($req_method === 'POST' && !empty($merged_query['wc-api']) && is_string($merged_query['wc-api'])) {
-                return true;
+                $wc_gw = trim($merged_query['wc-api']);
+                $gw_lc = strtolower($wc_gw);
+                if (
+                    preg_match('/^[a-zA-Z0-9_-]{2,64}$/', $wc_gw) === 1
+                    && (
+                        str_starts_with($gw_lc, 'wc_gateway_')
+                        || str_starts_with($gw_lc, 'wc_stripe')
+                        || str_starts_with($gw_lc, 'woocommerce_')
+                        || (function_exists('has_action') && has_action('woocommerce_api_' . $gw_lc) !== false)
+                    )
+                ) {
+                    return true;
+                }
             }
         }
 
@@ -486,11 +529,18 @@ class CommerceSessionGuard {
         $is_admin_ajax = ($parsed_path === '/wp-admin/admin-ajax.php');
 
         // 1. Contact Form 7 (CF7) REST API Feedback Routes
-        if (str_starts_with($parsed_path, '/wp-json/contact-form-7/v1/contact-forms/')) {
+        if (preg_match('#^/wp-json/contact-form-7/v1/contact-forms/\d+/feedback(?:/|$)#', $parsed_path)) {
             return true;
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-        if (!$is_admin_ajax && (!empty($_POST['_wpcf7']) && !empty($_POST['_wpcf7_unit_tag']))) {
+        if (
+            !$is_admin_ajax
+            && !empty($_POST['_wpcf7'])
+            && is_scalar($_POST['_wpcf7'])
+            && ctype_digit((string) $_POST['_wpcf7'])
+            && !empty($_POST['_wpcf7_unit_tag'])
+            && preg_match('/^wpcf7-f\d+-/i', (string) $_POST['_wpcf7_unit_tag']) === 1
+        ) {
             return true;
         }
 
@@ -555,12 +605,78 @@ class CommerceSessionGuard {
             return true;
         }
 
-        // 8. Admin-Post Generic Verified Form POST detection
+        // 8. Admin-Post Verified Form POST detection (same-host referer + authentic WordPress nonce)
         if ($parsed_path === '/wp-admin/admin-post.php') {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-            if (!empty($_POST['_wp_http_referer']) && (!empty($_POST['form_id']) || !empty($_POST['form_token']) || !empty($_POST['_wpnonce']))) {
+            $ref = isset($_POST['_wp_http_referer']) && is_string($_POST['_wp_http_referer']) ? trim((string) wp_unslash($_POST['_wp_http_referer'])) : '';
+            $wpnonce = isset($_POST['_wpnonce']) && is_string($_POST['_wpnonce']) ? trim((string) wp_unslash($_POST['_wpnonce'])) : '';
+            $site_host = function_exists('home_url') ? strtolower((string) (wp_parse_url((string) home_url('/'), PHP_URL_HOST) ?? '')) : '';
+            $ref_host  = $ref !== '' ? strtolower((string) (wp_parse_url($ref, PHP_URL_HOST) ?? '')) : '';
+            $ref_ok    = $ref !== '' && ($ref_host === '' || ($site_host !== '' && hash_equals($site_host, $ref_host)));
+            $nonce_ok  = $wpnonce !== '' && preg_match('/^[a-f0-9]{10}$/i', $wpnonce) === 1;
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+            $has_form_id = !empty($_POST['form_id']) && is_scalar($_POST['form_id']) && ctype_digit((string) $_POST['form_id']);
+            if ($ref_ok && $nonce_ok && $has_form_id) {
                 return true;
             }
+        }
+
+        return false;
+    }
+
+    /**
+     * Strictly verify whether the current POST request is a verified or provider-authenticated payment webhook.
+     * Rejects spoofed signature headers or arbitrary wc-api query substrings on checkout routes.
+     */
+    public static function is_verified_payment_webhook_request(string $request_uri): bool {
+        if (
+            !class_exists(\WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator::class)
+            || !\WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator::is_strict_payment_webhook_route($request_uri)
+        ) {
+            return false;
+        }
+
+        $client_ip = ClientIpResolver::get_client_ip();
+        if (!ClientIpResolver::is_client_identity_verified()) {
+            return false;
+        }
+
+        $is_stripe_ip = in_array($client_ip, self::STRIPE_WEBHOOK_IPS, true) || in_array($client_ip, ['54.241.31.102', '54.241.34.107'], true);
+        if ($is_stripe_ip && !empty($_SERVER['HTTP_STRIPE_SIGNATURE'])) {
+            $stripe_secret = defined('STRIPE_WEBHOOK_SECRET') && is_string(STRIPE_WEBHOOK_SECRET) ? STRIPE_WEBHOOK_SECRET : '';
+            if ($stripe_secret === '') {
+                return true; // Official Stripe webhook IP hitting explicit webhook route when local secret isn't defined in wp-config
+            }
+            $raw_sig   = sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_STRIPE_SIGNATURE']));
+            $sig_parts = [];
+            foreach (explode(',', $raw_sig) as $part) {
+                $kv = explode('=', trim($part), 2);
+                if (count($kv) === 2) {
+                    $sig_parts[trim($kv[0])] = trim($kv[1]);
+                }
+            }
+            $ts = isset($sig_parts['t']) ? (int) $sig_parts['t'] : 0;
+            $v1 = $sig_parts['v1'] ?? '';
+            if ($ts > 0 && $v1 !== '' && abs(time() - $ts) <= 300) {
+                $raw_body = RequestBodyReader::get_bounded_body(262144);
+                return hash_equals(hash_hmac('sha256', "{$ts}.{$raw_body}", $stripe_secret), $v1);
+            }
+            return false;
+        }
+
+        if (!empty($_SERVER['HTTP_PAYPAL_TRANSMISSION_SIG']) || !empty($_SERVER['HTTP_PAYPAL_AUTH_ALGO'])) {
+            foreach (array_merge(self::PAYPAL_WEBHOOK_CIDRS, ['185.177.189.0/24', '3.253.0.0/16', '52.212.0.0/15']) as $paypal_cidr) {
+                if (ClientIpResolver::ip_in_range($client_ip, $paypal_cidr)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if (!empty($_SERVER['HTTP_X_WC_WEBHOOK_SIGNATURE']) && defined('WC_WEBHOOK_SECRET') && is_string(WC_WEBHOOK_SECRET) && WC_WEBHOOK_SECRET !== '') {
+            $raw_body = RequestBodyReader::get_bounded_body(262144);
+            $expected = base64_encode(hash_hmac('sha256', $raw_body, WC_WEBHOOK_SECRET, true));
+            return hash_equals($expected, (string) wp_unslash($_SERVER['HTTP_X_WC_WEBHOOK_SIGNATURE']));
         }
 
         return false;

@@ -1,6 +1,7 @@
 <?php
 namespace WebCareProScanner\Auth;
 
+use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Security\SecretVault;
 
@@ -1088,15 +1089,16 @@ class TwoFactorAuth {
         $client_ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
             : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
-        $pending_cnt_key = 'webcareproscan_2fa_pending_cnt_' . hash('sha256', $user->ID . '|' . $client_ip);
-        $pending_cnt     = (int) get_transient($pending_cnt_key);
-        if ($pending_cnt >= 5) {
+        $pending_scope   = $user->ID . '|' . $client_ip;
+        $pending_cnt_key = 'webcareproscan_2fa_pending_cnt_' . hash('sha256', $pending_scope);
+        $seed_cnt        = (int) get_transient($pending_cnt_key);
+        $pending_cnt     = AdaptiveRateLimiter::increment_counter_atomic('2fa_pending_cnt', $pending_scope, 300, 1, $seed_cnt);
+        if ($pending_cnt === null || $pending_cnt > 5) {
             return new \WP_Error(
                 'webcareproscan_2fa_rate_limited',
                 __('Too many two-factor verification challenges created recently. Please wait 5 minutes before signing in again.', 'webcare-pro-security')
             );
         }
-        set_transient($pending_cnt_key, $pending_cnt + 1, 300);
 
         // Bind pending 2FA transaction to an HttpOnly cookie instead of exposing pending_key in GET URLs
         $pending_key = bin2hex(random_bytes(24));
@@ -1108,6 +1110,7 @@ class TwoFactorAuth {
             'user_login'      => $user->user_login,
             'remember'        => $remember_val,
             'pending_cnt_key' => $pending_cnt_key,
+            'pending_scope'   => $pending_scope,
         ], 300); // 5 minutes window
 
         self::set_pending_tx_cookie($pending_key, time() + 300);
@@ -1206,12 +1209,14 @@ class TwoFactorAuth {
         if ($request_method === 'POST' && isset($_POST['webcareproscan_2fa_code'])) {
             check_admin_referer('webcareproscan_2fa_verify_' . $pending_key);
 
-            // Rate-limit brute-force attempts on this pending verification session (max 5 attempts)
+            // Atomically reserve attempt slot BEFORE verifying code so concurrent workers cannot race past 5 guesses
             $attempt_transient = 'webcareproscan_2fa_attempts_' . $pending_key;
-            $failed_attempts = (int) get_transient($attempt_transient);
-            if ($failed_attempts >= 5) {
+            $seed_attempts     = (int) get_transient($attempt_transient);
+            $attempt_slot      = AdaptiveRateLimiter::increment_counter_atomic('2fa_attempts', $pending_key, 300, 1, $seed_attempts);
+            if ($attempt_slot === null || $attempt_slot > 5) {
                 delete_transient(self::SESSION_TRANSIENT . $pending_key);
                 delete_transient($attempt_transient);
+                AdaptiveRateLimiter::delete_counter_atomic('2fa_attempts', $pending_key);
                 self::set_pending_tx_cookie('', time() - 3600);
                 wp_die(
                     esc_html__('Too many incorrect verification attempts. For your security, this login session has been terminated. Please log in again.', 'webcare-pro-security'),
@@ -1242,12 +1247,16 @@ class TwoFactorAuth {
             }
 
             if ($valid) {
-                // Delete session and attempt transients and clear opaque pending cookie
+                // Delete session and attempt counters and clear opaque pending cookie
                 delete_transient(self::SESSION_TRANSIENT . $pending_key);
                 delete_transient($attempt_transient);
+                AdaptiveRateLimiter::delete_counter_atomic('2fa_attempts', $pending_key);
                 self::set_pending_tx_cookie('', time() - 3600);
                 if (!empty($session['pending_cnt_key']) && is_string($session['pending_cnt_key'])) {
                     delete_transient($session['pending_cnt_key']);
+                }
+                if (!empty($session['pending_scope']) && is_string($session['pending_scope'])) {
+                    AdaptiveRateLimiter::delete_counter_atomic('2fa_pending_cnt', $session['pending_scope']);
                 }
 
                 if (class_exists('\\WebCareProScanner\\Auth\\SessionSentinel')) {
@@ -1266,6 +1275,9 @@ class TwoFactorAuth {
                 }
 
                 // Complete authentication
+                if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::observe_verified_internal_auth($user_id, '2fa');
+                }
                 wp_set_auth_cookie($user_id, !empty($session['remember']));
                 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core login hook invocation
                 do_action('wp_login', $user->user_login, $user);
@@ -1273,7 +1285,6 @@ class TwoFactorAuth {
                 wp_safe_redirect($redirect_to);
                 exit;
             } else {
-                set_transient($attempt_transient, $failed_attempts + 1, 300);
                 $fail_err = new \WP_Error('invalid_2fa_code', __('Invalid two-factor verification code.', 'webcare-pro-security'));
                 if (has_action('wp_login_failed', [\WebCareProScanner\Auth\LoginHardening::class, 'record_failed_attempt'])) {
                     // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core WordPress failed login telemetry hook
@@ -1282,7 +1293,7 @@ class TwoFactorAuth {
                     \WebCareProScanner\Auth\LoginHardening::record_failed_attempt($user->user_login, $fail_err);
                 }
                 if (empty($error_msg)) {
-                    $attempts_left = max(0, 5 - ($failed_attempts + 1));
+                    $attempts_left = max(0, 5 - $attempt_slot);
                     /* translators: %d: number of remaining verification attempts */
                     $error_msg = sprintf(__('Invalid two-factor code (%d attempts remaining). Please check your authenticator app or enter a recovery code.', 'webcare-pro-security'), $attempts_left);
                 }

@@ -425,6 +425,10 @@ class MicroWafCompilerTest extends TestCase {
         $GLOBALS['wp_mock_current_user_can'] = true;
 
         MicroWafCompiler::compile();
+        $docrootLegacyDir  = wp_normalize_path((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf');
+        $docrootLegacyFile = $docrootLegacyDir . '/micro-waf-compiled.php';
+        wp_mkdir_p($docrootLegacyDir);
+        file_put_contents($docrootLegacyFile, "<?php\n// Exposed docroot artifact\ndefine('WEBCAREPRO_PRELOAD_WAF_ACTIVE', true);\n");
         $beforeRotate = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
 
         $mockCode = 200;
@@ -462,6 +466,7 @@ class MicroWafCompilerTest extends TestCase {
             $protected = \WebCareProScanner\System\SystemDoctor::run_single_check('micro_waf_exposure');
             $this->assertSame('pass', $protected['check']['status'] ?? null);
         } finally {
+            @unlink($docrootLegacyFile);
             if ($origHttpCb === null) {
                 unset($GLOBALS['wp_mock_http_callback']);
             } else {

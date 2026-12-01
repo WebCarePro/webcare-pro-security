@@ -8,6 +8,7 @@ use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\Core\AllowlistManager;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\Core\WafVaultManager;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -95,6 +96,9 @@ class ThreatScoreTracker {
      */
     public static function record_event(string $ip, string $event_type, ?float $custom_weight = null, ?array $exploit_context = null): array {
         if (empty($ip) || $ip === '127.0.0.1' || $ip === '::1') {
+            return ['score' => 0.0, 'action' => 'allow', 'escalated' => false];
+        }
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
             return ['score' => 0.0, 'action' => 'allow', 'escalated' => false];
         }
 

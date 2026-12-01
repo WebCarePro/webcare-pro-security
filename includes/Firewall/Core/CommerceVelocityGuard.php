@@ -166,7 +166,7 @@ class CommerceVelocityGuard {
         }
 
         $req_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
-        $is_webhook = !empty($_SERVER['HTTP_STRIPE_SIGNATURE']) || !empty($_SERVER['HTTP_PAYPAL_TRANSMISSION_SIG']) || str_contains($req_uri, 'wc-api');
+        $is_webhook = CommerceSessionGuard::is_verified_payment_webhook_request($req_uri);
         if ($is_webhook && empty($override_ip)) {
             return;
         }

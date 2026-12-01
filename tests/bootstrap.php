@@ -144,6 +144,22 @@ if (!function_exists('webcare_purge_test_storage')) {
                 }
             }
         }
+        $wp_content = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (ABSPATH . 'wp-content');
+        $tscore_dirs = [rtrim($wp_content, '/\\') . '/webcare-waf/vault/tscore'];
+        $site_tscore = glob(rtrim($wp_content, '/\\') . '/webcare-waf/sites/*/vault/tscore', GLOB_ONLYDIR);
+        if (is_array($site_tscore)) {
+            $tscore_dirs = array_merge($tscore_dirs, $site_tscore);
+        }
+        foreach ($tscore_dirs as $ts_dir) {
+            if (is_dir($ts_dir)) {
+                $files = glob($ts_dir . '/ts_*.php*');
+                if (is_array($files)) {
+                    foreach ($files as $f) {
+                        @unlink($f);
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -1373,6 +1389,37 @@ if (!class_exists('wpdb')) {
 }
 
 $GLOBALS['wp_mock_filters'] = [];
+
+if (!function_exists('__return_true')) {
+    function __return_true(): bool {
+        return true;
+    }
+}
+if (!function_exists('__return_false')) {
+    function __return_false(): bool {
+        return false;
+    }
+}
+if (!function_exists('__return_zero')) {
+    function __return_zero(): int {
+        return 0;
+    }
+}
+if (!function_exists('__return_empty_array')) {
+    function __return_empty_array(): array {
+        return [];
+    }
+}
+if (!function_exists('__return_empty_string')) {
+    function __return_empty_string(): string {
+        return '';
+    }
+}
+if (!function_exists('__return_null')) {
+    function __return_null(): mixed {
+        return null;
+    }
+}
 
 if (!function_exists('add_filter')) {
     function add_filter(string $hook_name, callable $callback, int $priority = 10, int $accepted_args = 1): bool {

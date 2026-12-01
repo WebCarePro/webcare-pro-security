@@ -28,6 +28,11 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
 
     protected function setUp(): void {
         parent::setUp();
+        if (function_exists('webcare_purge_test_storage')) {
+            webcare_purge_test_storage();
+        }
+        $GLOBALS['wp_mock_transients'] = [];
+        $_SERVER['REMOTE_ADDR'] = '127.0.0.1';
         RuntimeSqlRaspEngine::reset_runtime_auth_state();
         RuntimeSqlRaspEngine::reset_query_shape_cache();
         OfficialCrawlerRegistry::set_cache_for_testing(null);
@@ -500,7 +505,7 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
         $_SERVER['REMOTE_ADDR']          = $ctrl_ip;
         $_SERVER['REQUEST_METHOD']       = 'POST';
         $_SERVER['REQUEST_URI']          = '/wp-json/webcare-pro-security/v1/cloudflare/deploy-single-rule?_locale=user';
-        $_SERVER['HTTP_X_WP_NONCE']      = 'test_wp_rest_nonce';
+        $_SERVER['HTTP_X_WP_NONCE']      = function_exists('wp_create_nonce') ? wp_create_nonce('wp_rest') : 'test_wp_rest_nonce';
         FirewallEngine::reset_client_ip_cache();
 
         try {

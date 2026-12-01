@@ -28,8 +28,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     /** @var array<int, array{hash: string, timestamp: int}> Bound authentication records for password rehash */
     private static array $verified_password_users = [];
 
-    /** @var array<int, int> Bound authentication records for verified password/signon cookie logins */
+    /** @var array<int, int> Bound cookie-issuance records strictly for post-signon activation-key cleanup */
     private static array $verified_login_users = [];
+
+    /** @var array<int, int> Bound cryptographic/verified authentication transitions (password check, 2FA, WebAuthn, opted-in SSO) */
+    private static array $verified_auth_users = [];
 
     /** @var array<int, array{activation_key: string, timestamp: int}> Bound authentication records for password reset */
     private static array $verified_reset_users = [];
@@ -37,6 +40,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     public static function reset_runtime_auth_state(): void {
         self::$verified_password_users = [];
         self::$verified_login_users    = [];
+        self::$verified_auth_users     = [];
         self::$verified_reset_users    = [];
         self::$internal_query_depth    = 0;
     }
@@ -93,6 +97,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         add_filter('query', [__CLASS__, 'inspect_guest_sql_query'], 1);
         add_filter('check_password', [__CLASS__, 'observe_verified_password_check'], 9999, 4);
         add_action('set_auth_cookie', [__CLASS__, 'observe_verified_signon_cookie'], 1, 6);
+        add_action('wp_login', [__CLASS__, 'observe_verified_wp_login'], 1, 2);
         add_action('validate_password_reset', [__CLASS__, 'observe_verified_password_reset'], 1, 2);
     }
 
@@ -171,8 +176,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return $check;
         }
 
-        // Record verified password authentication so post-login wp_signon() activation-key cleanup is permitted
-        self::$verified_login_users[$uid] = time();
+        // Record verified password authentication for both post-login activation cleanup and verified credential transitions
+        $now = time();
+        self::$verified_login_users[$uid] = $now;
+        self::$verified_auth_users[$uid]  = $now;
 
         // Password rehash is only performed by WordPress Core if the hash actually needs rehashing.
         // In WordPress 6.8+, wp_password_needs_rehash($hash, $user_id) evaluates whether a hash needs migrating to modern bcrypt ($wp).
@@ -227,6 +234,53 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 self::$verified_login_users[$uid] = time();
             }
             break;
+        }
+    }
+
+    /**
+     * Record cryptographically verified internal authentication transitions from WebCare Pro 2FA / WebAuthn modules.
+     */
+    public static function observe_verified_internal_auth(int $user_id, string $method = '2fa'): void {
+        if ($user_id <= 0 || !in_array($method, ['2fa', 'webauthn'], true)) {
+            return;
+        }
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance check ensuring internal Auth callers only
+        $frames       = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 4);
+        $caller_file  = isset($frames[1]['file']) ? wp_normalize_path(realpath((string) $frames[1]['file']) ?: (string) $frames[1]['file']) : '';
+        $allowed_2fa  = wp_normalize_path(dirname(__DIR__, 2) . '/Auth/TwoFactorAuth.php');
+        $allowed_fido = wp_normalize_path(dirname(__DIR__, 2) . '/Auth/WebAuthnManager.php');
+        $ok_caller    = ($method === '2fa' && $caller_file === $allowed_2fa)
+            || ($method === 'webauthn' && $caller_file === $allowed_fido);
+
+        if (!$ok_caller) {
+            return;
+        }
+
+        $now = time();
+        self::$verified_auth_users[$user_id]  = $now;
+        self::$verified_login_users[$user_id] = $now;
+    }
+
+    /**
+     * Allow explicitly opted-in passwordless/SSO authentication transitions during `wp_login`.
+     * Never grants credential-mutation authority from bare `wp_set_auth_cookie()` calls.
+     *
+     * @param string   $user_login
+     * @param \WP_User|mixed $user
+     */
+    public static function observe_verified_wp_login(string $user_login, $user = null): void {
+        if (!($user instanceof \WP_User) || (int) $user->ID <= 0) {
+            return;
+        }
+        $uid = (int) $user->ID;
+        if (
+            function_exists('apply_filters')
+            && (bool) apply_filters('webcareproscan_rasp_verified_auth_transition', false, $uid, $user_login, $user)
+        ) {
+            $now = time();
+            self::$verified_auth_users[$uid]  = $now;
+            self::$verified_login_users[$uid] = $now;
         }
     }
 
@@ -661,41 +715,64 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return 'ERROR_BASED_SQLI_PRIMITIVE';
         }
 
-        // 3. Critical privilege / sensitive-table mutations using structural DML parser (CTEs, modifiers, schema-qualified tables)
-        $raw_users_tbl   = isset($wpdb->users) ? (string) $wpdb->users : $prefix . 'users';
-        $raw_options_tbl = isset($wpdb->options) ? (string) $wpdb->options : $prefix . 'options';
-        $raw_posts_tbl   = isset($wpdb->posts) ? (string) $wpdb->posts : $prefix . 'posts';
+        // 3. Critical privilege / sensitive-table mutations using structural DML parser (CTEs, modifiers, multi-table JOINs, schema-qualified tables)
+        $raw_users_tbl    = isset($wpdb->users) ? (string) $wpdb->users : $prefix . 'users';
+        $raw_usermeta_tbl = isset($wpdb->usermeta) ? (string) $wpdb->usermeta : $prefix . 'usermeta';
+        $raw_options_tbl  = isset($wpdb->options) ? (string) $wpdb->options : $prefix . 'options';
+        $raw_posts_tbl    = isset($wpdb->posts) ? (string) $wpdb->posts : $prefix . 'posts';
 
         $dml = self::parse_outer_dml_statement($skeleton);
-        if (!empty($dml['verb']) && !empty($dml['table'])) {
-            $dml_verb  = $dml['verb'];
-            $dml_table = $dml['table'];
+        if (!empty($dml['cte_overflow'])) {
+            return 'OVERSIZED_DML_CTE_LIMIT';
+        }
+        if (!empty($dml['has_cte']) && (!empty($dml['incomplete']) || !empty($dml['truncated']))) {
+            return 'OVERSIZED_OR_INCOMPLETE_CTE_DML';
+        }
 
-            if (
-                in_array($dml_verb, ['INSERT', 'REPLACE', 'UPDATE', 'DELETE'], true)
-                && strcasecmp($dml_table, $raw_users_tbl) === 0
-            ) {
-                if (self::is_legitimate_users_table_mutation($trimmed)) {
-                    return null;
+        $dml_verb   = (string) ($dml['verb'] ?? '');
+        $dml_tables = !empty($dml['tables']) && is_array($dml['tables'])
+            ? $dml['tables']
+            : (!empty($dml['table']) ? [(string) $dml['table']] : []);
+
+        if ($dml_verb !== '' && in_array($dml_verb, ['INSERT', 'REPLACE', 'UPDATE', 'DELETE'], true)) {
+            $sensitive_hit_in_raw = preg_match(
+                '/\b(?:' . preg_quote($raw_users_tbl, '/') . '|' . preg_quote($raw_usermeta_tbl, '/') . '|' . preg_quote($raw_options_tbl, '/') . ')\b/i',
+                $skeleton
+            ) === 1;
+
+            if (!empty($dml['incomplete']) || !empty($dml['truncated'])) {
+                $incomplete_update_target = ($dml_verb === 'UPDATE' && empty($dml['is_update_set']));
+                $posts_delete_hit         = ($dml_verb === 'DELETE' && preg_match('/\b' . preg_quote($raw_posts_tbl, '/') . '\b/i', $skeleton) === 1);
+                if (empty($dml_tables) || $incomplete_update_target || $sensitive_hit_in_raw || $posts_delete_hit) {
+                    return 'OVERSIZED_OR_INCOMPLETE_DML';
                 }
-                return 'UNAUTH_USERS_TABLE_MUTATION';
             }
 
-            if (
-                $dml_verb === 'UPDATE'
-                && !empty($dml['is_update_set'])
-                && strcasecmp($dml_table, $raw_options_tbl) === 0
-                && self::is_critical_options_table_mutation($uncommented)
-            ) {
-                return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
-            }
+            foreach ($dml_tables as $dml_table) {
+                $dml_table = (string) $dml_table;
+                if (strcasecmp($dml_table, $raw_users_tbl) === 0) {
+                    if (self::is_legitimate_users_table_mutation($trimmed)) {
+                        return null;
+                    }
+                    return 'UNAUTH_USERS_TABLE_MUTATION';
+                }
 
-            if (
-                $dml_verb === 'DELETE'
-                && strcasecmp($dml_table, $raw_posts_tbl) === 0
-                && empty($dml['has_top_level_where'])
-            ) {
-                return 'UNAUTH_MASS_POST_DELETE';
+                if (
+                    $dml_verb === 'UPDATE'
+                    && (!empty($dml['is_update_set']) || count($dml_tables) > 1)
+                    && strcasecmp($dml_table, $raw_options_tbl) === 0
+                    && self::is_critical_options_table_mutation($uncommented)
+                ) {
+                    return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
+                }
+
+                if (
+                    $dml_verb === 'DELETE'
+                    && strcasecmp($dml_table, $raw_posts_tbl) === 0
+                    && empty($dml['has_top_level_where'])
+                ) {
+                    return 'UNAUTH_MASS_POST_DELETE';
+                }
             }
         }
 
@@ -711,10 +788,25 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      *
      * Handles leading nested/recursive CTEs (`WITH [RECURSIVE] ... AS (...)`),
      * valid DML modifiers (`LOW_PRIORITY`, `DELAYED`, `HIGH_PRIORITY`, `QUICK`, `IGNORE`),
-     * optional `INTO`/`FROM`, quoted/schema-qualified tables, and top-level `WHERE` detection.
+     * multi-table UPDATE/DELETE target & JOIN lists (`JOIN`, comma joins, `USING`),
+     * optional `INTO`/`FROM`, quoted/schema-qualified tables, top-level `WHERE`,
+     * and explicit `incomplete` / `truncated` / `cte_overflow` parser-limit flags.
      *
      * @param string $skeleton Lexical SQL skeleton produced by normalize_sql_skeleton(..., true).
-     * @return array{verb:string,table:string,schema:string,has_cte:bool,has_modifiers:bool,has_top_level_where:bool,is_update_set:bool}|array{}
+     * @return array{
+     *     verb:string,
+     *     table:string,
+     *     tables:list<string>,
+     *     schema:string,
+     *     schemas:list<string>,
+     *     has_cte:bool,
+     *     has_modifiers:bool,
+     *     has_top_level_where:bool,
+     *     is_update_set:bool,
+     *     incomplete:bool,
+     *     truncated:bool,
+     *     cte_overflow:bool
+     * }|array{}
      */
     public static function parse_outer_dml_statement(string $skeleton): array {
         $len = strlen($skeleton);
@@ -723,9 +815,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         // Tokenize structural words, backtick/double-quoted identifiers, parens, dots, commas, semicolons.
-        $tokens = [];
-        $i      = 0;
-        $max_scan = min($len, 65536);
+        $tokens       = [];
+        $i            = 0;
+        $max_scan     = min($len, 65536);
+        $truncated    = ($len > 65536);
+        $cte_overflow = false;
 
         while ($i < $max_scan) {
             $ch = $skeleton[$i];
@@ -762,7 +856,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 while ($i < $max_scan && (ctype_alnum($skeleton[$i]) || $skeleton[$i] === '_' || $skeleton[$i] === '$')) {
                     $i++;
                 }
-                $word = substr($skeleton, $start, $i - $start);
+                $word     = substr($skeleton, $start, $i - $start);
                 $tokens[] = ['type' => 'word', 'val' => strtoupper($word), 'raw' => $word];
                 continue;
             }
@@ -773,6 +867,23 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         if ($count === 0) {
             return [];
         }
+
+        $incomplete_result = static function (bool $has_cte, bool $truncated_flag, bool $cte_overflow_flag, string $verb = ''): array {
+            return [
+                'verb'                => $verb,
+                'table'               => '',
+                'tables'              => [],
+                'schema'              => '',
+                'schemas'             => [],
+                'has_cte'             => $has_cte,
+                'has_modifiers'       => false,
+                'has_top_level_where' => false,
+                'is_update_set'       => false,
+                'incomplete'          => true,
+                'truncated'           => $truncated_flag,
+                'cte_overflow'        => $cte_overflow_flag,
+            ];
+        };
 
         $idx           = 0;
         $has_cte       = false;
@@ -789,6 +900,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $cte_guard = 0;
             while ($idx < $count && $cte_guard < 32) {
                 $cte_guard++;
+                $found_as = false;
                 // Consume CTE alias + optional column list before AS (...)
                 while ($idx < $count) {
                     if ($tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === '(') {
@@ -804,9 +916,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                             }
                             $idx++;
                         }
+                        if ($depth !== 0) {
+                            return $incomplete_result(true, $truncated, false);
+                        }
                         continue;
                     }
                     if ($tokens[$idx]['type'] === 'word' && $tokens[$idx]['val'] === 'AS') {
+                        $found_as = true;
                         $idx++;
                         break;
                     }
@@ -816,9 +932,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     $idx++;
                 }
 
+                if (!$found_as) {
+                    return $incomplete_result(true, $truncated, false);
+                }
+
                 // Consume CTE body parenthesized block (handling arbitrary nesting)
                 if ($idx >= $count || $tokens[$idx]['type'] !== 'punct' || $tokens[$idx]['val'] !== '(') {
-                    return [];
+                    return $incomplete_result(true, $truncated, false);
                 }
                 $depth = 1;
                 $idx++;
@@ -833,23 +953,35 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     $idx++;
                 }
                 if ($depth !== 0) {
-                    return [];
+                    return $incomplete_result(true, $truncated, false);
                 }
 
                 if ($idx < $count && $tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === ',') {
                     $idx++;
+                    if ($cte_guard >= 32) {
+                        $cte_overflow = true;
+                        return $incomplete_result(true, $truncated, true);
+                    }
                     continue;
                 }
                 break;
             }
+
+            if ($idx < $count && $cte_guard >= 32 && ($tokens[$idx]['type'] !== 'word' || !in_array($tokens[$idx]['val'], ['SELECT', 'INSERT', 'REPLACE', 'UPDATE', 'DELETE', 'VALUES', 'TABLE'], true))) {
+                $cte_overflow = true;
+                return $incomplete_result(true, $truncated, true);
+            }
         }
 
         if ($idx >= $count || $tokens[$idx]['type'] !== 'word') {
-            return [];
+            return $has_cte ? $incomplete_result(true, $truncated, $cte_overflow) : [];
         }
 
         $verb = $tokens[$idx]['val'];
         if (!in_array($verb, ['INSERT', 'REPLACE', 'UPDATE', 'DELETE'], true)) {
+            if ($has_cte && $truncated && !in_array($verb, ['SELECT', 'VALUES', 'TABLE'], true)) {
+                return $incomplete_result(true, true, $cte_overflow);
+            }
             return [];
         }
         $idx++;
@@ -863,14 +995,18 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         };
 
         $priority_mods = ['LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'QUICK', 'IGNORE'];
+        $saw_from      = false;
         while ($idx < $count && $tokens[$idx]['type'] === 'word' && in_array($tokens[$idx]['val'], $allowed_mods, true)) {
             if (in_array($tokens[$idx]['val'], $priority_mods, true)) {
                 $has_modifiers = true;
             }
+            if ($verb === 'DELETE' && $tokens[$idx]['val'] === 'FROM') {
+                $saw_from = true;
+            }
             $idx++;
         }
 
-        // Parse [schema.]table identifier
+        // Parse [schema.]table identifiers cleanly across single-table and multi-table JOIN/comma/USING syntax
         $read_ident = static function (array $tok): string {
             if ($tok['type'] === 'ident') {
                 return $tok['val'];
@@ -881,55 +1017,189 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return '';
         };
 
-        if ($idx >= $count) {
-            return [];
-        }
-        $first = $read_ident($tokens[$idx]);
-        if ($first === '') {
-            return [];
-        }
-        $idx++;
+        $non_table_keywords = [
+            'INNER', 'LEFT', 'RIGHT', 'FULL', 'OUTER', 'CROSS', 'NATURAL',
+            'JOIN', 'STRAIGHT_JOIN', 'ON', 'USING', 'WHERE', 'SET', 'VALUES',
+            'VALUE', 'SELECT', 'WITH', 'FROM', 'INTO', 'AS', 'PARTITION',
+            'LATERAL', 'ONLY', 'LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY',
+            'QUICK', 'IGNORE', 'USE', 'FORCE', 'INDEX', 'KEY', 'FOR',
+            'ORDER', 'BY', 'GROUP', 'HAVING', 'LIMIT', 'OFFSET', 'AND', 'OR',
+        ];
 
-        $schema = '';
-        $table  = $first;
-        if (
-            $idx + 1 < $count
-            && $tokens[$idx]['type'] === 'punct'
-            && $tokens[$idx]['val'] === '.'
-        ) {
-            $second = $read_ident($tokens[$idx + 1]);
-            if ($second !== '') {
-                $schema = $first;
-                $table  = $second;
-                $idx += 2;
+        $read_table_ref = static function () use (&$idx, $count, $tokens, $read_ident, $non_table_keywords): ?array {
+            if ($idx >= $count) {
+                return null;
             }
-        }
-
-        // Handle multi-table DELETE alias FROM [db.]table form (e.g., DELETE t1 FROM wp_posts AS t1)
-        if ($verb === 'DELETE' && $schema === '' && $idx < $count && $tokens[$idx]['type'] === 'word' && $tokens[$idx]['val'] === 'FROM') {
+            $tok = $tokens[$idx];
+            if ($tok['type'] === 'word' && in_array($tok['val'], $non_table_keywords, true)) {
+                return null;
+            }
+            $first = $read_ident($tok);
+            if ($first === '') {
+                return null;
+            }
             $idx++;
-            if ($idx < $count) {
-                $from_first = $read_ident($tokens[$idx]);
-                if ($from_first !== '') {
-                    $idx++;
-                    if ($idx + 1 < $count && $tokens[$idx]['type'] === 'punct' && $tokens[$idx]['val'] === '.') {
-                        $from_second = $read_ident($tokens[$idx + 1]);
-                        if ($from_second !== '') {
-                            $schema = $from_first;
-                            $table  = $from_second;
-                            $idx += 2;
-                        }
-                    } else {
-                        $table = $from_first;
-                    }
+            $schema = '';
+            $table  = $first;
+            if (
+                $idx + 1 < $count
+                && $tokens[$idx]['type'] === 'punct'
+                && $tokens[$idx]['val'] === '.'
+            ) {
+                $second = $read_ident($tokens[$idx + 1]);
+                if ($second !== '' && $second !== '*') {
+                    $schema = $first;
+                    $table  = $second;
+                    $idx += 2;
                 }
             }
-        }
+            return ['schema' => $schema, 'table' => $table];
+        };
+
+        $tables       = [];
+        $schemas      = [];
+        $from_tables  = [];
+        $from_schemas = [];
+        $push_ref     = static function (array $ref, bool $in_from) use (&$tables, &$schemas, &$from_tables, &$from_schemas): void {
+            if ($ref['table'] !== '' && !in_array($ref['table'], $tables, true)) {
+                $tables[] = $ref['table'];
+            }
+            if ($ref['schema'] !== '' && !in_array($ref['schema'], $schemas, true)) {
+                $schemas[] = $ref['schema'];
+            }
+            if ($in_from) {
+                if ($ref['table'] !== '' && !in_array($ref['table'], $from_tables, true)) {
+                    $from_tables[] = $ref['table'];
+                }
+                if ($ref['schema'] !== '' && !in_array($ref['schema'], $from_schemas, true)) {
+                    $from_schemas[] = $ref['schema'];
+                }
+            }
+        };
 
         $is_update_set       = false;
         $has_top_level_where = false;
-        $depth               = 0;
 
+        if ($verb === 'INSERT' || $verb === 'REPLACE') {
+            $first_ref = $read_table_ref();
+            if ($first_ref === null) {
+                return $incomplete_result($has_cte, $truncated, $cte_overflow, $verb);
+            }
+            $push_ref($first_ref, false);
+        } else {
+            // UPDATE / DELETE multi-table table_references walker
+            $expect_table = true;
+            $paren_kinds  = [];
+
+            while ($idx < $count) {
+                $tok   = $tokens[$idx];
+                $depth = count($paren_kinds);
+                $in_expr = ($depth > 0 && $paren_kinds[$depth - 1] === 'expr');
+
+                if ($tok['type'] === 'punct') {
+                    if ($tok['val'] === ';') {
+                        break;
+                    }
+                    if ($tok['val'] === '(') {
+                        if ($in_expr || !$expect_table) {
+                            $paren_kinds[] = 'expr';
+                        } else {
+                            $next_tok = ($idx + 1 < $count) ? $tokens[$idx + 1] : null;
+                            $is_subq  = ($next_tok && $next_tok['type'] === 'word' && in_array($next_tok['val'], ['SELECT', 'WITH'], true));
+                            if ($is_subq) {
+                                $paren_kinds[] = 'expr';
+                                $expect_table  = false;
+                            } else {
+                                $paren_kinds[] = 'join';
+                            }
+                        }
+                        $idx++;
+                        continue;
+                    }
+                    if ($tok['val'] === ')') {
+                        if (!empty($paren_kinds)) {
+                            array_pop($paren_kinds);
+                        }
+                        $idx++;
+                        continue;
+                    }
+                    if ($tok['val'] === ',' && !$in_expr) {
+                        $expect_table = true;
+                        $idx++;
+                        continue;
+                    }
+                    $idx++;
+                    continue;
+                }
+
+                if ($in_expr) {
+                    $idx++;
+                    continue;
+                }
+
+                $wval = ($tok['type'] === 'word') ? $tok['val'] : '';
+
+                if ($depth === 0) {
+                    if ($verb === 'UPDATE' && $wval === 'SET') {
+                        $is_update_set = true;
+                        $idx++;
+                        break;
+                    }
+                    if ($verb === 'DELETE' && in_array($wval, ['WHERE', 'ORDER', 'LIMIT'], true)) {
+                        if ($wval === 'WHERE') {
+                            $has_top_level_where = true;
+                        }
+                        break;
+                    }
+                }
+
+                if ($verb === 'DELETE' && $depth === 0 && $wval === 'FROM') {
+                    $saw_from     = true;
+                    $expect_table = true;
+                    $idx++;
+                    continue;
+                }
+
+                if ($verb === 'DELETE' && $depth === 0 && $wval === 'USING') {
+                    $next_is_paren = ($idx + 1 < $count && $tokens[$idx + 1]['type'] === 'punct' && $tokens[$idx + 1]['val'] === '(');
+                    if (!$next_is_paren) {
+                        $saw_from     = true;
+                        $expect_table = true;
+                    }
+                    $idx++;
+                    continue;
+                }
+
+                if ($wval === 'JOIN' || $wval === 'STRAIGHT_JOIN') {
+                    $expect_table = true;
+                    $idx++;
+                    continue;
+                }
+
+                if ($expect_table) {
+                    if ($tok['type'] === 'word' && in_array($wval, ['INNER', 'LEFT', 'RIGHT', 'FULL', 'OUTER', 'CROSS', 'NATURAL', 'LATERAL', 'ONLY'], true)) {
+                        $idx++;
+                        continue;
+                    }
+                    $ref = $read_table_ref();
+                    if ($ref !== null) {
+                        $push_ref($ref, $saw_from || $verb === 'UPDATE');
+                        $expect_table = false;
+                        continue;
+                    }
+                    $expect_table = false;
+                }
+
+                $idx++;
+            }
+
+            if ($verb === 'DELETE' && !empty($from_tables)) {
+                $tables  = $from_tables;
+                $schemas = $from_schemas;
+            }
+        }
+
+        $depth = 0;
         while ($idx < $count) {
             $tok = $tokens[$idx];
             if ($tok['type'] === 'punct') {
@@ -950,14 +1220,21 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $idx++;
         }
 
+        $incomplete = $truncated || $cte_overflow || empty($tables) || ($verb === 'UPDATE' && !$is_update_set);
+
         return [
             'verb'                => $verb,
-            'table'               => $table,
-            'schema'              => $schema,
+            'table'               => $tables[0] ?? '',
+            'tables'              => $tables,
+            'schema'              => $schemas[0] ?? '',
+            'schemas'             => $schemas,
             'has_cte'             => $has_cte,
             'has_modifiers'       => $has_modifiers,
             'has_top_level_where' => $has_top_level_where,
             'is_update_set'       => $is_update_set,
+            'incomplete'          => $incomplete,
+            'truncated'           => $truncated,
+            'cte_overflow'        => $cte_overflow,
         ];
     }
 
@@ -2180,14 +2457,14 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     }
 
                     // Logged-in user changing their OWN user_pass (not another user's and not user_activation_key)
-                    // ONLY after verifying their current password via Core wp_check_password() in this same request.
+                    // ONLY after a verified authentication transition (Core wp_check_password, 2FA, WebAuthn, or opted-in SSO — NEVER cookie issuance alone).
                     if (
                         $is_logged_in
                         && $target_uid === $current_uid
                         && $is_core_origin
                         && !in_array('user_activation_key', $mutated_cols, true)
-                        && !empty(self::$verified_login_users[$current_uid])
-                        && (time() - (int) self::$verified_login_users[$current_uid]) <= 120
+                        && !empty(self::$verified_auth_users[$current_uid])
+                        && (time() - (int) self::$verified_auth_users[$current_uid]) <= 120
                     ) {
                         return true;
                     }

@@ -24,6 +24,9 @@ export interface FormQuarantineEntry {
   ip_hash: string;
   campaign_key?: string;
   shadow_drop?: boolean;
+  has_recovery_payload?: boolean;
+  restored_payload?: Record<string, unknown> | null;
+  restored_comment_id?: number;
   quarantined_at: number;
   expires_at: number;
   restored_at?: number;
@@ -63,6 +66,12 @@ export const FormQuarantineVaultCard: React.FC<FormQuarantineVaultCardProps> = (
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [recoveredView, setRecoveredView] = useState<{
+    id: string;
+    form_source: string;
+    payload: Record<string, unknown>;
+    comment_id?: number;
+  } | null>(null);
   const [statusAnnouncement, setStatusAnnouncement] = useState<string>('');
   const [confirmState, setConfirmState] = useState<{
     isOpen: boolean;
@@ -127,21 +136,30 @@ export const FormQuarantineVaultCard: React.FC<FormQuarantineVaultCardProps> = (
   const handleRestore = (entry: FormQuarantineEntry) => {
     setConfirmState({
       isOpen: true,
-      title: 'Restore Quarantined Form Submission?',
-      message: 'Restoring marks this redacted submission as cleared for follow-up and triggers the WordPress restoration hook without changing IP blocklists.',
+      title: 'Decrypt & Restore Quarantined Form Submission?',
+      message: 'Restoring decrypts the 14-day SecretVault payload, recovers original submitted fields (re-queuing pending WP comments when applicable), and fires the restoration hook without changing IP blocklists.',
       targetItem: `${entry.form_source} (${entry.id})`,
-      confirmLabel: 'Mark as Restored',
+      confirmLabel: 'Decrypt & Restore',
       variant: 'info',
       onConfirm: async () => {
         try {
           setBusyId(entry.id);
-          await apiRequest({
+          const res = await apiRequest({
             path: '/firewall/form-quarantine/restore',
             method: 'POST',
             data: { id: entry.id },
           });
-          toast.success(`Restored form entry ${entry.id}.`);
-          setStatusAnnouncement(`Restored form entry ${entry.id}.`);
+          const payload = (res?.restored_payload || res?.entry?.restored_payload || null) as Record<string, unknown> | null;
+          if (payload && typeof payload === 'object') {
+            setRecoveredView({
+              id: entry.id,
+              form_source: entry.form_source,
+              payload,
+              comment_id: res?.entry?.restored_comment_id,
+            });
+          }
+          toast.success(`Recovered & restored form entry ${entry.id}.`);
+          setStatusAnnouncement(`Recovered & restored form entry ${entry.id}.`);
           await loadQuarantine(includeRestored, true);
         } catch (err: any) {
           toast.error(err?.message || 'Failed to restore form submission.');
@@ -238,6 +256,56 @@ export const FormQuarantineVaultCard: React.FC<FormQuarantineVaultCardProps> = (
       <div aria-live="polite" style={{ position: 'absolute', width: '1px', height: '1px', overflow: 'hidden', clipPath: 'inset(50%)' }}>
         {statusAnnouncement}
       </div>
+
+      {recoveredView && (
+        <div className="webcare-firewall-section-group" style={{ padding: '16px 18px', borderRadius: '10px' }}>
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px', marginBottom: '10px', flexWrap: 'wrap' }}>
+            <div>
+              <strong style={{ fontSize: '13.5px', color: 'var(--webcare-text-heading, #0f172a)' }}>
+                Decrypted Recovery Payload: {recoveredView.form_source} ({recoveredView.id})
+              </strong>
+              {recoveredView.comment_id && (
+                <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                  WordPress Comment #{recoveredView.comment_id} was restored into the moderation queue.
+                </div>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: '8px' }}>
+              <button
+                type="button"
+                className="webcare-btn-micro"
+                onClick={() => {
+                  navigator.clipboard?.writeText(JSON.stringify(recoveredView.payload, null, 2));
+                  toast.success('Copied decrypted submission JSON to clipboard.');
+                }}
+              >
+                Copy JSON
+              </button>
+              <button
+                type="button"
+                className="webcare-btn-micro"
+                onClick={() => setRecoveredView(null)}
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+          <pre
+            style={{
+              margin: 0,
+              padding: '10px 12px',
+              borderRadius: '8px',
+              fontSize: '12px',
+              overflowX: 'auto',
+              background: 'var(--webcare-bg-card, #ffffff)',
+              color: 'var(--webcare-text-primary, #0f172a)',
+              border: '1px solid var(--webcare-border-subtle, #e2e8f0)',
+            }}
+          >
+            {JSON.stringify(recoveredView.payload, null, 2)}
+          </pre>
+        </div>
+      )}
 
       <div className="webcare-waf-table-card" style={{ borderRadius: '12px', overflow: 'hidden' }}>
         <div

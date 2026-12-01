@@ -2435,8 +2435,9 @@ final class FirewallController extends AbstractApiController {
             return new \WP_Error('not_found', __('Quarantined form submission not found or already expired.', 'webcare-pro-security'), ['status' => 404]);
         }
         return rest_ensure_response([
-            'success' => true,
-            'entry'   => $res['entry'],
+            'success'          => true,
+            'entry'            => $res['entry'],
+            'restored_payload' => $res['restored_payload'] ?? null,
         ]);
     }
 

@@ -175,5 +175,65 @@ class ReleaseGroup2AuthAndMicroWafTest extends TestCase {
         $srcRouter = (string) file_get_contents(dirname(__DIR__, 2) . '/includes/Api/RestRouter.php');
         $this->assertStringContainsString('Controllers\CrawlerController::register(self::NAMESPACE, $permission);', $srcRouter);
     }
+
+    public function test_compile_fails_closed_when_storage_resolves_inside_document_root(): void {
+        $origDocRoot = $_SERVER['DOCUMENT_ROOT'] ?? null;
+        try {
+            // Make DOCUMENT_ROOT enclose dirname(ABSPATH) so even sibling fallback resolves inside public docroot
+            $parentDir = wp_normalize_path(dirname(rtrim((string) ABSPATH, '/\\')));
+            $_SERVER['DOCUMENT_ROOT'] = $parentDir;
+
+            $dir = MicroWafCompiler::get_compiled_dir();
+            $this->assertFalse(MicroWafCompiler::is_storage_outside_docroot($dir));
+
+            $res = MicroWafCompiler::compile();
+            $this->assertFalse($res['success'] ?? true, 'Micro-WAF compilation MUST fail when storage resolves inside DOCUMENT_ROOT.');
+            $this->assertSame('storage_inside_docroot', $res['code'] ?? null);
+        } finally {
+            if ($origDocRoot === null) {
+                unset($_SERVER['DOCUMENT_ROOT']);
+            } else {
+                $_SERVER['DOCUMENT_ROOT'] = $origDocRoot;
+            }
+        }
+    }
+
+    public function test_atomic_auth_counters_lock_under_contention_and_enforce_2fa_bounds(): void {
+        // 1. Simulated contention on 'login_spray_users' fails closed (triggers PoW) rather than undercounting
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = 'login_spray_users';
+        try {
+            $_SERVER['REMOTE_ADDR'] = '198.51.100.223';
+            ClientIpResolver::reset_cache();
+            $spray = LoginHardening::record_spray_correlation('198.51.100.223', 'admin', ['login_max_retries' => 5]);
+            $this->assertTrue($spray['ip_pow'], 'Unavailable atomic spray storage must fail closed to PoW challenge.');
+        } finally {
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        }
+
+        // 2. Atomic pending 2FA challenge creation increments cleanly & fails closed at cap (>5) and under storage failure
+        $user = new \WP_User(808, 'twofa_atomic');
+        $user->roles = ['administrator'];
+        $GLOBALS['wp_mock_users'][808] = $user;
+        update_user_meta(808, TwoFactorAuth::META_ENABLED, 1);
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.224';
+        ClientIpResolver::reset_cache();
+
+        for ($i = 1; $i <= 5; $i++) {
+            $slot = AdaptiveRateLimiter::increment_counter_atomic('2fa_pending_cnt', '808|198.51.100.224', 300, 1);
+            $this->assertSame($i, $slot);
+        }
+        $over = TwoFactorAuth::filter_authenticate($user, 'twofa_atomic', 'pw');
+        $this->assertInstanceOf(\WP_Error::class, $over);
+        $this->assertSame('webcareproscan_2fa_rate_limited', $over->get_error_code());
+
+        AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = '2fa_pending_cnt';
+        try {
+            $failClosed = TwoFactorAuth::filter_authenticate($user, 'twofa_atomic', 'pw');
+            $this->assertInstanceOf(\WP_Error::class, $failClosed);
+            $this->assertSame('webcareproscan_2fa_rate_limited', $failClosed->get_error_code());
+        } finally {
+            AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        }
+    }
 }
 }

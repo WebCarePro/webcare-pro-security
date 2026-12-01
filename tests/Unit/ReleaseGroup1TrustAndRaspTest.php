@@ -117,8 +117,19 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
             )
         );
 
-        // 4. Legitimate verified self-password change (with verified in-request auth check/cookie) succeeds for own ID
+        // 4. Plugin-triggered wp_set_auth_cookie() alone MUST NOT authorize self user_pass updates (G1.2)
         \wcp_test_emit_signon_cookie(42);
+        $this->assertFalse(
+            RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
+                "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$forgedhash' WHERE ID = 42",
+                $coreFrames
+            ),
+            'Bare wp_set_auth_cookie() without verified password/2FA/WebAuthn/SSO auth transition must NOT permit user_pass writes.'
+        );
+
+        // 5. Explicitly opted-in verified authentication transition (or Core wp_check_password) DOES authorize self user_pass change
+        add_filter('webcareproscan_rasp_verified_auth_transition', static fn($ok, $uid) => ((int) $uid === 42), 10, 2);
+        RuntimeSqlRaspEngine::observe_verified_wp_login('subscriber42', $subscriber);
         $this->assertTrue(
             RuntimeSqlRaspEngine::is_legitimate_users_table_mutation(
                 "UPDATE wp_users SET user_pass = '\$wp\$2y\$10\$newrealhash' WHERE ID = 42",
@@ -208,6 +219,54 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
             RuntimeSqlRaspEngine::detect_sql_anomaly(
                 "WITH c AS (SELECT 1) UPDATE LOW_PRIORITY wp_options SET option_value = 'administrator' WHERE option_name = 'default_role'"
             )
+        );
+
+        // Multi-table UPDATE JOIN targeting wp_users as secondary table MUST invoke UNAUTH_USERS_TABLE_MUTATION (G1.1)
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "UPDATE wp_plugin_cache c JOIN wp_users u ON u.ID = c.user_id SET u.user_pass = 'attacker_hash' WHERE u.ID = 1"
+            )
+        );
+
+        // Multi-table comma-join UPDATE & multi-table DELETE targeting wp_users MUST also be caught
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "UPDATE wp_plugin_cache c, wp_users u SET u.user_pass = 'pwn' WHERE u.ID = 1"
+            )
+        );
+        $this->assertSame(
+            'UNAUTH_USERS_TABLE_MUTATION',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "DELETE u FROM wp_plugin_cache c INNER JOIN wp_users u ON u.ID = c.user_id WHERE u.ID = 1"
+            )
+        );
+
+        // >32 CTE definitions (33 CTEs) before UPDATE wp_users MUST fail closed with OVERSIZED_DML_CTE_LIMIT
+        $cte33 = [];
+        for ($i = 1; $i <= 33; $i++) {
+            $cte33[] = "c{$i} AS (SELECT 1)";
+        }
+        $this->assertSame(
+            'OVERSIZED_DML_CTE_LIMIT',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                'WITH ' . implode(', ', $cte33) . " UPDATE wp_users SET user_pass = 'pwn' WHERE ID = 1"
+            )
+        );
+
+        // >64 KB CTE prelude before sensitive DML MUST fail closed cleanly; benign huge SELECT stays null
+        $hugePadding = str_repeat('a + ', 18000) . '1';
+        $this->assertSame(
+            'OVERSIZED_OR_INCOMPLETE_CTE_DML',
+            RuntimeSqlRaspEngine::detect_sql_anomaly(
+                "WITH pad AS (SELECT {$hugePadding}) UPDATE wp_users SET user_pass = 'pwn' WHERE ID = 1"
+            )
+        );
+        $hugeInList = implode(', ', range(1, 15000));
+        $this->assertNull(
+            RuntimeSqlRaspEngine::detect_sql_anomaly("SELECT ID FROM wp_posts WHERE ID IN ({$hugeInList})"),
+            'Large benign read-only SELECT IN(...) queries must never false-positive.'
         );
     }
 
@@ -311,5 +370,53 @@ class ReleaseGroup1TrustAndRaspTest extends TestCase {
         $this->assertStringContainsString('$cf_secret_hmac =', $compiled);
         $this->assertStringContainsString("elseif (!\$is_cf_ip && (\$is_custom_proxy || \$is_local_proxy))", $compiled);
         $this->assertStringContainsString("\$pre_cf_verified ? strtoupper((string) (\$_SERVER['HTTP_CF_IPCOUNTRY']", $compiled);
+
+        // Disabled trust mode or missing CF-Connecting-IP on Cloudflare peer MUST resolve unverified_cf + empty verified IP,
+        // return false from is_client_identity_verified() & is_trusted_cloudflare_request(), and never poison visitor buckets (G1.3).
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_enabled'                     => true,
+            'cloudflare_enabled'              => false,
+            'waf_cloudflare_proxy_trust_mode' => 'disabled',
+            'waf_whitelisted_ips'             => '104.16.0.10',
+        ];
+        if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+        }
+        $_SERVER['REMOTE_ADDR'] = '104.16.0.10';
+        unset($_SERVER['HTTP_CF_CONNECTING_IP'], $_SERVER['HTTP_X_ORIGIN_SECRET'], $_SERVER['HTTP_X_FORWARDED_FOR']);
+        $_SERVER['HTTP_CF_RAY'] = '8f9999abcd-LAX';
+        ClientIpResolver::reset_cache();
+
+        $this->assertSame('104.16.0.10', ClientIpResolver::get_client_ip());
+        $disabledContract = ClientIpResolver::get_trust_contract();
+        $this->assertSame('unverified_cf', $disabledContract['proxy_trust_state']);
+        $this->assertSame('', $disabledContract['verified_client_ip']);
+        $this->assertFalse(ClientIpResolver::is_client_identity_verified());
+        $this->assertFalse(ClientIpResolver::is_trusted_cloudflare_request());
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\AllowlistManager::is_ip_whitelisted('104.16.0.10'));
+
+        // Edge IP behind unverified_cf must NEVER become a shared IP visitor rate-limit or ThreatScore identity
+        for ($n = 0; $n < 15; $n++) {
+            $rl = \WebCareProScanner\Firewall\AdaptiveRateLimiter::check_bucket_velocity('global_unv_cf_test', '104.16.0.10', 2, 60);
+            $this->assertTrue($rl['allowed']);
+            $this->assertTrue((bool) ($rl['unverified_cf_skipped'] ?? false));
+        }
+        $ts = \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::record_event('104.16.0.10', 'probe_404', 25.0);
+        $this->assertSame(0.0, (float) ($ts['score'] ?? -1.0));
+
+        // G1.4: Arbitrary path suffix '/evil/wp-json/stripe/webhook' & spoofed '?action=wc_evil' on custom URLs must not bypass
+        $this->assertFalse(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/evil/wp-json/stripe/webhook'));
+        $this->assertFalse(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/checkout/?wc-api=evil'));
+        $this->assertTrue(ProtocolAndBotEvaluator::is_strict_payment_webhook_route('/wp-json/stripe/webhook'));
+        $this->assertSame(
+            \WebCareProScanner\Firewall\NextGen\IntentChainSentinel::STAGE_UNAUTH_MUTATION,
+            \WebCareProScanner\Firewall\NextGen\IntentChainSentinel::classify_stage(new RequestContext(
+                ip: '198.51.100.77',
+                method: 'POST',
+                uri: '/wp-json/custom-plugin/v1/explode?action=wc_arbitrary_spoof',
+                userAgent: 'Mozilla/5.0',
+                params: ['action' => 'wc_arbitrary_spoof']
+            ))
+        );
     }
 }

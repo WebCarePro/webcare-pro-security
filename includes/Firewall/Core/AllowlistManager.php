@@ -68,6 +68,9 @@ final class AllowlistManager {
         if (empty($ip)) {
             return false;
         }
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+            return false;
+        }
 
         if ($whitelist_str === null) {
             $settings = SettingsManager::get_settings();

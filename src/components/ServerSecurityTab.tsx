@@ -1119,14 +1119,17 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
                   <strong style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                    Storage Isolation: {microWafStatus?.storage_outside_docroot ? 'Above Public Document Root (Hardened)' : 'Inside wp-content (0600 Owner-Only)'}
+                    Storage Isolation: {microWafStatus?.storage_outside_docroot ? 'Above Public Document Root (Hardened)' : 'Inside Public Document Root (Compilation Blocked Until Isolated)'}
                   </strong>
-                  <span className={`webcare-telemetry-badge ${microWafStatus?.storage_outside_docroot ? 'webcare-badge-success' : 'webcare-badge-info'}`}>
-                    {microWafStatus?.storage_outside_docroot ? 'Zero Web Exposure' : 'Optional Move Above Docroot'}
+                  <span className={`webcare-telemetry-badge ${microWafStatus?.storage_outside_docroot ? 'webcare-badge-success' : 'webcare-badge-danger'}`}>
+                    {microWafStatus?.storage_outside_docroot ? 'Zero Web Exposure' : 'Private Storage Required'}
                   </span>
                 </div>
                 <p style={{ margin: '0 0 8px', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
-                  Compiled secrets use <code>0600</code> permissions. For defense-in-depth on shared hosting or Nginx, define <code>WEBCARE_WAF_STORAGE_DIR</code> in <code>wp-config.php</code> above your public webroot before re-compiling:
+                  {microWafStatus?.storage_outside_docroot
+                    ? <>Compiled artifacts are stored outside your public document root with <code>0600</code> permissions.</>
+                    : <>Preload Micro-WAF compilation requires a private directory outside <code>ABSPATH</code> and <code>DOCUMENT_ROOT</code>. Define <code>WEBCARE_WAF_STORAGE_DIR</code> in <code>wp-config.php</code> before compiling:</>
+                  }
                 </p>
                 {microWafStatus?.above_docroot_wp_config_snippet && (
                   <div className="webcare-include-box">

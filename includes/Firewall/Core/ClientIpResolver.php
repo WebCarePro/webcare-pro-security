@@ -101,13 +101,42 @@ class ClientIpResolver {
     }
 
     /**
-     * Return false when peer claims Cloudflare proxy identity but trust/origin secret verification failed.
+     * Return true only when peer identity is verified and a non-empty visitor IP was resolved.
+     * Any Cloudflare proxy connection without verified client IP extraction resolves to unverified_cf.
      */
     public static function is_client_identity_verified(): bool {
         if (self::$real_ip === null) {
             self::get_client_ip();
         }
-        return self::$proxy_trust_state !== 'unverified_cf';
+        return self::$proxy_trust_state !== 'unverified_cf' && self::$verified_client_ip !== '';
+    }
+
+    /**
+     * Determine whether an IP represents an unverified Cloudflare Anycast edge peer
+     * (trust disabled, missing CF-Connecting-IP, or origin secret failure) that must NEVER
+     * be used as an individual visitor identity in rate limiters, allowlists, or bans.
+     */
+    public static function is_unverified_cloudflare_peer(?string $ip = null): bool {
+        if (self::$real_ip === null) {
+            self::get_client_ip();
+        }
+
+        $candidate = $ip !== null ? trim($ip) : self::$remote_peer_ip;
+        if ($candidate === '' || !filter_var($candidate, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+
+        if (self::$proxy_trust_state === 'unverified_cf') {
+            if ($candidate === self::$remote_peer_ip || self::is_cloudflare_ip($candidate)) {
+                return true;
+            }
+        }
+
+        if (self::is_cloudflare_ip($candidate) && (!self::is_client_identity_verified() || $candidate === self::$remote_peer_ip)) {
+            return true;
+        }
+
+        return false;
     }
 
     /**
@@ -240,11 +269,8 @@ class ClientIpResolver {
                 }
             }
 
-            $has_cf_hdr = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
-            self::$proxy_trust_state = ($origin_secret_failed || ($has_cf_hdr && $cf_trust_mode !== 'disabled'))
-                ? 'unverified_cf'
-                : 'direct';
-            self::$real_ip = $remote_addr;
+            self::$proxy_trust_state  = 'unverified_cf';
+            self::$real_ip            = $remote_addr;
             self::$verified_client_ip = '';
             return self::$real_ip;
         }
@@ -323,11 +349,13 @@ class ClientIpResolver {
         $cf_trust_mode    = (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
         $cf_origin_secret = (string) ($settings['waf_cloudflare_origin_secret'] ?? '');
 
+        if ($cf_trust_mode === 'disabled') {
+            return false;
+        }
+
         $is_cf_peer = self::is_cloudflare_ip($remote_addr);
-        if (!$is_cf_peer) {
-            if ($cf_trust_mode === 'disabled' || !self::is_trusted_proxy($remote_addr)) {
-                return false;
-            }
+        if (!$is_cf_peer && !self::is_trusted_proxy($remote_addr)) {
+            return false;
         }
 
         if ($cf_origin_secret !== '' && !self::verify_cloudflare_origin_secret($cf_origin_secret)) {

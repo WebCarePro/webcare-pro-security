@@ -375,4 +375,57 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
             $this->assertStringStartsWith('wctg1.', (string) ($rest_resp['token'] ?? ''));
         }
     }
+
+    public function testFormTokenFailsClosedOnStorageUnavailableAndSupportsNoJsPlusSharedSsrCache(): void {
+        $this->configureFormArmor();
+
+        // 1. Atomic claim storage unavailable MUST fail closed for lazy token (never silently allow)
+        $lazyTok = $this->signFormToken(time() - 5, true);
+        \WebCareProScanner\Firewall\AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = 'form_gate';
+        try {
+            $failRes = FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $lazyTok,
+            ], 'WPForms');
+            $this->assertInstanceOf(\WP_Error::class, $failRes);
+            $this->assertSame('webcare_spam_token_storage_unavailable', $failRes->get_error_code());
+        } finally {
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$simulate_storage_failure_bucket_in_tests = null;
+        }
+
+        // 2. No-JS human submission: SSR hidden fields render server-side & evaluate_submission passes without JS telemetry
+        $cf7Hidden = FormSpamProtectionEngine::filter_cf7_hidden_fields(['_existing' => '1']);
+        $this->assertArrayHasKey('webcare_time_gate', $cf7Hidden);
+        $this->assertStringStartsWith('wctg1.', (string) $cf7Hidden['webcare_time_gate']);
+
+        $sharedSsrTok = $this->signFormToken(time() - 5, false);
+
+        // Visitor A (no JS telemetry) passes with cached SSR token
+        $_SERVER['REMOTE_ADDR']     = '198.51.100.141';
+        $_SERVER['HTTP_USER_AGENT'] = 'Lynx/2.9.0';
+        FirewallEngine::reset_client_ip_cache();
+        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Hello from No-JS visitor A',
+        ], 'Contact Form 7'));
+
+        // Visitor B (distinct IP on same cached HTML page) ALSO passes with the same cached SSR token
+        $_SERVER['REMOTE_ADDR']     = '198.51.100.142';
+        $_SERVER['HTTP_USER_AGENT'] = 'Mozilla/5.0 VisitorB';
+        FirewallEngine::reset_client_ip_cache();
+        $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Hello from cached visitor B',
+        ], 'Contact Form 7'));
+
+        // Same visitor replaying the exact same SSR token IS rejected as replay
+        $_SERVER['REMOTE_ADDR']     = '198.51.100.141';
+        $_SERVER['HTTP_USER_AGENT'] = 'Lynx/2.9.0';
+        FirewallEngine::reset_client_ip_cache();
+        $replaySsr = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Replay from visitor A',
+        ], 'Contact Form 7');
+        $this->assertInstanceOf(\WP_Error::class, $replaySsr);
+        $this->assertSame('webcare_spam_replay_token', $replaySsr->get_error_code());
+    }
 }

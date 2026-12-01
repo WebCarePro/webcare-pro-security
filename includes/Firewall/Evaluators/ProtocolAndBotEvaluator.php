@@ -733,17 +733,35 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
     /**
      * Strictly verify whether a request URI targets an explicit recognized payment webhook/IPN endpoint.
-     * Parses and normalizes the request path separately from the query string to prevent arbitrary substring injection.
+     * Parses and normalizes the request path separately from the query string to prevent arbitrary substring injection
+     * or arbitrary path prefixes before REST routes.
      *
      * @param string $request_uri
      * @return bool
      */
     public static function is_strict_payment_webhook_route(string $request_uri): bool {
-        $parsed = wp_parse_url($request_uri);
-        $path = strtolower(rtrim((string) ($parsed['path'] ?? ''), '/'));
-        $query = (string) ($parsed['query'] ?? '');
+        $raw_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?? '');
+        $path = class_exists(\WebCareProScanner\Core\CanonicalRouteParser::class)
+            ? strtolower(rtrim(\WebCareProScanner\Core\CanonicalRouteParser::normalize_path($raw_path), '/'))
+            : strtolower(rtrim((string) preg_replace('#/+#', '/', rawurldecode($raw_path)), '/'));
+        $query = (string) (wp_parse_url($request_uri, PHP_URL_QUERY) ?? '');
 
-        // 1. Explicit REST webhook paths
+        $wp_base = '';
+        if (function_exists('home_url')) {
+            $home_path = trim((string) (wp_parse_url((string) home_url('/'), PHP_URL_PATH) ?? ''), '/');
+            if ($home_path !== '') {
+                $wp_base = '/' . strtolower($home_path);
+            }
+        }
+        $relative_path = $path;
+        if ($wp_base !== '' && ($path === $wp_base || str_starts_with($path, $wp_base . '/'))) {
+            $relative_path = substr($path, strlen($wp_base));
+            if ($relative_path === '') {
+                $relative_path = '/';
+            }
+        }
+
+        // 1. Explicit REST webhook paths (exact path or WP installation base-prefixed path ONLY)
         $explicit_paths = [
             '/wp-json/stripe/webhook',
             '/wp-json/stripe/v1/webhook',
@@ -757,25 +775,47 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         ];
 
         foreach ($explicit_paths as $ep) {
-            if ($path === $ep || str_ends_with($path, $ep)) {
+            if ($path === $ep || $relative_path === $ep) {
                 return true;
             }
         }
 
-        // 2. Strict segment-bounded regex for gateway webhook endpoints (e.g. /wc-api/WC_Gateway_Stripe or /?wc-api=...)
-        if (preg_match('#^/(?:index\.php/)?wc-api(?:/([a-zA-Z0-9_-]+))?$#i', $path)) {
-            return true;
+        // 2. Strict segment-bounded regex for gateway webhook endpoints on canonical /wc-api/{gateway} route
+        if (preg_match('#^/(?:index\.php/)?wc-api/([a-zA-Z0-9_-]{2,64})$#i', $relative_path, $m)) {
+            $gw = strtolower($m[1]);
+            if (
+                str_starts_with($gw, 'wc_gateway_')
+                || str_starts_with($gw, 'wc_stripe')
+                || str_starts_with($gw, 'woocommerce_')
+                || (function_exists('has_action') && has_action('woocommerce_api_' . $gw) !== false)
+            ) {
+                return true;
+            }
         }
 
         if ($query !== '') {
             parse_str($query, $query_params);
-            if (isset($query_params['wc-api']) && is_string($query_params['wc-api']) && $query_params['wc-api'] !== '') {
-                return true;
+            if (isset($query_params['wc-api']) && is_string($query_params['wc-api']) && ($relative_path === '' || $relative_path === '/' || $relative_path === '/index.php')) {
+                $gw = trim($query_params['wc-api']);
+                $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
+                if (
+                    $req_method === 'POST'
+                    && preg_match('/^[a-zA-Z0-9_-]{2,64}$/', $gw) === 1
+                    && (
+                        str_starts_with(strtolower($gw), 'wc_gateway_')
+                        || str_starts_with(strtolower($gw), 'wc_stripe')
+                        || str_starts_with(strtolower($gw), 'woocommerce_')
+                        || (function_exists('has_action') && has_action('woocommerce_api_' . strtolower($gw)) !== false)
+                    )
+                ) {
+                    return true;
+                }
             }
-            if (isset($query_params['rest_route'])) {
+            if (isset($query_params['rest_route']) && ($relative_path === '' || $relative_path === '/' || $relative_path === '/index.php')) {
                 $rest_route = strtolower(rtrim((string) $query_params['rest_route'], '/'));
                 foreach ($explicit_paths as $ep) {
-                    if ($rest_route === $ep) {
+                    $ep_trimmed = str_starts_with($ep, '/wp-json') ? substr($ep, 8) : $ep;
+                    if ($rest_route === $ep || ($ep_trimmed !== '' && $rest_route === $ep_trimmed)) {
                         return true;
                     }
                 }
@@ -883,20 +923,39 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 || CommerceSessionGuard::is_form_submission_request($norm_uri);
 
             if ($is_sensitive_post && !$is_excluded_callback) {
-                $has_wp_nonce = self::get_ctx_header($ctx, 'X-WP-Nonce') !== ''
-                    || !empty($ctx->formParams['_wpnonce'])
-                    || !empty($ctx->formParams['_ajax_nonce'])
-                    || !empty($ctx->queryParams['_wpnonce'])
-                    || !empty($ctx->queryParams['_ajax_nonce'])
-                    || !empty($ctx->jsonParams['_wpnonce']);
+                $header_nonce = trim(self::get_ctx_header($ctx, 'X-WP-Nonce'));
+                $param_nonce  = trim((string) (
+                    $ctx->formParams['_wpnonce']
+                    ?? $ctx->queryParams['_wpnonce']
+                    ?? $ctx->jsonParams['_wpnonce']
+                    ?? $ctx->formParams['_ajax_nonce']
+                    ?? $ctx->queryParams['_ajax_nonce']
+                    ?? ''
+                ));
+                $candidate_nonce = $header_nonce !== '' ? $header_nonce : $param_nonce;
+
+                $is_rest_target = str_contains($lower_uri, '/wp-json/')
+                    || str_contains($lower_uri, 'rest_route=')
+                    || (function_exists('wp_is_json_request') && wp_is_json_request());
+
+                $has_valid_wp_nonce = false;
+                if ($candidate_nonce !== '' && function_exists('wp_verify_nonce')) {
+                    if ($is_rest_target) {
+                        $has_valid_wp_nonce = (wp_verify_nonce($candidate_nonce, 'wp_rest') !== false);
+                    } else {
+                        $verified_rest = ($header_nonce !== '' && wp_verify_nonce($header_nonce, 'wp_rest') !== false);
+                        $has_valid_wp_nonce = $verified_rest
+                            || (function_exists('apply_filters') && (bool) apply_filters('webcareproscan_sec_fetch_verify_admin_nonce', false, $ctx, $candidate_nonce, $lower_uri));
+                    }
+                }
 
                 $has_trusted_origin = self::is_same_or_allowed_origin($ctx);
 
-                if (!$has_wp_nonce && !$has_trusted_origin) {
+                if (!$has_valid_wp_nonce && !$has_trusted_origin) {
                     return new WafVerdict(
                         'block',
                         'WAF-CROSS-SITE-POST-ANOMALY',
-                        self::translatable_string('Cross-site POST request lacking a valid WordPress nonce or trusted Origin was rejected.'),
+                        self::translatable_string('Cross-site POST request lacking a verified WordPress nonce or trusted Origin was rejected.'),
                         [
                             'category'       => 'Protocol Anomaly Defense',
                             'status_code'    => 403,

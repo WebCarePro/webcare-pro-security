@@ -252,8 +252,15 @@ final class Phase1SecretsAndAuthHardeningTest extends TestCase
         $_SERVER['HTTP_CF_CONNECTING_IP'] = '1.1.1.1';
         $this->assertFalse(ClientIpResolver::is_trusted_cloudflare_request());
 
-        // Official Cloudflare edge IP must be trusted
+        // Official Cloudflare edge IP must NOT be trusted when cf_trust_mode is 'disabled'
         $_SERVER['REMOTE_ADDR'] = '104.16.1.1';
+        $this->assertFalse(ClientIpResolver::is_trusted_cloudflare_request());
+
+        // Official Cloudflare edge IP MUST be trusted when cf_trust_mode is explicitly enabled
+        $GLOBALS['wp_mock_options']['webcareproscan_settings'] = [
+            'waf_cloudflare_proxy_trust_mode' => 'enabled',
+        ];
+        SettingsManager::reset_settings_cache();
         $this->assertTrue(ClientIpResolver::is_trusted_cloudflare_request());
 
         // Matching User-Agent + CF headers must NEVER grant IPv4 /16 or dual-stack session hijack bypass

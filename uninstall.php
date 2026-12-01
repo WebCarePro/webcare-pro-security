@@ -423,6 +423,11 @@ if ($webcareproscan_delete_data) {
         $webcareproscan_waf_dirs = [];
         $webcareproscan_content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
         $webcareproscan_waf_dirs[] = rtrim((string) $webcareproscan_content_dir, '/\\') . '/webcare-waf';
+        $webcareproscan_abspath_clean = defined('ABSPATH') ? rtrim(str_replace('\\', '/', (string) ABSPATH), '/') : '';
+        $webcareproscan_parent_dir    = $webcareproscan_abspath_clean !== '' ? str_replace('\\', '/', dirname($webcareproscan_abspath_clean)) : '';
+        if ($webcareproscan_parent_dir !== '' && $webcareproscan_parent_dir !== '.' && $webcareproscan_parent_dir !== '/') {
+            $webcareproscan_waf_dirs[] = rtrim($webcareproscan_parent_dir, '/') . '/webcare-waf';
+        }
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
             $webcareproscan_waf_dirs[] = untrailingslashit(WEBCARE_WAF_STORAGE_DIR);
         }

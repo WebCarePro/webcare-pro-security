@@ -203,6 +203,18 @@ class RequestContext {
             $this->formParams,
             $this->server
         );
+
+        if (isset($this->params['action']) && is_string($this->params['action'])) {
+            $this->ajaxAction = strtolower(trim(sanitize_text_field($this->params['action'])));
+        }
+        $rest_q = isset($this->queryParams['rest_route']) && is_string($this->queryParams['rest_route'])
+            ? strtolower(trim(sanitize_text_field($this->queryParams['rest_route'])))
+            : '';
+        if ($rest_q !== '') {
+            $this->restRoute = '/' . ltrim($rest_q, '/');
+        } elseif (($pos = strpos($this->cleanUri, '/wp-json')) !== false) {
+            $this->restRoute = '/' . ltrim(substr($this->cleanUri, $pos + 8), '/');
+        }
     }
 
     /**

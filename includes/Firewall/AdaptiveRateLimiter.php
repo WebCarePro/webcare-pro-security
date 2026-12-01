@@ -6,6 +6,7 @@ namespace WebCareProScanner\Firewall;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\Firewall\CAF\ThreatScoreTracker;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -187,6 +188,21 @@ class AdaptiveRateLimiter {
      * @return array ['allowed' => bool, 'remaining' => int, 'retry_after' => int, 'current' => float, 'limit' => int, 'window' => int]
      */
     public static function check_bucket_velocity(string $bucket, string $ip, int $limit, int $window, string $identity_key = ''): array {
+        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+            if ($identity_key === '') {
+                return [
+                    'allowed'               => true,
+                    'remaining'             => 1,
+                    'retry_after'           => 0,
+                    'current'               => 0,
+                    'limit'                 => $limit,
+                    'window'                => $window,
+                    'unverified_cf_skipped' => true,
+                ];
+            }
+            // Isolate scoped visitor identities (username/WC session) without collapsing unrelated visitors onto a shared CF POP IP.
+            $ip = 'unverified_cf_scoped';
+        }
         $ip_hash = substr(md5($ip), 0, 16);
         $identity_suffix = $identity_key !== '' ? ('_' . substr(md5($identity_key), 0, 12)) : '';
         $base_key = self::TRANSIENT_PREFIX . $bucket . '_' . $ip_hash . $identity_suffix;
@@ -531,12 +547,17 @@ class AdaptiveRateLimiter {
             }
         }
 
+        $is_unverified_cf_peer = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+        if ($is_unverified_cf_peer && $identity_key === '') {
+            return true;
+        }
+
         // Dual-Layer Rate Limiting (P1): When a granular identity key is present,
-        // enforce BOTH the individual identity budget AND an aggregate per-IP ceiling to prevent identity rotation bypass.
+        // enforce BOTH the individual identity budget AND (when visitor IP is verified) an aggregate per-IP ceiling.
         $result = self::check_bucket_velocity($bucket, $client_ip, $limit, $window, $identity_key);
         if (!$result['allowed']) {
             $count = $result['current'];
-        } elseif ($identity_key !== '') {
+        } elseif ($identity_key !== '' && !$is_unverified_cf_peer) {
             // Check Aggregate Per-IP ceiling (generous shared-NAT ceiling: 4x for auth, 5x for commerce/search)
             $ip_multiplier = ($bucket === self::BUCKET_AUTH) ? 4 : 5;
             $ip_ceiling = $limit * $ip_multiplier;
@@ -549,7 +570,7 @@ class AdaptiveRateLimiter {
         }
 
         // Dual-Axis IPv6 Aggregate Protection (/128 individual + higher /64 prefix budget against SLAAC rotation)
-        if ($result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+        if (!$is_unverified_cf_peer && $result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
             $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
             if ($v6_bucket !== '' && $v6_bucket !== $client_ip) {
                 $v6_subnet_limit  = max($limit * 4, 24);
@@ -1022,6 +1043,197 @@ class AdaptiveRateLimiter {
         );
 
         return is_array($res) ? $res : null;
+    }
+
+    /**
+     * Atomically increment an expiring integer counter inside an exclusive flock(LOCK_EX) shard.
+     * Returns null when storage/locking fails so security callers can fail closed cleanly.
+     */
+    public static function increment_counter_atomic(
+        string $bucket,
+        string $key,
+        int $ttl_seconds,
+        int $step = 1,
+        int $seed_floor = 0
+    ): ?int {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return null;
+        }
+        $base_key = self::TRANSIENT_PREFIX . 'cnt_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $ttl      = max(30, $ttl_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $ttl, $step, $seed_floor): array {
+                $existing = $store[$base_key]['data'] ?? null;
+                $current  = 0;
+                if (is_array($existing) && ($store[$base_key]['exp'] ?? 0) > $now) {
+                    $current = (int) ($existing['count'] ?? 0);
+                }
+                if ($seed_floor > $current) {
+                    $current = $seed_floor;
+                }
+                $next = max(0, $current + $step);
+
+                $store[$base_key] = [
+                    'data' => ['count' => $next],
+                    'exp'  => $now + $ttl,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => $next,
+                    'write'  => true,
+                ];
+            }
+        );
+
+        return is_int($res) ? $res : null;
+    }
+
+    /**
+     * Read current value of an atomic expiring counter (null on lock/storage unavailability).
+     */
+    public static function get_counter_atomic(string $bucket, string $key): ?int {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return null;
+        }
+        $base_key = self::TRANSIENT_PREFIX . 'cnt_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                $existing = $store[$base_key]['data'] ?? null;
+                $val      = 0;
+                if (is_array($existing) && ($store[$base_key]['exp'] ?? 0) > $now) {
+                    $val = (int) ($existing['count'] ?? 0);
+                }
+                return [
+                    'store'  => $store,
+                    'result' => $val,
+                    'write'  => false,
+                ];
+            }
+        );
+
+        return is_int($res) ? $res : null;
+    }
+
+    /**
+     * Remove an atomic expiring counter cleanly.
+     */
+    public static function delete_counter_atomic(string $bucket, string $key): bool {
+        $base_key = self::TRANSIENT_PREFIX . 'cnt_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key): array {
+                if (!isset($store[$base_key])) {
+                    return ['store' => $store, 'result' => true, 'write' => false];
+                }
+                unset($store[$base_key]);
+                return ['store' => $store, 'result' => true, 'write' => true];
+            }
+        );
+        return $res === true;
+    }
+
+    /**
+     * Atomically record a member hash into a rolling sliding-window set under flock(LOCK_EX),
+     * pruning expired members and incrementing total event count in a single lock acquisition.
+     *
+     * @return array{members_count: int, total_hits: int, already_logged: bool}|null
+     */
+    public static function record_sliding_member_atomic(
+        string $bucket,
+        string $key,
+        string $member_hash,
+        int $window_seconds,
+        int $cap = 64
+    ): ?array {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return null;
+        }
+        $base_key = self::TRANSIENT_PREFIX . 'set_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $window   = max(60, $window_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $member_hash, $window, $cap): array {
+                $cutoff   = $now - $window;
+                $existing = $store[$base_key]['data'] ?? null;
+                $members  = [];
+                $hits     = 0;
+                $logged   = false;
+
+                if (is_array($existing) && ($existing['window_start'] ?? 0) >= $cutoff) {
+                    $hits   = (int) ($existing['hits'] ?? 0);
+                    $logged = !empty($existing['logged']);
+                    foreach ((array) ($existing['members'] ?? []) as $mh => $ts) {
+                        if (is_string($mh) && is_numeric($ts) && (int) $ts >= $cutoff) {
+                            $members[$mh] = (int) $ts;
+                        }
+                    }
+                }
+
+                if ($member_hash !== '') {
+                    $members[$member_hash] = $now;
+                }
+                if ($cap > 0 && count($members) > $cap) {
+                    asort($members);
+                    $members = array_slice($members, -$cap, $cap, true);
+                }
+                $hits++;
+
+                $store[$base_key] = [
+                    'data' => [
+                        'window_start' => is_array($existing) && ($existing['window_start'] ?? 0) >= $cutoff ? (int) $existing['window_start'] : $now,
+                        'members'      => $members,
+                        'hits'         => $hits,
+                        'logged'       => $logged,
+                    ],
+                    'exp' => $now + $window,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => [
+                        'members_count'  => count($members),
+                        'total_hits'     => $hits,
+                        'already_logged' => $logged,
+                    ],
+                    'write'  => true,
+                ];
+            }
+        );
+
+        return is_array($res) ? $res : null;
+    }
+
+    /**
+     * Atomically mark a sliding-member bucket as logged within its current window (deduplicating incident alerts).
+     */
+    public static function mark_sliding_bucket_logged_atomic(string $bucket, string $key, int $window_seconds): bool {
+        $base_key = self::TRANSIENT_PREFIX . 'set_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $window   = max(60, $window_seconds);
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $window): array {
+                $existing = $store[$base_key]['data'] ?? null;
+                if (!is_array($existing)) {
+                    return ['store' => $store, 'result' => false, 'write' => false];
+                }
+                if (!empty($existing['logged'])) {
+                    return ['store' => $store, 'result' => false, 'write' => false];
+                }
+                $existing['logged'] = true;
+                $store[$base_key] = [
+                    'data' => $existing,
+                    'exp'  => $now + $window,
+                ];
+                return ['store' => $store, 'result' => true, 'write' => true];
+            }
+        );
+        return $res === true;
     }
 
     /**

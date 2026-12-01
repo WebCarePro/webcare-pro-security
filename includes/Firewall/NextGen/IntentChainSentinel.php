@@ -255,9 +255,39 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
             }
         }
 
-        $ajax_action = isset($ctx->params['action']) && is_string($ctx->params['action']) ? strtolower(trim($ctx->params['action'])) : '';
-        if ($ajax_action !== '' && (strpos($ajax_action, 'woocommerce_') === 0 || strpos($ajax_action, 'wc_') === 0 || $ajax_action === 'heartbeat')) {
-            return 0;
+        $norm_path = class_exists(\WebCareProScanner\Core\CanonicalRouteParser::class)
+            ? strtolower(\WebCareProScanner\Core\CanonicalRouteParser::normalize_path($ctx->cleanUri))
+            : strtolower($ctx->cleanUri);
+        $is_admin_ajax = ($norm_path === '/wp-admin/admin-ajax.php') || (function_exists('wp_doing_ajax') && wp_doing_ajax());
+        $ajax_action   = isset($ctx->params['action']) && is_string($ctx->params['action']) ? strtolower(trim($ctx->params['action'])) : '';
+        $has_commerce_eco = !class_exists(\WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::class)
+            || \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::has_ecosystem('commerce');
+
+        $canonical_wc_ajax = [
+            'woocommerce_get_refreshed_fragments',
+            'woocommerce_add_to_cart',
+            'woocommerce_remove_from_cart',
+            'woocommerce_checkout',
+            'woocommerce_update_order_review',
+            'woocommerce_apply_coupon',
+            'woocommerce_remove_coupon',
+            'woocommerce_update_shipping_method',
+            'woocommerce_json_search_products',
+            'wc_get_cart_totals',
+        ];
+        if ($is_admin_ajax && $ajax_action !== '') {
+            if ($ajax_action === 'heartbeat' && $ctx->method === 'POST') {
+                return 0;
+            }
+            $is_registered_wc_handler = $has_commerce_eco
+                && (str_starts_with($ajax_action, 'woocommerce_') || str_starts_with($ajax_action, 'wc_'))
+                && (
+                    in_array($ajax_action, $canonical_wc_ajax, true)
+                    || (function_exists('has_action') && (has_action('wp_ajax_nopriv_' . $ajax_action) !== false || has_action('wp_ajax_' . $ajax_action) !== false))
+                );
+            if ($is_registered_wc_handler) {
+                return 0;
+            }
         }
 
         // Stage 3: Nonce / AJAX discovery GET probe
