@@ -137,6 +137,9 @@ if (!function_exists('webcare_purge_test_storage')) {
         if (class_exists('WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor') && method_exists('WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor', 'reset_runtime_cache')) {
             \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::reset_runtime_cache();
         }
+        if (class_exists('WebCareProScanner\\Firewall\\AdaptiveRateLimiter')) {
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = null;
+        }
         $rl_dir = ($GLOBALS['wp_mock_upload_dir'] ?? sys_get_temp_dir() . '/wp-uploads-mock') . '/webcare-pro-security/rate-limits';
         if (is_dir($rl_dir)) {
             foreach (['rl_*.php*', 'claim_*.php*', 'ticket_*.php*', 'tx_*.php*'] as $pattern) {

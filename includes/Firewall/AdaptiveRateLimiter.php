@@ -79,6 +79,9 @@ class AdaptiveRateLimiter {
     /** @var string|null Deterministic per-bucket commit failure test hook */
     public static ?string $simulate_commit_failure_bucket_in_tests = null;
 
+    /** @var int|null Deterministic timestamp override (strictly guarded to WEBCAREPROSCAN_TESTING) */
+    public static ?int $test_now_override = null;
+
     // Bucket Default Thresholds
     public const LIMIT_AUTH           = 5;   // 5 hits per 300s (5 min)
     public const WINDOW_AUTH          = 300;
@@ -1111,6 +1114,78 @@ class AdaptiveRateLimiter {
                     'store'  => $store,
                     'result' => $val,
                     'write'  => false,
+                ];
+            }
+        );
+
+        return is_int($res) ? $res : null;
+    }
+
+    /**
+     * Atomically record an event timestamp into a true rolling sliding window under flock(LOCK_EX),
+     * pruning entries older than ($now - $window_seconds), and return the active event count.
+     *
+     * Prevents epoch-boundary double bursts (e.g. N events before :15:00 + N events after :15:00).
+     *
+     * @param string   $bucket         Isolated counter bucket name.
+     * @param string   $key            Entity/scope key.
+     * @param int      $window_seconds Rolling window duration in seconds (minimum 30s).
+     * @param int      $cap            Maximum retained event timestamps per key.
+     * @param int|null $now_override   Deterministic timestamp override (strictly honored only in WEBCAREPROSCAN_TESTING).
+     * @return int|null Active event count within the rolling window, or null on lock/storage unavailability.
+     */
+    public static function record_sliding_window_event_atomic(
+        string $bucket,
+        string $key,
+        int $window_seconds,
+        int $cap = 64,
+        ?int $now_override = null
+    ): ?int {
+        if (self::is_test_bucket_unavailable($bucket)) {
+            return null;
+        }
+
+        $base_key = self::TRANSIENT_PREFIX . 'swin_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $window   = max(30, $window_seconds);
+        $max_cap  = max(16, $cap);
+        $testing  = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        $override = ($testing && ($now_override !== null || self::$test_now_override !== null))
+            ? ($now_override ?? self::$test_now_override)
+            : null;
+
+        $res = self::with_locked_shard(
+            $base_key,
+            static function (array $store, int $now) use ($base_key, $window, $max_cap, $override): array {
+                $effective_now = $override ?? $now;
+                $cutoff        = $effective_now - $window;
+                $existing      = $store[$base_key]['data']['events'] ?? [];
+                $events        = [];
+
+                if (is_array($existing)) {
+                    foreach ($existing as $ts) {
+                        if (is_numeric($ts)) {
+                            $ts_int = (int) $ts;
+                            if ($ts_int >= $cutoff && $ts_int <= ($effective_now + 60)) {
+                                $events[] = $ts_int;
+                            }
+                        }
+                    }
+                }
+
+                $events[] = $effective_now;
+                if (count($events) > $max_cap) {
+                    $events = array_slice($events, -$max_cap);
+                }
+
+                $store[$base_key] = [
+                    'data' => ['events' => $events],
+                    'exp'  => max($now, $effective_now) + $window,
+                ];
+
+                return [
+                    'store'  => $store,
+                    'result' => count($events),
+                    'write'  => true,
                 ];
             }
         );

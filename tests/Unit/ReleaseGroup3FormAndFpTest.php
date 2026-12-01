@@ -432,18 +432,77 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
             'message'           => 'Newsletter inquiry from Office Visitor B on the exact same IP and Chrome UA',
         ], 'WPForms'));
 
-        // Visitor C..Z+ (30+ distinct global visitors) behind unverified Cloudflare POP + exact same Chrome UA + exact same SSR token ALL succeed (no 25-hit global ceiling)
+        // Anonymously repeating cached SSR submissions behind an unverified Cloudflare peer WITHOUT session or PoW
+        // MUST require verifiable Proof-of-Work instead of allowing zero-cost infinite replay OR locking out POP peers
         $GLOBALS['wp_mock_options']['webcareproscan_settings']['cloudflare_enabled']              = false;
         $GLOBALS['wp_mock_options']['webcareproscan_settings']['waf_cloudflare_proxy_trust_mode'] = 'disabled';
         SettingsManager::reset_settings_cache();
         $_SERVER['REMOTE_ADDR']     = '104.16.0.10';
         $_SERVER['HTTP_USER_AGENT'] = $sharedChromeUa;
+        unset($_COOKIE[BotReconDefense::POW_COOKIE_NAME], $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION']);
         FirewallEngine::reset_client_ip_cache();
-        for ($cf = 1; $cf <= 30; $cf++) {
+
+        for ($anon = 1; $anon <= 3; $anon++) {
+            $anonRes = FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Anonymous unverified CF SSR replay attempt #' . $anon,
+            ], 'WPForms');
+            $this->assertInstanceOf(\WP_Error::class, $anonRes);
+            $this->assertSame('webcare_spam_pow_required', $anonRes->get_error_code());
+            $errData = $anonRes->get_error_data();
+            $this->assertNotEmpty($errData['pow_challenge']);
+        }
+
+        // Solving the PoW challenge (via X-WebCare-PoW-Solution header) grants per-visitor PoW clearance scope
+        // and enforces the 20-event rolling SSR budget per PoW token without affecting other visitors on the CF POP
+        $powMeta  = $anonRes->get_error_data();
+        $powChal  = (string) ($powMeta['pow_challenge'] ?? '');
+        $powNonce = 0;
+        $prefix   = str_repeat('0', BotReconDefense::POW_DIFFICULTY);
+        while (!str_starts_with(hash('sha256', $powChal . ':' . $powNonce), $prefix) && $powNonce < 500000) {
+            $powNonce++;
+        }
+        $this->assertTrue(str_starts_with(hash('sha256', $powChal . ':' . $powNonce), $prefix));
+        $_SERVER['HTTP_X_WEBCARE_POW_SOLUTION'] = $powChal . ':' . $powNonce;
+        try {
             $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
                 'webcare_time_gate' => $sharedSsrTok,
-                'message'           => 'Legitimate cached CF visitor submission #' . $cf,
-            ], 'WPForms'), "Cached SSR submission #{$cf} behind unverified CF must never hit a 25-request global limit.");
+                'message'           => 'Unverified CF visitor 1 solved PoW clearance #1',
+            ], 'WPForms'));
+        } finally {
+            unset($_SERVER['HTTP_X_WEBCARE_POW_SOLUTION']);
+        }
+        for ($p = 2; $p <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $p++) {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Unverified CF visitor 1 subsequent SSR #' . $p,
+            ], 'WPForms'));
+        }
+        $powOverLimit = FormSpamProtectionEngine::evaluate_submission([
+            'webcare_time_gate' => $sharedSsrTok,
+            'message'           => 'Unverified CF visitor 1 burst #21 with same PoW cookie',
+        ], 'WPForms');
+        $this->assertInstanceOf(\WP_Error::class, $powOverLimit);
+        $this->assertSame('webcare_spam_replay_token', $powOverLimit->get_error_code());
+
+        // Verified shopper / logged-in user behind the EXACT same unverified Cloudflare POP + same Chrome UA
+        // still submits cleanly without touching or inheriting Visitor 1's PoW limit
+        unset($_COOKIE[BotReconDefense::POW_COOKIE_NAME]);
+        $GLOBALS['wp_mock_current_user'] = new class {
+            public int $ID = 202;
+            public string $user_login = 'cf_shopper';
+            public array $roles = ['customer'];
+            public function has_cap(string $cap): bool {
+                return false;
+            }
+        };
+        try {
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $sharedSsrTok,
+                'message'           => 'Authenticated customer behind unverified CF POP',
+            ], 'Contact Form 7'));
+        } finally {
+            unset($GLOBALS['wp_mock_current_user']);
         }
 
         // Busy global traffic (>25 distinct external visitor networks sharing a single cached SSR token) MUST all succeed cleanly
@@ -477,5 +536,46 @@ final class ReleaseGroup3FormAndFpTest extends TestCase {
         ], 'Contact Form 7');
         $this->assertInstanceOf(\WP_Error::class, $budgetExceeded);
         $this->assertSame('webcare_spam_replay_token', $budgetExceeded->get_error_code());
+    }
+
+    public function testSsrNetworkBudgetUsesTrueRollingSlidingWindowAcrossClockBoundaries(): void {
+        $this->configureFormArmor(['form_campaign_fingerprinting_enabled' => false]);
+
+        $boundaryIp   = '198.51.100.149';
+        $ssrTok       = $this->signFormToken(time() - 10, false);
+        $windowSecs   = FormSpamProtectionEngine::SSR_TOKEN_NETWORK_WINDOW_SECONDS;
+        $nextBoundary = ((int) floor(time() / $windowSecs) + 1) * $windowSecs;
+
+        $_SERVER['REMOTE_ADDR'] = $boundaryIp;
+        FirewallEngine::reset_client_ip_cache();
+
+        try {
+            // Submit 20 events 5 seconds BEFORE the aligned 15-minute clock boundary
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = $nextBoundary - 5;
+            for ($i = 1; $i <= FormSpamProtectionEngine::SSR_TOKEN_NETWORK_BURST_LIMIT; $i++) {
+                $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                    'webcare_time_gate' => $ssrTok,
+                    'message'           => "Pre-boundary valid submission #{$i}",
+                ], 'Contact Form 7'));
+            }
+
+            // 5 seconds AFTER the 15-minute clock boundary (only 10s elapsed), #21 MUST STILL be rejected
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = $nextBoundary + 5;
+            $postBoundary = FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $ssrTok,
+                'message'           => 'Post-boundary burst #21 only 10s later',
+            ], 'Contact Form 7');
+            $this->assertInstanceOf(\WP_Error::class, $postBoundary);
+            $this->assertSame('webcare_spam_replay_token', $postBoundary->get_error_code());
+
+            // Once >900 seconds have elapsed past the earlier batch, window entries expire and normal traffic resumes
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = $nextBoundary + $windowSecs + 5;
+            $this->assertTrue(FormSpamProtectionEngine::evaluate_submission([
+                'webcare_time_gate' => $ssrTok,
+                'message'           => 'Post-expiry legitimate submission after 15 minutes',
+            ], 'Contact Form 7'));
+        } finally {
+            \WebCareProScanner\Firewall\AdaptiveRateLimiter::$test_now_override = null;
+        }
     }
 }
