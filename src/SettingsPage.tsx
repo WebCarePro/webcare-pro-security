@@ -4570,7 +4570,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                   {!!settings.waf_disable_xmlrpc && (
                     <div style={{ marginTop: '10px', marginLeft: '24px', paddingLeft: '12px', borderLeft: '2px solid #10b981' }}>
                       <ToggleSwitch
-                        checked={settings.waf_allow_jetpack_xmlrpc !== false}
+                        checked={!!settings.waf_allow_jetpack_xmlrpc}
                         onChange={(val) => setSettings({ ...settings, waf_allow_jetpack_xmlrpc: val })}
                         label="Automattic Jetpack Smart Pass"
                         description="Safely permits authentic Jetpack synchronization by cryptographically verifying official Automattic CIDR IP ranges and signed tokens."

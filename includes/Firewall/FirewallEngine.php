@@ -1306,6 +1306,22 @@ class FirewallEngine {
     ];
 
     /**
+     * Check whether an IP address belongs strictly to Automattic's verified Jetpack CIDR ranges.
+     */
+    public static function is_verified_jetpack_ip(string $client_ip): bool {
+        $clean_ip = trim($client_ip);
+        if ($clean_ip === '' || !filter_var($clean_ip, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+        foreach (self::JETPACK_IP_RANGES as $cidr) {
+            if (self::ip_in_range($clean_ip, $cidr)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Check whether an incoming request to xmlrpc.php is a verified, authentic Jetpack sync from Automattic.
      *
      * Validates:
@@ -1324,34 +1340,27 @@ class FirewallEngine {
             return false;
         }
 
+        $query_str = wp_parse_url($request_uri, PHP_URL_QUERY);
+        $uri_params = [];
+        if (is_string($query_str) && $query_str !== '') {
+            parse_str($query_str, $uri_params);
+        }
+
         // Must explicitly target xmlrpc.php with for=jetpack
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Jetpack pingback incoming verification
-        $for_param = isset($_GET['for']) ? sanitize_key(wp_unslash($_GET['for'])) : '';
-        if ($for_param !== 'jetpack' && strpos($request_uri, 'for=jetpack') === false) {
+        $for_get = isset($_GET['for']) && is_scalar($_GET['for']) ? strtolower(sanitize_key(wp_unslash((string) $_GET['for']))) : '';
+        $for_uri = isset($uri_params['for']) && is_scalar($uri_params['for']) ? strtolower(sanitize_key((string) $uri_params['for'])) : '';
+        if ($for_get !== 'jetpack' && $for_uri !== 'jetpack' && stripos($request_uri, 'for=jetpack') === false) {
             return false;
         }
 
         // 1. Strict IP Verification against Automattic's CIDRs
-        $ip_matched = false;
-        foreach (self::JETPACK_IP_RANGES as $cidr) {
-            if (self::ip_in_range($client_ip, $cidr)) {
-                $ip_matched = true;
-                break;
-            }
-        }
-
-        if (!$ip_matched) {
+        if (!self::is_verified_jetpack_ip($client_ip)) {
             return false;
         }
 
         // 2. Cryptographic signature parameters check (Jetpack signs all outbound syncs)
-        // Requests must carry timestamp and at least signature or token (inspect both superglobals and request URI)
-        $query_str = wp_parse_url($request_uri, PHP_URL_QUERY);
-        $uri_params = [];
-        if (!empty($query_str)) {
-            parse_str($query_str, $uri_params);
-        }
-
+        // Requests must carry timestamp and/or signature/token (inspect both superglobals and request URI)
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Jetpack HMAC signature inspection
         $has_timestamp = isset($_GET['timestamp']) || isset($_POST['timestamp']) || isset($uri_params['timestamp']);
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Jetpack token verification

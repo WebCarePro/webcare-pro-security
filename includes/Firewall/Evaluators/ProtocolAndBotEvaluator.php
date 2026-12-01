@@ -107,6 +107,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
+        // Verified Automattic Jetpack Sync Smart Pass: skip ThreatScore PoW, H2 hints, and AUTH 5/300s throttle/ban escalation
+        if (FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings)) {
+            return null;
+        }
+
         // 1. Differential Threat Score & Behavioral Pre-Flight (CAF Phase 3)
         if (!empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
             $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings);

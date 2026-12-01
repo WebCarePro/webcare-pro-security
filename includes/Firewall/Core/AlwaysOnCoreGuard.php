@@ -555,26 +555,37 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (!empty($settings['waf_disable_xmlrpc']) && !$skip_operational_heuristics) {
             $clean_xmlrpc_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri));
             if (preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $clean_xmlrpc_path) === 1) {
-                $is_jetpack_exempt = (class_exists('Jetpack') || defined('JETPACK__VERSION'))
-                    && FirewallEngine::is_verified_jetpack_ip($client_ip);
+                $is_jetpack_exempt = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings);
                 if (!$is_jetpack_exempt) {
-                    $camp_meta = [];
-                    if (class_exists(BehavioralCampaignEngine::class) && $client_ip !== '') {
-                        $camp_res = BehavioralCampaignEngine::record_probe($client_ip, 'xmlrpc_probe', $clean_xmlrpc_path);
-                        if (!empty($camp_res['escalate_ban'])) {
-                            $camp_meta['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                            $camp_meta['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                        }
-                    }
-                    return new WafVerdict(
-                        'block',
-                        'WAF-XMLRPC-DISABLED',
-                        'XML-RPC services are disabled on this WordPress installation by WebCare Pro Security.',
-                        array_merge([
+                    if (($settings['waf_mode'] ?? 'enabled') === 'learning') {
+                        FirewallEngine::log_incident([
+                            'id'          => 'WAF-XMLRPC-DISABLED',
+                            'name'        => 'XML-RPC Access Prohibited',
                             'category'    => 'XML-RPC Disabled',
-                            'status_code' => 403,
-                        ], $camp_meta)
-                    );
+                            'description' => 'XML-RPC request detected in Learning Mode.',
+                            'match_type'  => 'Endpoint Block',
+                            'match_value' => 'xmlrpc.php',
+                            'payload'     => "Client IP: {$client_ip} URI: {$request_uri}",
+                        ], 'detected');
+                    } else {
+                        $camp_meta = [];
+                        if (class_exists(BehavioralCampaignEngine::class) && $client_ip !== '') {
+                            $camp_res = BehavioralCampaignEngine::record_probe($client_ip, 'xmlrpc_probe', $clean_xmlrpc_path);
+                            if (!empty($camp_res['escalate_ban'])) {
+                                $camp_meta['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
+                                $camp_meta['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
+                            }
+                        }
+                        return new WafVerdict(
+                            'block',
+                            'WAF-XMLRPC-DISABLED',
+                            'XML-RPC services are disabled on this WordPress installation by WebCare Pro Security.',
+                            array_merge([
+                                'category'    => 'XML-RPC Disabled',
+                                'status_code' => 403,
+                            ], $camp_meta)
+                        );
+                    }
                 }
             }
         }

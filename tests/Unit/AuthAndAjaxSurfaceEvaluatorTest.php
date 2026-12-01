@@ -11,7 +11,12 @@ use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
 use WebCareProScanner\Core\CompiledStackManifest;
 use WebCareProScanner\Core\RouteClassifier;
+use WebCareProScanner\Firewall\Core\AlwaysOnCoreGuard;
+use WebCareProScanner\Firewall\Core\BehavioralCampaignEngine;
+use WebCareProScanner\Firewall\Core\BlocklistRepository;
 use WebCareProScanner\Firewall\Evaluators\AuthAndAjaxSurfaceEvaluator;
+use WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator;
+use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\System\SettingsManager;
 
 /**
@@ -36,6 +41,9 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $this->origServer = $_SERVER;
         $this->origGet = $_GET;
         $this->origPost = $_POST;
+        if (function_exists('webcare_reset_test_mocks')) {
+            \webcare_reset_test_mocks();
+        }
         \wp_set_current_user(0);
     }
 
@@ -43,6 +51,9 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
         $_SERVER = $this->origServer;
         $_GET = $this->origGet;
         $_POST = $this->origPost;
+        if (function_exists('webcare_reset_test_mocks')) {
+            \webcare_reset_test_mocks();
+        }
         \wp_set_current_user(0);
         parent::tearDown();
     }
@@ -277,5 +288,122 @@ final class AuthAndAjaxSurfaceEvaluatorTest extends TestCase {
             $evaluator->evaluate_runtime_request($ctx),
             'Core wp.apiFetch rest-nonce action must not trigger WAF-GUEST-AJAX-PROBE.'
         );
+    }
+
+    public function test_always_on_guard_and_protocol_evaluator_honor_jetpack_smart_pass(): void {
+        $jetpackIp  = '192.0.64.10';
+        $spoofedIp  = '198.51.100.77';
+        $validHost  = (string) (wp_parse_url(home_url(), PHP_URL_HOST) ?: 'example.org');
+        $jetpackUri = '/xmlrpc.php?for=jetpack&token=abc123&timestamp=1796088031&nonce=xyz999&body-hash=hashval&signature=sigval';
+
+        $this->assertTrue(FirewallEngine::is_verified_jetpack_ip($jetpackIp));
+        $this->assertFalse(FirewallEngine::is_verified_jetpack_ip($spoofedIp));
+
+        $settings = SettingsManager::get_defaults();
+        $settings['waf_enabled']              = true;
+        $settings['waf_mode']                 = 'enabled';
+        $settings['waf_disable_xmlrpc']       = true;
+        $settings['waf_allow_jetpack_xmlrpc'] = true;
+        $settings['caf_threat_score_enabled'] = true;
+        update_option('webcareproscan_settings', $settings);
+        SettingsManager::reset_settings_cache();
+
+        BehavioralCampaignEngine::reset_bucket_for_testing($jetpackIp);
+        BehavioralCampaignEngine::reset_bucket_for_testing($spoofedIp);
+        BlocklistRepository::remove_blocked_ip($jetpackIp);
+        BlocklistRepository::remove_blocked_ip($spoofedIp);
+
+        $coreGuard = new AlwaysOnCoreGuard();
+        $authEval  = new AuthAndAjaxSurfaceEvaluator();
+        $protoEval = new ProtocolAndBotEvaluator();
+
+        try {
+            $jetpackCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: $jetpackUri,
+                headers: ['host' => $validHost, 'user-agent' => 'Jetpack by WordPress.com'],
+                server: [
+                    'HTTP_HOST'       => $validHost,
+                    'HTTP_USER_AGENT' => 'Jetpack by WordPress.com',
+                    'REQUEST_METHOD'  => 'POST',
+                    'REQUEST_URI'     => $jetpackUri,
+                    'REMOTE_ADDR'     => $jetpackIp,
+                ],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+
+            // 1. AlwaysOnCoreGuard must NOT block verified signed Jetpack sync even before Jetpack plugin initializes
+            $this->assertNull($coreGuard->evaluate_runtime_request($jetpackCtx), 'AlwaysOnCoreGuard must permit verified Automattic Jetpack request when Smart Pass is enabled.');
+
+            // 2. AuthAndAjaxSurfaceEvaluator must allow verified Jetpack sync
+            $this->assertNull($authEval->evaluate_runtime_request($jetpackCtx));
+
+            // 3. ProtocolAndBotEvaluator must NOT rate-limit (5/300s AUTH bucket) or auto-ban burst Jetpack sync calls
+            for ($i = 0; $i < 10; $i++) {
+                $this->assertNull(
+                    $protoEval->evaluate_runtime_request($jetpackCtx),
+                    "Verified Jetpack sync burst request #{$i} must not trigger AUTH rate limiting."
+                );
+            }
+            $this->assertFalse(BlocklistRepository::is_ip_blocked($jetpackIp), 'Verified Jetpack IP must never be auto-banned during sync bursts.');
+
+            // 4. Spoofed IP using identical Jetpack query/UA MUST still be blocked with WAF-XMLRPC-DISABLED by AlwaysOnCoreGuard
+            $spoofedCtx = new RequestContext(
+                ip: $spoofedIp,
+                method: 'POST',
+                uri: $jetpackUri,
+                headers: ['host' => $validHost, 'user-agent' => 'Jetpack by WordPress.com'],
+                server: [
+                    'HTTP_HOST'       => $validHost,
+                    'HTTP_USER_AGENT' => 'Jetpack by WordPress.com',
+                    'REQUEST_METHOD'  => 'POST',
+                    'REQUEST_URI'     => $jetpackUri,
+                    'REMOTE_ADDR'     => $spoofedIp,
+                ],
+                userAgent: 'Jetpack by WordPress.com'
+            );
+            $spoofVerdict = $coreGuard->evaluate_runtime_request($spoofedCtx);
+            $this->assertNotNull($spoofVerdict);
+            $this->assertSame('WAF-XMLRPC-DISABLED', $spoofVerdict->ruleId);
+
+            // 5. Even Automattic IP without ?for=jetpack & signed params MUST be blocked when waf_disable_xmlrpc=true
+            $plainXmlrpcCtx = new RequestContext(
+                ip: $jetpackIp,
+                method: 'POST',
+                uri: '/xmlrpc.php',
+                headers: ['host' => $validHost],
+                server: [
+                    'HTTP_HOST'      => $validHost,
+                    'REQUEST_METHOD' => 'POST',
+                    'REQUEST_URI'    => '/xmlrpc.php',
+                    'REMOTE_ADDR'    => $jetpackIp,
+                ],
+                userAgent: 'Mozilla/5.0'
+            );
+            $plainVerdict = $coreGuard->evaluate_runtime_request($plainXmlrpcCtx);
+            $this->assertNotNull($plainVerdict);
+            $this->assertSame('WAF-XMLRPC-DISABLED', $plainVerdict->ruleId);
+
+            // 6. Disabling waf_allow_jetpack_xmlrpc cleanly blocks Jetpack XML-RPC requests again
+            $settings['waf_allow_jetpack_xmlrpc'] = false;
+            update_option('webcareproscan_settings', $settings);
+            SettingsManager::reset_settings_cache();
+
+            $disabledPassVerdict = $coreGuard->evaluate_runtime_request($jetpackCtx);
+            $this->assertNotNull($disabledPassVerdict);
+            $this->assertSame('WAF-XMLRPC-DISABLED', $disabledPassVerdict->ruleId);
+
+            // 7. Learning mode logs XML-RPC access without returning a terminal 403 block verdict
+            $settings['waf_mode'] = 'learning';
+            update_option('webcareproscan_settings', $settings);
+            SettingsManager::reset_settings_cache();
+            $this->assertNull($coreGuard->evaluate_runtime_request($plainXmlrpcCtx), 'Learning mode must not return a terminal 403 verdict.');
+        } finally {
+            BehavioralCampaignEngine::reset_bucket_for_testing($jetpackIp);
+            BehavioralCampaignEngine::reset_bucket_for_testing($spoofedIp);
+            BlocklistRepository::remove_blocked_ip($jetpackIp);
+            BlocklistRepository::remove_blocked_ip($spoofedIp);
+        }
     }
 }
