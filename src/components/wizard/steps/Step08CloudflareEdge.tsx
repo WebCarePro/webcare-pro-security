@@ -70,6 +70,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
           ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
           ...(zoneToSave ? { cloudflare_zone_id: zoneToSave } : {}),
           cloudflare_auto_sync_bans: true,
+          waf_cloudflare_proxy_trust_mode: 'enabled',
         }
       });
 
@@ -129,6 +130,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
             ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
             ...(resolvedZone ? { cloudflare_zone_id: resolvedZone } : {}),
             cloudflare_auto_sync_bans: true,
+            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
 
@@ -219,6 +221,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
             ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
             ...(zoneToSave ? { cloudflare_zone_id: zoneToSave } : {}),
             cloudflare_auto_sync_bans: true,
+            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
         if (cfStatus) {

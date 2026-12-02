@@ -302,6 +302,7 @@ class CloudflareService {
                 'rate_limiting'    => false,
                 'ip_rules_count'   => 0,
                 'auto_sync_bans'   => !empty($settings['cloudflare_auto_sync_bans']),
+                'proxy_trust_mode' => (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled'),
                 'edge_advisor'     => self::get_edge_advisor(),
                 'compound_rules'   => self::get_compound_rule_definitions(),
             ];
@@ -350,6 +351,7 @@ class CloudflareService {
             'rate_limit_info'  => $rate_limit_info,
             'ip_rules_count'   => $ip_count,
             'auto_sync_bans'   => !empty($settings['cloudflare_auto_sync_bans']),
+            'proxy_trust_mode' => (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled'),
             'proxy_status'     => $proxy_status,
             'edge_advisor'     => self::get_edge_advisor(),
             'compound_rules'   => self::get_compound_rule_definitions(),

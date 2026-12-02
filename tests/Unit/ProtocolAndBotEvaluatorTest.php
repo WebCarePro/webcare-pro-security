@@ -538,4 +538,64 @@ final class ProtocolAndBotEvaluatorTest extends TestCase {
             $GLOBALS['wp_mock_transients'] = [];
         }
     }
+
+    public function test_head_options_and_multi_page_privacy_proxy_navigation_never_false_positive_sec_fetch_pow(): void {
+        $evaluator = new ProtocolAndBotEvaluator();
+        $settings  = SettingsManager::get_settings();
+        $settings['waf_enabled']                       = true;
+        $settings['waf_mode']                          = 'enabled';
+        $settings['waf_sec_fetch_consistency_enabled'] = true;
+        $settings['waf_strict_sec_fetch_pow']          = false;
+        update_option('webcareproscan_settings', $settings);
+        SettingsManager::reset_settings_cache();
+
+        // 1. Bodyless HEAD & preflight OPTIONS must NEVER trigger unsolvable HTML WAF-SEC-FETCH-POW even under strict mode
+        $strictSettings = $settings;
+        $strictSettings['waf_strict_sec_fetch_pow'] = true;
+        update_option('webcareproscan_settings', $strictSettings);
+        SettingsManager::reset_settings_cache();
+
+        foreach (['HEAD', 'OPTIONS'] as $m) {
+            $methodCtx = new RequestContext(
+                ip: '198.51.100.161',
+                method: $m,
+                uri: '/v2/',
+                userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/127.0.6534.42 Safari/537.36',
+                headers: ['accept' => '*/*'],
+                server: ['HTTPS' => 'on', 'SERVER_PORT' => '443', 'REQUEST_METHOD' => $m]
+            );
+            $this->assertNull(
+                $evaluator->evaluate_runtime_request($methodCtx),
+                "HTTP {$m} request cannot execute an HTML WebCrypto PoW body and must not hit WAF-SEC-FETCH-POW."
+            );
+        }
+
+        // 2. Real visitor navigating 6 pages behind a Sec-Fetch-* / Accept-Language stripping proxy must NOT self-compound header_anomaly to >= 15
+        update_option('webcareproscan_settings', $settings);
+        SettingsManager::reset_settings_cache();
+        $studentIp = '198.51.100.162';
+        $edgeUa    = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/135.0.0.0 Safari/537.36 Edg/135.0.0.0';
+        foreach (['/', '/courses/', '/courses/sample-course/', '/courses/sample-course/lessons/lesson-1/', '/courses/sample-course/lessons/lesson-1/topic/topic-1', '/courses/sample-course/lessons/lesson-1/topic/topic-2'] as $stepUri) {
+            $stepCtx = new RequestContext(
+                ip: $studentIp,
+                method: 'GET',
+                uri: $stepUri,
+                userAgent: $edgeUa,
+                headers: [
+                    'accept'  => 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+                    'referer' => 'https://example.com/courses/sample-course/',
+                ],
+                server: ['HTTPS' => 'on', 'SERVER_PORT' => '443', 'HTTP_HOST' => 'example.com', 'REQUEST_URI' => $stepUri]
+            );
+            $this->assertNull(
+                $evaluator->evaluate_runtime_request($stepCtx),
+                "Multi-page navigation ({$stepUri}) behind a header-stripping proxy must not self-compound into WAF-SEC-FETCH-POW."
+            );
+        }
+        $this->assertLessThan(
+            15.0,
+            \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::get_current_score($studentIp),
+            'Cooldown must cap passive missing-Sec-Fetch header_anomaly accumulation at a single +8.0 window deposit.'
+        );
+    }
 }

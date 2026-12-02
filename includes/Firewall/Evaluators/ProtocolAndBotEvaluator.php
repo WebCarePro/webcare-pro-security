@@ -1020,6 +1020,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
+        // HTTP HEAD omits response bodies so a WebCrypto HTML solver cannot execute; CORS preflight OPTIONS omits Fetch Metadata.
+        if (in_array($method, ['HEAD', 'OPTIONS'], true)) {
+            return null;
+        }
+
         if (!self::is_modern_sec_fetch_browser_ua($ctx->userAgent)) {
             return null;
         }
@@ -1055,17 +1060,24 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        $current_score = 0.0;
-        if (class_exists(ThreatScoreTracker::class)) {
-            $current_score = ThreatScoreTracker::get_current_score($client_ip);
-            ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 8.0);
-        }
-
         $has_clearance = class_exists(BotReconDefense::class)
             && (BotReconDefense::has_valid_clearance_cookie($client_ip, $ctx->userAgent)
                 || BotReconDefense::verify_and_clear_pow_header($client_ip, $ctx->userAgent));
         if ($has_clearance) {
             return null;
+        }
+
+        $current_score = 0.0;
+        if ($client_ip !== '' && class_exists(ThreatScoreTracker::class)) {
+            $current_score = ThreatScoreTracker::get_current_score($client_ip);
+            $score_cooldown_key = 'webcareproscan_secfetch_scored_' . md5($client_ip);
+            $already_scored = function_exists('get_transient') ? (bool) get_transient($score_cooldown_key) : false;
+            if (!$already_scored) {
+                ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 8.0);
+                if (function_exists('set_transient')) {
+                    set_transient($score_cooldown_key, 1, 600);
+                }
+            }
         }
 
         $corroboration = 0;

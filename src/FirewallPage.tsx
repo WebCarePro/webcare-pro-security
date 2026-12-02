@@ -503,6 +503,10 @@ export const FirewallPage = ({
     waf_upload_deep_mime_sanitizer: boolean;
     waf_sec_fetch_consistency_enabled: boolean;
     waf_strict_sec_fetch_pow: boolean;
+    waf_cloudflare_proxy_trust_mode: 'disabled' | 'auto_detected' | 'enabled';
+    waf_cloudflare_origin_secret: string;
+    has_cloudflare_origin_secret: boolean;
+    trusted_proxy_ips: string;
     waf_nextgen_checkout_skimmer_enabled: boolean;
     waf_nextgen_modern_api_enabled: boolean;
   }>({
@@ -614,6 +618,10 @@ export const FirewallPage = ({
     waf_upload_deep_mime_sanitizer: true,
     waf_sec_fetch_consistency_enabled: true,
     waf_strict_sec_fetch_pow: false,
+    waf_cloudflare_proxy_trust_mode: 'disabled',
+    waf_cloudflare_origin_secret: '',
+    has_cloudflare_origin_secret: false,
+    trusted_proxy_ips: '',
     waf_nextgen_checkout_skimmer_enabled: true,
     waf_nextgen_modern_api_enabled: true,
   });
@@ -2155,6 +2163,10 @@ export const FirewallPage = ({
           waf_upload_deep_mime_sanitizer: s.waf_upload_deep_mime_sanitizer !== false,
           waf_sec_fetch_consistency_enabled: s.waf_sec_fetch_consistency_enabled !== false,
           waf_strict_sec_fetch_pow: !!s.waf_strict_sec_fetch_pow,
+          waf_cloudflare_proxy_trust_mode: (s.waf_cloudflare_proxy_trust_mode === 'enabled' || s.waf_cloudflare_proxy_trust_mode === 'auto_detected') ? s.waf_cloudflare_proxy_trust_mode : 'disabled',
+          waf_cloudflare_origin_secret: s.waf_cloudflare_origin_secret || '',
+          has_cloudflare_origin_secret: Boolean(s.has_cloudflare_origin_secret || s.waf_cloudflare_origin_secret),
+          trusted_proxy_ips: s.trusted_proxy_ips || '',
           waf_nextgen_checkout_skimmer_enabled: s.waf_nextgen_checkout_skimmer_enabled !== false,
           waf_nextgen_modern_api_enabled: s.waf_nextgen_modern_api_enabled !== false,
         };
@@ -2308,8 +2320,10 @@ export const FirewallPage = ({
             cloudflare_api_token: cfToken.trim() || undefined,
             cloudflare_zone_id: resolvedZoneId,
             cloudflare_auto_sync_bans: true,
+            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
+        setWafSettings(prev => ({ ...prev, waf_cloudflare_proxy_trust_mode: 'enabled' }));
         await loadCloudflareData();
       }
     } catch (err: any) {
@@ -2686,6 +2700,9 @@ export const FirewallPage = ({
       });
 
       if (res && res.success) {
+        if (explicitValue !== undefined) {
+          setWafSettings(prev => ({ ...prev, [key]: valToSave }));
+        }
         setSavedSingleRuleSuccess(prev => ({ ...prev, [key]: true }));
         showFirewallNotice('success', `Rule "${key}" updated successfully.`);
         setTimeout(() => {
@@ -2716,7 +2733,14 @@ export const FirewallPage = ({
 
       if (res && res.success) {
         if (res.settings) {
-          setWafSettings(prev => ({ ...prev, ...updates, waf_contact_support_url: res.settings.waf_contact_support_url ?? updates.waf_contact_support_url ?? prev.waf_contact_support_url }));
+          setWafSettings(prev => ({
+            ...prev,
+            ...updates,
+            waf_contact_support_url: res.settings.waf_contact_support_url ?? updates.waf_contact_support_url ?? prev.waf_contact_support_url,
+            waf_cloudflare_proxy_trust_mode: res.settings.waf_cloudflare_proxy_trust_mode ?? updates.waf_cloudflare_proxy_trust_mode ?? prev.waf_cloudflare_proxy_trust_mode,
+            waf_cloudflare_origin_secret: res.settings.waf_cloudflare_origin_secret !== undefined ? res.settings.waf_cloudflare_origin_secret : prev.waf_cloudflare_origin_secret,
+            has_cloudflare_origin_secret: res.settings.has_cloudflare_origin_secret !== undefined ? Boolean(res.settings.has_cloudflare_origin_secret) : prev.has_cloudflare_origin_secret,
+          }));
         }
         const savedFlags: Record<string, boolean> = {};
         Object.keys(updates).forEach((k) => {
@@ -8885,7 +8909,7 @@ export const FirewallPage = ({
 
               <div className="webcare-firewall-callout" style={{ fontSize: '11px', padding: '10px 12px' }}>
                 <strong style={{ display: 'block', marginBottom: '2px', color: 'var(--webcare-text-primary, #0f172a)' }}>Pro-Tip:</strong>
-                When Cloudflare is active, WebCare Firewall automatically inspects <code>CF-Connecting-IP</code> instead of the proxy peer.
+                When Cloudflare Proxy Trust Mode is set to <strong>Enabled (Verified Cloudflare IPs)</strong>, WebCare Firewall resolves real visitor IPs from verified <code>CF-Connecting-IP</code> headers instead of logging Cloudflare edge IPs.
               </div>
             </div>
 
@@ -9003,6 +9027,92 @@ export const FirewallPage = ({
               isSaved={!!savedSingleRuleSuccess['waf_targeted_allowlist_rules']}
               activePluginSlugs={status?.active_plugin_slugs || []}
             />
+
+            {/* Reverse Proxy & Cloudflare Real-IP Trust */}
+            <div className="webcare-firewall-card" style={{ padding: '20px' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+                <h3 className="webcare-firewall-section-title" style={{ fontSize: '16px', display: 'flex', alignItems: 'center', gap: '8px', margin: 0 }}>
+                  <Server size={18} color="#4f46e5" /> Reverse Proxy &amp; Cloudflare Real-IP Trust
+                </h3>
+                <button
+                  type="button"
+                  className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_cloudflare_proxy_trust_mode'] || savedSingleRuleSuccess['trusted_proxy_ips'] ? 'is-saved' : ''}`}
+                  onClick={() => handleSaveRuleGroup({
+                    waf_cloudflare_proxy_trust_mode: wafSettings.waf_cloudflare_proxy_trust_mode,
+                    waf_cloudflare_origin_secret: wafSettings.waf_cloudflare_origin_secret,
+                    trusted_proxy_ips: wafSettings.trusted_proxy_ips,
+                  }, 'waf_cloudflare_proxy_trust_mode', 'Reverse Proxy & Cloudflare IP Trust')}
+                  disabled={savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode' || savingSingleRuleKey === 'trusted_proxy_ips'}
+                >
+                  {savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode' || savingSingleRuleKey === 'trusted_proxy_ips' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_cloudflare_proxy_trust_mode'] ? <Check size={11} /> : <Save size={11} />)}
+                  {savedSingleRuleSuccess['waf_cloudflare_proxy_trust_mode'] ? 'Saved' : 'Save Settings'}
+                </button>
+              </div>
+
+              <p className="webcare-firewall-section-desc" style={{ marginBottom: '16px', fontSize: '12px', lineHeight: 1.5 }}>
+                Controls when forwarded client IP headers (<code>CF-Connecting-IP</code>, <code>X-Forwarded-For</code>, <code>X-Real-IP</code>) are trusted to restore each visitor&apos;s real IP address for firewall logs, crawler verification, and rate limiting.
+              </p>
+
+              <div style={{ marginBottom: '14px' }}>
+                <label htmlFor="waf_cloudflare_proxy_trust_mode" style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '6px' }}>
+                  Cloudflare Proxy Trust Mode
+                </label>
+                <select
+                  id="waf_cloudflare_proxy_trust_mode"
+                  value={wafSettings.waf_cloudflare_proxy_trust_mode}
+                  onChange={(e) => setWafSettings({
+                    ...wafSettings,
+                    waf_cloudflare_proxy_trust_mode: e.target.value as 'disabled' | 'auto_detected' | 'enabled'
+                  })}
+                  className="webcare-firewall-select"
+                  style={{ width: '100%', padding: '8px 12px', fontSize: '12.5px', borderRadius: '6px' }}
+                >
+                  <option value="disabled">Disabled — Fail-Closed (Use Raw Connection Peer IP)</option>
+                  <option value="auto_detected">Auto-Detected (Restore When CF-Ray / CF-Connecting-IP Arrives From Cloudflare CIDRs)</option>
+                  <option value="enabled">Enabled (Verified Cloudflare IPs)</option>
+                </select>
+                <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
+                  Use <strong>Enabled (Verified Cloudflare IPs)</strong> when your site runs behind Cloudflare&apos;s proxy so legitimate search/AI crawlers and visitors resolve to their real IPs rather than Cloudflare edge Anycast IPs.
+                </span>
+              </div>
+
+              <div style={{ marginBottom: '14px' }}>
+                <label htmlFor="waf_cloudflare_origin_secret" style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '6px' }}>
+                  Cloudflare Origin Pull Secret (Optional)
+                </label>
+                <input
+                  id="waf_cloudflare_origin_secret"
+                  type="password"
+                  autoComplete="new-password"
+                  value={wafSettings.waf_cloudflare_origin_secret}
+                  onChange={(e) => setWafSettings({ ...wafSettings, waf_cloudflare_origin_secret: e.target.value })}
+                  placeholder={wafSettings.has_cloudflare_origin_secret ? 'Configured in SecretVault — leave unchanged or enter new secret' : 'Optional shared secret validated against X-Origin-Secret / CF-Origin-Secret'}
+                  className="webcare-firewall-input"
+                  style={{ width: '100%', padding: '8px 12px', fontSize: '12px', borderRadius: '6px' }}
+                />
+                <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
+                  If set, requests from Cloudflare CIDRs must also present a matching <code>X-Origin-Secret</code> or <code>CF-Origin-Secret</code> Transform Rule header before trusting <code>CF-Connecting-IP</code>.
+                </span>
+              </div>
+
+              <div>
+                <label htmlFor="trusted_proxy_ips" style={{ display: 'block', fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '6px' }}>
+                  Trusted Reverse Proxy IPs / CIDRs (Nginx, Load Balancers)
+                </label>
+                <textarea
+                  id="trusted_proxy_ips"
+                  rows={3}
+                  value={wafSettings.trusted_proxy_ips}
+                  onChange={(e) => setWafSettings({ ...wafSettings, trusted_proxy_ips: e.target.value })}
+                  placeholder="e.g. 10.0.0.0/8&#10;192.168.10.25"
+                  className="webcare-firewall-textarea"
+                  style={{ width: '100%', padding: '8px 12px', fontFamily: 'monospace', fontSize: '12px' }}
+                />
+                <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
+                  Only explicit upstream proxy CIDRs listed here are permitted to supply <code>X-Forwarded-For</code> / <code>X-Real-IP</code> headers.
+                </span>
+              </div>
+            </div>
           </div>
         </div>
       </div>
@@ -9403,6 +9513,28 @@ export const FirewallPage = ({
               </button>
             </div>
           </div>
+
+          {/* Cloudflare Proxy Real-IP Restoration Notice */}
+          {cfStatus?.configured && wafSettings.waf_cloudflare_proxy_trust_mode === 'disabled' && (
+            <div className="webcare-firewall-callout" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', padding: '14px 18px', borderLeft: '4px solid #d97706' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 320px' }}>
+                <AlertTriangle size={18} color="#d97706" style={{ flexShrink: 0 }} />
+                <div style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                  <strong>Cloudflare Proxy Trust Mode is disabled:</strong> Visitor logs and crawler checks may see shared Cloudflare edge IPs instead of each visitor&apos;s real <code>CF-Connecting-IP</code>.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="webcare-btn webcare-btn-primary"
+                onClick={() => handleSaveSingleRule('waf_cloudflare_proxy_trust_mode', 'enabled')}
+                disabled={savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode'}
+                style={{ fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+              >
+                {savingSingleRuleKey === 'waf_cloudflare_proxy_trust_mode' ? <Loader2 size={13} className="webcare-spin-icon" /> : <CheckCircle2 size={13} />}
+                <span>Enable Cloudflare Proxy Trust</span>
+              </button>
+            </div>
+          )}
 
           {/* Inline Cloudflare Configuration Drawer in Firewall Page */}
           {showInlineCfConfig && (

@@ -1455,15 +1455,17 @@ final class SystemController extends AbstractApiController {
                 }
 
                 if (!empty($cf_zone)) {
-                    $firewall_payload['cloudflare_enabled']        = true;
-                    $firewall_payload['cloudflare_api_token']      = $cf_token;
-                    $firewall_payload['cloudflare_zone_id']        = $cf_zone;
-                    $firewall_payload['cloudflare_auto_sync_bans'] = true;
+                    $firewall_payload['cloudflare_enabled']              = true;
+                    $firewall_payload['cloudflare_api_token']            = $cf_token;
+                    $firewall_payload['cloudflare_zone_id']              = $cf_zone;
+                    $firewall_payload['cloudflare_auto_sync_bans']       = true;
+                    $firewall_payload['waf_cloudflare_proxy_trust_mode'] = 'enabled';
                 }
             } elseif (!empty($params['cloudflare']['zone_id'])) {
-                $firewall_payload['cloudflare_enabled']        = true;
-                $firewall_payload['cloudflare_zone_id']        = sanitize_text_field($params['cloudflare']['zone_id']);
-                $firewall_payload['cloudflare_auto_sync_bans'] = true;
+                $firewall_payload['cloudflare_enabled']              = true;
+                $firewall_payload['cloudflare_zone_id']              = sanitize_text_field($params['cloudflare']['zone_id']);
+                $firewall_payload['cloudflare_auto_sync_bans']       = true;
+                $firewall_payload['waf_cloudflare_proxy_trust_mode'] = 'enabled';
             }
 
             // 6. Scheduled Scan Frequency & Advanced Engine Settings

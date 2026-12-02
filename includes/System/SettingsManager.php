@@ -2483,6 +2483,9 @@ class SettingsManager {
             $clean['cloudflare_enabled']   = false;
             $clean['cloudflare_api_token'] = '';
             $clean['cloudflare_zone_id']   = '';
+            if (!array_key_exists('waf_cloudflare_proxy_trust_mode', $input)) {
+                $clean['waf_cloudflare_proxy_trust_mode'] = 'disabled';
+            }
         } else {
             $is_masked_token                    = $in_cf_token === '' || strpos($in_cf_token, '••') !== false;
             $old_cf_token_val                   = \WebCareProScanner\Security\SecretVault::decrypt($current['cloudflare_api_token'] ?? '');
@@ -2502,6 +2505,17 @@ class SettingsManager {
             $clean['cloudflare_zone_id']        = ($zone_id_val === $old_zone_id_val && !empty($current['cloudflare_zone_id']))
                 ? $current['cloudflare_zone_id']
                 : (!empty($zone_id_val) ? \WebCareProScanner\Security\SecretVault::encrypt($zone_id_val) : '');
+
+            // Automatically enable Cloudflare proxy trust when integrating/enabling Cloudflare unless the admin explicitly set a mode in this save
+            $cf_newly_connected = !empty($clean['cloudflare_enabled'])
+                && (empty($current['cloudflare_enabled']) || (!$is_masked_token && $cf_token_val !== '') || (!$is_masked_zone && $zone_id_val !== ''));
+            if (
+                $cf_newly_connected
+                && !array_key_exists('waf_cloudflare_proxy_trust_mode', $input)
+                && ($clean['waf_cloudflare_proxy_trust_mode'] ?? 'disabled') === 'disabled'
+            ) {
+                $clean['waf_cloudflare_proxy_trust_mode'] = 'enabled';
+            }
         }
 
         if (!empty($clean['cloudflare_enabled'])) {
@@ -2826,7 +2840,7 @@ class SettingsManager {
                 }
             }
 
-            // Recompile Preload Micro-WAF when whitelist, blocklist, or WAF operating mode changes
+            // Recompile Preload Micro-WAF when whitelist, blocklist, proxy trust, or WAF operating mode changes
             $preload_sync_keys = [
                 'waf_enabled',
                 'waf_mode',
@@ -2836,6 +2850,10 @@ class SettingsManager {
                 'waf_blocked_ips',
                 'waf_block_threat_intel_ips',
                 'waf_trusted_proxies',
+                'trusted_proxy_ips',
+                'cloudflare_enabled',
+                'waf_cloudflare_proxy_trust_mode',
+                'waf_cloudflare_origin_secret',
             ];
             if (
                 !empty(array_intersect(array_keys($diff), $preload_sync_keys))
@@ -2932,6 +2950,9 @@ class SettingsManager {
             'waf_enabled'                      => 'Web Application Firewall (WAF) Master Switch',
             'waf_mode'                         => 'Web Application Firewall (WAF) Mode',
             'waf_blocked_ips'                  => 'Custom Blocked IP List',
+            'waf_cloudflare_proxy_trust_mode'  => 'Cloudflare Proxy Trust Mode',
+            'waf_cloudflare_origin_secret'     => 'Cloudflare Origin Pull Secret',
+            'trusted_proxy_ips'                => 'Trusted Reverse Proxy CIDRs',
         ];
 
         if (isset($map[$key])) {

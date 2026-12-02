@@ -358,6 +358,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [cfStatus, setCfStatus] = useState<any>(null);
+  const [enablingCfTrust, setEnablingCfTrust] = useState<boolean>(false);
 
   useEffect(() => {
     const handleMoreClickOutside = (e: MouseEvent) => {
@@ -1818,6 +1819,58 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           </div>
         </div>
       </div>
+
+      {cfStatus?.configured && cfStatus?.proxy_trust_mode === 'disabled' && (
+        <div
+          className="webcare-firewall-callout"
+          style={{
+            marginTop: '14px',
+            padding: '12px 16px',
+            borderLeft: '4px solid #d97706',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '12px',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: '1 1 320px' }}>
+            <AlertTriangle size={18} color="#d97706" style={{ flexShrink: 0 }} />
+            <div style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+              <strong>Cloudflare Proxy Trust Mode is disabled:</strong> Logs and crawler verification may show Cloudflare edge IPs instead of each visitor&apos;s real <code>CF-Connecting-IP</code>.
+            </div>
+          </div>
+          <button
+            type="button"
+            className="webcare-btn webcare-btn-primary"
+            disabled={enablingCfTrust}
+            onClick={async () => {
+              try {
+                setEnablingCfTrust(true);
+                const res = await apiRequest({
+                  path: '/firewall/save-rule',
+                  method: 'POST',
+                  data: { key: 'waf_cloudflare_proxy_trust_mode', value: 'enabled' },
+                });
+                if (res && res.success) {
+                  setCfStatus((prev: any) => (prev ? { ...prev, proxy_trust_mode: 'enabled' } : prev));
+                  setActionMessage({ type: 'success', text: 'Cloudflare Proxy Trust Mode enabled — incoming requests now resolve real visitor IPs from CF-Connecting-IP.' });
+                } else {
+                  setActionMessage({ type: 'error', text: res?.message || 'Failed to enable Cloudflare Proxy Trust Mode.' });
+                }
+              } catch (err: any) {
+                setActionMessage({ type: 'error', text: err?.message || 'Failed to enable Cloudflare Proxy Trust Mode.' });
+              } finally {
+                setEnablingCfTrust(false);
+              }
+            }}
+            style={{ fontSize: '12.5px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+          >
+            {enablingCfTrust ? <Loader2 size={13} className="webcare-spin-icon" /> : <CheckCircle2 size={13} />}
+            <span>Enable Real Visitor IP Restoration</span>
+          </button>
+        </div>
+      )}
 
       {/* Navigation Sub-Tabs & Dropdown (Synchronized with Firewall Page) */}
       <div className="webcare-tabs-bar" style={{ alignItems: 'center', position: 'relative', marginTop: '16px', marginBottom: '16px' }}>

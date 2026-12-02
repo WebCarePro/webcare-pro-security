@@ -542,4 +542,80 @@ final class WafLiveTelemetryHardeningTest extends TestCase {
             delete_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_BAN_QUEUE);
         }
     }
+
+    public function testCloudflareConnectAutoEnablesProxyTrustRestoresCrawlerCidrAndLogs429ForChallengedEvents(): void {
+        $origServer = $_SERVER;
+        $tmpLogDir  = sys_get_temp_dir() . '/wcp_cf_trust_' . uniqid('', true);
+        mkdir($tmpLogDir, 0775, true);
+        \WebCareProScanner\Firewall\WafFileLogger::$custom_storage_dir = $tmpLogDir;
+
+        try {
+            // 1. Fresh install defaults to fail-closed disabled proxy trust
+            SettingsManager::save_settings([
+                'waf_enabled'                     => true,
+                'cloudflare_enabled'              => false,
+                'waf_cloudflare_proxy_trust_mode' => 'disabled',
+            ]);
+            SettingsManager::reset_settings_cache();
+
+            // 2. Enabling Cloudflare integration without explicit trust override automatically switches proxy trust to 'enabled'
+            $connected = SettingsManager::save_settings([
+                'cloudflare_enabled'        => true,
+                'cloudflare_api_token'      => 'cf-test-token-value',
+                'cloudflare_zone_id'        => 'zone-test-123456',
+                'cloudflare_auto_sync_bans' => true,
+            ]);
+            $this->assertIsArray($connected);
+            $this->assertSame('enabled', $connected['waf_cloudflare_proxy_trust_mode'] ?? null);
+
+            // 3. Verified Meta crawler arriving via Cloudflare POP IP now resolves CF-Connecting-IP (AS32934) and bypasses WAF-SEC-FETCH-POW
+            $_SERVER['REMOTE_ADDR']           = '104.16.0.10';
+            $_SERVER['HTTP_CF_RAY']           = '9a1122334455-DFW';
+            $_SERVER['HTTP_CF_CONNECTING_IP'] = '57.141.0.25';
+            $_SERVER['HTTPS']                 = 'on';
+            $_SERVER['SERVER_PORT']           = '443';
+            $_SERVER['REQUEST_METHOD']        = 'GET';
+            $_SERVER['REQUEST_URI']           = '/testimonial/sample-entry/';
+            $_SERVER['HTTP_USER_AGENT']       = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36 (compatible; meta-webindexer/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler))';
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::reset_client_ip_cache();
+
+            $this->assertSame('57.141.0.25', \WebCareProScanner\Firewall\Core\ClientIpResolver::get_client_ip());
+            $proto = new \WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator();
+            $this->assertNull($proto->evaluate_runtime_request(RequestContext::from_globals()));
+
+            // 4. Disconnecting Cloudflare resets proxy trust to 'disabled' and logs HTTP 429 on challenged events
+            $disconnected = SettingsManager::save_settings([
+                'cloudflare_disconnect' => true,
+            ]);
+            $this->assertIsArray($disconnected);
+            $this->assertSame('disabled', $disconnected['waf_cloudflare_proxy_trust_mode'] ?? null);
+
+            $_SERVER['REMOTE_ADDR'] = '198.51.100.199';
+            unset($_SERVER['HTTP_CF_RAY'], $_SERVER['HTTP_CF_CONNECTING_IP']);
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::reset_client_ip_cache();
+
+            \WebCareProScanner\Firewall\WafFileLogger::log_incident([
+                'id'          => 'WAF-SEC-FETCH-POW',
+                'name'        => 'Protocol Anomaly Defense',
+                'category'    => 'Protocol Anomaly Defense',
+                'description' => 'WebCrypto challenge test',
+            ], 'challenged');
+            $q = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => '198.51.100.199'], 5, 0);
+            $this->assertCount(1, $q['logs']);
+            $this->assertSame(429, $q['logs'][0]['http_status_code'] ?? null);
+        } finally {
+            $_SERVER = $origServer;
+            \WebCareProScanner\Firewall\Core\ClientIpResolver::reset_cache();
+            FirewallEngine::reset_client_ip_cache();
+            \WebCareProScanner\Firewall\WafFileLogger::$custom_storage_dir = null;
+            if (is_dir($tmpLogDir)) {
+                foreach (glob($tmpLogDir . '/*') ?: [] as $f) {
+                    @unlink($f);
+                }
+                @rmdir($tmpLogDir);
+            }
+        }
+    }
 }

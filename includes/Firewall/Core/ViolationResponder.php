@@ -84,10 +84,14 @@ final class ViolationResponder {
         $status_code = 403;
         if ($action === 'detected' || $action === 'bypassed' || $action === 'allowed' || $action === 'monitored') {
             $status_code = 200;
+        } elseif ($action === 'challenged') {
+            $status_code = (!empty($rule['status_code']) && is_numeric($rule['status_code'])) ? (int) $rule['status_code'] : 429;
         } elseif (isset($rule['category']) && $rule['category'] === '404 Scanner Rate Limit') {
             $status_code = 404;
         } elseif (isset($rule['category']) && (stripos($rule['category'], 'method') !== false || stripos($rule['description'] ?? '', 'method') !== false)) {
             $status_code = 405;
+        } elseif (!empty($rule['status_code']) && is_numeric($rule['status_code'])) {
+            $status_code = (int) $rule['status_code'];
         }
         $category = sanitize_key($rule['category'] ?? 'general_defense');
 
