@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Server-Origin Hairpin Exemption Behind Trusted Proxy/Cloudflare (`ClientIpResolver.php`):
+  * Updated `ClientIpResolver::is_server_origin_or_loopback()` so when a request traverses a verified `trusted_cf` or `trusted_proxy` peer and resolves to the host server's own public OS interface IPv4/IPv6 (non-private, non-loopback), it is recognized as a legitimate server-origin call (preventing `WAF-EXTERNAL-CRON-BLOCK` 403 blocks on `wp-cron.php` hairpin requests while still failing closed on untrusted proxies and spoofed `127.0.0.1`/`::1`).
 - Eliminated Duplicate Background Scan Loopback Worker Storm (`ScanBackgroundWorker.php`):
   * Removed recursive `dispatch_deferred_tick()` re-spawning from the `scan_lock_conflict` branch and relaxed the passive WP-Cron safety-net continuation to 12s so yielded duplicate workers exit cleanly instead of colliding with the active worker.
   * Added a 3-second `FastLocalStore::increment('scan_loopback_debounce', (string) $scan_id, 3)` debounce in `trigger_loopback_tick()` to prevent concurrent loopback POSTs firing milliseconds apart.

@@ -796,8 +796,22 @@ class ClientIpResolver {
             self::get_client_ip();
         }
 
-        // Unconfigured proxies or proxied traffic must never inherit loopback WAF exemptions
-        if (self::has_proxy_forwarding_headers() || in_array(self::$proxy_trust_state, ['unconfigured_proxy', 'unverified_cf', 'trusted_cf', 'trusted_proxy'], true)) {
+        // Trusted Cloudflare / configured reverse proxy: allow verified public host-interface IPs
+        // (e.g., server's own public IPv4/IPv6 hairpinning through Cloudflare for wp-cron.php),
+        // while never allowing loopback/private IPs (127.0.0.1, ::1) or untrusted proxy headers.
+        if (in_array(self::$proxy_trust_state, ['trusted_cf', 'trusted_proxy'], true)) {
+            $normalized_ip = $ip;
+            if (stripos($normalized_ip, '::ffff:') === 0) {
+                $mapped_v4 = substr($normalized_ip, 7);
+                if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                    $normalized_ip = $mapped_v4;
+                }
+            }
+            return filter_var($normalized_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+        }
+
+        // Unconfigured proxies or untrusted proxied traffic must never inherit loopback WAF exemptions
+        if (self::has_proxy_forwarding_headers() || in_array(self::$proxy_trust_state, ['unconfigured_proxy', 'unverified_cf'], true)) {
             return false;
         }
 
