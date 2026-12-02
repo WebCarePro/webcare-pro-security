@@ -173,6 +173,9 @@ final class ScanBackgroundWorker {
         }
 
         $ajax_url = admin_url('admin-ajax.php');
+        if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($ajax_url)) {
+            return new \WP_Error('webcare_privacy_blocked', __('Self-loopback dispatch refused: target URL is not same-origin.', 'webcare-pro-security'));
+        }
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
 
         // Scope WordPress HTTP safe-URL filters strictly to our exact own admin-ajax.php URL because wp_safe_remote_post()
@@ -641,6 +644,12 @@ final class ScanBackgroundWorker {
         $conflict_waits = 0;
 
         while ($slices < $max_slices && (microtime(true) - $start_time) < $slice_budget) {
+            if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
+                \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
+                    break;
+                }
+            }
             if ($slices > 0 && ($slice_budget - (microtime(true) - $start_time)) < 4.0) {
                 break;
             }

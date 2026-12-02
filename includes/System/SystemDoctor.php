@@ -261,21 +261,23 @@ final class SystemDoctor {
                     $rel_dir = ltrim(substr($log_storage_dir_norm, strlen($site_abspath_norm)), '/\\');
                     $probe_url = home_url('/' . $rel_dir . '/' . $probe_filename);
 
-                    $probe_res = function_exists('wp_safe_remote_get')
-                        ? wp_safe_remote_get($probe_url, [
-                            'timeout'     => 5,
-                            'redirection' => 0,
-                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                            'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                            'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                        ])
-                        : (function_exists('wp_remote_get') ? wp_remote_get($probe_url, [
-                            'timeout'     => 5,
-                            'redirection' => 0,
-                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                            'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                            'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                        ]) : null);
+                    $probe_res = !\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($probe_url)
+                        ? new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.')
+                        : (function_exists('wp_safe_remote_get')
+                            ? wp_safe_remote_get($probe_url, [
+                                'timeout'     => 5,
+                                'redirection' => 0,
+                                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                                'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                                'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
+                            ])
+                            : (function_exists('wp_remote_get') ? wp_remote_get($probe_url, [
+                                'timeout'     => 5,
+                                'redirection' => 0,
+                                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                                'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                                'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
+                            ]) : null));
 
                     if (!is_wp_error($probe_res)) {
                         $probe_code = (int) wp_remote_retrieve_response_code($probe_res);
@@ -697,15 +699,17 @@ final class SystemDoctor {
                     : strlen($site_abspath_norm);
                 $rel_script = ltrim(substr($compiled_norm, $prefix_len), '/\\');
                 $script_url = home_url('/' . $rel_script);
-                $http_res   = function_exists('wp_safe_remote_get')
-                    ? wp_safe_remote_get($script_url, [
-                        'timeout'     => 3,
-                        'redirection' => 0,
-                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                        'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                        'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                    ])
-                    : null;
+                $http_res   = !\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($script_url)
+                    ? new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.')
+                    : (function_exists('wp_safe_remote_get')
+                        ? wp_safe_remote_get($script_url, [
+                            'timeout'     => 3,
+                            'redirection' => 0,
+                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                            'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                            'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
+                        ])
+                        : null);
                 if ($http_res && !is_wp_error($http_res)) {
                     $probe_http_code = (int) wp_remote_retrieve_response_code($http_res);
                 }

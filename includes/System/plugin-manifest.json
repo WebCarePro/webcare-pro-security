@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T20:47:37.472Z",
+  "generated_at": "2026-12-02T21:06:28.936Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -424,12 +424,12 @@
       "size": 25364
     },
     "includes/Core/PolicyManager.php": {
-      "sha256": "048b235fac5689f34057a2385515ed23e114812747a2feae63c85a074f336404",
-      "size": 18235
+      "sha256": "4bfa369340d018c7ca535d928f498e8568e810b7a8901a9b45c1601bf3ee7039",
+      "size": 19673
     },
     "includes/Core/PrivacyGate.php": {
-      "sha256": "418f3cd372868f0864258d88c94cba82f1d013d95afc55c298f5ac1750fff1ee",
-      "size": 31623
+      "sha256": "808e9d6cf514a1639353c4a8334d7db063e27b6e3b202c670308f59bf1338fdc",
+      "size": 31371
     },
     "includes/Core/RouteClassifier.php": {
       "sha256": "b3596bc6bb88c770721718d196bf436409ffea5dd57164399f323fa188276dbd",
@@ -548,8 +548,8 @@
       "size": 33569
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
-      "sha256": "ea42cdeb1c7f055d05909bdf422dfe8a2846164bc1b31def75400f3ca55a9f00",
-      "size": 103330
+      "sha256": "ebee82044bfbb06014f412535a481e40abafa876329fc47f1a4274a5a2e9fc4e",
+      "size": 103501
     },
     "includes/Firewall/CAF/CloudflareSlotOptimizer.php": {
       "sha256": "e8e85a37e7ec33fd3973c4df83da0487a8c3d6a62b7b8715fca3fb623821d3df",
@@ -652,8 +652,8 @@
       "size": 61859
     },
     "includes/Firewall/Core/WafVaultManager.php": {
-      "sha256": "daa5374cba1466ffdfefe4719a4b00276cc09e0b2b59a2487147dc8e3323ebe9",
-      "size": 33960
+      "sha256": "639f92997acdc391b66c43bca5b8034671bf27b357469166ab0ea0bcc0072b91",
+      "size": 34173
     },
     "includes/Firewall/CustomCrawlerRegistry.php": {
       "sha256": "0de02bc5fe172798130016bb05049f3f63c98c63e56683be692b9ecf72188e38",
@@ -688,8 +688,8 @@
       "size": 13684
     },
     "includes/Firewall/DistributedVelocityShield.php": {
-      "sha256": "67be050e12b2d4c56f1797576ae51c94822df8b3285c7d6f6481b7b102bb576d",
-      "size": 74775
+      "sha256": "c06d15ea792d65cc5cbf940933bb551535bc5a5185bd22181875b728b1491bad",
+      "size": 74043
     },
     "includes/Firewall/DomainReputationMonitor.php": {
       "sha256": "89f12173f141491467097211f8ef1b2d01725b8e41d5af4b7907a54c5a203df9",
@@ -796,8 +796,8 @@
       "size": 66211
     },
     "includes/Firewall/ServerSecurityEngine.php": {
-      "sha256": "26e2bfe32c243a5614c4c3c5b07485283a394e9f17bc32c4a5b4274604b84f4a",
-      "size": 41403
+      "sha256": "e9121dc987676ba83ea344b4e10517f323cd305fa2fd0aacfa62b999bb1d64b8",
+      "size": 42238
     },
     "includes/Firewall/ThreatIntelNetwork.php": {
       "sha256": "f5e377be23762a1dcae302dd81d0aeeb08c3ccda62b8bbc66a532652fd76090f",
@@ -952,8 +952,8 @@
       "size": 63064
     },
     "includes/Remediation/SurgicalDisinfector.php": {
-      "sha256": "10f2e4c773a3699db5454ddea78f64844dc3ad0e0d81ed904d87ddd0f3baa37a",
-      "size": 14945
+      "sha256": "f08d17a20cc266b99c43697647d74c478ea872779290372673dc0bf83b0dbc8e",
+      "size": 16788
     },
     "includes/Remediation/TransactionalRemediation.php": {
       "sha256": "55866e616d961d88fa83b1e801f7cd6b8f6604ef33b5e2de1eabf6d611a9d864",
@@ -972,8 +972,8 @@
       "size": 11696
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "7a9b1c7bc9713325d15d691181abaeb35eb2c183adfb74d8e06174dde902b4e8",
-      "size": 36274
+      "sha256": "ae849e7888ea637b8fb10820b57d3cbe96276e94085eb7ded47f3030031d03cd",
+      "size": 36917
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "8283da926d3297885db092b64cd48d4a06bad449b18b33967b11d0b0645ca603",
@@ -1148,8 +1148,8 @@
       "size": 224779
     },
     "includes/System/SystemDoctor.php": {
-      "sha256": "00f0541cd4860e18140902a1bc89e237ec021f6b0032ffa43f9b947901ac98e2",
-      "size": 63963
+      "sha256": "009cf0c4b0aae7acd4320cbaa8491ecfea10b11f625a92bbddb0c689d24fcded",
+      "size": 64444
     },
     "includes/System/SystemReadinessChecker.php": {
       "sha256": "18ff82f64e622f407d5c3067dd78541d6d7444fef5e5cd3f634e9516b939fb0c",

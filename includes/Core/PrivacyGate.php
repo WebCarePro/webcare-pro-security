@@ -371,14 +371,7 @@ final readonly class PrivacyGate {
             }
         }
 
-        if (!empty($_SERVER['HTTP_HOST']) && is_string($_SERVER['HTTP_HOST'])) {
-            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
-            $server_host = strtolower(trim(explode(':', $_SERVER['HTTP_HOST'])[0], '[]'));
-            if ($server_host !== '') {
-                $allowed_hosts[] = $server_host;
-            }
-        }
-
+        // Security invariant: NEVER trust spoofable $_SERVER['HTTP_HOST'] here — only canonical home_url()/site_url().
         $allowed_hosts = array_values(array_unique($allowed_hosts));
         if (in_array($target_host, $allowed_hosts, true)) {
             return true;

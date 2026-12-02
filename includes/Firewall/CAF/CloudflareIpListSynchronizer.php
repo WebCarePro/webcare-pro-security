@@ -561,7 +561,11 @@ class CloudflareIpListSynchronizer {
         if (class_exists(\WebCareProScanner\Scan\ScanBackgroundWorker::class)) {
             $resp = \WebCareProScanner\Scan\ScanBackgroundWorker::send_self_loopback_post($body, 4.0);
         } elseif (function_exists('wp_safe_remote_post')) {
-            $resp = wp_safe_remote_post(admin_url('admin-ajax.php'), [
+            $ajax_url = admin_url('admin-ajax.php');
+            if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($ajax_url)) {
+                return false;
+            }
+            $resp = wp_safe_remote_post($ajax_url, [
                 'timeout'     => 4.0,
                 'blocking'    => true,
                 'redirection' => 0,

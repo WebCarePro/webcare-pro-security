@@ -902,7 +902,7 @@ class DistributedVelocityShield {
                     'meta'   => [],
                 ];
             }
-            set_transient(self::TRANSIENT_CHECKOUT_EVENTS, $synthetic_events, 120);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('velocity_sim', self::TRANSIENT_CHECKOUT_EVENTS, $synthetic_events, 120);
             self::record_checkout_failure('198.51.100.99', 'Simulated threshold trigger');
         } else {
             // Generate 22 distinct synthetic residential IPs failing logins
@@ -914,7 +914,7 @@ class DistributedVelocityShield {
                     'meta'   => ['user' => 'admin_test_' . $i],
                 ];
             }
-            set_transient(self::TRANSIENT_AUTH_EVENTS, $synthetic_events, 120);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('velocity_sim', self::TRANSIENT_AUTH_EVENTS, $synthetic_events, 120);
             self::record_auth_failure('203.0.113.99', 'admin', 'Simulated threshold trigger');
         }
 
@@ -1318,26 +1318,8 @@ class DistributedVelocityShield {
         }
 
         // 2. Atomic flock(LOCK_SH) single-transaction file backend for non-Redis environments
-        // (APCu, Memcached, generic object cache, or no external cache)
+        // (Zero wp_options / transient reads on WAF hot path)
         $file_metrics = self::get_file_sliding_metrics($cache_key);
-
-        // Also check if legacy transient events were seeded (for backwards compatibility / unit tests)
-        $transient_events = get_transient($cache_key);
-        if (is_array($transient_events)) {
-            $cutoff = $now - self::SLIDING_WINDOW_SECONDS;
-            foreach ($transient_events as $te) {
-                if (is_array($te) && isset($te['time']) && $te['time'] >= $cutoff) {
-                    $file_metrics['count']++;
-                    $ip = (string) ($te['ip'] ?? '');
-                    if ($ip !== '') {
-                        $all_unique_ips[substr(md5($ip), 0, 12)] = true;
-                    }
-                }
-            }
-            if (!empty($all_unique_ips)) {
-                $file_metrics['unique_ips'] = max($file_metrics['unique_ips'], count($all_unique_ips));
-            }
-        }
 
         return $file_metrics;
     }

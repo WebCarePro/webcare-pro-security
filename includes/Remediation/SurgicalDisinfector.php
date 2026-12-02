@@ -32,17 +32,53 @@ final readonly class SurgicalDisinfector {
     private const int MAX_DISINFECT_BYTES = 524288; // 512 KB
 
     /**
+     * Verify that $file_path is a real regular file (not a symlink) strictly contained within ABSPATH
+     * and strictly outside the isolated WAF vault storage root.
+     */
+    public static function resolve_safe_target_path(string $file_path): ?string {
+        if ($file_path === '' || is_link($file_path) || !is_file($file_path) || !is_readable($file_path)) {
+            return null;
+        }
+
+        $real_file = realpath($file_path);
+        $real_root = defined('ABSPATH') ? realpath(ABSPATH) : false;
+        if ($real_file === false || $real_root === false) {
+            return null;
+        }
+
+        $norm_file = str_replace('\\', '/', $real_file);
+        $norm_root = rtrim(str_replace('\\', '/', $real_root), '/') . '/';
+        if (!str_starts_with($norm_file, $norm_root)) {
+            return null;
+        }
+
+        // Never permit disinfecting files inside the isolated WAF vault storage directory
+        $vault_root = PrivacyGate::resolve_storage_root();
+        if ($vault_root !== '') {
+            $real_vault = realpath($vault_root);
+            $norm_vault = rtrim(str_replace('\\', '/', $real_vault !== false ? $real_vault : $vault_root), '/') . '/';
+            if (str_starts_with($norm_file, $norm_vault)) {
+                return null;
+            }
+        }
+
+        return $real_file;
+    }
+
+    /**
      * Dry-run preview: analyze $file_path without modifying disk and return exact blocks to be stripped.
      *
      * @return array<string, mixed>
      */
     public static function preview(string $file_path): array {
-        if ($file_path === '' || !is_file($file_path) || !is_readable($file_path)) {
+        $safe_path = self::resolve_safe_target_path($file_path);
+        if ($safe_path === null) {
             return [
                 'success' => false,
-                'error'   => __('Target file does not exist or is not readable.', 'webcare-pro-security'),
+                'error'   => __('Target file must be a readable non-symlink file inside the WordPress installation root (outside the WAF vault).', 'webcare-pro-security'),
             ];
         }
+        $file_path = $safe_path;
 
         $size = @filesize($file_path);
         if (!is_int($size) || $size <= 0 || $size > self::MAX_DISINFECT_BYTES) {
@@ -113,6 +149,15 @@ final readonly class SurgicalDisinfector {
                 'error'   => __('Explicit owner confirmation is required before applying surgical disinfection.', 'webcare-pro-security'),
             ];
         }
+
+        $safe_path = self::resolve_safe_target_path($file_path);
+        if ($safe_path === null) {
+            return [
+                'success' => false,
+                'error'   => __('Target file must be a readable non-symlink file inside the WordPress installation root (outside the WAF vault).', 'webcare-pro-security'),
+            ];
+        }
+        $file_path = $safe_path;
 
         $preview = self::preview($file_path);
         if (empty($preview['success']) || empty($preview['cleanable'])) {

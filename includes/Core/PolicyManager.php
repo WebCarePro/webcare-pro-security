@@ -205,6 +205,27 @@ final class PolicyManager {
     ];
 
     /**
+     * Dynamic key-pattern safeguard catching any future secret/credential/webhook setting keys.
+     */
+    private const string DYNAMIC_SECRET_KEY_REGEX = '/(?:secret|token|api_key|password|private_key|webhook_url)/i';
+
+    /**
+     * Strip both static secret/destructive keys and any key matching dynamic secret patterns.
+     *
+     * @param array<string, mixed> $data
+     * @return array<string, mixed>
+     */
+    private static function strip_secret_and_destructive_keys(array $data): array {
+        $filtered = array_diff_key($data, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+        foreach (array_keys($filtered) as $key) {
+            if (preg_match(self::DYNAMIC_SECRET_KEY_REGEX, (string) $key) === 1) {
+                unset($filtered[$key]);
+            }
+        }
+        return $filtered;
+    }
+
+    /**
      * Whether the server owner has explicitly opted into full GitOps control via wp-config.php.
      */
     public static function is_full_control_enabled(): bool {
@@ -237,7 +258,7 @@ final class PolicyManager {
         $full_control = $full_control_override ?? self::is_full_control_enabled();
 
         if ($full_control) {
-            $sanitized = array_diff_key($overrides, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+            $sanitized = self::strip_secret_and_destructive_keys($overrides);
             // Air-gap constant always takes precedence
             if (defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
                 $sanitized['privacy_strict_local_mode'] = true;
@@ -274,7 +295,7 @@ final class PolicyManager {
             ? \WebCareProScanner\System\SettingsManager::get_settings()
             : []);
 
-        $portable = array_diff_key($raw, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+        $portable = self::strip_secret_and_destructive_keys($raw);
         ksort($portable);
 
         $encoded  = (string) json_encode($portable, JSON_UNESCAPED_SLASHES);
@@ -308,19 +329,32 @@ final class PolicyManager {
         $settings = $bundle['settings'];
         ksort($settings);
 
-        if (!empty($bundle['sha256']) && is_string($bundle['sha256'])) {
-            $expected = hash('sha256', (string) json_encode($settings, JSON_UNESCAPED_SLASHES));
-            if (!hash_equals($expected, strtolower(trim($bundle['sha256'])))) {
-                return [
-                    'success'        => false,
-                    'imported_count' => 0,
-                    'message'        => __('Policy bundle SHA-256 integrity verification failed.', 'webcare-pro-security'),
-                ];
-            }
+        // Mandatory 64-character hex SHA-256 integrity verification (never optional)
+        $provided_hash = isset($bundle['sha256']) && is_string($bundle['sha256']) ? strtolower(trim($bundle['sha256'])) : '';
+        if (preg_match('/^[a-f0-9]{64}$/', $provided_hash) !== 1) {
+            return [
+                'success'        => false,
+                'imported_count' => 0,
+                'message'        => __('Policy bundle is missing a valid 64-character SHA-256 integrity checksum.', 'webcare-pro-security'),
+            ];
         }
 
-        // Strip secret/destructive keys unconditionally on import
-        $safe = array_diff_key($settings, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+        $expected = hash('sha256', (string) json_encode($settings, JSON_UNESCAPED_SLASHES));
+        if (!hash_equals($expected, $provided_hash)) {
+            return [
+                'success'        => false,
+                'imported_count' => 0,
+                'message'        => __('Policy bundle SHA-256 integrity verification failed.', 'webcare-pro-security'),
+            ];
+        }
+
+        // Strip secret/destructive keys (static + dynamic regex) unconditionally on import
+        $safe = self::strip_secret_and_destructive_keys($settings);
+
+        // Enforce wp-config.php air-gap lock so an imported bundle can never weaken strict local mode
+        if (defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
+            $safe['privacy_strict_local_mode'] = true;
+        }
         if (class_exists(\WebCareProScanner\System\SettingsManager::class)) {
             $current = \WebCareProScanner\System\SettingsManager::get_settings();
             \WebCareProScanner\System\SettingsManager::save_settings(array_merge($current, $safe));
