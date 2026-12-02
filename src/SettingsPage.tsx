@@ -54,6 +54,7 @@ import { MCPAgentServiceCard } from './components/MCPAgentServiceCard';
 import { EmergencyContainmentCard } from './components/EmergencyContainmentCard';
 import { DoctorRescueCenter } from './components/DoctorRescueCenter';
 import { PluginConflictCheckerCard } from './components/PluginConflictCheckerCard';
+import { PrivacyControlCard } from './components/PrivacyControlCard';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
@@ -80,6 +81,17 @@ interface ScannerSettings {
   threat_intel_nvd_cve_enabled?: boolean;
   threat_intel_wpvulnerability_enabled?: boolean;
   threat_intel_public_cidr_enabled?: boolean;
+  privacy_strict_local_mode?: boolean;
+  privacy_allow_wp_org_checksums?: boolean;
+  privacy_allow_cve_bulk_feed?: boolean;
+  privacy_allow_wpvuln_lookup?: boolean;
+  privacy_allow_threat_intel_ip?: boolean;
+  privacy_allow_crawler_feeds?: boolean;
+  privacy_allow_hibp_range?: boolean;
+  privacy_allow_self_defense_manifest?: boolean;
+  privacy_allow_cloudflare_edge?: boolean;
+  privacy_allow_ai_byok?: boolean;
+  privacy_allow_user_webhooks?: boolean;
 
   slack_enabled?: boolean;
   slack_webhook_url?: string;
@@ -184,6 +196,7 @@ export type SettingsSubTab =
   | 'ai'
   | 'mcp'
   | 'performance'
+  | 'privacy'
   | 'import_export'
   | 'cleanup'
   | 'activity_logs'
@@ -254,6 +267,11 @@ const SETTINGS_TAB_DOCS: Record<SettingsSubTab, { slug: string; title: string; d
     slug: 'ai-forensics-mcp-server-and-wp-cli',
     title: 'Scanner Memory Safety Envelope & Batch Tuning',
     description: 'Adjust scan batch sizes, inter-batch yields, and upload scan policies to keep malware audits fast while preventing PHP memory exhaustion.',
+  },
+  privacy: {
+    slug: 'installation-and-system-requirements',
+    title: '100% Local Privacy & Outbound Network Gate',
+    description: 'Control Strict Local Mode (zero external connections by default), review per-channel opt-ins, and inspect the vault-only outbound audit ledger.',
   },
   import_export: {
     slug: 'ai-forensics-mcp-server-and-wp-cli',
@@ -544,6 +562,14 @@ const SETTINGS_CATEGORIES: SettingsCategoryGroup[] = [
     accentBorder: '#99f6e4',
     tabs: [
       {
+        id: 'privacy',
+        label: 'Privacy & Outbound Gate',
+        shortDesc: 'Strict Local Mode & zero-telemetry audit',
+        icon: Lock,
+        isNew: true,
+        getBadge: (s) => (s?.privacy_strict_local_mode !== false ? { text: '100% Local', bg: '#ecfdf5', color: '#047857' } : { text: 'Selective', bg: '#fffbeb', color: '#b45309' })
+      },
+      {
         id: 'performance',
         label: 'Engine & Performance',
         shortDesc: 'Batch limits & memory overrides',
@@ -600,6 +626,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       ai: 'ai',
       mcp: 'mcp',
       performance: 'performance',
+      privacy: 'privacy',
       'import-export': 'import_export',
       import_export: 'import_export',
       data: 'cleanup',
@@ -2184,6 +2211,16 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           ========================================================================= */}
       {activeSubTab === 'containment' && (
         <EmergencyContainmentCard apiRequest={apiRequest} />
+      )}
+
+      {activeSubTab === 'privacy' && settings && (
+        <PrivacyControlCard
+          apiRequest={apiRequest}
+          settings={settings as Record<string, any>}
+          onUpdateSetting={(key, value) =>
+            setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
+          }
+        />
       )}
 
       {/* =========================================================================

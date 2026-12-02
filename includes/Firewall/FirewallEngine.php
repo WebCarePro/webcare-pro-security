@@ -3425,6 +3425,9 @@ class FirewallEngine {
         $suffix = substr($hash, 5);
 
         $url = 'https://api.pwnedpasswords.com/range/' . $prefix;
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_HIBP_RANGE)) {
+            return false;
+        }
         $response = wp_safe_remote_get($url, [
             'timeout'   => 3,
             'sslverify' => true,

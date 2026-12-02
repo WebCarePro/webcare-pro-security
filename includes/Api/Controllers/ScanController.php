@@ -3151,6 +3151,9 @@ final class ScanController extends AbstractApiController {
                     $svn_urls[] = 'https://plugins.svn.wordpress.org/' . $enc_slug . '/trunk/readme.txt';
 
                     foreach ($svn_urls as $url) {
+                        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+                            continue;
+                        }
                         $response = function_exists('wp_safe_remote_get')
                             ? wp_safe_remote_get($url, ['timeout' => 4, 'sslverify' => true, 'headers' => ['User-Agent' => 'WordPress/' . get_bloginfo('version')]])
                             : false;
@@ -3196,6 +3199,9 @@ final class ScanController extends AbstractApiController {
                     $candidates[] = 'https://themes.svn.wordpress.org/' . $enc_theme . '/' . $enc_ver . '/changelog.txt';
                 }
                 foreach ($candidates as $url) {
+                    if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+                        continue;
+                    }
                     $response = function_exists('wp_safe_remote_get')
                         ? wp_safe_remote_get($url, ['timeout' => 4, 'sslverify' => true])
                         : false;

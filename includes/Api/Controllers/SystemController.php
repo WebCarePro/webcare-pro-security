@@ -59,6 +59,12 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/privacy/audit', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_privacy_audit'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/welcome/dismiss', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'dismiss_welcome_modal'],
@@ -2866,6 +2872,14 @@ final class SystemController extends AbstractApiController {
     public static function rollback_site_advisor_snapshot(\WP_REST_Request $request) {
         $result = \WebCareProScanner\Advisor\SiteAdvisorEngine::rollback();
         return rest_ensure_response($result);
+    }
+
+    /**
+     * GET /privacy/audit
+     * Returns the complete PrivacyGate audit report (Strict Local Mode state, channel catalog, and vault ledger).
+     */
+    public static function get_privacy_audit(\WP_REST_Request $request): \WP_REST_Response {
+        return rest_ensure_response(\WebCareProScanner\Core\PrivacyGate::get_privacy_audit_report());
     }
 
     /**

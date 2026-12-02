@@ -34,6 +34,9 @@ class PulseHealthCheck {
         $failure_details = [];
 
         foreach ($endpoints as $key => $ep) {
+            if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback((string) ($ep['url'] ?? ''))) {
+                continue;
+            }
             $start = microtime(true);
             $res = wp_remote_get($ep['url'], [
                 'timeout'     => 6,

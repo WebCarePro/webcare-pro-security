@@ -63,6 +63,10 @@ class ChecksumProvider {
         }
 
         $url = "https://api.wordpress.org/core/checksums/1.0/?version={$version}&locale={$locale}";
+
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return null;
+        }
         
         $response = wp_remote_get($url, ['timeout' => 15]);
         
@@ -113,6 +117,10 @@ class ChecksumProvider {
         }
 
         $url = "https://downloads.wordpress.org/plugin-checksums/{$plugin_slug}/{$version}.json";
+
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return null;
+        }
         
         $response = wp_remote_get($url, [
             'timeout'   => 4,
@@ -186,6 +194,9 @@ class ChecksumProvider {
 
         // 1. Fetch exact theme version zip from WordPress.org to extract pristine release manifest
         $url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return null;
+        }
         $response = wp_remote_head($url, ['timeout' => 4, 'sslverify' => true]);
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             if (class_exists('\ZipArchive')) {

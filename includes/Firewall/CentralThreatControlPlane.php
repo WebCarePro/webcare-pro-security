@@ -165,6 +165,10 @@ final class CentralThreatControlPlane {
             $headers['If-Modified-Since'] = $cached_mod;
         }
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed(self::CISA_KEV_FEED_URL, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
+            return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+        }
+
         $response = wp_safe_remote_get(self::CISA_KEV_FEED_URL, [
             'timeout'    => 15,
             'user-agent' => 'WebCare-Pro-Security',
@@ -276,6 +280,10 @@ final class CentralThreatControlPlane {
             'lastModEndDate'   => $end_clean,
             'resultsPerPage'   => 50,
         ], self::NVD_CVE_FEED_URL);
+
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
+            return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+        }
 
         $response = wp_safe_remote_get($url, [
             'timeout'    => 15,

@@ -1,0 +1,330 @@
+import { useState, useEffect, useCallback } from '@wordpress/element';
+import {
+  ShieldCheck,
+  Lock,
+  Globe,
+  RefreshCw,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  EyeOff,
+  Loader2,
+} from 'lucide-react';
+
+interface PrivacyChannel {
+  id: string;
+  label: string;
+  setting_key: string;
+  enabled: boolean;
+  opt_in_saved: boolean;
+  hosts: string[];
+  allow_custom_https_host: boolean;
+  disclosure: string;
+  risk_level: 'low' | 'moderate' | 'elevated';
+  last_contact_timestamp: number | null;
+}
+
+interface PrivacyLedgerEvent {
+  timestamp: number;
+  channel: string;
+  host: string;
+  allowed: boolean;
+  reason: string;
+}
+
+interface PrivacyAuditReport {
+  strict_local_mode: boolean;
+  constant_locked: boolean;
+  storage_path: string;
+  summary: {
+    total_events: number;
+    allowed_events: number;
+    blocked_events: number;
+    active_channels: number;
+  };
+  channels: PrivacyChannel[];
+  recent_events: PrivacyLedgerEvent[];
+}
+
+interface PrivacyControlCardProps {
+  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+  settings: Record<string, any>;
+  onUpdateSetting: (key: string, value: boolean) => void;
+}
+
+export const PrivacyControlCard = ({
+  apiRequest,
+  settings,
+  onUpdateSetting,
+}: PrivacyControlCardProps) => {
+  const [report, setReport] = useState<PrivacyAuditReport | null>(null);
+  const [loading, setLoading] = useState<boolean>(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const strictLocalMode =
+    settings.privacy_strict_local_mode !== undefined
+      ? Boolean(settings.privacy_strict_local_mode)
+      : true;
+  const isConstantLocked = Boolean(report?.constant_locked);
+
+  const fetchAudit = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const data = await apiRequest({
+        path: '/webcare-pro-security/v1/privacy/audit',
+        method: 'GET',
+      });
+      if (data && typeof data === 'object') {
+        setReport(data as PrivacyAuditReport);
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Unable to load privacy audit report.');
+    } finally {
+      setLoading(false);
+    }
+  }, [apiRequest]);
+
+  useEffect(() => {
+    fetchAudit();
+  }, [fetchAudit]);
+
+  const formatTimestamp = (ts: number | null): string => {
+    if (!ts) return 'Never contacted';
+    try {
+      return new Date(ts * 1000).toLocaleString();
+    } catch {
+      return String(ts);
+    }
+  };
+
+  return (
+    <div className="webcare-firewall-section-group" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
+      {/* Hero Status Banner */}
+      <div
+        className="webcare-firewall-rule-card"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: '16px',
+          flexWrap: 'wrap',
+          padding: '20px',
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'flex-start', gap: '14px', maxWidth: '720px' }}>
+          <div
+            className={strictLocalMode ? 'webcare-badge-pill webcare-badge-success' : 'webcare-badge-pill webcare-badge-warning'}
+            style={{ padding: '10px', borderRadius: '10px', display: 'inline-flex', flexShrink: 0 }}
+          >
+            {strictLocalMode ? <ShieldCheck size={22} /> : <Globe size={22} />}
+          </div>
+          <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
+              <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
+                {strictLocalMode
+                  ? '100% Local Privacy Active — Zero data leaves your website.'
+                  : 'Selective Outbound Mode — Explicit per-channel opt-ins active.'}
+              </h3>
+              {isConstantLocked && (
+                <span className="webcare-badge-pill webcare-badge-info" style={{ fontSize: '11px' }}>
+                  <Lock size={11} style={{ marginRight: '4px' }} />
+                  Locked via wp-config.php
+                </span>
+              )}
+            </div>
+            <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.55, color: 'var(--webcare-text-muted)' }}>
+              {strictLocalMode
+                ? 'All local WAF rules, malware scanning, heuristic/taint detection, and bundled self-defense checks run 100% locally on your server. No external APIs, threat feeds, or checksum servers are contacted.'
+                : 'Strict Local Mode is off. Only the individual outbound channels you explicitly enable below are allowed to contact their allowlisted hosts.'}
+            </p>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              fontWeight: 600,
+              fontSize: '13px',
+              color: 'var(--webcare-text-main)',
+              cursor: isConstantLocked ? 'not-allowed' : 'pointer',
+              opacity: isConstantLocked ? 0.65 : 1,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={strictLocalMode}
+              disabled={isConstantLocked}
+              onChange={(e) => onUpdateSetting('privacy_strict_local_mode', e.target.checked)}
+            />
+            Strict Local Mode (Zero External Connections)
+          </label>
+          <button
+            type="button"
+            className="webcare-btn-micro"
+            onClick={fetchAudit}
+            disabled={loading}
+            title="Refresh Privacy Audit"
+          >
+            {loading ? <Loader2 size={14} className="webcare-spin" /> : <RefreshCw size={14} />}
+            <span style={{ marginLeft: '6px' }}>Refresh</span>
+          </button>
+        </div>
+      </div>
+
+      {error && (
+        <div className="webcare-firewall-rule-card" style={{ padding: '12px 16px' }}>
+          <span className="webcare-badge-pill webcare-badge-danger">
+            <AlertTriangle size={13} style={{ marginRight: '6px' }} />
+            {error}
+          </span>
+        </div>
+      )}
+
+      {/* Per-Channel Opt-In Matrix */}
+      <div className="webcare-firewall-rule-card" style={{ padding: '18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px', flexWrap: 'wrap' }}>
+          <div>
+            <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
+              Outbound Network Channels ({report?.summary.active_channels ?? 0} active)
+            </h4>
+            <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: 'var(--webcare-text-muted)' }}>
+              {strictLocalMode
+                ? 'Individual channel toggles are locked off while Strict Local Mode is active. Turn off Strict Local Mode above and save settings to opt into specific channels.'
+                : 'Enable only the external integrations you want. Remember to click Save Settings after changing channel opt-ins.'}
+            </p>
+          </div>
+          <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11.5px' }}>
+            <EyeOff size={12} style={{ marginRight: '5px' }} />
+            Zero Telemetry • Zero Phone-Home
+          </span>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '12px' }}>
+          {(report?.channels ?? []).map((ch) => {
+            const savedVal = Boolean(settings[ch.setting_key]);
+            const disabled = strictLocalMode || isConstantLocked;
+            const riskClass =
+              ch.risk_level === 'elevated'
+                ? 'webcare-badge-warning'
+                : ch.risk_level === 'moderate'
+                ? 'webcare-badge-info'
+                : 'webcare-badge-success';
+
+            return (
+              <div
+                key={ch.id}
+                className="webcare-firewall-rule-card"
+                style={{
+                  padding: '14px',
+                  opacity: disabled ? 0.72 : 1,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: '8px',
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: '10px' }}>
+                  <div>
+                    <div style={{ fontWeight: 600, fontSize: '13.5px', color: 'var(--webcare-text-main)' }}>
+                      {ch.label}
+                    </div>
+                    <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted)', marginTop: '2px' }}>
+                      Last contact: <strong>{formatTimestamp(ch.last_contact_timestamp)}</strong>
+                    </div>
+                  </div>
+                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: disabled ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 600 }}>
+                    <input
+                      type="checkbox"
+                      checked={!strictLocalMode && savedVal}
+                      disabled={disabled}
+                      onChange={(e) => onUpdateSetting(ch.setting_key, e.target.checked)}
+                    />
+                    {!strictLocalMode && savedVal ? 'Allowed' : 'Blocked'}
+                  </label>
+                </div>
+
+                <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.5, color: 'var(--webcare-text-muted)' }}>
+                  {ch.disclosure}
+                </p>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '6px', marginTop: 'auto' }}>
+                  <span className={`webcare-badge-pill ${riskClass}`} style={{ fontSize: '11px' }}>
+                    {ch.risk_level === 'elevated'
+                      ? 'Sends Site Metadata'
+                      : ch.risk_level === 'moderate'
+                      ? 'Scoped API / Version'
+                      : 'Public Feed / Anonymous'}
+                  </span>
+                  <code style={{ fontSize: '11px', color: 'var(--webcare-text-muted)' }}>
+                    {ch.hosts.length > 0 ? ch.hosts.slice(0, 2).join(', ') + (ch.hosts.length > 2 ? ` +${ch.hosts.length - 2}` : '') : 'Owner HTTPS URL'}
+                  </code>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Vault-Only Outbound Audit Ledger */}
+      <div className="webcare-waf-table-card" style={{ padding: '18px' }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
+          <div>
+            <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
+              Outbound Privacy Audit Ledger (Vault-Only, Zero DB Writes)
+            </h4>
+            <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
+              Records the last 100 outbound gate decisions (allowed and blocked) with hostnames only — never URLs, tokens, or plugin lists.
+            </p>
+          </div>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <span className="webcare-badge-pill webcare-badge-success" style={{ fontSize: '11.5px' }}>
+              Allowed: {report?.summary.allowed_events ?? 0}
+            </span>
+            <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11.5px' }}>
+              Blocked: {report?.summary.blocked_events ?? 0}
+            </span>
+          </div>
+        </div>
+
+        {!report || report.recent_events.length === 0 ? (
+          <div style={{ padding: '18px', textAlign: 'center', fontSize: '13px', color: 'var(--webcare-text-muted)' }}>
+            Never contacted — no outbound network attempts have been recorded.
+          </div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="widefat striped" style={{ width: '100%', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Channel</th>
+                  <th>Host</th>
+                  <th>Decision</th>
+                  <th>Reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.recent_events.slice(0, 25).map((ev, idx) => (
+                  <tr key={`${ev.timestamp}-${ev.channel}-${idx}`}>
+                    <td style={{ fontSize: '12px' }}>{formatTimestamp(ev.timestamp)}</td>
+                    <td style={{ fontSize: '12px' }}><code>{ev.channel}</code></td>
+                    <td style={{ fontSize: '12px' }}><code>{ev.host}</code></td>
+                    <td>
+                      <span className={`webcare-badge-pill ${ev.allowed ? 'webcare-badge-info' : 'webcare-badge-success'}`} style={{ fontSize: '11px' }}>
+                        {ev.allowed ? <CheckCircle2 size={11} style={{ marginRight: '4px' }} /> : <XCircle size={11} style={{ marginRight: '4px' }} />}
+                        {ev.allowed ? 'Allowed' : 'Blocked'}
+                      </span>
+                    </td>
+                    <td style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>{ev.reason}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

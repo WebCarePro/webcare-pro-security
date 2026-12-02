@@ -127,6 +127,9 @@ class AttackSimulationEngine {
                 ],
             ];
 
+            if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback((string) $probe_url)) {
+                continue;
+            }
             if ($method === 'POST') {
                 $args['body'] = $vector['body'] ?? [];
                 $response = wp_remote_post($probe_url, $args);

@@ -1171,7 +1171,20 @@ class SettingsManager {
             'memory_limit_override'          => '512M',
             'max_file_size_kb'               => 2024, // Skip files larger than ~2MB from heuristic scanning
             'auto_quarantine_critical'       => false, // Safeguard off by default
-            'scan_nist_cve_audit_enabled'    => true, // Query NIST NVD 2.0 during Quick/Complete/Custom scans
+            'scan_nist_cve_audit_enabled'    => false, // Opt-in: Query NIST NVD 2.0 during Quick/Complete/Custom scans
+
+            // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
+            'privacy_strict_local_mode'           => true,  // Zero outbound bytes leave the server by default
+            'privacy_allow_wp_org_checksums'      => false, // api.wordpress.org / downloads.wordpress.org / SVN
+            'privacy_allow_cve_bulk_feed'         => false, // CISA KEV & NIST NVD public vulnerability feeds
+            'privacy_allow_wpvuln_lookup'         => false, // wpvulnerability.net (sends plugin/theme slugs)
+            'privacy_allow_threat_intel_ip'       => false, // Public IP blocklist feeds (FireHOL, Blocklist.de, Tor)
+            'privacy_allow_crawler_feeds'         => false, // Official search/AI crawler JSON IP feeds
+            'privacy_allow_hibp_range'            => false, // api.pwnedpasswords.com k-anonymity 5-char SHA-1 prefix
+            'privacy_allow_self_defense_manifest' => false, // Remote GitHub manifest refresh (local manifest always active)
+            'privacy_allow_cloudflare_edge'       => false, // Cloudflare API & Anycast IP list sync
+            'privacy_allow_ai_byok'               => false, // Bring-Your-Own-Key AI provider calls
+            'privacy_allow_user_webhooks'         => false, // Owner-configured HTTPS alert webhooks
 
             // 5. Exclusions & Ignore Rules
             'excluded_paths'           => ".git/*\n.svn/*\n.hg/*\n.vault/*\n.backups/*\n.logs/*\n*.log\n*.tar.gz\n*.zip",
@@ -1335,10 +1348,10 @@ class SettingsManager {
             // 9. Cloud Threat Intelligence & Community Blacklists (Opt-in required for automated feed sync)
             'threat_intel_enabled'               => false,
             'threat_intel_block_blacklisted_ips' => false,
-            'threat_intel_cisa_kev_enabled'        => true,
-            'threat_intel_nvd_cve_enabled'         => true,
-            'threat_intel_wpvulnerability_enabled' => true,
-            'threat_intel_public_cidr_enabled'     => true,
+            'threat_intel_cisa_kev_enabled'        => false,
+            'threat_intel_nvd_cve_enabled'         => false,
+            'threat_intel_wpvulnerability_enabled' => false,
+            'threat_intel_public_cidr_enabled'     => false,
             'waf_auto_enforce_virtual_patches'   => true, // Automatically enforce vendor-verified high-confidence virtual patches
 
             // 10. Multi-Factor Authentication (2FA), Login Hardening & Session Sentinel
@@ -1400,8 +1413,8 @@ class SettingsManager {
             // 15. Custom Scan Engine Options (Wordfence-style scan customization)
             'custom_scan_options'                => self::get_default_custom_scan_options(),
 
-            // 16. Plugin Self-Defense & Anti-Tamper Attestation
-            'self_defense_watchdog_enabled'      => true,
+            // 16. Plugin Self-Defense & Anti-Tamper Attestation (local bundled manifest always active; remote refresh opt-in)
+            'self_defense_watchdog_enabled'      => false,
 
             // 17. Granular Event Notifications Matrix
             'notification_master_enabled'        => true,
@@ -2168,7 +2181,20 @@ class SettingsManager {
         $clean['memory_limit_override']       = sanitize_text_field($merged['memory_limit_override'] ?? '512M');
         $clean['max_file_size_kb']            = max(100, intval($merged['max_file_size_kb'] ?? 2024));
         $clean['auto_quarantine_critical']    = !empty($merged['auto_quarantine_critical']);
-        $clean['scan_nist_cve_audit_enabled'] = isset($merged['scan_nist_cve_audit_enabled']) ? !empty($merged['scan_nist_cve_audit_enabled']) : true;
+        $clean['scan_nist_cve_audit_enabled'] = !empty($merged['scan_nist_cve_audit_enabled']);
+
+        // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
+        $clean['privacy_strict_local_mode']           = array_key_exists('privacy_strict_local_mode', $merged) ? !empty($merged['privacy_strict_local_mode']) : true;
+        $clean['privacy_allow_wp_org_checksums']      = !empty($merged['privacy_allow_wp_org_checksums']);
+        $clean['privacy_allow_cve_bulk_feed']         = !empty($merged['privacy_allow_cve_bulk_feed']);
+        $clean['privacy_allow_wpvuln_lookup']         = !empty($merged['privacy_allow_wpvuln_lookup']);
+        $clean['privacy_allow_threat_intel_ip']       = !empty($merged['privacy_allow_threat_intel_ip']);
+        $clean['privacy_allow_crawler_feeds']         = !empty($merged['privacy_allow_crawler_feeds']);
+        $clean['privacy_allow_hibp_range']            = !empty($merged['privacy_allow_hibp_range']);
+        $clean['privacy_allow_self_defense_manifest'] = !empty($merged['privacy_allow_self_defense_manifest']);
+        $clean['privacy_allow_cloudflare_edge']       = !empty($merged['privacy_allow_cloudflare_edge']);
+        $clean['privacy_allow_ai_byok']               = !empty($merged['privacy_allow_ai_byok']);
+        $clean['privacy_allow_user_webhooks']         = !empty($merged['privacy_allow_user_webhooks']);
 
         // 5. Exclusions & Ignore Rules
         $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);
@@ -2362,10 +2388,10 @@ class SettingsManager {
         // 9. Cloud Threat Intelligence & Community Blacklists
         $clean['threat_intel_enabled']               = !empty($merged['threat_intel_enabled']);
         $clean['threat_intel_block_blacklisted_ips'] = !empty($merged['threat_intel_block_blacklisted_ips']);
-        $clean['threat_intel_cisa_kev_enabled']        = !isset($merged['threat_intel_cisa_kev_enabled']) || !empty($merged['threat_intel_cisa_kev_enabled']);
-        $clean['threat_intel_nvd_cve_enabled']         = !isset($merged['threat_intel_nvd_cve_enabled']) || !empty($merged['threat_intel_nvd_cve_enabled']);
-        $clean['threat_intel_wpvulnerability_enabled'] = !isset($merged['threat_intel_wpvulnerability_enabled']) || !empty($merged['threat_intel_wpvulnerability_enabled']);
-        $clean['threat_intel_public_cidr_enabled']     = !isset($merged['threat_intel_public_cidr_enabled']) || !empty($merged['threat_intel_public_cidr_enabled']);
+        $clean['threat_intel_cisa_kev_enabled']        = !empty($merged['threat_intel_cisa_kev_enabled']);
+        $clean['threat_intel_nvd_cve_enabled']         = !empty($merged['threat_intel_nvd_cve_enabled']);
+        $clean['threat_intel_wpvulnerability_enabled'] = !empty($merged['threat_intel_wpvulnerability_enabled']);
+        $clean['threat_intel_public_cidr_enabled']     = !empty($merged['threat_intel_public_cidr_enabled']);
 
         // 10. Multi-Factor Authentication (2FA), Login Hardening & Session Sentinel
         $clean['auth_2fa_enabled']          = !empty($merged['auth_2fa_enabled']);

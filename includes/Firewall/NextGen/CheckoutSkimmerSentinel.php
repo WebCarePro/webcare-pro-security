@@ -288,6 +288,9 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
      */
     public static function run_scheduled_baseline_probe(): array {
         $checkout_url = function_exists('wc_get_checkout_url') ? wc_get_checkout_url() : home_url('/checkout/');
+        if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback((string) $checkout_url)) {
+            return ['status' => 'skipped_external_host'];
+        }
         $resp = wp_remote_get($checkout_url, [
             'timeout'     => 10,
             'redirection' => 2,

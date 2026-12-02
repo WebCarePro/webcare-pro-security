@@ -550,6 +550,13 @@ class ClientIpResolver {
      * @return bool True if CIDRs were refreshed, false otherwise.
      */
     public static function refresh_cloudflare_cidrs(): bool {
+        if (
+            !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v4', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
+            || !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v6', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
+        ) {
+            return false;
+        }
+
         // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
         $v4_res = wp_safe_remote_get('https://www.cloudflare.com/ips-v4', ['timeout' => 5]);
         // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset

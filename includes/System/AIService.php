@@ -590,6 +590,10 @@ class AIService {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(max(60, $timeout + 30));
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+            throw new \Exception('AI provider request blocked by Strict Local Mode. Enable the BYOK AI channel in Privacy settings to connect.');
+        }
+
         $response = wp_safe_remote_post($url, [
             'timeout' => $timeout,
             'headers' => [
@@ -648,6 +652,10 @@ class AIService {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(max(60, $timeout + 30));
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+            throw new \Exception('AI provider request blocked by Strict Local Mode. Enable the BYOK AI channel in Privacy settings to connect.');
+        }
+
         $response = wp_safe_remote_post($url, [
             'timeout' => $timeout,
             'headers' => [
@@ -701,6 +709,10 @@ class AIService {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(max(60, $timeout + 30));
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+            throw new \Exception('AI provider request blocked by Strict Local Mode. Enable the BYOK AI channel in Privacy settings to connect.');
+        }
+
         $response = wp_safe_remote_post($url, [
             'timeout' => $timeout,
             'headers' => [
@@ -749,6 +761,10 @@ class AIService {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(max(60, $timeout + 30));
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+            throw new \Exception('AI provider request blocked by Strict Local Mode. Enable the BYOK AI channel in Privacy settings to connect.');
+        }
+
         $response = wp_safe_remote_post($url, [
             'timeout' => $timeout,
             'headers' => [
@@ -796,6 +812,10 @@ class AIService {
 
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(max(60, $timeout + 30));
+
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+            throw new \Exception('AI provider request blocked by Strict Local Mode. Enable the BYOK AI channel in Privacy settings to connect.');
+        }
 
         $response = wp_safe_remote_post($url, [
             'timeout' => $timeout,
@@ -985,13 +1005,17 @@ class AIService {
             try {
                 // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- Multi-provider AI security assistant with proprietary prompts and direct user-supplied API keys
                 $url = "https://generativelanguage.googleapis.com/v1beta/models";
-                $resp = wp_safe_remote_get($url, [
-                    'timeout'     => 15,
-                    'redirection' => 0,
-                    'headers'     => [
-                        'x-goog-api-key' => $gemini_key,
-                    ],
-                ]);
+                if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+                    $resp = new \WP_Error('webcare_privacy_blocked', __('Blocked by Privacy Gate.', 'webcare-pro-security'));
+                } else {
+                    $resp = wp_safe_remote_get($url, [
+                        'timeout'     => 15,
+                        'redirection' => 0,
+                        'headers'     => [
+                            'x-goog-api-key' => $gemini_key,
+                        ],
+                    ]);
+                }
                 if (!is_wp_error($resp) && wp_remote_retrieve_response_code($resp) === 200) {
                     $json = json_decode(wp_remote_retrieve_body($resp), true);
                     if (!empty($json['models']) && is_array($json['models'])) {
@@ -1043,10 +1067,14 @@ class AIService {
             try {
                 // phpcs:ignore PluginCheck.CodeAnalysis.AIProvider.DirectIntegration -- Multi-provider AI security assistant with proprietary prompts and direct user-supplied API keys
                 $url = 'https://api.openai.com/v1/models';
-                $resp = wp_remote_get($url, [
-                    'timeout' => 15,
-                    'headers' => ['Authorization' => 'Bearer ' . $openai_key],
-                ]);
+                if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
+                    $resp = new \WP_Error('webcare_privacy_blocked', __('Blocked by Privacy Gate.', 'webcare-pro-security'));
+                } else {
+                    $resp = wp_remote_get($url, [
+                        'timeout' => 15,
+                        'headers' => ['Authorization' => 'Bearer ' . $openai_key],
+                    ]);
+                }
                 if (!is_wp_error($resp) && wp_remote_retrieve_response_code($resp) === 200) {
                     $json = json_decode(wp_remote_retrieve_body($resp), true);
                     if (!empty($json['data']) && is_array($json['data'])) {

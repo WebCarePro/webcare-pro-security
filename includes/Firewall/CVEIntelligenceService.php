@@ -397,6 +397,14 @@ class CVEIntelligenceService {
 
         // 3. Fetch from Upstream NVD API
         $url = 'https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=' . rawurlencode($cve_id);
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
+            return [
+                'cve_id'          => $cve_id,
+                'source'          => 'local_privacy_gate',
+                'skipped_privacy' => true,
+                'error'           => __('Remote NVD lookup blocked by Privacy Gate.', 'webcare-pro-security'),
+            ];
+        }
         $response = wp_safe_remote_get($url, [
             'timeout'    => 12,
             'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',
@@ -1157,6 +1165,9 @@ class CVEIntelligenceService {
         }
 
         $url = 'https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]=' . rawurlencode($slug);
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return '';
+        }
         $resp = wp_safe_remote_get($url, [
             'timeout'    => 6,
             'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',

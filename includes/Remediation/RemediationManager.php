@@ -208,6 +208,13 @@ class RemediationManager {
             return null;
         }
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($zip_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return new \WP_Error(
+                'webcare_privacy_blocked',
+                __('Remote WordPress.org repair download is blocked by Strict Local Mode. Enable WordPress.org Checksums in Privacy settings to download clean packages.', 'webcare-pro-security')
+            );
+        }
+
         // Stream download with active wire-level size limit enforcement
         $response = wp_safe_remote_get($zip_url, [
             'timeout'             => 30,

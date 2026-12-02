@@ -71,6 +71,9 @@ class Plugin {
         if (class_exists(\WebCareProScanner\Core\PolicyManager::class)) {
             \WebCareProScanner\Core\PolicyManager::load_policy();
         }
+        if (class_exists(\WebCareProScanner\Core\PrivacyGate::class)) {
+            \WebCareProScanner\Core\PrivacyGate::register_runtime_safety_net();
+        }
         if (class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
             \WebCareProScanner\Core\CompiledStackManifest::register_lifecycle_hooks();
         }

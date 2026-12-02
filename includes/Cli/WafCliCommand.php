@@ -38,6 +38,8 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare waf unblock', [self::class, 'cmd_unblock']);
         \WP_CLI::add_command('webcare waf crawlers', [self::class, 'cmd_crawlers']);
         \WP_CLI::add_command('webcare waf quarantine', [self::class, 'cmd_quarantine']);
+        \WP_CLI::add_command('webcare privacy audit', [self::class, 'cmd_privacy_audit']);
+        \WP_CLI::add_command('webcare privacy strict-mode', [self::class, 'cmd_privacy_strict_mode']);
     }
 
     /**
@@ -354,6 +356,86 @@ final class WafCliCommand {
                 (string) ($entry['excerpt'] ?? '')
             ));
         }
+    }
+
+    /**
+     * Display the PrivacyGate outbound channel audit report and recent ledger events.
+     *
+     * ## EXAMPLES
+     *   wp webcare privacy audit
+     *   wp webcare privacy audit --format=json
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_privacy_audit(array $args = [], array $assoc_args = []): void {
+        $report = \WebCareProScanner\Core\PrivacyGate::get_privacy_audit_report();
+
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($report, JSON_PRETTY_PRINT));
+            return;
+        }
+
+        \WP_CLI::line(sprintf(
+            'Strict Local Mode : %s%s',
+            !empty($report['strict_local_mode']) ? 'ON (100% Air-Gapped)' : 'OFF (Per-Channel Opt-In)',
+            !empty($report['constant_locked']) ? ' [LOCKED BY WEBCAREPROSCAN_STRICT_LOCAL_ONLY]' : ''
+        ));
+        \WP_CLI::line(sprintf(
+            'Audit Ledger      : %d allowed / %d blocked',
+            (int) ($report['summary']['allowed_events'] ?? 0),
+            (int) ($report['summary']['blocked_events'] ?? 0)
+        ));
+        \WP_CLI::line('');
+
+        foreach ((array) ($report['channels'] ?? []) as $ch) {
+            if (!is_array($ch)) {
+                continue;
+            }
+            $last = !empty($ch['last_contact_timestamp'])
+                ? gmdate('Y-m-d H:i:s', (int) $ch['last_contact_timestamp']) . ' UTC'
+                : 'Never';
+            $hosts = !empty($ch['hosts']) ? implode(', ', (array) $ch['hosts']) : 'Custom HTTPS';
+            \WP_CLI::line(sprintf(
+                '%-24s | %-8s | Last: %-23s | %s',
+                (string) ($ch['id'] ?? ''),
+                !empty($ch['enabled']) ? 'ALLOWED' : 'BLOCKED',
+                $last,
+                $hosts
+            ));
+        }
+    }
+
+    /**
+     * Toggle Strict Local Mode on or off via WP-CLI.
+     *
+     * ## EXAMPLES
+     *   wp webcare privacy strict-mode on
+     *   wp webcare privacy strict-mode off
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_privacy_strict_mode(array $args = [], array $assoc_args = []): void {
+        $mode = strtolower(trim((string) ($args[0] ?? '')));
+        if (!in_array($mode, ['on', 'off'], true)) {
+            \WP_CLI::error('Usage: wp webcare privacy strict-mode <on|off>');
+            return;
+        }
+
+        if ($mode === 'off' && defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
+            \WP_CLI::error('Cannot disable Strict Local Mode while WEBCAREPROSCAN_STRICT_LOCAL_ONLY is defined true in wp-config.php.');
+            return;
+        }
+
+        $settings = SettingsManager::get_settings();
+        $settings['privacy_strict_local_mode'] = ($mode === 'on');
+        SettingsManager::save_settings($settings);
+
+        \WP_CLI::success(sprintf(
+            'WebCare Pro Strict Local Mode is now %s.',
+            $mode === 'on' ? 'ON (zero external connections)' : 'OFF (explicit per-channel opt-in active)'
+        ));
     }
 
     /**

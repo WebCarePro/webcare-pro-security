@@ -88,6 +88,14 @@ class CloudflareService {
             $args['body'] = wp_json_encode($body);
         }
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)) {
+            return [
+                'success' => false,
+                'status'  => 0,
+                'error'   => __('Cloudflare API sync blocked by Strict Local Mode.', 'webcare-pro-security'),
+            ];
+        }
+
         $response = wp_safe_remote_request($url, $args);
 
         if (is_wp_error($response)) {

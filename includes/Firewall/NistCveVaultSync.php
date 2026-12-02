@@ -2409,6 +2409,10 @@ class NistCveVaultSync {
             'user-agent' => 'WEBCARE-CVE-Audit/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.0'),
         ];
 
+        if (!$has_wpvuln_mock && !\WebCareProScanner\Core\PrivacyGate::is_host_allowed($endpoint, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP)) {
+            return [];
+        }
+
         $res = $has_wpvuln_mock
             ? call_user_func(self::$wpvuln_get_callback, $endpoint, $req_args)
             : (function_exists('wp_safe_remote_get') ? wp_safe_remote_get($endpoint, $req_args) : wp_remote_get($endpoint, $req_args));
@@ -2531,6 +2535,9 @@ class NistCveVaultSync {
         }
         if (!empty($GLOBALS['wp_mock_http_callback']) && is_callable($GLOBALS['wp_mock_http_callback'])) {
             return call_user_func($GLOBALS['wp_mock_http_callback'], $url, $args);
+        }
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
+            return new \WP_Error('webcare_privacy_blocked', __('NIST NVD query skipped by WebCare Pro Strict Local Mode.', 'webcare-pro-security'));
         }
         if (function_exists('wp_safe_remote_get')) {
             return wp_safe_remote_get($url, $args);

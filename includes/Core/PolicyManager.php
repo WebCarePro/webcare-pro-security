@@ -140,6 +140,17 @@ final class PolicyManager {
         'auth_2fa_enforce_admins',
         'twofa_block_app_passwords',
         'self_defense_watchdog_enabled',
+        'privacy_strict_local_mode',
+        'privacy_allow_wp_org_checksums',
+        'privacy_allow_cve_bulk_feed',
+        'privacy_allow_wpvuln_lookup',
+        'privacy_allow_threat_intel_ip',
+        'privacy_allow_crawler_feeds',
+        'privacy_allow_hibp_range',
+        'privacy_allow_self_defense_manifest',
+        'privacy_allow_cloudflare_edge',
+        'privacy_allow_ai_byok',
+        'privacy_allow_user_webhooks',
         'mcp_enabled',
         'mcp_token',
         'mcp_permission_scope',
@@ -152,14 +163,46 @@ final class PolicyManager {
     ];
 
     /**
-     * Filter a settings_overrides map through both protected denylist and explicit safe allowlist.
+     * Privacy keys that webcare-policy.php may ONLY tighten (force strict ON / channels OFF),
+     * never loosen (cannot disable strict local mode or enable outbound channels from wp-content/).
+     */
+    private const array PRIVACY_TIGHTEN_ONLY_ALLOW_KEYS = [
+        'privacy_allow_wp_org_checksums',
+        'privacy_allow_cve_bulk_feed',
+        'privacy_allow_wpvuln_lookup',
+        'privacy_allow_threat_intel_ip',
+        'privacy_allow_crawler_feeds',
+        'privacy_allow_hibp_range',
+        'privacy_allow_self_defense_manifest',
+        'privacy_allow_cloudflare_edge',
+        'privacy_allow_ai_byok',
+        'privacy_allow_user_webhooks',
+    ];
+
+    /**
+     * Filter a settings_overrides map through both protected denylist and explicit safe allowlist,
+     * plus tighten-only privacy rules (can force strict local mode ON or channels OFF, never loosen).
      *
      * @param array<string, mixed> $overrides
      * @return array<string, mixed>
      */
     public static function sanitize_settings_overrides(array $overrides): array {
         $without_denied = array_diff_key($overrides, array_flip(self::PROTECTED_SETTINGS_DENYLIST));
-        return array_intersect_key($without_denied, array_flip(self::ALLOWED_SETTINGS_OVERRIDES));
+        $sanitized      = array_intersect_key($without_denied, array_flip(self::ALLOWED_SETTINGS_OVERRIDES));
+
+        // Tighten-only privacy boundary: allow forcing strict local mode ON, never OFF.
+        if (array_key_exists('privacy_strict_local_mode', $overrides) && $overrides['privacy_strict_local_mode'] === true) {
+            $sanitized['privacy_strict_local_mode'] = true;
+        }
+
+        // Tighten-only privacy boundary: allow forcing any outbound channel OFF, never ON.
+        foreach (self::PRIVACY_TIGHTEN_ONLY_ALLOW_KEYS as $privacy_key) {
+            if (array_key_exists($privacy_key, $overrides) && $overrides[$privacy_key] === false) {
+                $sanitized[$privacy_key] = false;
+            }
+        }
+
+        return $sanitized;
     }
 
     /**

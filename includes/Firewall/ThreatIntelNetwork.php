@@ -95,6 +95,21 @@ class ThreatIntelNetwork {
      * @return array
      */
     public static function sync_all_feeds(): array {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP)) {
+            \WebCareProScanner\Core\PrivacyGate::record_outbound_event(
+                \WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP,
+                'threat-intel-feeds',
+                false,
+                \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode() ? 'strict_local_mode' : 'channel_disabled'
+            );
+            return [
+                'status'           => 'blocked_by_privacy_gate',
+                'synced'           => 0,
+                'total_downloaded' => 0,
+                'feeds'            => [],
+            ];
+        }
+
         $feeds = self::get_feed_definitions();
         $synced_feeds = [];
         $total_downloaded = 0;
@@ -106,6 +121,16 @@ class ThreatIntelNetwork {
         $tor_exits = [];
 
         foreach ($feeds as $feed_id => $feed) {
+            if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed((string) $feed['url'], \WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP)) {
+                $synced_feeds[$feed_id] = [
+                    'name'         => $feed['name'],
+                    'provider'     => $feed['provider'],
+                    'status'       => 'blocked_by_privacy_gate',
+                    'ips_ingested' => 0,
+                    'error'        => __('Blocked by Privacy Gate.', 'webcare-pro-security'),
+                ];
+                continue;
+            }
             $response = wp_remote_get($feed['url'], [
                 'timeout'    => 7,
                 'sslverify'  => true,

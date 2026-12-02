@@ -1108,6 +1108,10 @@ class NotificationDispatcher {
 
         $payload = WebhookService::sanitize_webhook_payload($payload);
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_USER_WEBHOOKS)) {
+            return false;
+        }
+
         $resp = wp_safe_remote_post($url, [
             'timeout'     => 8,
             'blocking'    => false, // Non-blocking async dispatch for maximum performance

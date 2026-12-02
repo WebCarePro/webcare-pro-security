@@ -208,6 +208,9 @@ class ThreatIntelService {
             ];
 
             foreach ($feed_urls as $url) {
+                if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP)) {
+                    continue;
+                }
                 $response = wp_safe_remote_get($url, [
                     'timeout'    => 10,
                     'sslverify'  => true,

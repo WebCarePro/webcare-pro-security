@@ -402,6 +402,9 @@ class PluginSelfDefense {
 
         $decoded = null;
         foreach ($candidate_urls as $remote_url) {
+            if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($remote_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_SELF_DEFENSE_MANIFEST)) {
+                return null;
+            }
             $res = wp_remote_get($remote_url, [
                 'timeout'    => 12,
                 'user-agent' => 'WEBCARE-Self-Defense/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.0'),
@@ -542,6 +545,13 @@ class PluginSelfDefense {
         }
         $version_tag = 'v' . WEBCAREPROSCAN_VERSION;
         $github_raw_url = "https://{$raw_host}/WebCarePro/webcare-pro-security/refs/tags/{$version_tag}/" . $clean_path;
+
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($github_raw_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_SELF_DEFENSE_MANIFEST)) {
+            return [
+                'success' => false,
+                'message' => __('Remote GitHub file restore is blocked by Strict Local Mode. Enable the Self-Defense Manifest channel in Privacy settings to allow remote restores.', 'webcare-pro-security'),
+            ];
+        }
 
         $response = wp_remote_get($github_raw_url, [
             'timeout'    => 15,

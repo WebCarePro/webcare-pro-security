@@ -985,6 +985,10 @@ class FileIntegrityMonitor {
             return $cached;
         }
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+            return null;
+        }
+
         $response = wp_remote_get($url, [
             'timeout'   => 12,
             'sslverify' => true,
@@ -1274,13 +1278,17 @@ class FileIntegrityMonitor {
                 } else {
                     // Fast remote check
                     $test_url = "https://downloads.wordpress.org/plugin-checksums/{$slug}/{$version}.json";
-                    $res = wp_remote_head($test_url, ['timeout' => 3]);
-                    if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
-                        $is_wporg = true;
-                        set_transient("webcareproscan_is_wporg_plugin_{$slug}", 'yes', 7 * DAY_IN_SECONDS);
-                    } else {
+                    if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($test_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
                         $is_wporg = false;
-                        set_transient("webcareproscan_is_wporg_plugin_{$slug}", 'no', 7 * DAY_IN_SECONDS);
+                    } else {
+                        $res = wp_remote_head($test_url, ['timeout' => 3]);
+                        if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
+                            $is_wporg = true;
+                            set_transient("webcareproscan_is_wporg_plugin_{$slug}", 'yes', 7 * DAY_IN_SECONDS);
+                        } else {
+                            $is_wporg = false;
+                            set_transient("webcareproscan_is_wporg_plugin_{$slug}", 'no', 7 * DAY_IN_SECONDS);
+                        }
                     }
                 }
             }
@@ -1354,14 +1362,19 @@ class FileIntegrityMonitor {
                         $reason = 'Custom or Third-Party Theme';
                     } else {
                         $test_url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
-                        $res = wp_remote_head($test_url, ['timeout' => 3]);
-                        if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
-                            $is_wporg = true;
-                            set_transient("webcareproscan_is_wporg_theme_{$theme_slug}", 'yes', 7 * DAY_IN_SECONDS);
-                        } else {
+                        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($test_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
                             $is_wporg = false;
                             $reason = 'Custom or Third-Party Theme';
-                            set_transient("webcareproscan_is_wporg_theme_{$theme_slug}", 'no', 7 * DAY_IN_SECONDS);
+                        } else {
+                            $res = wp_remote_head($test_url, ['timeout' => 3]);
+                            if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
+                                $is_wporg = true;
+                                set_transient("webcareproscan_is_wporg_theme_{$theme_slug}", 'yes', 7 * DAY_IN_SECONDS);
+                            } else {
+                                $is_wporg = false;
+                                $reason = 'Custom or Third-Party Theme';
+                                set_transient("webcareproscan_is_wporg_theme_{$theme_slug}", 'no', 7 * DAY_IN_SECONDS);
+                            }
                         }
                     }
                 }

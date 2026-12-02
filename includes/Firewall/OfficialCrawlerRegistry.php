@@ -726,6 +726,10 @@ final class OfficialCrawlerRegistry {
             'sslverify'   => true,
         ];
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CRAWLER_FEEDS)) {
+            return ['success' => false, 'cidrs' => [], 'error' => __('Blocked by Privacy Gate (Strict Local Mode).', 'webcare-pro-security')];
+        }
+
         $response = wp_safe_remote_get($url, $args);
         if (is_wp_error($response)) {
             return ['success' => false, 'cidrs' => [], 'error' => $response->get_error_message()];

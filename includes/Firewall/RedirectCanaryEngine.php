@@ -360,6 +360,10 @@ final class RedirectCanaryEngine {
             'headers'     => $headers,
         ];
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback((string) $url)) {
+            return ['status' => 'skipped_external_host', 'http_code' => 0, 'duration_ms' => 0];
+        }
+
         $start_time = microtime(true);
         $response   = wp_safe_remote_get($url, $args);
         $duration   = round((microtime(true) - $start_time) * 1000, 2);

@@ -350,6 +350,10 @@ class WebhookService {
         $payload = self::sanitize_webhook_payload($payload);
         $timeout = $is_manual_test ? 4 : 5;
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_USER_WEBHOOKS)) {
+            return ['success' => false, 'code' => 0, 'message' => __('Webhook dispatch blocked by Strict Local Mode.', 'webcare-pro-security')];
+        }
+
         // Use wp_safe_remote_post to validate IP boundaries and avoid private intranet SSRF
         $response = wp_safe_remote_post($url, [
             'timeout'     => $timeout,
