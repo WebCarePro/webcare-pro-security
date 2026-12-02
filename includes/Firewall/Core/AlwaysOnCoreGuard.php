@@ -619,8 +619,17 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                 $is_loopback = FirewallEngine::is_server_origin_or_loopback($client_ip);
                 $is_admin = FirewallEngine::is_authenticated_administrator();
                 $is_whitelisted = AllowlistManager::is_ip_whitelisted($client_ip, $settings['waf_whitelisted_ips'] ?? '');
+                $has_valid_doing_cron = false;
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Comparing WordPress core microsecond doing_cron transient token
+                $req_cron_token = isset($_GET['doing_wp_cron']) ? sanitize_text_field(wp_unslash((string) $_GET['doing_wp_cron'])) : '';
+                if ($req_cron_token !== '' && function_exists('get_transient')) {
+                    $active_cron_token = (string) get_transient('doing_cron');
+                    if ($active_cron_token !== '' && hash_equals($active_cron_token, $req_cron_token)) {
+                        $has_valid_doing_cron = true;
+                    }
+                }
 
-                if (!$is_loopback && !$is_admin && !$is_whitelisted) {
+                if (!$is_loopback && !$is_admin && !$is_whitelisted && !$has_valid_doing_cron) {
                     return new WafVerdict(
                         'block',
                         'WAF-EXTERNAL-CRON-BLOCK',
