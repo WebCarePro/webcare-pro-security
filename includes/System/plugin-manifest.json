@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T22:03:01.138Z",
+  "generated_at": "2026-12-02T22:05:33.195Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -880,12 +880,12 @@
       "size": 25354
     },
     "includes/Integrity/PluginIntegrity.php": {
-      "sha256": "b89bdebb0b00f38f47a76101b946913c7c73b3a6ba62ebe2a8468dcb383780c9",
-      "size": 13731
+      "sha256": "31d69229b638f1697f0d734e072e9f12f3618741d2c16432251c0a43ebbad1d1",
+      "size": 14437
     },
     "includes/Integrity/ThemeIntegrity.php": {
-      "sha256": "fdf5fb66039bccf51815cff6c368432df7a19dec2155e0c0d9765d55feb1f5be",
-      "size": 11415
+      "sha256": "4ea60eaa45743a6daf923b944627d3528768870444920657d2d7eba137aea6fc",
+      "size": 11544
     },
     "includes/Malware/DeobfuscationEngine.php": {
       "sha256": "8cd5a19b80063953e8109baf507b935a0e9b979488bc9b0fb8c7c5d37f29d60d",

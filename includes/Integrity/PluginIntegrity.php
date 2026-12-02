@@ -149,6 +149,16 @@ class PluginIntegrity {
                     if ($is_single_file && $file !== basename($plugin_file)) {
                         continue;
                     }
+                    $ignored_dev_files = [
+                        '.nvmrc', '.gitignore', '.gitattributes', '.eslintrc', '.eslintrc.json',
+                        '.eslintrc.js', '.stylelintrc', '.stylelintrc.json', '.browserslistrc',
+                        '.phpcs.xml', '.phpcs.xml.dist', 'phpcs.xml.dist', '.babelrc', 'tsconfig.json',
+                        '.editorconfig', '.prettierrc', 'package.json', 'package-lock.json',
+                        'composer.json', 'composer.lock', 'gruntfile.js', 'webpack.config.js'
+                    ];
+                    if (in_array(strtolower(basename((string) $file)), $ignored_dev_files, true)) {
+                        continue;
+                    }
                     $findings[] = new Finding([
                         'engine'      => 'integrity-plugin',
                         'type'        => 'missing_plugin_file',
