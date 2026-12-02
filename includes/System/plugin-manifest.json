@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T02:25:42.564Z",
+  "generated_at": "2026-12-02T02:55:50.437Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "8f94d7d25c119e4a271e1c248ee362c42f4c3ccffc1beb097ba245f262ca32e0",
+      "sha256": "cec63dc380a60a504fc0bdcc21a2569846bffa09bdac04c3cfd63aa97c915960",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "7bf3fc0ec5b89d8b900658bc6a915ebe4094055454ac9701c23307b8a63e4ce7",
-      "size": 3182045
+      "sha256": "f4edc223c1325533d9b7779362138e2202b6c04319af61a0d630e4915d2af3ef",
+      "size": 3183733
     },
     "build/modular-waf.asset.php": {
       "sha256": "02b31460debfbf92bffec0dd98b531b0625e878eab68798e367c6d503a89b09d",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "aedab9267843511f9c16b33b7e3dd9079ff9ccc0e3e4762fdda85d838b582e6e",
+      "sha256": "57a159c7a8edbd363160db275a6c3c7de871509a45eae231e4da0c9e479e6611",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "60ce45648bf29e9f329937ac7de813c69218a8ce1598de13ab0b102d2bc17cee",
-      "size": 3173772
+      "sha256": "9b9778ebe4d035690e44eba11e3c6177a7054926fcb7fea73e7125b26d87eba8",
+      "size": 3175460
     },
     "build/settings.asset.php": {
       "sha256": "f9cf22acd3eee04a6d2d98c50a7570fc820b65bd38f1919521362d92e3ad0258",
@@ -236,16 +236,16 @@
       "size": 19956
     },
     "includes/Api/Controllers/ModularWafController.php": {
-      "sha256": "b2cc920dc7af4bf56cb27a3994f64045e4adc1e31d65d146c37596f5fed9f474",
-      "size": 109353
+      "sha256": "3023f7419c31384c8d55c63a83e3179f80dbba3e0d8e090a82ebb8fcd24704ec",
+      "size": 109740
     },
     "includes/Api/Controllers/RemediationController.php": {
       "sha256": "dc23d074fc010775d90c9d23fcbe83da80558e5a47e7097503c5e6ee771a8273",
       "size": 42693
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "bed07a59513056e1b4f91fc310057b2e31a6eb59ed4f0f0b5572d6f0c88b1deb",
-      "size": 368243
+      "sha256": "117de25e81f3fa7a5658332288eb26c35fb58f3716869001963ab0a386ab9054",
+      "size": 368379
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "3971d9008b7b7f788151438fda04e092ff663aa35e7c15adb61b396f7f2c991e",
@@ -416,8 +416,8 @@
       "size": 25339
     },
     "includes/Core/PolicyManager.php": {
-      "sha256": "2c61f2e431f2d699732372218884cf446fede01e57e50c119cec9550b937dda5",
-      "size": 10703
+      "sha256": "c93c3bd47fe5595c594033d98bf4fb50df93a2e3bfd8386dd760a59c7e4fbaa9",
+      "size": 10742
     },
     "includes/Core/RouteClassifier.php": {
       "sha256": "b3596bc6bb88c770721718d196bf436409ffea5dd57164399f323fa188276dbd",
@@ -756,8 +756,8 @@
       "size": 14138
     },
     "includes/Firewall/NistCveVaultSync.php": {
-      "sha256": "5f45189f3ebb51e358b4d79c3f707e6987ada1b24a52522817d20309c2726430",
-      "size": 120694
+      "sha256": "08a7996d1da7dafe9f2c7cd59ffb60cbba08e6cdeba2a31403d967d920804f0d",
+      "size": 121409
     },
     "includes/Firewall/OfficialCrawlerRegistry.php": {
       "sha256": "30b5bec59a68c805b3d42257ce9ddda8fa92d22a57e25ce58b015f7697bc86d2",
@@ -1120,8 +1120,8 @@
       "size": 24882
     },
     "includes/System/SettingsManager.php": {
-      "sha256": "ce8aab1cce8c192af921a6d6c43436ca708b934713d806c2cc4b2909a9df3cde",
-      "size": 219614
+      "sha256": "8a53a7dfd98f86c3303c40f3c2cd8cad9988d52cc1969d7d50dd3b2d184a8446",
+      "size": 219885
     },
     "includes/System/SystemDoctor.php": {
       "sha256": "00f0541cd4860e18140902a1bc89e237ec021f6b0032ffa43f9b947901ac98e2",
@@ -1160,8 +1160,8 @@
       "size": 39419
     },
     "includes/WordPress/UpdateScanner.php": {
-      "sha256": "27d2c9d7b3e8b787b3e7d3898f569a706d6f164c5acdedb004ff7489e1d91981",
-      "size": 59845
+      "sha256": "d8fcd6bf9cabd14b19b212ddab86165b7f46b6fe822ad5b21188c7269b67679d",
+      "size": 59914
     },
     "includes/WordPress/UserRemediationManager.php": {
       "sha256": "c5891e39dd56c9fccc5e998fb2a08762b0b99ede3e5478979647f315ecec120f",

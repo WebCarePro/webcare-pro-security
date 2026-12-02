@@ -1280,7 +1280,7 @@ final class ScanController extends AbstractApiController {
                         static fn(): ?string => !empty($silo_errors) ? implode('; ', $silo_errors) : null
                     );
                 }
-                if (class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')) {
+                if (class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') && \WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
                     self::run_isolated_audit_engine(
                         $scan_id,
                         'nist_cve_vault',
@@ -5809,7 +5809,7 @@ final class ScanController extends AbstractApiController {
         }
 
         // 11b. NIST NVD CVE Vault Check (and background sync trigger if run headless/cron)
-        if (!empty($custom_options['scan_cve_vulnerabilities']) && class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')) {
+        if (!empty($custom_options['scan_cve_vulnerabilities']) && class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') && \WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
             self::run_isolated_audit_engine($scan_id, 'nist_cve_vault', 'NIST NVD CVE Vault Check', static function () use ($scan_id, $findings) {
                 if (defined('DOING_CRON') && DOING_CRON) {
                     \WebCareProScanner\Firewall\NistCveVaultSync::maybe_run_daily_sync();

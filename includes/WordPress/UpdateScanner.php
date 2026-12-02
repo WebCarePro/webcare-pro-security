@@ -812,7 +812,7 @@ class UpdateScanner {
      * Merge cached advisories from the encrypted NistCveVaultSync store with strict type & version validation.
      */
     private static function merge_nist_vault_cves(array &$cves, string $type, string $slug, string $version): void {
-        if ($slug === '' || $version === '' || !class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')) {
+        if ($slug === '' || $version === '' || !class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') || !\WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
             return;
         }
         $nist_cves = \WebCareProScanner\Firewall\NistCveVaultSync::get_component_cves($slug, $version, $type);

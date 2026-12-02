@@ -75,9 +75,22 @@ class NistCveVaultSync {
     }
 
     /**
+     * Check whether NIST CVE Audit is enabled in Scan Options.
+     */
+    public static function is_audit_enabled(): bool {
+        if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return (bool) \WebCareProScanner\System\SettingsManager::get('scan_nist_cve_audit_enabled', true);
+        }
+        return true;
+    }
+
+    /**
      * Daily WP-Cron entrypoint: runs once every 24h to check all installed plugins, themes & core.
      */
     public static function maybe_run_daily_sync(): void {
+        if (!self::is_audit_enabled()) {
+            return;
+        }
         $state = get_option(self::OPTION_SYNC_STATE, []);
         if (!is_array($state)) {
             $state = [];
@@ -613,6 +626,16 @@ class NistCveVaultSync {
      * Process a single real-time Complete/Custom Scan batch without exceeding NIST rate limits.
      */
     public static function process_scan_batch(bool $start = false, int $scan_id = 0): array {
+        if (!self::is_audit_enabled()) {
+            return [
+                'success'   => true,
+                'disabled'  => true,
+                'has_more'  => false,
+                'remaining' => 0,
+                'status'    => self::get_status(),
+            ];
+        }
+
         if ($start) {
             $components = self::collect_installed_components();
             $state      = get_option(self::OPTION_SYNC_STATE, []);

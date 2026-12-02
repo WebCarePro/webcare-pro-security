@@ -2257,6 +2257,16 @@ final class ModularWafController extends AbstractApiController {
     }
 
     public static function run_nist_cve_scan_batch(\WP_REST_Request $request) {
+        if (!\WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
+            return rest_ensure_response([
+                'success'   => true,
+                'disabled'  => true,
+                'has_more'  => false,
+                'remaining' => 0,
+                'status'    => \WebCareProScanner\Firewall\NistCveVaultSync::get_status(),
+            ]);
+        }
+
         $params  = $request->get_json_params() ?: [];
         $start   = !empty($params['start']);
         $scan_id = isset($params['scan_id']) ? (int) $params['scan_id'] : 0;

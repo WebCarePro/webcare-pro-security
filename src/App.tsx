@@ -1969,6 +1969,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
   const [scanStage, setScanStage] = useState<string>('');
   const [scanTarget, setScanTarget] = useState<'plugins_themes' | 'full' | 'custom'>('plugins_themes');
   const [isCustomScanModalOpen, setIsCustomScanModalOpen] = useState<boolean>(false);
+  const nistCveAuditEnabledRef = useRef<boolean>(true);
   const [customScanOptions, setCustomScanOptions] = useState<Record<string, boolean>>(() => {
     const defaults: Record<string, boolean> = {};
     CUSTOM_SCAN_OPTIONS_CATALOG.forEach((item) => {
@@ -2953,11 +2954,14 @@ Source Code,${escapeCsv(code)}
     loadLatestScan();
     checkAndResumeActiveScan();
 
-    // Pre-load custom scan engine preferences from settings
+    // Pre-load custom scan engine preferences and NIST CVE Audit setting from settings
     apiRequest({ path: '/webcare-pro-security/v1/settings' })
       .then((res: any) => {
         if (res?.settings?.custom_scan_options) {
           setCustomScanOptions((prev) => ({ ...prev, ...res.settings.custom_scan_options }));
+        }
+        if (res?.settings && res.settings.scan_nist_cve_audit_enabled !== undefined) {
+          nistCveAuditEnabledRef.current = Boolean(res.settings.scan_nist_cve_audit_enabled);
         }
       })
       .catch((err) => console.warn('Could not load custom scan settings:', err));
@@ -3360,12 +3364,23 @@ Source Code,${escapeCsv(code)}
         return;
       }
 
-      // Real-time NIST NVD CVE Audit (4 plugins/themes/core per 30s)
+      // Real-time NIST NVD CVE Audit (4 plugins/themes/core per 30s) when enabled in Scan Options
+      let nistAuditEnabled = nistCveAuditEnabledRef.current;
+      try {
+        const latestSettingsRes: any = await apiRequest({ path: '/webcare-pro-security/v1/settings' });
+        if (latestSettingsRes?.settings && latestSettingsRes.settings.scan_nist_cve_audit_enabled !== undefined) {
+          nistAuditEnabled = Boolean(latestSettingsRes.settings.scan_nist_cve_audit_enabled);
+          nistCveAuditEnabledRef.current = nistAuditEnabled;
+        }
+      } catch (_) {}
+
       const effectiveCustomOpts = customOptionsToUse || customScanOptions;
       const shouldRunCveCheck =
-        targetType === 'full' ||
-        targetType === 'plugins_themes' ||
-        (targetType === 'custom' && (!effectiveCustomOpts || effectiveCustomOpts.scan_cve_vulnerabilities !== false));
+        nistAuditEnabled && (
+          targetType === 'full' ||
+          targetType === 'plugins_themes' ||
+          (targetType === 'custom' && (!effectiveCustomOpts || effectiveCustomOpts.scan_cve_vulnerabilities !== false))
+        );
 
       if (shouldRunCveCheck) {
         try {

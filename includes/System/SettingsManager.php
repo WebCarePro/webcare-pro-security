@@ -1164,6 +1164,7 @@ class SettingsManager {
             'memory_limit_override'          => '512M',
             'max_file_size_kb'               => 2024, // Skip files larger than ~2MB from heuristic scanning
             'auto_quarantine_critical'       => false, // Safeguard off by default
+            'scan_nist_cve_audit_enabled'    => true, // Query NIST NVD 2.0 during Quick/Complete/Custom scans
 
             // 5. Exclusions & Ignore Rules
             'excluded_paths'           => ".git/*\n.svn/*\n.hg/*\n.vault/*\n.backups/*\n.logs/*\n*.log\n*.tar.gz\n*.zip",
@@ -2157,9 +2158,10 @@ class SettingsManager {
         $clean['scan_excluded_tables']     = sanitize_textarea_field($merged['scan_excluded_tables'] ?? '');
         $clean['scan_profiling_enabled']   = !empty($merged['scan_profiling_enabled']);
         $clean['scan_dry_run_mode']        = !empty($merged['scan_dry_run_mode']);
-        $clean['memory_limit_override']    = sanitize_text_field($merged['memory_limit_override'] ?? '512M');
-        $clean['max_file_size_kb']         = max(100, intval($merged['max_file_size_kb'] ?? 2024));
-        $clean['auto_quarantine_critical'] = !empty($merged['auto_quarantine_critical']);
+        $clean['memory_limit_override']       = sanitize_text_field($merged['memory_limit_override'] ?? '512M');
+        $clean['max_file_size_kb']            = max(100, intval($merged['max_file_size_kb'] ?? 2024));
+        $clean['auto_quarantine_critical']    = !empty($merged['auto_quarantine_critical']);
+        $clean['scan_nist_cve_audit_enabled'] = isset($merged['scan_nist_cve_audit_enabled']) ? !empty($merged['scan_nist_cve_audit_enabled']) : true;
 
         // 5. Exclusions & Ignore Rules
         $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);

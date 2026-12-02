@@ -49,6 +49,7 @@ interface ScanSettingsState {
   memory_limit_override: string;
   max_file_size_kb: number;
   scan_uploads_mode: string;
+  scan_nist_cve_audit_enabled: boolean;
 
   // Scheduled Scans & Automation
   schedule_enabled: boolean;
@@ -117,6 +118,7 @@ const DEFAULT_SCAN_SETTINGS: ScanSettingsState = {
   memory_limit_override: '512M',
   max_file_size_kb: 2024,
   scan_uploads_mode: 'deep_raster',
+  scan_nist_cve_audit_enabled: true,
 
   schedule_enabled: false,
   schedule_frequency: 'daily',
@@ -174,6 +176,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
             memory_limit_override: s.memory_limit_override || DEFAULT_SCAN_SETTINGS.memory_limit_override,
             max_file_size_kb: parseInt(s.max_file_size_kb) || DEFAULT_SCAN_SETTINGS.max_file_size_kb,
             scan_uploads_mode: s.scan_uploads_mode || DEFAULT_SCAN_SETTINGS.scan_uploads_mode,
+            scan_nist_cve_audit_enabled: s.scan_nist_cve_audit_enabled !== undefined ? Boolean(s.scan_nist_cve_audit_enabled) : true,
 
             schedule_enabled: Boolean(s.schedule_enabled),
             schedule_frequency: s.schedule_frequency || DEFAULT_SCAN_SETTINGS.schedule_frequency,
@@ -666,6 +669,34 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                         onChange={(e) => {
                           setSettings({ ...settings, scan_adaptive_throttling: e.target.checked });
                           setActivePreset('custom');
+                        }}
+                      />
+                      <span className="webcare-toggle-slider" />
+                    </label>
+                  </div>
+
+                  {/* NIST CVE Audit Toggle */}
+                  <div className="webcare-scan-options-toggle-card">
+                    <div className="webcare-scan-options-toggle-info">
+                      <div className="webcare-scan-options-toggle-title">
+                        <span>NIST CVE Audit (Themes, Plugins &amp; Core)</span>
+                        {settings.scan_nist_cve_audit_enabled ? (
+                          <span className="webcare-badge-pill webcare-badge-clean">Enabled</span>
+                        ) : (
+                          <span className="webcare-badge-pill">Disabled</span>
+                        )}
+                      </div>
+                      <p className="webcare-scan-options-toggle-desc">
+                        Audits installed themes, plugins, and core against NIST NVD 2.0 in rate-limited batches (4 components / 30s) at the end of Quick, Complete, and Custom scans. Disable for faster scan completion without NIST rate-limit waits.
+                      </p>
+                    </div>
+                    <label className="webcare-toggle-switch" title="Enable or disable NIST CVE Audit during security scans">
+                      <input
+                        type="checkbox"
+                        aria-label="Enable or disable NIST CVE Audit"
+                        checked={settings.scan_nist_cve_audit_enabled}
+                        onChange={(e) => {
+                          setSettings({ ...settings, scan_nist_cve_audit_enabled: e.target.checked });
                         }}
                       />
                       <span className="webcare-toggle-slider" />

@@ -71,6 +71,7 @@ final class PolicyManager {
         'scan_batch_delay_ms',
         'scan_adaptive_throttling',
         'scan_memory_safety_envelope',
+        'scan_nist_cve_audit_enabled',
         'cron_log_retention_days',
         'header_hsts',
         'header_hsts_preload',
