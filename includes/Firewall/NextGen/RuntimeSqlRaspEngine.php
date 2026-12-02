@@ -3289,7 +3289,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     if (!$alters_credential_cols && in_array('user_activation_key', $mutated_cols, true)) {
                         $written_key  = self::extract_set_column_string_literal($set_clause_raw, 'user_activation_key');
                         $existing_key = isset($target_user->user_activation_key) ? (string) $target_user->user_activation_key : null;
-                        if ($written_key === null || $existing_key === null || !hash_equals($existing_key, $written_key)) {
+                        $is_safe_self_clear = (
+                            $written_key === ''
+                            && $is_logged_in
+                            && $target_uid === $current_uid
+                            && ($is_core_origin || $is_wc_origin)
+                        );
+                        if (!$is_safe_self_clear && ($written_key === null || $existing_key === null || !hash_equals($existing_key, $written_key))) {
                             $alters_credential_cols = true;
                         }
                     }

@@ -415,6 +415,19 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
 
         // Action Decision: If risk score >= 60, evaluate API-native 429 vs browser WebCrypto PoW
         if ($risk_score >= 60) {
+            // Skip HTML WebCrypto PoW on non-interactive browser discovery/icon resources (cannot execute JS)
+            $req_path = strtolower((string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri));
+            $req_path = '/' . ltrim($req_path, '/');
+            if (
+                $ctx->method === 'GET'
+                && (
+                    in_array($req_path, ['/favicon.ico', '/favicon.png', '/robots.txt', '/ads.txt', '/app-ads.txt', '/.well-known/security.txt'], true)
+                    || str_starts_with($req_path, '/apple-touch-icon')
+                )
+            ) {
+                return null;
+            }
+
             $can_translate = function_exists('did_action') && did_action('init');
             /* translators: %s: Comma-separated list of behavioral threat signals */
             $challenge_fmt = $can_translate
