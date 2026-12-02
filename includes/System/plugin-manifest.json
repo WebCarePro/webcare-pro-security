@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T21:36:03.395Z",
+  "generated_at": "2026-12-02T21:39:33.902Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -168,12 +168,12 @@
       "size": 758787
     },
     "build/wizard.asset.php": {
-      "sha256": "081c9fd06328b0f64841726147d8408232ee89acdc791e40204b05acdd02761c",
+      "sha256": "a381b0d5835888a577d92d8c1cd7af78b6d524b3e3e9fef87a50a2de24e8f2ef",
       "size": 163
     },
     "build/wizard.js": {
-      "sha256": "b5c3949f495ba184ff88c7fbeb8edda7fee8ec24088ee0e6618e644cc6bd6a9a",
-      "size": 336365
+      "sha256": "33b992c3514259a76890580d90304c8bd916d29e112abb90b460716e317c2d39",
+      "size": 339941
     },
     "includes/Admin/AdminMenu.php": {
       "sha256": "69e7e3d37600f06f0edfacfa2e9a2d2e3d8e38c49c5d24bd51bacf9bd681b6db",

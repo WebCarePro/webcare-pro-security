@@ -1,4 +1,4 @@
-﻿import React, { useState } from 'react';
+﻿import React, { useState, useEffect } from 'react';
 import {
   Bell,
   Mail,
@@ -12,7 +12,9 @@ import {
   Eye,
   EyeOff,
   Zap,
-  Check
+  Check,
+  ShieldCheck,
+  Globe
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
 import { apiRequest } from '../../../utils/api';
@@ -71,6 +73,38 @@ export const Step13AiCopilotAlerts: React.FC<Step13Props> = ({
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestResult, setAiTestResult] = useState<{ success: boolean; message: string } | null>(null);
   const [showKey, setShowKey] = useState(false);
+  const [strictLocalMode, setStrictLocalMode] = useState<boolean>(true);
+  const [savingPrivacyMode, setSavingPrivacyMode] = useState<boolean>(false);
+
+  useEffect(() => {
+    let mounted = true;
+    apiRequest({ path: '/webcare-pro-security/v1/privacy/audit', method: 'GET' })
+      .then((res: any) => {
+        if (mounted && res && typeof res.strict_local_mode === 'boolean') {
+          setStrictLocalMode(res.strict_local_mode);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const handleTogglePrivacyMode = async (enableStrictLocal: boolean) => {
+    setStrictLocalMode(enableStrictLocal);
+    setSavingPrivacyMode(true);
+    try {
+      await apiRequest({
+        path: '/webcare-pro-security/v1/settings',
+        method: 'POST',
+        data: { privacy_strict_local_mode: enableStrictLocal },
+      });
+    } catch {
+      // Keep UI responsive; user can also adjust in Settings -> Privacy
+    } finally {
+      setSavingPrivacyMode(false);
+    }
+  };
 
   // 2026 Latest AI Models & Providers Catalog
   const aiProviders = [
@@ -250,6 +284,81 @@ export const Step13AiCopilotAlerts: React.FC<Step13Props> = ({
         <p style={{ fontSize: '14px', lineHeight: 1.6, color: 'var(--webcare-text-secondary, #475569)', margin: 0 }}>
           Configure automated scanning cadences, multi-channel incident dispatches for Slack, Discord, webhooks, and connect state-of-the-art AI threat reasoning.
         </p>
+      </div>
+
+      {/* Privacy & Outbound Network Mode */}
+      <div className="webcare-firewall-rule-card" style={{ padding: '20px', borderRadius: '12px' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '10px', marginBottom: '12px' }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+            <span className={strictLocalMode ? 'webcare-badge-pill webcare-badge-success' : 'webcare-badge-pill webcare-badge-warning'}>
+              {strictLocalMode ? <ShieldCheck size={15} /> : <Globe size={15} />}
+            </span>
+            <div>
+              <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
+                Privacy &amp; Outbound Network Mode
+              </div>
+              <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
+                {strictLocalMode
+                  ? 'Strict Local Mode Active — Zero bytes leave your server.'
+                  : 'Selective Outbound Mode — Explicit per-channel opt-ins active.'}
+              </div>
+            </div>
+          </div>
+          <a
+            href="https://webcarepro.dev/blog/post/strict-local-privacy-and-selective-outbound-mode"
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-primary, #4f46e5)', textDecoration: 'none' }}
+          >
+            Read Full Privacy Guide <ExternalLink size={12} />
+          </a>
+        </div>
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '12px', marginBottom: '12px' }}>
+          <button
+            type="button"
+            disabled={savingPrivacyMode}
+            onClick={() => handleTogglePrivacyMode(true)}
+            className="webcare-firewall-rule-card"
+            style={{
+              textAlign: 'left',
+              padding: '14px',
+              cursor: 'pointer',
+              border: strictLocalMode ? '2px solid #10b981' : '1px solid var(--webcare-border, #e2e8f0)',
+            }}
+          >
+            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-main)', marginBottom: '4px' }}>
+              Strict Local Mode (Recommended)
+            </div>
+            <div style={{ fontSize: '12px', lineHeight: 1.5, color: 'var(--webcare-text-muted)' }}>
+              100% air-gapped by default. All WAF rules, malware/taint scanning, and bundled integrity checks run locally without contacting external APIs or leaking installed plugin slugs.
+            </div>
+          </button>
+
+          <button
+            type="button"
+            disabled={savingPrivacyMode}
+            onClick={() => handleTogglePrivacyMode(false)}
+            className="webcare-firewall-rule-card"
+            style={{
+              textAlign: 'left',
+              padding: '14px',
+              cursor: 'pointer',
+              border: !strictLocalMode ? '2px solid #f59e0b' : '1px solid var(--webcare-border, #e2e8f0)',
+            }}
+          >
+            <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-main)', marginBottom: '4px' }}>
+              Selective Outbound Mode — Explicit per-channel opt-ins active
+            </div>
+            <div style={{ fontSize: '12px', lineHeight: 1.5, color: 'var(--webcare-text-muted)' }}>
+              Enables granular opt-ins for external integrations you choose in Settings &rarr; Privacy (such as BYOK AI Copilot, Slack/Discord webhooks, Cloudflare Edge, or WordPress.org checksums). Unapproved channels remain blocked.
+            </div>
+          </button>
+        </div>
+
+        <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted)', lineHeight: 1.5 }}>
+          You can fine-tune all 10 outbound channels and inspect the zero-DB vault audit ledger anytime under <strong>Settings &amp; Doctor &rarr; Privacy &amp; Outbound Gate</strong>.
+        </div>
       </div>
 
       {/* Automated Scan Schedule */}
