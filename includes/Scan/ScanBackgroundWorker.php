@@ -212,7 +212,7 @@ final class ScanBackgroundWorker {
             ]);
 
             // Docker / reverse-proxy fallback: if localhost:<non-80-port> fails with cURL error 7 (connection refused),
-            // retry internally against http://127.0.0.1/wp-admin/admin-ajax.php (port 80) with the original Host header.
+            // retry internally against port 80 using SERVER_ADDR (when same-origin) or the parsed host without the mapped port.
             if (
                 is_wp_error($resp)
                 && !$is_testing
@@ -221,7 +221,19 @@ final class ScanBackgroundWorker {
                 && in_array($target_host, ['localhost', '127.0.0.1', '::1'], true)
                 && str_contains(strtolower($resp->get_error_message()), 'curl error 7')
             ) {
-                $internal_url = 'http://127.0.0.1/wp-admin/admin-ajax.php';
+                $parsed_ajax   = wp_parse_url($ajax_url);
+                $ajax_scheme   = (is_array($parsed_ajax) && !empty($parsed_ajax['scheme'])) ? strtolower((string) $parsed_ajax['scheme']) : 'http';
+                $ajax_path     = (is_array($parsed_ajax) && !empty($parsed_ajax['path'])) ? (string) $parsed_ajax['path'] : '/wp-admin/admin-ajax.php';
+                $server_addr   = isset($_SERVER['SERVER_ADDR']) ? trim((string) sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR']))) : '';
+                $internal_host = $target_host;
+                if ($server_addr !== '' && filter_var($server_addr, FILTER_VALIDATE_IP) !== false) {
+                    $candidate_host = str_contains($server_addr, ':') ? '[' . $server_addr . ']' : $server_addr;
+                    $candidate_url  = $ajax_scheme . '://' . $candidate_host . $ajax_path;
+                    if (\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($candidate_url)) {
+                        $internal_host = $candidate_host;
+                    }
+                }
+                $internal_url = $ajax_scheme . '://' . $internal_host . $ajax_path;
                 if (\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($internal_url)) {
                     $host_header = $target_host . ':' . $target_port;
                     $resp        = wp_safe_remote_post($internal_url, [

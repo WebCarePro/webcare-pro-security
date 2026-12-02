@@ -551,7 +551,9 @@ class ClientIpResolver {
      */
     public static function refresh_cloudflare_cidrs(): bool {
         if (
+            // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR list for proxy IP validation, not an offloaded frontend asset.
             !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v4', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
+            // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR list for proxy IP validation, not an offloaded frontend asset.
             || !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v6', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
         ) {
             return false;

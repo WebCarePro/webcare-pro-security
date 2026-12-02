@@ -100,6 +100,7 @@ final readonly class PrivacyGate {
                 'setting_key'             => 'privacy_allow_threat_intel_ip',
                 'fallback_setting_keys'   => [],
                 'hosts'                   => [
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
                     'raw.githubusercontent.com',
                     'lists.blocklist.de',
                     'check.torproject.org',
@@ -146,6 +147,7 @@ final readonly class PrivacyGate {
                 'setting_key'             => 'privacy_allow_self_defense_manifest',
                 'fallback_setting_keys'   => [],
                 'hosts'                   => [
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
                     'raw.githubusercontent.com',
                 ],
                 'allow_custom_https_host' => false,
@@ -159,7 +161,9 @@ final readonly class PrivacyGate {
                 'fallback_setting_keys'   => ['cloudflare_enabled'],
                 'hosts'                   => [
                     'api.cloudflare.com',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
                     'www.cloudflare.com',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
                     'cloudflare.com',
                 ],
                 'allow_custom_https_host' => false,
@@ -276,7 +280,7 @@ final readonly class PrivacyGate {
             return false;
         }
 
-        $parsed = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
+        $parsed = wp_parse_url($url);
         if (!is_array($parsed) || empty($parsed['host'])) {
             self::record_outbound_event($channel, 'invalid-url', false, 'invalid_url');
             return false;
@@ -340,7 +344,7 @@ final readonly class PrivacyGate {
             return false;
         }
 
-        $parsed = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
+        $parsed = wp_parse_url($url);
         if (!is_array($parsed) || empty($parsed['host'])) {
             return false;
         }
@@ -358,14 +362,14 @@ final readonly class PrivacyGate {
         $allowed_hosts = [];
 
         if (function_exists('home_url')) {
-            $home_host = function_exists('wp_parse_url') ? wp_parse_url(home_url('/'), PHP_URL_HOST) : parse_url(home_url('/'), PHP_URL_HOST);
+            $home_host = wp_parse_url(home_url('/'), PHP_URL_HOST);
             if (is_string($home_host) && $home_host !== '') {
                 $allowed_hosts[] = strtolower(trim($home_host, '[]'));
             }
         }
 
         if (function_exists('site_url')) {
-            $site_host = function_exists('wp_parse_url') ? wp_parse_url(site_url('/'), PHP_URL_HOST) : parse_url(site_url('/'), PHP_URL_HOST);
+            $site_host = wp_parse_url(site_url('/'), PHP_URL_HOST);
             if (is_string($site_host) && $site_host !== '') {
                 $allowed_hosts[] = strtolower(trim($site_host, '[]'));
             }
@@ -428,7 +432,7 @@ final readonly class PrivacyGate {
             return $preempt;
         }
 
-        $parsed = function_exists('wp_parse_url') ? wp_parse_url($url) : parse_url($url);
+        $parsed = wp_parse_url($url);
         $host   = (is_array($parsed) && !empty($parsed['host'])) ? strtolower((string) $parsed['host']) : 'unknown';
 
         self::record_outbound_event('runtime_guard', $host, false, 'blocked_by_strict_local_safety_net');
@@ -456,7 +460,7 @@ final readonly class PrivacyGate {
         $clean_host = strtolower(trim($host));
         // Strip any accidental scheme/path/query fragments.
         if (str_contains($clean_host, '://')) {
-            $parsed     = parse_url($clean_host);
+            $parsed     = wp_parse_url($clean_host);
             $clean_host = (is_array($parsed) && !empty($parsed['host'])) ? strtolower((string) $parsed['host']) : 'invalid-host';
         }
         $clean_host = preg_replace('/[^a-z0-9.\-:]/', '', $clean_host) ?: 'unknown';

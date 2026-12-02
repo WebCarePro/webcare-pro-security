@@ -452,8 +452,14 @@ class DatabaseScanner {
             return [];
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $rows = $wpdb->get_results("SELECT action_id, hook, status, args FROM `{$table}` WHERE status IN ('pending', 'in-progress') ORDER BY action_id DESC LIMIT 200", ARRAY_A);
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $rows = $wpdb->get_results(
+            $wpdb->prepare(
+                "SELECT action_id, hook, status, args FROM %i WHERE status IN ('pending', 'in-progress') ORDER BY action_id DESC LIMIT 200",
+                $table
+            ),
+            ARRAY_A
+        );
         if (!is_array($rows) || empty($rows)) {
             return [];
         }

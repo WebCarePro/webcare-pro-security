@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T22:14:13.180Z",
+  "generated_at": "2026-12-02T22:27:00.777Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -428,8 +428,8 @@
       "size": 19673
     },
     "includes/Core/PrivacyGate.php": {
-      "sha256": "808e9d6cf514a1639353c4a8334d7db063e27b6e3b202c670308f59bf1338fdc",
-      "size": 31371
+      "sha256": "1a245d13b6a347e0115d50515da68b9c075100d429ea8af7ddd351a5b2707769",
+      "size": 31792
     },
     "includes/Core/RouteClassifier.php": {
       "sha256": "b3596bc6bb88c770721718d196bf436409ffea5dd57164399f323fa188276dbd",
@@ -448,8 +448,8 @@
       "size": 15969
     },
     "includes/Database/DatabaseScanner.php": {
-      "sha256": "35b4d3a289eee73c4f4b134600e69bc6f125d46d7e8d75d0b3a0c2e0eead5d82",
-      "size": 24538
+      "sha256": "0d6f7a156f88a45fc7d1e7a25394b1acb83aa90192e31a2ad71ea36be5c60562",
+      "size": 24584
     },
     "includes/Database/Migration.php": {
       "sha256": "27e1294bd635079afabb148fcfa0737ca82611be5d73fe4b15eb357e179a094f",
@@ -604,8 +604,8 @@
       "size": 36107
     },
     "includes/Firewall/Core/ClientIpResolver.php": {
-      "sha256": "03f6cbbcf287bc8c309788787011a177b4e310e2378b62dcb8bcb9887c5d8bd2",
-      "size": 41940
+      "sha256": "38818c1192ab7cd5b808b30e814ba7f5dee528395f4cd895fa23e768bc9b2ced",
+      "size": 42324
     },
     "includes/Firewall/Core/CommerceSessionGuard.php": {
       "sha256": "399be7be3856a85e8386c1ea30acf9929c7f1061326c836c4453baf2c387838a",
@@ -972,8 +972,8 @@
       "size": 11696
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "7a770d113be02862d42f9b1d0959fcfce462f1357ccda534a279da40cf70cfbf",
-      "size": 38550
+      "sha256": "ba6058fd2948ab82114ffc4000b00ac7c79f833364b407e399fbef34646c9019",
+      "size": 39621
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "5eb0b04b29091b1afad3e65754fdae50a0ebe5229dfdeeae535a980df732c55f",
