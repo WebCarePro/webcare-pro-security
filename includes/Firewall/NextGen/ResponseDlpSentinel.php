@@ -149,8 +149,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     public const HEADER_PROBE_BYTES   = 16;
     public const MAX_PEM_BLOCK_BYTES  = 262144;
 
-    private const PEM_BEGIN_REGEX = '/-----BEGIN (?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY-----/';
-    private const PEM_END_REGEX   = '/-----END (?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY-----/';
+    private const PEM_BEGIN_REGEX           = '/-----BEGIN ((?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY)-----/';
     private const PEM_END_MARKER_TAIL_BYTES = 64;
 
     /**
@@ -171,6 +170,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     private static bool $stream_header_resolved = false;
     private static bool $stream_inside_pem = false;
     private static bool $stream_pem_discard_until_end = false;
+    private static string $stream_pem_label = '';
     private static int $stream_pem_bytes = 0;
     private static string $stream_pem_marker_tail = '';
 
@@ -188,6 +188,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         self::$stream_header_resolved       = false;
         self::$stream_inside_pem            = false;
         self::$stream_pem_discard_until_end = false;
+        self::$stream_pem_label             = '';
         self::$stream_pem_bytes             = 0;
         self::$stream_pem_marker_tail       = '';
     }
@@ -269,7 +270,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 'replacement' => '[REDACTED_AWS_KEY]',
             ],
             'PRIVATE_CRYPTO_PEM_KEY' => [
-                'pattern'     => '/-----BEGIN (?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY-----[\s\S]*?(?:-----END (?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY-----|$)/',
+                'pattern'     => '/-----BEGIN ((?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/',
                 'replacement' => '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]',
             ],
             'RAW_DB_AUTH_ERROR_DUMP' => [
@@ -608,30 +609,33 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                     break;
                 }
 
-                $begin_marker     = $match[0][0];
-                $begin_pos        = (int) $match[0][1];
-                $begin_len        = strlen($begin_marker);
-                $out             .= substr($text, $cursor, $begin_pos - $cursor);
-                $out             .= '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]';
-                $found_pem_leak               = true;
-                self::$stream_inside_pem      = true;
+                $begin_marker                       = $match[0][0];
+                $begin_pos                          = (int) $match[0][1];
+                $begin_len                          = strlen($begin_marker);
+                $out                               .= substr($text, $cursor, $begin_pos - $cursor);
+                $out                               .= '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]';
+                $found_pem_leak                     = true;
+                self::$stream_inside_pem            = true;
                 self::$stream_pem_discard_until_end = false;
-                self::$stream_pem_bytes       = $begin_len;
-                self::$stream_pem_marker_tail = '';
-                $cursor                       = $begin_pos + $begin_len;
+                self::$stream_pem_label             = $match[1][0];
+                self::$stream_pem_bytes             = $begin_len;
+                self::$stream_pem_marker_tail       = '';
+                $cursor                             = $begin_pos + $begin_len;
                 continue;
             }
 
-            // Inside active PEM block: look for matching closing END marker
-            if (preg_match(self::PEM_END_REGEX, $text, $end_match, PREG_OFFSET_CAPTURE, $cursor) === 1) {
-                $end_pos                      = (int) $end_match[0][1];
-                $end_len                      = strlen($end_match[0][0]);
-                self::$stream_inside_pem      = false;
+            // Inside active PEM block: require the exact paired END label (e.g. BEGIN RSA -> END RSA)
+            $expected_end = '-----END ' . self::$stream_pem_label . '-----';
+            $end_pos      = strpos($text, $expected_end, $cursor);
+            if ($end_pos !== false) {
+                $end_len                            = strlen($expected_end);
+                self::$stream_inside_pem            = false;
                 self::$stream_pem_discard_until_end = false;
-                self::$stream_pem_bytes       = 0;
-                self::$stream_pem_marker_tail = '';
-                $found_pem_leak               = true;
-                $cursor                       = $end_pos + $end_len;
+                self::$stream_pem_label             = '';
+                self::$stream_pem_bytes             = 0;
+                self::$stream_pem_marker_tail       = '';
+                $found_pem_leak                     = true;
+                $cursor                             = $end_pos + $end_len;
                 continue;
             }
 
@@ -643,6 +647,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             if ($is_final) {
                 self::$stream_inside_pem            = false;
                 self::$stream_pem_discard_until_end = false;
+                self::$stream_pem_label             = '';
                 self::$stream_pem_bytes             = 0;
                 self::$stream_pem_marker_tail       = '';
                 break;
@@ -757,10 +762,12 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         ) {
             self::$stream_prefix_truncated = true;
             self::record_truncation_notice(self::$stream_bytes_seen, self::TRUNCATION_POLICY_TRUNCATE);
-            $emit                         = self::$stream_overlap_tail;
-            self::$stream_overlap_tail    = '';
-            self::$stream_inside_pem      = false;
-            self::$stream_pem_marker_tail = '';
+            $emit                               = self::$stream_overlap_tail;
+            self::$stream_overlap_tail          = '';
+            self::$stream_inside_pem            = false;
+            self::$stream_pem_discard_until_end = false;
+            self::$stream_pem_label             = '';
+            self::$stream_pem_marker_tail       = '';
             self::$last_inspection_state  = self::STATE_LIMIT_EXCEEDED_POLICY;
             if (!self::$stream_tail_withheld_emitted) {
                 self::$stream_tail_withheld_emitted = true;
@@ -838,6 +845,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 self::$last_inspection_state        = self::STATE_LIMIT_EXCEEDED_POLICY;
                 self::$stream_tail_withheld_emitted = true;
                 self::$stream_inside_pem            = false;
+                self::$stream_pem_discard_until_end = false;
+                self::$stream_pem_label             = '';
                 self::$stream_pem_marker_tail       = '';
                 $bounded_prefix = substr($safe_body, 0, min(strlen($safe_body), self::MAX_TOTAL_SCAN_BYTES));
                 $marker         = "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 1 MB inspection ceiling; uninspected tail withheld] -->";

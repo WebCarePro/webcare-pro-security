@@ -267,6 +267,47 @@ final class ResponseDlpStreamSafetyTest extends TestCase
         $this->assertSame('<html>CLEAN_AFTER_EOF</html>', $cleanAfterEof);
     }
 
+    public function testMismatchedPemEndLabelDoesNotPrematurelyTerminateSuppression(): void
+    {
+        // 1. Streaming RSA block containing a false END EC marker followed by another secret,
+        // then split real END RSA PRIVATE KEY marker in the final chunk.
+        ResponseDlpSentinel::reset_stream_state();
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        echo '<header>RSA_PREFIX</header>'
+            . "-----BEGIN RSA PRIVATE KEY-----\nRSA_SECRET_PART1\n"
+            . "-----END EC PRIVATE KEY-----\n"
+            . "SECRET_AFTER_FALSE_EC_END\n"
+            . str_repeat('R', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+        ob_flush();
+
+        echo "RSA_SECRET_PART2\n-----END RSA PRIV";
+        ob_flush();
+
+        echo "ATE KEY-----\nSAFE_AFTER_MATCHING_RSA_END";
+        ob_end_flush();
+        $out = (string) ob_get_clean();
+
+        $this->assertStringContainsString('<header>RSA_PREFIX</header>[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $out);
+        $this->assertStringNotContainsString('RSA_SECRET_PART1', $out);
+        $this->assertStringNotContainsString('RSA_SECRET_PART2', $out);
+        $this->assertStringNotContainsString('END EC PRIVATE KEY', $out);
+        $this->assertStringNotContainsString('SECRET_AFTER_FALSE_EC_END', $out);
+        $this->assertStringContainsString('SAFE_AFTER_MATCHING_RSA_END', $out);
+
+        // 2. Single-pass inspect_and_redact() also enforces paired BEGIN/END labels via regex backreference
+        $singlePass = ResponseDlpSentinel::inspect_and_redact(
+            "OK_BEFORE\n-----BEGIN RSA PRIVATE KEY-----\nINNER_RSA\n-----END EC PRIVATE KEY-----\nSECOND_SECRET_AFTER_EC_END\n-----END RSA PRIVATE KEY-----\nOK_AFTER",
+            true
+        );
+        $this->assertTrue($singlePass['leaked']);
+        $this->assertStringNotContainsString('INNER_RSA', $singlePass['safe_body']);
+        $this->assertStringNotContainsString('SECOND_SECRET_AFTER_EC_END', $singlePass['safe_body']);
+        $this->assertStringContainsString('OK_BEFORE', $singlePass['safe_body']);
+        $this->assertStringContainsString('OK_AFTER', $singlePass['safe_body']);
+    }
+
     public function testPost1MbAuditAndStreamRedactsAllSupportedCredentialFamilies(): void
     {
         $_SERVER['REQUEST_URI'] = '/post-1mb-all-families/';
