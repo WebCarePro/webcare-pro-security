@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -677,39 +678,41 @@ class BotReconDefense {
         $now        = time();
         $lock_value = ($now + $ttl) . ':' . bin2hex(random_bytes(16));
 
-        if (add_option(self::OPTION_DNS_QUEUE_LOCK, $lock_value, '', 'no')) {
-            return $lock_value;
-        }
-
-        $existing = (string) get_option(self::OPTION_DNS_QUEUE_LOCK, '');
-        if ($existing === '' || !str_contains($existing, ':')) {
-            return null;
-        }
-
-        [$exp_str] = explode(':', $existing, 2);
-        if (!ctype_digit($exp_str) || $now <= (int) $exp_str) {
-            return null;
-        }
-
-        // Atomic CAS stale-lock takeover: succeeds ONLY if option_value still matches the exact stale token
-        if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS stale-lock takeover
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                    $lock_value,
-                    self::OPTION_DNS_QUEUE_LOCK,
-                    $existing
-                )
-            );
-            if ($updated === 1) {
-                wp_cache_delete(self::OPTION_DNS_QUEUE_LOCK, 'options');
+        return RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $now, $lock_value): ?string {
+            if (add_option(self::OPTION_DNS_QUEUE_LOCK, $lock_value, '', 'no')) {
                 return $lock_value;
             }
-            return null;
-        }
 
-        return null;
+            $existing = (string) get_option(self::OPTION_DNS_QUEUE_LOCK, '');
+            if ($existing === '' || !str_contains($existing, ':')) {
+                return null;
+            }
+
+            [$exp_str] = explode(':', $existing, 2);
+            if (!ctype_digit($exp_str) || $now <= (int) $exp_str) {
+                return null;
+            }
+
+            // Atomic CAS stale-lock takeover: succeeds ONLY if option_value still matches the exact stale token
+            if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS stale-lock takeover
+                $updated = $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                        $lock_value,
+                        self::OPTION_DNS_QUEUE_LOCK,
+                        $existing
+                    )
+                );
+                if ($updated === 1) {
+                    wp_cache_delete(self::OPTION_DNS_QUEUE_LOCK, 'options');
+                    return $lock_value;
+                }
+                return null;
+            }
+
+            return null;
+        });
     }
 
     /**
@@ -718,22 +721,24 @@ class BotReconDefense {
     private static function release_dns_queue_lock(string $lock_value): void {
         global $wpdb;
 
-        if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic owner-fenced lock release
-            $wpdb->query(
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
-                    self::OPTION_DNS_QUEUE_LOCK,
-                    $lock_value
-                )
-            );
-            wp_cache_delete(self::OPTION_DNS_QUEUE_LOCK, 'options');
-            return;
-        }
+        RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $lock_value): void {
+            if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic owner-fenced lock release
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+                        self::OPTION_DNS_QUEUE_LOCK,
+                        $lock_value
+                    )
+                );
+                wp_cache_delete(self::OPTION_DNS_QUEUE_LOCK, 'options');
+                return;
+            }
 
-        if ((string) get_option(self::OPTION_DNS_QUEUE_LOCK, '') === $lock_value) {
-            delete_option(self::OPTION_DNS_QUEUE_LOCK);
-        }
+            if ((string) get_option(self::OPTION_DNS_QUEUE_LOCK, '') === $lock_value) {
+                delete_option(self::OPTION_DNS_QUEUE_LOCK);
+            }
+        });
     }
 
     /**
@@ -843,7 +848,7 @@ class BotReconDefense {
                     $item['domains'] = array_values($custom_domains);
                 }
                 $queue[$entry_key] = $item;
-                $enqueued = update_option(self::OPTION_DNS_QUEUE, $queue, false);
+                $enqueued = RuntimeSqlRaspEngine::update_internal_option(self::OPTION_DNS_QUEUE, $queue, false);
             }
         } finally {
             self::release_dns_queue_lock($lock_token);
@@ -874,7 +879,7 @@ class BotReconDefense {
             $queue = get_option(self::OPTION_DNS_QUEUE, []);
             if (is_array($queue) && !empty($queue)) {
                 // Only treat drain as a successful claim if clearing the persisted queue succeeds
-                if (update_option(self::OPTION_DNS_QUEUE, [], false)) {
+                if (RuntimeSqlRaspEngine::update_internal_option(self::OPTION_DNS_QUEUE, [], false)) {
                     $claimed = $queue;
                 }
             }
@@ -1206,7 +1211,7 @@ class BotReconDefense {
             }
 
             $index['entries'] = $entries;
-            update_option(self::OPTION_VERIFIED_DNS_INDEX, $index, false);
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_VERIFIED_DNS_INDEX, $index, false);
         } finally {
             self::release_dns_queue_lock($lock_token);
         }
@@ -1590,7 +1595,7 @@ class BotReconDefense {
             $salt = function_exists('wp_generate_password')
                 ? wp_generate_password(64, true, true)
                 : hash('sha256', bin2hex(random_bytes(32)) . microtime());
-            update_option($opt_key, $salt, false);
+            RuntimeSqlRaspEngine::update_internal_option($opt_key, $salt, false);
         }
         return $salt;
     }

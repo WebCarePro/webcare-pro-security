@@ -1,6 +1,7 @@
 <?php
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 
@@ -65,7 +66,7 @@ class LearningModeEngine {
             'auto_tune_admin_benign'    => isset($new_settings['auto_tune_admin_benign']) ? !empty($new_settings['auto_tune_admin_benign']) : !empty($current['auto_tune_admin_benign']),
             'graduation_confidence'     => max(50, min(99, intval($new_settings['graduation_confidence'] ?? 85))),
         ];
-        update_option(self::OPTION_SETTINGS, $updated, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_SETTINGS, $updated, false);
 
         // Audit Trail: Log behavioral learning settings change
         $diff = \WebCareProScanner\System\SettingsManager::compute_settings_diff($current, $updated);
@@ -253,7 +254,7 @@ class LearningModeEngine {
             $profiles = array_slice($profiles, 0, 150, true);
         }
 
-        update_option(self::OPTION_PROFILES, $profiles, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
     }
 
     /**
@@ -268,7 +269,7 @@ class LearningModeEngine {
             $profiles[$route_key]['request_count']++;
             $profiles[$route_key]['threat_count']++;
             $profiles[$route_key]['last_seen'] = current_time('mysql');
-            update_option(self::OPTION_PROFILES, $profiles, false);
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
         }
     }
 
@@ -300,7 +301,7 @@ class LearningModeEngine {
 
         if ($action === 'reset') {
             unset($profiles[$route_key]);
-            update_option(self::OPTION_PROFILES, $profiles, false);
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
             return ['success' => true, 'message' => "Route profile for '{$route_key}' was reset."];
         }
 
@@ -330,7 +331,7 @@ class LearningModeEngine {
             $profiles[$route_key]['status'] = 'learning';
         }
 
-        update_option(self::OPTION_PROFILES, $profiles, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
 
         AuditLogger::log(
             'route_status_updated',

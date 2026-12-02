@@ -52,7 +52,7 @@ class ActivityTamperNotifier {
         self::write_alert_state($alert_state);
 
         // Also set persistent option so admin notices hook catches it everywhere
-        update_option('webcareproscan_activity_tamper_active', [
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_activity_tamper_active', [
             'detected_at' => $now,
             'details'     => $details,
             'incident_id' => $incident_id,
@@ -215,7 +215,7 @@ class ActivityTamperNotifier {
             $state[$incident_id]['acknowledged_at'] = time();
             self::write_alert_state($state);
         }
-        delete_option('webcareproscan_activity_tamper_active');
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_option('webcareproscan_activity_tamper_active');
         return true;
     }
 }

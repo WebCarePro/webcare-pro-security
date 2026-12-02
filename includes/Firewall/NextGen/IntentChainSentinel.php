@@ -401,6 +401,6 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
         if (count($events) > 50) {
             $events = array_slice($events, 0, 50);
         }
-        update_option(self::OPTION_EVENTS, $events, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_EVENTS, $events, false);
     }
 }

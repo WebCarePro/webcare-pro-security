@@ -442,7 +442,7 @@ final class BlocklistRepository {
         SettingsManager::$suppress_firewall_ruleset_log = false;
 
         // 7. Purge entire block metadata option
-        update_option(FirewallEngine::OPTION_BLOCKED_IPS_META, [], false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(FirewallEngine::OPTION_BLOCKED_IPS_META, [], false);
 
         // 8. Recompile Micro-WAF script so preload drops all bans immediately
         if (

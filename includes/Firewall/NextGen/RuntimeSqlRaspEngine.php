@@ -66,6 +66,41 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
     }
 
+    /**
+     * Execute WordPress `add_option()` under the internal SQL RASP re-entrancy guard.
+     *
+     * @param string    $option
+     * @param mixed     $value
+     * @param bool|null $autoload
+     */
+    public static function add_internal_option(string $option, mixed $value = '', ?bool $autoload = false): bool {
+        return (bool) self::run_internal_query(
+            static fn(): bool => function_exists('add_option') && add_option($option, $value, '', $autoload)
+        );
+    }
+
+    /**
+     * Execute WordPress `update_option()` under the internal SQL RASP re-entrancy guard.
+     *
+     * @param string    $option
+     * @param mixed     $value
+     * @param bool|null $autoload
+     */
+    public static function update_internal_option(string $option, mixed $value, ?bool $autoload = false): bool {
+        return (bool) self::run_internal_query(
+            static fn(): bool => function_exists('update_option') && update_option($option, $value, $autoload)
+        );
+    }
+
+    /**
+     * Execute WordPress `delete_option()` under the internal SQL RASP re-entrancy guard.
+     */
+    public static function delete_internal_option(string $option): bool {
+        return (bool) self::run_internal_query(
+            static fn(): bool => function_exists('delete_option') && delete_option($option)
+        );
+    }
+
     public static function get_verified_password_user(int $uid): ?array {
         return self::$verified_password_users[$uid] ?? null;
     }
@@ -1931,34 +1966,84 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 if (empty($meta_keys)) {
                     return false;
                 }
-            } elseif (preg_match('/^\s*`?umeta_id`?\s*=\s*[1-9]\d*(?:\s+LIMIT\s+\d+)?\s*$/i', trim($where_part)) === 1) {
-                // Core WordPress `update_metadata()` / `delete_metadata()` updates existing rows by `umeta_id`.
-                // Verify authentic `wp-includes/meta.php` frame and extract target meta_key/user_id from its arguments.
-                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- RASP caller verification for metadata ID updates
+            } elseif (
+                preg_match('/^\s*`?umeta_id`?\s*=\s*[1-9]\d*(?:\s+LIMIT\s+\d+)?\s*$/i', trim($where_part)) === 1
+                || (
+                    $verb === 'DELETE'
+                    && preg_match('/^\s*`?umeta_id`?\s+IN\s*\(\s*[1-9]\d*(?:\s*,\s*[1-9]\d*)*\s*\)(?:\s+LIMIT\s+\d+)?\s*$/i', trim($where_part)) === 1
+                )
+            ) {
+                // Core WordPress `update_metadata()` / `delete_metadata()` / `*_by_mid()` mutates existing rows by `umeta_id`.
+                // Verify authentic `wp-includes/meta.php` caller frame and extract target meta_key/user_id from its arguments.
+                // Note: In PHP `debug_backtrace()`, frame `$i` carries `'file' => wp-includes/meta.php` (`$wpdb->query`/`update`/`delete`)
+                // while frame `$i + 1` carries the Core function (`delete_metadata`/`update_metadata_by_mid`/...) and its `args`.
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- RASP caller verification for metadata ID mutations
                 $frames = $backtrace_frames ?? debug_backtrace(0, 20);
+                $meta_funcs = ['update_metadata', 'delete_metadata', 'update_metadata_by_mid', 'delete_metadata_by_mid'];
                 $verified_meta_frame = null;
                 $wpinc_rel = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
-                foreach ($frames as $fr) {
+                $frame_count = count($frames);
+                for ($idx = 0; $idx < $frame_count; $idx++) {
+                    $fr   = $frames[$idx];
                     $fn   = (string) ($fr['function'] ?? '');
                     $file = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
-                    if (
-                        in_array($fn, ['update_metadata', 'delete_metadata', 'update_metadata_by_mid', 'delete_metadata_by_mid'], true)
-                        && $file !== ''
-                        && self::matches_core_file_path($file, $wpinc_rel . '/meta.php')
-                        && ($fr['args'][0] ?? '') === 'user'
-                    ) {
+                    if ($file === '' || !self::matches_core_file_path($file, $wpinc_rel . '/meta.php')) {
+                        continue;
+                    }
+                    // Synthetic direct frame match (unit tests) or direct self-recursion frame
+                    if (in_array($fn, $meta_funcs, true) && ($fr['args'][0] ?? '') === 'user') {
                         $verified_meta_frame = $fr;
                         break;
+                    }
+                    // Real WordPress runtime stack: `wp-includes/meta.php` calls `$wpdb->query()` / `update()` / `delete()`,
+                    // so its immediate parent frame `$frames[$idx + 1]` is the Core metadata API function receiving `args`.
+                    if (
+                        ($fr['class'] ?? '') === 'wpdb'
+                        && in_array($fn, ['query', 'update', 'delete'], true)
+                        && isset($frames[$idx + 1])
+                        && is_array($frames[$idx + 1])
+                    ) {
+                        $parent    = $frames[$idx + 1];
+                        $parent_fn = (string) ($parent['function'] ?? '');
+                        if (in_array($parent_fn, $meta_funcs, true) && ($parent['args'][0] ?? '') === 'user') {
+                            $verified_meta_frame = $parent;
+                            break;
+                        }
                     }
                 }
                 if ($verified_meta_frame === null) {
                     return false;
                 }
-                if (!empty($verified_meta_frame['args'][2]) && is_string($verified_meta_frame['args'][2])) {
-                    $meta_keys[] = trim($verified_meta_frame['args'][2]);
+                $verified_fn = (string) ($verified_meta_frame['function'] ?? '');
+                if (in_array($verified_fn, ['update_metadata', 'delete_metadata'], true)) {
+                    if (!empty($verified_meta_frame['args'][2]) && is_string($verified_meta_frame['args'][2])) {
+                        $meta_keys[] = trim($verified_meta_frame['args'][2]);
+                    }
+                    if ($target_uid === 0 && !empty($verified_meta_frame['args'][1]) && is_numeric($verified_meta_frame['args'][1])) {
+                        $target_uid = (int) $verified_meta_frame['args'][1];
+                    }
+                } else {
+                    // `update_metadata_by_mid` / `delete_metadata_by_mid`: args[1] is umeta_id (NOT user_id), args[3] is optional meta_key.
+                    $mid = (!empty($verified_meta_frame['args'][1]) && is_numeric($verified_meta_frame['args'][1]))
+                        ? (int) $verified_meta_frame['args'][1]
+                        : 0;
+                    if (!empty($verified_meta_frame['args'][3]) && is_string($verified_meta_frame['args'][3])) {
+                        $meta_keys[] = trim($verified_meta_frame['args'][3]);
+                    }
+                    if ($mid > 0 && function_exists('get_metadata_by_mid')) {
+                        $existing_meta = get_metadata_by_mid('user', $mid);
+                        if (is_object($existing_meta)) {
+                            if (!empty($existing_meta->meta_key) && is_string($existing_meta->meta_key)) {
+                                $meta_keys[] = trim($existing_meta->meta_key);
+                            }
+                            if ($target_uid === 0 && !empty($existing_meta->user_id) && is_numeric($existing_meta->user_id)) {
+                                $target_uid = (int) $existing_meta->user_id;
+                            }
+                        }
+                    }
                 }
-                if ($target_uid === 0 && !empty($verified_meta_frame['args'][1]) && is_numeric($verified_meta_frame['args'][1])) {
-                    $target_uid = (int) $verified_meta_frame['args'][1];
+                if (empty($meta_keys)) {
+                    return false;
                 }
             } else {
                 // Arbitrary UPDATE/DELETE without meta_key literal or verified Core meta.php umeta_id frame is prohibited

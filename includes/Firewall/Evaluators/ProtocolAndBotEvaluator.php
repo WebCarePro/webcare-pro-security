@@ -283,7 +283,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
             if ($pow_exp > 0 && time() > $pow_exp) {
                 unset($pow_ips[$client_ip]);
-                update_option('webcare_pow_enforced_ips', $pow_ips, false);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcare_pow_enforced_ips', $pow_ips, false);
             } elseif (class_exists(BotReconDefense::class)) {
                 $has_clearance = BotReconDefense::has_valid_clearance_cookie($client_ip, $ctx->userAgent)
                     || BotReconDefense::verify_and_clear_pow_header($client_ip, $ctx->userAgent);

@@ -245,7 +245,7 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
         $baseline = get_option(self::OPTION_BASELINE, []);
         if (!is_array($baseline) || empty($baseline)) {
             if (is_user_logged_in() && current_user_can('manage_options')) {
-                update_option(self::OPTION_BASELINE, [
+                RuntimeSqlRaspEngine::update_internal_option(self::OPTION_BASELINE, [
                     'hosts'      => $hosts,
                     'signatures' => $signatures,
                     'learned_at' => time(),
@@ -321,7 +321,7 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
         if (count($alerts) > 50) {
             $alerts = array_slice($alerts, 0, 50);
         }
-        update_option(self::OPTION_ALERTS, $alerts, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_ALERTS, $alerts, false);
 
         if (class_exists(FirewallEngine::class)) {
             FirewallEngine::log_incident([

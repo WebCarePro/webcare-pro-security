@@ -444,7 +444,7 @@ class MicroWafCompiler {
                     || self::is_active_in_runtime()
                     || (file_exists($compiled_path) && !self::is_noop_stub($compiled_path))
                 ) {
-                    update_option('webcareproscan_preload_stale', [
+                    NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_preload_stale', [
                         'time'   => time(),
                         'reason' => (string) ($res['message'] ?? __('Preload Micro-WAF recompilation failed.', 'webcare-pro-security')),
                     ], false);
@@ -689,7 +689,7 @@ class MicroWafCompiler {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($compiled_file, 0600);
         if (function_exists('delete_option')) {
-            delete_option('webcareproscan_preload_stale');
+            NextGen\RuntimeSqlRaspEngine::delete_internal_option('webcareproscan_preload_stale');
         }
 
         // When running under CLI (e.g. root or CI), align ownership to web server user if available
@@ -717,7 +717,7 @@ class MicroWafCompiler {
             'signatures_count'  => count($compiled_signatures),
             'fail2ban_log'      => $fail2ban_log,
         ];
-        update_option(self::OPTION_STATUS, $status_data, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_STATUS, $status_data, false);
 
         return [
             'success'     => true,
@@ -2540,8 +2540,8 @@ class MicroWafCompiler {
             $sk_stored = class_exists(SecretVault::class) && method_exists(SecretVault::class, 'encrypt')
                 ? (string) SecretVault::encrypt($sk_hex)
                 : $sk_hex;
-            update_option('webcareproscan_micro_waf_bypass_token', $pub_opt, false);
-            update_option('webcareproscan_micro_waf_bypass_sk', $sk_stored, false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_bypass_token', $pub_opt, false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_bypass_sk', $sk_stored, false);
         }
 
         return [
@@ -2654,10 +2654,10 @@ class MicroWafCompiler {
         $new_preload_salt = bin2hex(random_bytes(32));
 
         if ($new_kp === null) {
-            update_option('webcareproscan_micro_waf_bypass_token', '', false);
-            update_option('webcareproscan_micro_waf_bypass_sk', '', false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_bypass_token', '', false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_bypass_sk', '', false);
         }
-        update_option('webcareproscan_preload_auth_salt', $new_preload_salt, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_preload_auth_salt', $new_preload_salt, false);
 
         $compiled_file = self::get_compiled_file_path();
         $recompiled = false;

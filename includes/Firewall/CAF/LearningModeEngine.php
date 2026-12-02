@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\CAF;
 
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\Firewall\WafFileLogger;
 
 if (!defined('ABSPATH')) {
@@ -114,7 +115,7 @@ class LearningModeEngine {
             $observations = array_slice($observations, 0, self::MAX_OBSERVATIONS);
         }
 
-        update_option(self::OPTION_OBSERVATIONS, $observations, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
     }
 
     /**
@@ -268,7 +269,7 @@ class LearningModeEngine {
         unset($obs);
 
         if ($modified) {
-            update_option(self::OPTION_OBSERVATIONS, $observations, false);
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
         }
     }
 
@@ -369,6 +370,6 @@ class LearningModeEngine {
                 break;
             }
         }
-        update_option(self::OPTION_OBSERVATIONS, $observations, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
     }
 }

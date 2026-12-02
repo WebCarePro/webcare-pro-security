@@ -8,6 +8,7 @@ use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\SiteArchetype;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\MicroWafCompiler;
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\Security\SecretVault;
 
 if (!defined('ABSPATH')) {
@@ -82,9 +83,7 @@ final class CompiledStackManifest {
     public static function compile(): array {
         $result = self::compile_internal();
         if (!empty($result['success'])) {
-            if (function_exists('delete_option')) {
-                delete_option(self::OPTION_MANIFEST_DEGRADED);
-            }
+            RuntimeSqlRaspEngine::delete_internal_option(self::OPTION_MANIFEST_DEGRADED);
         } else {
             self::record_degraded((string) ($result['message'] ?? 'Stack manifest compilation failed.'), true);
         }
@@ -105,7 +104,7 @@ final class CompiledStackManifest {
             && (time() - (int) ($existing['time'] ?? 0)) < 60;
 
         if (!$recent_same) {
-            update_option(self::OPTION_MANIFEST_DEGRADED, [
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_MANIFEST_DEGRADED, [
                 'time'   => time(),
                 'reason' => $clean_reason,
             ], false);
@@ -447,7 +446,7 @@ final class CompiledStackManifest {
         }
 
         $hmac = hash_hmac('sha256', $php_content, $secret_key);
-        if (!update_option(self::OPTION_MANIFEST_HMAC, $hmac, false)) {
+        if (!RuntimeSqlRaspEngine::update_internal_option(self::OPTION_MANIFEST_HMAC, $hmac, false)) {
             // Check if option was already set to this exact value
             if (get_option(self::OPTION_MANIFEST_HMAC) !== $hmac) {
                 return [

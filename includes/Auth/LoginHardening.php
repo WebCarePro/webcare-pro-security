@@ -261,7 +261,7 @@ class LoginHardening {
                 $lockouts = array_slice($lockouts, -500, 500, true);
             }
 
-            update_option(self::OPTION_LOCKOUTS, $lockouts, false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $lockouts, false);
             delete_transient($fail_key);
             AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
 
@@ -429,7 +429,7 @@ class LoginHardening {
         }
 
         if ($changed) {
-            update_option(self::OPTION_LOCKOUTS, $cleaned, false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $cleaned, false);
         }
 
         return $cleaned;
@@ -446,7 +446,7 @@ class LoginHardening {
         $lockouts = get_option(self::OPTION_LOCKOUTS, []);
         if (is_array($lockouts) && isset($lockouts[$ip])) {
             unset($lockouts[$ip]);
-            update_option(self::OPTION_LOCKOUTS, $lockouts, false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $lockouts, false);
             return true;
         }
         return true;

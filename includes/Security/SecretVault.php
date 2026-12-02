@@ -81,7 +81,7 @@ class SecretVault {
                     ? wp_generate_password(64, true, true)
                     : bin2hex(random_bytes(32));
                 if (function_exists('add_option')) {
-                    add_option('webcareproscan_vault_salt', $db_salt, '', 'no');
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option('webcareproscan_vault_salt', $db_salt, false);
                 }
             }
             $salt = (string) $db_salt;
@@ -270,7 +270,7 @@ class SecretVault {
                                     if (isset($current_settings[$field_key]) && $current_settings[$field_key] === $value) {
                                         // Auto self-heal: restore working pre-rotation ciphertext for this field
                                         $current_settings[$field_key] = $backup_val;
-                                        update_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, $current_settings, false);
+                                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(\WebCareProScanner\System\SettingsManager::OPTION_KEY, $current_settings, false);
                                         return $candidate;
                                     }
                                 }

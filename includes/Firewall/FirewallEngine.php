@@ -2140,7 +2140,7 @@ class FirewallEngine {
         $meta = self::get_all_block_meta();
         $existing = $meta[$ip] ?? [];
         $meta[$ip] = array_merge($existing, $data);
-        return update_option(self::OPTION_BLOCKED_IPS_META, $meta, false);
+        return NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_BLOCKED_IPS_META, $meta, false);
     }
 
     /**
@@ -2150,7 +2150,7 @@ class FirewallEngine {
         $meta = self::get_all_block_meta();
         if (isset($meta[$ip])) {
             unset($meta[$ip]);
-            return update_option(self::OPTION_BLOCKED_IPS_META, $meta, false);
+            return NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_BLOCKED_IPS_META, $meta, false);
         }
         return false;
     }
@@ -2457,7 +2457,7 @@ class FirewallEngine {
         $meta = self::get_all_whitelist_meta();
         $existing = $meta[$ip] ?? [];
         $meta[$ip] = array_merge($existing, $data);
-        return update_option(self::OPTION_WHITELISTED_IPS_META, $meta, false);
+        return NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_WHITELISTED_IPS_META, $meta, false);
     }
 
     /**
@@ -2467,7 +2467,7 @@ class FirewallEngine {
         $meta = self::get_all_whitelist_meta();
         if (isset($meta[$ip])) {
             unset($meta[$ip]);
-            return update_option(self::OPTION_WHITELISTED_IPS_META, $meta, false);
+            return NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_WHITELISTED_IPS_META, $meta, false);
         }
         return false;
     }

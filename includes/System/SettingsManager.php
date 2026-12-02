@@ -351,30 +351,31 @@ class SettingsManager {
 
         global $wpdb;
         if ($wpdb instanceof \wpdb && !empty($wpdb->options)) {
-            if ($must_be_expired_before !== null) {
+            $deleted = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $expected_payload, $must_be_expired_before) {
+                if ($must_be_expired_before !== null) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    return $wpdb->query(
+                        $wpdb->prepare(
+                            "DELETE FROM {$wpdb->options}
+                             WHERE option_name = %s
+                               AND option_value = %s
+                               AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) > 0
+                               AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) < %d",
+                            self::OPTION_MUTATION_LOCK,
+                            $expected_payload,
+                            $must_be_expired_before
+                        )
+                    );
+                }
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $deleted = $wpdb->query(
-                    $wpdb->prepare(
-                        "DELETE FROM {$wpdb->options}
-                         WHERE option_name = %s
-                           AND option_value = %s
-                           AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) > 0
-                           AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) < %d",
-                        self::OPTION_MUTATION_LOCK,
-                        $expected_payload,
-                        $must_be_expired_before
-                    )
-                );
-            } else {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $deleted = $wpdb->query(
+                return $wpdb->query(
                     $wpdb->prepare(
                         "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
                         self::OPTION_MUTATION_LOCK,
                         $expected_payload
                     )
                 );
-            }
+            });
             if (function_exists('wp_cache_delete')) {
                 wp_cache_delete(self::OPTION_MUTATION_LOCK, 'options');
             }
@@ -392,7 +393,7 @@ class SettingsManager {
                 return false;
             }
         }
-        return delete_option(self::OPTION_MUTATION_LOCK);
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_option(self::OPTION_MUTATION_LOCK);
     }
 
     /**
@@ -468,18 +469,20 @@ class SettingsManager {
             }
 
             $wpdb->last_error = '';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options}
-                     SET option_value = %s
-                     WHERE option_name = %s
-                       AND option_value = %s
-                       AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) >= %d",
-                    $new_payload,
-                    self::OPTION_MUTATION_LOCK,
-                    $existing,
-                    $now
+            $updated = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                static fn() => $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE {$wpdb->options}
+                         SET option_value = %s
+                         WHERE option_name = %s
+                           AND option_value = %s
+                           AND CAST(SUBSTRING_INDEX(option_value, '|', -1) AS UNSIGNED) >= %d",
+                        $new_payload,
+                        self::OPTION_MUTATION_LOCK,
+                        $existing,
+                        $now
+                    )
                 )
             );
             if (function_exists('wp_cache_delete')) {
@@ -507,7 +510,7 @@ class SettingsManager {
             self::set_last_save_error('mutation_lock_lost', __('Settings mutation lock changed unexpectedly before renewal.', 'webcare-pro-security'));
             return false;
         }
-        return update_option(self::OPTION_MUTATION_LOCK, $new_payload, false);
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_MUTATION_LOCK, $new_payload, false);
     }
 
     /**
@@ -516,13 +519,15 @@ class SettingsManager {
     private static function try_insert_mutation_lock(string $lock_payload): bool {
         global $wpdb;
         if ($wpdb instanceof \wpdb && !empty($wpdb->options)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $inserted = $wpdb->query(
-                $wpdb->prepare(
-                    "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload)
-                     VALUES (%s, %s, 'no')",
-                    self::OPTION_MUTATION_LOCK,
-                    $lock_payload
+            $inserted = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                static fn() => $wpdb->query(
+                    $wpdb->prepare(
+                        "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload)
+                         VALUES (%s, %s, 'no')",
+                        self::OPTION_MUTATION_LOCK,
+                        $lock_payload
+                    )
                 )
             );
             if ($inserted === 1) {
@@ -534,7 +539,7 @@ class SettingsManager {
             return false;
         }
 
-        return add_option(self::OPTION_MUTATION_LOCK, $lock_payload, '', 'no');
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option(self::OPTION_MUTATION_LOCK, $lock_payload, false);
     }
 
     /**
@@ -664,19 +669,21 @@ class SettingsManager {
 
             $serialized = (string) maybe_serialize($value);
             $autoload_val = ($autoload === 'yes' || $autoload === true) ? 'yes' : 'no';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $res = $wpdb->query(
-                $wpdb->prepare(
-                    "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
-                     VALUES (%s, %s, %s)
-                     ON DUPLICATE KEY UPDATE
-                       option_value = %s,
-                       autoload = %s",
-                    $option,
-                    $serialized,
-                    $autoload_val,
-                    $serialized,
-                    $autoload_val
+            $res = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                static fn() => $wpdb->query(
+                    $wpdb->prepare(
+                        "INSERT INTO {$wpdb->options} (option_name, option_value, autoload)
+                         VALUES (%s, %s, %s)
+                         ON DUPLICATE KEY UPDATE
+                           option_value = %s,
+                           autoload = %s",
+                        $option,
+                        $serialized,
+                        $autoload_val,
+                        $serialized,
+                        $autoload_val
+                    )
                 )
             );
             return ($res !== false);
@@ -699,7 +706,7 @@ class SettingsManager {
         if ($existed && $existing === $value && empty($GLOBALS['wp_mock_update_option_failures'][$option])) {
             return true;
         }
-        return update_option($option, $value, ($autoload === 'yes' || $autoload === true));
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($option, $value, ($autoload === 'yes' || $autoload === true));
     }
 
     /**
@@ -1027,9 +1034,9 @@ class SettingsManager {
             if (!$ok || !self::renew_mutation_lock($lock_token)) {
                 foreach ($backup as $tk => $entry) {
                     if ($entry['existed']) {
-                        update_option($tk, $entry['value'], false);
+                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($tk, $entry['value'], false);
                     } else {
-                        delete_option($tk);
+                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_option($tk);
                     }
                 }
                 return false;
@@ -2840,7 +2847,7 @@ class SettingsManager {
             ) {
                 $mw_sync_res = \WebCareProScanner\Firewall\MicroWafCompiler::compile();
                 if (empty($mw_sync_res['success'])) {
-                    update_option('webcareproscan_preload_stale', [
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_preload_stale', [
                         'time'   => time(),
                         'reason' => (string) ($mw_sync_res['message'] ?? __('Preload Micro-WAF recompilation failed after settings update.', 'webcare-pro-security')),
                         'keys'   => array_values(array_intersect(array_keys($diff), $preload_sync_keys)),

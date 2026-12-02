@@ -440,7 +440,7 @@ class DistributedVelocityShield {
         if (count($history) > 25) {
             $history = array_slice($history, 0, 25);
         }
-        update_option(self::OPTION_ATTACK_HISTORY, $history, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_ATTACK_HISTORY, $history, false);
 
         // Telemetry Logging
         if (class_exists(WebCareActivityLogger::class)) {

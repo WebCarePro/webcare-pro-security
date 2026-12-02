@@ -564,7 +564,7 @@ class ThreatScoreTracker {
             'marked_at'  => $now,
             'expires_at' => $now + 3600, // 1 hour PoW requirement
         ];
-        update_option('webcare_pow_enforced_ips', $pow_ips, false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcare_pow_enforced_ips', $pow_ips, false);
     }
 
     /**

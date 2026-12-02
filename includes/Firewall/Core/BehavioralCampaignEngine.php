@@ -247,38 +247,40 @@ final class BehavioralCampaignEngine {
         $now        = time();
         $lock_value = ($now + $ttl) . ':' . bin2hex(random_bytes(16));
 
-        if (add_option($lock_option, $lock_value, '', 'no')) {
-            return $lock_value;
-        }
-
-        $existing = (string) get_option($lock_option, '');
-        if ($existing === '' || !str_contains($existing, ':')) {
-            return null;
-        }
-
-        [$exp_str] = explode(':', $existing, 2);
-        if (!ctype_digit($exp_str) || $now <= (int) $exp_str) {
-            return null;
-        }
-
-        if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS stale-lock takeover
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                    $lock_value,
-                    $lock_option,
-                    $existing
-                )
-            );
-            if ($updated === 1) {
-                wp_cache_delete($lock_option, 'options');
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $lock_option, $now, $lock_value): ?string {
+            if (add_option($lock_option, $lock_value, '', 'no')) {
                 return $lock_value;
             }
-            return null;
-        }
 
-        return null;
+            $existing = (string) get_option($lock_option, '');
+            if ($existing === '' || !str_contains($existing, ':')) {
+                return null;
+            }
+
+            [$exp_str] = explode(':', $existing, 2);
+            if (!ctype_digit($exp_str) || $now <= (int) $exp_str) {
+                return null;
+            }
+
+            if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS stale-lock takeover
+                $updated = $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                        $lock_value,
+                        $lock_option,
+                        $existing
+                    )
+                );
+                if ($updated === 1) {
+                    wp_cache_delete($lock_option, 'options');
+                    return $lock_value;
+                }
+                return null;
+            }
+
+            return null;
+        });
     }
 
     /**
@@ -287,22 +289,24 @@ final class BehavioralCampaignEngine {
     private static function release_campaign_lock(string $lock_option, string $lock_value): void {
         global $wpdb;
 
-        if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic owner-fenced lock release
-            $wpdb->query(
-                $wpdb->prepare(
-                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
-                    $lock_option,
-                    $lock_value
-                )
-            );
-            wp_cache_delete($lock_option, 'options');
-            return;
-        }
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $lock_option, $lock_value): void {
+            if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic owner-fenced lock release
+                $wpdb->query(
+                    $wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+                        $lock_option,
+                        $lock_value
+                    )
+                );
+                wp_cache_delete($lock_option, 'options');
+                return;
+            }
 
-        if ((string) get_option($lock_option, '') === $lock_value) {
-            delete_option($lock_option);
-        }
+            if ((string) get_option($lock_option, '') === $lock_value) {
+                delete_option($lock_option);
+            }
+        });
     }
 
     /**
@@ -321,7 +325,7 @@ final class BehavioralCampaignEngine {
             'expires_at' => $now + self::CAMPAIGN_WINDOW_SECONDS,
         ]);
 
-        if (is_string($claim) && add_option($op_option, $claim, '', 'no')) {
+        if (is_string($claim) && \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($op_option, $claim, false)) {
             return ['status' => 'claimed', 'owner' => $owner, 'claim_raw' => $claim];
         }
 
@@ -421,7 +425,7 @@ final class BehavioralCampaignEngine {
             return false;
         }
 
-        return update_option($op_option, $payload, false);
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($op_option, $payload, false);
     }
 
     /**
@@ -482,14 +486,16 @@ final class BehavioralCampaignEngine {
                     $st  = (string) ($dec['state'] ?? '');
                     $exp = (int) ($dec['expires_at'] ?? 0);
                     if ($st !== 'pending' && $exp > 0 && $now > $exp) {
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value-fenced delete of expired record
-                        $wpdb->query(
-                            $wpdb->prepare(
-                                "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
-                                $name,
-                                $val
-                            )
-                        );
+                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $name, $val): void {
+                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Value-fenced delete of expired record
+                            $wpdb->query(
+                                $wpdb->prepare(
+                                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+                                    $name,
+                                    $val
+                                )
+                            );
+                        });
                         wp_cache_delete($name, 'options');
                     }
                 }
@@ -499,20 +505,22 @@ final class BehavioralCampaignEngine {
             $next_str         = (string) $next_cursor;
             $cursor_persisted = true;
             if (!$has_cursor) {
-                $cursor_persisted = add_option($cursor_option, $next_str, '', 'no');
+                $cursor_persisted = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($cursor_option, $next_str, false);
                 if ($cursor_persisted) {
                     wp_cache_delete($cursor_option, 'options');
                 }
             } elseif ((string) $raw_cursor !== $next_str) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS cursor update inside owner-fenced prune mutex
-                $updated = $wpdb->query(
-                    $wpdb->prepare(
-                        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                        $next_str,
-                        $cursor_option,
-                        (string) $raw_cursor
-                    )
-                );
+                $updated = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $next_str, $cursor_option, $raw_cursor) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS cursor update inside owner-fenced prune mutex
+                    return $wpdb->query(
+                        $wpdb->prepare(
+                            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                            $next_str,
+                            $cursor_option,
+                            (string) $raw_cursor
+                        )
+                    );
+                });
                 $cursor_persisted = ($updated === 1);
                 if ($cursor_persisted) {
                     wp_cache_delete($cursor_option, 'options');

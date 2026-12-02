@@ -37,11 +37,11 @@ class ActivityHashChain {
         $install_seed = get_option('webcareproscan_install_hash', '');
         if (empty($install_seed)) {
             $install_seed = wp_generate_password(32, true, true);
-            update_option('webcareproscan_install_hash', $install_seed, false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_install_hash', $install_seed, false);
         }
 
         $genesis = hash('sha256', 'WEBCARE_ACTIVITY_GENESIS::' . $install_seed);
-        update_option('webcareproscan_activity_genesis_hash', $genesis, false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_activity_genesis_hash', $genesis, false);
         return $genesis;
     }
 

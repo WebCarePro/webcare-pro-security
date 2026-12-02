@@ -157,7 +157,7 @@ class WebhookService {
             'enqueued_at'   => time(),
         ];
 
-        update_option('webcareproscan_async_webhook_queue', $queue, false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_async_webhook_queue', $queue, false);
 
         if (!wp_next_scheduled(self::CRON_HOOK_DISPATCH_QUEUE)) {
             wp_schedule_single_event(time() + 5, self::CRON_HOOK_DISPATCH_QUEUE);
@@ -177,7 +177,7 @@ class WebhookService {
             return;
         }
 
-        update_option('webcareproscan_async_webhook_queue', [], false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_async_webhook_queue', [], false);
 
         foreach ($queue as $item) {
             if (empty($item['url']) || !is_array($item['payload'])) {

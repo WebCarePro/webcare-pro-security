@@ -877,7 +877,7 @@ class WebAuthnManager {
         }
         $key = hash('sha256', $credential_id);
         $index[$key] = $user_id;
-        update_option(self::OPTION_CREDENTIAL_INDEX, $index, false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_CREDENTIAL_INDEX, $index, false);
     }
 
     /**
@@ -894,7 +894,7 @@ class WebAuthnManager {
         $key = hash('sha256', $credential_id);
         if (isset($index[$key])) {
             unset($index[$key]);
-            update_option(self::OPTION_CREDENTIAL_INDEX, $index, false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_CREDENTIAL_INDEX, $index, false);
         }
     }
 

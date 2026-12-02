@@ -716,7 +716,7 @@ final class FirewallTelemetryService {
      */
     public static function clear_logs(): bool {
         if (class_exists('\\WebCareProScanner\\Firewall\\OutboundEgressFirewall')) {
-            update_option(\WebCareProScanner\Firewall\OutboundEgressFirewall::OPTION_EVENTS, [], false);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(\WebCareProScanner\Firewall\OutboundEgressFirewall::OPTION_EVENTS, [], false);
         }
         return WafFileLogger::clear_all_logs();
     }

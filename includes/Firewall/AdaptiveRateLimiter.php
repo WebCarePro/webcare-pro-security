@@ -2104,32 +2104,34 @@ class AdaptiveRateLimiter {
         $now = time();
         $target_exp = $now + $ttl_seconds;
 
-        // 1. Attempt atomic initial insert
-        if (add_option($opt_key, $target_exp, '', 'no')) {
-            return true;
-        }
+        return NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $opt_key, $target_exp, $now): bool {
+            // 1. Attempt atomic initial insert
+            if (add_option($opt_key, $target_exp, '', 'no')) {
+                return true;
+            }
 
-        // 2. If already exists, check if still active
-        $existing = get_option($opt_key, false);
-        if ($existing !== false && is_numeric($existing) && (int) $existing > $now) {
+            // 2. If already exists, check if still active
+            $existing = get_option($opt_key, false);
+            if ($existing !== false && is_numeric($existing) && (int) $existing > $now) {
+                return false;
+            }
+
+            // 3. If expired, perform an atomic conditional UPDATE (only one concurrent process can succeed)
+            if ($wpdb && isset($wpdb->options)) {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $updated = $wpdb->query(
+                    $wpdb->prepare(
+                        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST(option_value AS UNSIGNED) <= %d",
+                        (string) $target_exp,
+                        $opt_key,
+                        $now
+                    )
+                );
+                return $updated > 0;
+            }
+
+            // Concurrency defense: If database is unavailable, fail closed rather than executing non-atomic delete_option() + add_option()
             return false;
-        }
-
-        // 3. If expired, perform an atomic conditional UPDATE (only one concurrent process can succeed)
-        if ($wpdb && isset($wpdb->options)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND CAST(option_value AS UNSIGNED) <= %d",
-                    (string) $target_exp,
-                    $opt_key,
-                    $now
-                )
-            );
-            return $updated > 0;
-        }
-
-        // Concurrency defense: If database is unavailable, fail closed rather than executing non-atomic delete_option() + add_option()
-        return false;
+        });
     }
 }

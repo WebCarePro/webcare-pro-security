@@ -962,7 +962,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         if (count($events) > 50) {
             $events = array_slice($events, 0, 50);
         }
-        update_option(self::OPTION_EVENTS, $events, false);
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_EVENTS, $events, false);
 
         if (class_exists(FirewallEngine::class)) {
             FirewallEngine::log_incident([

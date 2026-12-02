@@ -152,7 +152,7 @@ class FormSpamProtectionEngine {
         $salt = get_option(self::HONEYPOT_SESSION_SALT);
         if (!$salt || strlen($salt) < 16) {
             $salt = wp_generate_password(24, false);
-            update_option(self::HONEYPOT_SESSION_SALT, $salt, false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option(self::HONEYPOT_SESSION_SALT, $salt, false);
         }
         $day_key = gmdate('Ymd', time() + $offset_seconds);
         return 'webcare_hp_' . substr(hash_hmac('sha256', $day_key . '|' . $salt, 'webcare_form_salt'), 0, 8);
@@ -1233,7 +1233,7 @@ class FormSpamProtectionEngine {
             $stats['recent'] = array_slice($stats['recent'], 0, 50);
         }
 
-        update_option(self::OPTION_STATS, $stats, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_STATS, $stats, false);
 
         if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
             AuditLogger::log('form_spam_neutralized', sprintf('Neutralized %s form spam from IP %s. Vector: %s', $engine, $ip, $reason));
@@ -1822,7 +1822,7 @@ class FormSpamProtectionEngine {
         if (count($items) > self::QUARANTINE_MAX_ENTRIES) {
             $items = array_slice($items, 0, self::QUARANTINE_MAX_ENTRIES);
         }
-        update_option(self::OPTION_QUARANTINE, $items, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_QUARANTINE, $items, false);
 
         return $id;
     }
@@ -1899,7 +1899,7 @@ class FormSpamProtectionEngine {
                     }
                 }
 
-                update_option(self::OPTION_QUARANTINE, $items, false);
+                NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_QUARANTINE, $items, false);
 
                 $public_entry = $items[$idx];
                 unset($public_entry['recovery_ciphertext']);
@@ -1932,7 +1932,7 @@ class FormSpamProtectionEngine {
         if (count($items) === $before) {
             return false;
         }
-        update_option(self::OPTION_QUARANTINE, $items, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_QUARANTINE, $items, false);
         return true;
     }
 
@@ -1955,7 +1955,7 @@ class FormSpamProtectionEngine {
             $fresh[] = $item;
         }
         if ($purged > 0) {
-            update_option(self::OPTION_QUARANTINE, $fresh, false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_QUARANTINE, $fresh, false);
         }
         return $purged;
     }
@@ -1980,7 +1980,7 @@ class FormSpamProtectionEngine {
             $fresh[] = $item;
         }
         if ($dirty && $persist_if_dirty) {
-            update_option(self::OPTION_QUARANTINE, $fresh, false);
+            NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_QUARANTINE, $fresh, false);
         }
         return $fresh;
     }

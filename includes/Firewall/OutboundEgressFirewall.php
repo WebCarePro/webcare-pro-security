@@ -1248,7 +1248,7 @@ class OutboundEgressFirewall {
         if (count($events) > 100) {
             $events = array_slice($events, 0, 100);
         }
-        update_option(self::OPTION_EVENTS, $events, false);
+        NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_EVENTS, $events, false);
 
         if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
             WafFileLogger::log_incident([
