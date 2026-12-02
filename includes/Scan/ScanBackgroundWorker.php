@@ -199,7 +199,7 @@ final class ScanBackgroundWorker {
             }
         }
         try {
-            return wp_safe_remote_post($ajax_url, [
+            $resp = wp_safe_remote_post($ajax_url, [
                 'timeout'     => $is_testing ? 1 : max(1.0, $timeout_seconds),
                 'blocking'    => !$is_testing,
                 'redirection' => 0,
@@ -210,6 +210,36 @@ final class ScanBackgroundWorker {
                 ],
                 'body'        => $body,
             ]);
+
+            // Docker / reverse-proxy fallback: if localhost:<non-80-port> fails with cURL error 7 (connection refused),
+            // retry internally against http://127.0.0.1/wp-admin/admin-ajax.php (port 80) with the original Host header.
+            if (
+                is_wp_error($resp)
+                && !$is_testing
+                && $target_port > 0
+                && !in_array($target_port, [80, 443], true)
+                && in_array($target_host, ['localhost', '127.0.0.1', '::1'], true)
+                && str_contains(strtolower($resp->get_error_message()), 'curl error 7')
+            ) {
+                $internal_url = 'http://127.0.0.1/wp-admin/admin-ajax.php';
+                if (\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($internal_url)) {
+                    $host_header = $target_host . ':' . $target_port;
+                    $resp        = wp_safe_remote_post($internal_url, [
+                        'timeout'     => max(1.0, $timeout_seconds),
+                        'blocking'    => true,
+                        'redirection' => 0,
+                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                        'sslverify'   => false,
+                        'headers'     => [
+                            'Host'               => $host_header,
+                            'X-WebCare-Loopback' => '1',
+                        ],
+                        'body'        => $body,
+                    ]);
+                }
+            }
+
+            return $resp;
         } finally {
             if (function_exists('remove_filter')) {
                 remove_filter('http_request_host_is_external', $allow_self_host, 99);

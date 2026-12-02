@@ -32,10 +32,15 @@ final class ScanExecutionTrace {
             return;
         }
 
-        $key = self::TRANSIENT_PREFIX . $scan_id;
-        $events = get_transient($key);
-        if (!is_array($events)) {
+        $key       = self::TRANSIENT_PREFIX . $scan_id;
+        $event_key = sanitize_key($event) ?: 'event';
+        if ($event_key === 'scan_started') {
             $events = [];
+        } else {
+            $events = get_transient($key);
+            if (!is_array($events)) {
+                $events = [];
+            }
         }
 
         $clean_meta = [];
