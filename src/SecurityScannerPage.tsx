@@ -54,7 +54,10 @@ import {
   SlidersHorizontal,
   Gauge,
   BookOpen,
+  History,
 } from 'lucide-react';
+
+import { ScanLogsPage } from './ScanLogsPage';
 
 import { PersistenceSentinelCard } from './components/PersistenceSentinelCard';
 import { AttackChainCard } from './components/AttackChainCard';
@@ -270,10 +273,42 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       window.alert('Network error while deleting user.');
     }
   };
-  // Navigation & Subtab State
-  const [dashboardSubTab, setDashboardSubTab] = useState<
-    'issues' | 'attack_chain' | 'persistence' | 'baseline' | 'transactions' | 'whitelist' | 'quarantine' | 'files'
-  >('issues');
+  // Navigation & Subtab State (URL-synced via &subtab= per Section 14)
+  type DashboardSubTab = 'issues' | 'attack_chain' | 'persistence' | 'baseline' | 'transactions' | 'whitelist' | 'quarantine' | 'files' | 'logs';
+  const VALID_SUBTABS: DashboardSubTab[] = ['issues', 'attack_chain', 'persistence', 'baseline', 'transactions', 'whitelist', 'quarantine', 'files', 'logs'];
+  const [dashboardSubTab, setDashboardSubTab] = useState<DashboardSubTab>(() => {
+    try {
+      const sub = new URLSearchParams(window.location.search).get('subtab') as DashboardSubTab | null;
+      if (sub && VALID_SUBTABS.includes(sub)) {
+        return sub;
+      }
+    } catch {}
+    return 'issues';
+  });
+
+  const selectDashboardSubTab = (nextTab: DashboardSubTab) => {
+    setDashboardSubTab(nextTab);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('subtab', nextTab);
+      window.history.pushState({ subtab: nextTab }, '', url.toString());
+    } catch {}
+  };
+
+  useEffect(() => {
+    const onPopState = () => {
+      try {
+        const sub = new URLSearchParams(window.location.search).get('subtab') as DashboardSubTab | null;
+        if (sub && VALID_SUBTABS.includes(sub)) {
+          setDashboardSubTab(sub);
+        } else {
+          setDashboardSubTab('issues');
+        }
+      } catch {}
+    };
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
   const [isScanOptionsModalOpen, setIsScanOptionsModalOpen] = useState<boolean>(false);
 
   const isQuarantinable = (iss: IssueData | null | undefined): boolean => {
@@ -1621,7 +1656,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'issues' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('issues')}
+              onClick={() => selectDashboardSubTab('issues')}
             >
               <AlertTriangle size={14} color={dashboardSubTab === 'issues' ? '#ef4444' : '#64748b'} />
               <span>Security Findings ({uniqueIssues.length})</span>
@@ -1630,7 +1665,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'quarantine' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('quarantine')}
+              onClick={() => selectDashboardSubTab('quarantine')}
             >
               <Archive size={14} color={dashboardSubTab === 'quarantine' ? '#3b82f6' : '#64748b'} />
               <span>Safe Quarantine ({quarantinedFiles.filter(q => q.status === 'quarantined').length})</span>
@@ -1639,7 +1674,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'files' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('files')}
+              onClick={() => selectDashboardSubTab('files')}
             >
               <FileText size={14} color={dashboardSubTab === 'files' ? '#0284c7' : '#64748b'} />
               <span>Scanned Files ({scannedFiles.length})</span>
@@ -1648,7 +1683,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'whitelist' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('whitelist')}
+              onClick={() => selectDashboardSubTab('whitelist')}
             >
               <ShieldCheck size={14} color={dashboardSubTab === 'whitelist' ? '#10b981' : '#64748b'} />
               <span>Whitelist</span>
@@ -1657,7 +1692,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'baseline' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('baseline')}
+              onClick={() => selectDashboardSubTab('baseline')}
             >
               <Activity size={14} color={dashboardSubTab === 'baseline' ? '#8b5cf6' : '#64748b'} />
               <span>Baselines</span>
@@ -1666,10 +1701,19 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             <button
               type="button"
               className={`webcare-findings-subtab-btn ${dashboardSubTab === 'transactions' ? 'is-active' : ''}`}
-              onClick={() => setDashboardSubTab('transactions')}
+              onClick={() => selectDashboardSubTab('transactions')}
             >
               <Clock size={14} color={dashboardSubTab === 'transactions' ? '#f59e0b' : '#64748b'} />
               <span>Audit History</span>
+            </button>
+
+            <button
+              type="button"
+              className={`webcare-findings-subtab-btn ${dashboardSubTab === 'logs' ? 'is-active' : ''}`}
+              onClick={() => selectDashboardSubTab('logs')}
+            >
+              <History size={14} color={dashboardSubTab === 'logs' ? '#4f46e5' : '#64748b'} />
+              <span>Scan Logs & History</span>
             </button>
 
             {/* Direct Gateway to Dedicated System Forensics Page */}
@@ -4186,6 +4230,48 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                 </tbody>
               </table>
             </div>
+          </div>
+        )}
+
+        {/* Scan Logs & History Clone Sub-Tab */}
+        {dashboardSubTab === 'logs' && (
+          <div style={{ padding: '20px' }}>
+            <SafeErrorBoundary fallbackTitle="Scan Logs & History Error">
+              <ScanLogsPage
+                apiRequest={apiRequest}
+                scanning={scanning}
+                handleNavTabChange={onNavigateTab}
+                setVisualDiffModal={(modal) => {
+                  if (modal?.isOpen && modal?.filePath) {
+                    onOpenVisualDiff(modal.filePath, modal.issueId);
+                  }
+                }}
+                handleOpenFileViewer={(issue) => onOpenFileViewer(issue)}
+                handleOpenChangelog={onOpenChangelog}
+                canQuarantineIssue={canQuarantineIssue}
+                handleQuarantine={handleQuarantine}
+                handleRemediateUser={handleRemediateUser}
+                handleRemediateDbRow={handleRemediateDbRow}
+                handleDeleteCronHook={handleDeleteCronHook}
+                handleModerateComment={handleModerateComment}
+                handleFixPermissions={handleFixPermissions}
+                handleDisableWpDebug={handleDisableWpDebug}
+                setWhitelistModal={(modal) => {
+                  if (modal?.isOpen && modal?.issue) {
+                    onOpenWhitelistModal(modal.issue);
+                  }
+                }}
+                setCveModal={(modal) => {
+                  if (modal?.isOpen && modal?.issue) {
+                    onOpenCveModal(modal.issue);
+                  }
+                }}
+                handleUpdateIssue={handleUpdateIssue}
+                dbRowCache={dbRowCache}
+                loadDbRow={loadDbRow}
+                onNavigateToScanner={() => selectDashboardSubTab('issues')}
+              />
+            </SafeErrorBoundary>
           </div>
         )}
       </div>
