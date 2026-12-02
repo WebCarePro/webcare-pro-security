@@ -318,7 +318,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                     Any secret API keys, AI API keys (Google Gemini, OpenAI, Claude), Discord or Slack webhooks, sensitive settings, or passwords you save are sealed with bank-level encryption (AES-256-GCM). Even if someone downloads a raw copy of your database, they cannot read your secrets.
                   </p>
                   <a
-                    href="https://webcarepro.dev/blog/post/how-aes-256-gcm-vault-protects-wordpress-secrets"
+                    href="https://webcarepro.dev/blog/post/aes-256-gcm-secretvault-wordpress-secrets"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="webcare-welcome-link"
