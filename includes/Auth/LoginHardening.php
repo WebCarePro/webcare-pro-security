@@ -106,6 +106,35 @@ class LoginHardening {
     }
 
     /**
+     * Identify pre-password form/CAPTCHA validation errors (empty fields, reCAPTCHA, Turnstile, hCaptcha)
+     * that must not increment brute-force password failure counters or lock out shoppers.
+     */
+    public static function is_non_credential_validation_error(mixed $error): bool {
+        if (!($error instanceof \WP_Error)) {
+            return false;
+        }
+
+        $codes = array_map('strtolower', array_map('strval', $error->get_error_codes()));
+        foreach (['incorrect_password', 'invalid_username', 'invalid_email', 'authentication_failed', 'invalidcombo'] as $cred_code) {
+            if (in_array($cred_code, $codes, true)) {
+                return false;
+            }
+        }
+
+        foreach ($codes as $code) {
+            if ($code === 'empty_username' || $code === 'empty_password') {
+                return true;
+            }
+            if (preg_match('/(?:captcha|recaptcha|turnstile|hcaptcha|cf_turnstile)/i', $code) === 1) {
+                return true;
+            }
+        }
+
+        $message = (string) $error->get_error_message();
+        return $message !== '' && preg_match('/\b(?:recaptcha|turnstile|hcaptcha|captcha)\b/i', $message) === 1;
+    }
+
+    /**
      * Record a failed login attempt
      *
      * @param string                $username The attempted username or email.
@@ -119,6 +148,10 @@ class LoginHardening {
         }
 
         if ($error instanceof \WP_Error && $error->get_error_code() === 'webcare_honeypot_username') {
+            return;
+        }
+
+        if (self::is_non_credential_validation_error($error)) {
             return;
         }
 

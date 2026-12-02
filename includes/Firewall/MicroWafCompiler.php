@@ -1795,14 +1795,22 @@ class MicroWafCompiler {
             $detected = trim(!empty($m[1]) ? $m[1] : ($m[2] ?? ''));
             if (!empty($detected) && !str_contains($detected, self::COMPILED_FILE_NAME) && @file_exists($detected)) {
                 $chained_file = $detected;
-                update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                } else {
+                    update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                }
             }
         }
         if ($chained_file === '') {
             $runtime_prepend = trim((string) ini_get('auto_prepend_file'));
             if ($runtime_prepend !== '' && !str_contains($runtime_prepend, self::COMPILED_FILE_NAME) && @file_exists($runtime_prepend)) {
                 $chained_file = $runtime_prepend;
-                update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                } else {
+                    update_option('webcareproscan_micro_waf_chained_file', $chained_file, false);
+                }
             }
         }
 
@@ -2098,7 +2106,11 @@ class MicroWafCompiler {
             }
         }
         $chained_file       = (string) get_option('webcareproscan_micro_waf_chained_file', '');
-        delete_option('webcareproscan_micro_waf_chained_file');
+        if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_option('webcareproscan_micro_waf_chained_file');
+        } else {
+            delete_option('webcareproscan_micro_waf_chained_file');
+        }
 
         foreach (array_values(array_unique($files)) as $file) {
             if (!file_exists($file) || !is_readable($file)) {
@@ -2203,7 +2215,11 @@ class MicroWafCompiler {
         $saved_status  = get_option(self::OPTION_STATUS, []);
         if ($is_active && is_array($saved_status) && empty($saved_status['runtime_observed']) && function_exists('update_option')) {
             $saved_status['runtime_observed'] = true;
-            update_option(self::OPTION_STATUS, $saved_status, false);
+            if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_STATUS, $saved_status, false);
+            } else {
+                update_option(self::OPTION_STATUS, $saved_status, false);
+            }
         }
         $bypass_token       = (string) get_option('webcareproscan_micro_waf_bypass_token', '');
         $is_outside_docroot = self::is_storage_outside_docroot();
@@ -2412,7 +2428,11 @@ class MicroWafCompiler {
         // Detached HMAC-SHA256 signature wrapped in executable PHP protection
         $salt = self::get_caf_auth_key();
         $hmac = hash_hmac('sha256', $php_code, $salt);
-        update_option(self::OPTION_CAF_HMAC, $hmac, false);
+        if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_CAF_HMAC, $hmac, false);
+        } else {
+            update_option(self::OPTION_CAF_HMAC, $hmac, false);
+        }
 
         $sig_code = "<?php\n// WebCare Pro CAF Cryptographic Signature\n\$s_file = isset(\$_SERVER['SCRIPT_FILENAME']) ? (realpath(\$_SERVER['SCRIPT_FILENAME']) ?: \$_SERVER['SCRIPT_FILENAME']) : '';\n\$this_file = realpath(__FILE__) ?: __FILE__;\nif ((\$s_file !== '' && (\$s_file === \$this_file || str_replace('\\\\', '/', \$s_file) === str_replace('\\\\', '/', \$this_file))) || (!defined('ABSPATH') && !defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE'))) {\n    http_response_code(403);\n    exit;\n}\nreturn '" . addslashes($hmac) . "';\n";
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents

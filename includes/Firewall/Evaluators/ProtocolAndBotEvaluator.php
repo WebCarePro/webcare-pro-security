@@ -12,6 +12,7 @@ use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\CAF\ThreatScoreTracker;
 use WebCareProScanner\Firewall\Core\AllowlistManager;
+use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\OfficialCrawlerRegistry;
@@ -1025,7 +1026,16 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
+        // Unverified Cloudflare edge peer IPs belong to shared POPs where crawler IP matching and POP-bound PoW cookies cannot work.
+        if ($client_ip !== '' && class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip)) {
+            return null;
+        }
+
         if (!self::is_modern_sec_fetch_browser_ua($ctx->userAgent)) {
+            return null;
+        }
+
+        if (self::is_non_interactive_public_resource($norm_uri, $lower_uri, $method)) {
             return null;
         }
 
@@ -1035,6 +1045,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             && (
                 BotReconDefense::is_genuine_search_engine($client_ip, $ctx->userAgent, $ctx->uri, $method)
                 || BotReconDefense::is_verified_ai_citation_bot($client_ip, $ctx->userAgent, $ctx->uri, $method)
+                || BotReconDefense::is_pending_async_fcrdns_crawler($client_ip, $ctx->userAgent, $ctx->uri, $method)
                 || (
                     class_exists(OfficialCrawlerRegistry::class)
                     && BotReconDefense::is_read_only_public_crawl($ctx->uri, $method)
@@ -1173,17 +1184,68 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     }
 
     /**
-     * Match modern browser User-Agents expected to emit Fetch Metadata on HTTPS requests.
-     * Excludes WebViews and embedded in-app browsers.
+     * Skip WebCrypto HTML PoW on machine-readable or non-interactive public endpoints (robots.txt,
+     * favicons, XML/TXT sitemaps, RSS/Atom feeds, and oEmbed cards) that cannot execute browser JS.
      */
-    private static function is_modern_sec_fetch_browser_ua(string $ua): bool {
-        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome)\b/i', $ua)) {
+    private static function is_non_interactive_public_resource(string $norm_uri, string $lower_uri, string $method): bool {
+        if ($method !== 'GET') {
             return false;
         }
-        if (preg_match('/\b(?:Chrome|Edg)\/(1\d{2})\./i', $ua)) {
+
+        $path = strtolower((string) (wp_parse_url($norm_uri, PHP_URL_PATH) ?: $norm_uri));
+        $path = '/' . ltrim($path, '/');
+
+        if (in_array($path, [
+            '/robots.txt',
+            '/ads.txt',
+            '/app-ads.txt',
+            '/.well-known/security.txt',
+            '/favicon.ico',
+            '/favicon.png',
+            '/sitemap.txt',
+            '/sitemap.xml',
+            '/sitemap_index.xml',
+            '/wp-sitemap.xml',
+        ], true)) {
             return true;
         }
-        if (preg_match('/\bFirefox\/(1\d{2})\./i', $ua)) {
+
+        if (str_starts_with($path, '/apple-touch-icon')) {
+            return true;
+        }
+
+        if (preg_match('#/(?:[a-z0-9_-]+-)?sitemap[a-z0-9_-]*\.xml$#', $path) === 1) {
+            return true;
+        }
+
+        if (
+            $path === '/feed'
+            || str_ends_with($path, '/feed')
+            || str_ends_with($path, '/feed/')
+            || preg_match('/(?:^|[?&])feed=(?:rss2?|atom|rdf|comments-rss2)(?:&|$)/i', $lower_uri) === 1
+        ) {
+            return true;
+        }
+
+        if (str_ends_with($path, '/embed') || str_ends_with($path, '/embed/')) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
+     * Match modern browser User-Agents expected to emit Fetch Metadata on HTTPS requests.
+     * Excludes WebViews, privacy/OEM mobile browsers, iOS WebKit wrappers, and legacy Chrome/Firefox < 120.
+     */
+    private static function is_modern_sec_fetch_browser_ua(string $ua): bool {
+        if ($ua === '' || preg_match('/\b(wv|FBAN|FBAV|Instagram|MicroMessenger|Electron|Line|HeadlessChrome|Ddg|DuckDuckGo|AlohaBrowser|UCBrowser|SamsungBrowser|MiuiBrowser|YaBrowser|baiduboxapp|Baidu|QQBrowser|VivoBrowser|OppoBrowser|HuaweiBrowser|Quark|CriOS|FxiOS|EdgiOS|OPiOS)\b/i', $ua)) {
+            return false;
+        }
+        if (preg_match('/\b(?:Chrome|Edg)\/(?:1[2-9]\d|[2-9]\d{2})\./i', $ua)) {
+            return true;
+        }
+        if (preg_match('/\bFirefox\/(?:1[2-9]\d|[2-9]\d{2})\./i', $ua)) {
             return true;
         }
         if (preg_match('/\bVersion\/(1[7-9]|[2-9]\d)\.\d+.*Safari\//i', $ua)) {

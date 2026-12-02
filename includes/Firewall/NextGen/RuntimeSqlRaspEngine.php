@@ -1290,6 +1290,80 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
+     * Check whether a backtrace frame belongs to internal RASP/WAF, $wpdb (or a \wpdb drop-in subclass),
+     * or a WordPress DB/hook/cache wrapper.
+     *
+     * @param array<string, mixed> $frame
+     */
+    private static function is_internal_db_wrapper_trace_frame(array $frame): bool {
+        $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
+        if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+            return true;
+        }
+        if (
+            str_contains($file, '/wp-content/plugins/')
+            || str_contains($file, '/wp-content/themes/')
+            || str_contains($file, '/wp-content/mu-plugins/')
+            || str_contains($file, '/wp-content/uploads/')
+        ) {
+            return false;
+        }
+        if (!empty($frame['class']) && is_string($frame['class'])) {
+            if (strcasecmp($frame['class'], 'wpdb') === 0) {
+                return true;
+            }
+            if (class_exists($frame['class'], false) && is_subclass_of($frame['class'], 'wpdb')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Check whether a file resolves via realpath() into WordPress Core library directories
+     * (WPINC / wp-admin/includes) and is not a generic AJAX/POST/cron/XML-RPC entry point.
+     */
+    private static function is_verified_core_library_frame(string $file_path): bool {
+        if ($file_path === '' || !defined('ABSPATH') || ABSPATH === '') {
+            return false;
+        }
+        $norm = wp_normalize_path($file_path);
+        if (
+            str_contains($norm, "eval()'d code")
+            || str_ends_with($norm, '/wp-admin/admin-ajax.php')
+            || str_ends_with($norm, '/wp-admin/admin-post.php')
+            || str_ends_with($norm, '/xmlrpc.php')
+            || str_ends_with($norm, '/wp-cron.php')
+        ) {
+            return false;
+        }
+        $file_real = realpath($file_path);
+        if ($file_real === false) {
+            return false;
+        }
+        $resolved_file = wp_normalize_path($file_real);
+        if (!str_ends_with(strtolower($resolved_file), '.php')) {
+            return false;
+        }
+        $wpinc = defined('WPINC') ? trim((string) WPINC, '/\\') : 'wp-includes';
+        $core_roots = [
+            rtrim((string) ABSPATH, '/\\') . '/' . $wpinc,
+            rtrim((string) ABSPATH, '/\\') . '/wp-admin/includes',
+        ];
+        foreach ($core_roots as $root) {
+            $root_real = realpath($root);
+            if ($root_real === false) {
+                continue;
+            }
+            $root_dir = rtrim(wp_normalize_path($root_real), '/') . '/';
+            if (str_starts_with($resolved_file, $root_dir)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Sensitive tables that must never be exposed via unauthenticated INFORMATION_SCHEMA queries
      * (except verified security scanners / Core schema maintenance).
      *
@@ -2080,8 +2154,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $frames = $backtrace_frames ?? debug_backtrace(0, 25);
         $origin_frame = null;
         foreach ($frames as $frame) {
-            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
-            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+            if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
             $origin_frame = $frame;
@@ -2507,8 +2580,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $frames       = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
         $origin_frame = null;
         foreach ($frames as $frame) {
-            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
-            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+            if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
             $origin_frame = $frame;
@@ -2703,12 +2775,35 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $frames = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
         $origin_frame = null;
 
-        // Skip internal RASP, WAF, $wpdb, and DB drop-in wrapper frames to locate the true direct SQL originator
+        // Skip internal RASP, WAF, $wpdb / drop-in subclass wrappers, and intermediate Core library helpers
+        // to locate the true direct SQL originator (while stopping immediately on any non-Core frame).
         foreach ($frames as $frame) {
-            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
-            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+            if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
+
+            $raw_file = (string) ($frame['file'] ?? '');
+            $admin_includes_raw  = defined('ABSPATH') ? (string) ABSPATH . 'wp-admin/includes' : '';
+            $admin_includes_real = $admin_includes_raw !== '' ? realpath($admin_includes_raw) : false;
+            $frame_real          = $raw_file !== '' ? realpath($raw_file) : false;
+            if ($admin_includes_real !== false && $frame_real !== false) {
+                $admin_includes_dir = rtrim(wp_normalize_path($admin_includes_real), '/') . '/';
+                $resolved_frame     = wp_normalize_path($frame_real);
+                if (
+                    str_starts_with($resolved_frame, $admin_includes_dir)
+                    && (
+                        str_ends_with($resolved_frame, '/wp-admin/includes/upgrade.php')
+                        || str_ends_with($resolved_frame, '/wp-admin/includes/schema.php')
+                    )
+                ) {
+                    return true;
+                }
+            }
+
+            if (self::is_verified_core_library_frame($raw_file)) {
+                continue;
+            }
+
             $origin_frame = $frame;
             break;
         }
@@ -2735,23 +2830,6 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             'all-in-one-wp-security-and-firewall',
         ])) {
             return true;
-        }
-
-        // Anchor legitimate WordPress Core schema maintenance callers in /wp-admin/includes/
-        $admin_includes_raw  = defined('ABSPATH') ? (string) ABSPATH . 'wp-admin/includes' : '';
-        $admin_includes_real = $admin_includes_raw !== '' ? realpath($admin_includes_raw) : false;
-        $origin_real         = realpath((string) $origin_frame['file']);
-        if ($admin_includes_real !== false && $origin_real !== false) {
-            $admin_includes_dir = rtrim(wp_normalize_path($admin_includes_real), '/') . '/';
-            $resolved_origin    = wp_normalize_path($origin_real);
-            if (str_starts_with($resolved_origin, $admin_includes_dir)) {
-                if (
-                    str_ends_with($resolved_origin, '/wp-admin/includes/upgrade.php')
-                    || str_ends_with($resolved_origin, '/wp-admin/includes/schema.php')
-                ) {
-                    return true;
-                }
-            }
         }
 
         return false;
@@ -2876,8 +2954,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // Skip internal RASP, WAF, $wpdb, and DB drop-in wrapper frames to locate the true SQL originator
         foreach ($frames as $frame) {
-            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
-            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+            if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
             $origin_frame = $frame;
@@ -3766,7 +3843,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $line = intval($frame['line'] ?? 0);
                 return $rel . ':' . $line;
             }
-            if ($fallback_frame === null && !self::is_internal_db_wrapper_frame($file)) {
+            if ($fallback_frame === null && !self::is_internal_db_wrapper_trace_frame($frame)) {
                 $fallback_frame = $frame;
             }
         }
@@ -3796,6 +3873,6 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         if (count($events) > 50) {
             $events = array_slice($events, 0, 50);
         }
-        update_option(self::OPTION_EVENTS, $events, false);
+        self::update_internal_option(self::OPTION_EVENTS, $events, false);
     }
 }

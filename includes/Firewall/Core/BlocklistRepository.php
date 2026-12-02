@@ -153,57 +153,75 @@ final class BlocklistRepository {
             }
         }
 
-        $settings = SettingsManager::get_settings();
-        $current = trim($settings['waf_blocked_ips'] ?? '');
-        $lines = array_filter(array_map('trim', explode("\n", str_replace("\r", "", $current))));
+        $persist_and_sync = static function () use (
+            $ip,
+            $reason,
+            $duration_seconds,
+            $rule_id,
+            $rule_name,
+            $rule_category,
+            $incident_id,
+            $admin_user,
+            $sync_cloudflare
+        ): array {
+            $settings = SettingsManager::get_settings();
+            $current = trim($settings['waf_blocked_ips'] ?? '');
+            $lines = array_filter(array_map('trim', explode("\n", str_replace("\r", "", $current))));
 
-        if (!in_array($ip, $lines, true)) {
-            $lines[] = $ip;
-            $settings['waf_blocked_ips'] = implode("\n", $lines);
-            SettingsManager::$suppress_firewall_ruleset_log = true;
-            SettingsManager::save_settings($settings);
-            SettingsManager::$suppress_firewall_ruleset_log = false;
-        }
+            if (!in_array($ip, $lines, true)) {
+                $lines[] = $ip;
+                $settings['waf_blocked_ips'] = implode("\n", $lines);
+                SettingsManager::$suppress_firewall_ruleset_log = true;
+                SettingsManager::save_settings($settings);
+                SettingsManager::$suppress_firewall_ruleset_log = false;
+            }
 
-        // Persist structured metadata (enforce non-zero 24h default TTL on rule auto-bans)
-        $now = time();
-        $source = !empty($admin_user) ? 'manual_admin' : (!empty($rule_id) ? 'rule_auto_ban' : 'custom_blocklist');
-        $effective_duration = ($source === 'rule_auto_ban' && $duration_seconds <= 0) ? 86400 : $duration_seconds;
-        $expires_at = $effective_duration > 0 ? ($now + $effective_duration) : 0;
+            // Persist structured metadata (enforce non-zero 24h default TTL on rule auto-bans)
+            $now = time();
+            $source = !empty($admin_user) ? 'manual_admin' : (!empty($rule_id) ? 'rule_auto_ban' : 'custom_blocklist');
+            $effective_duration = ($source === 'rule_auto_ban' && $duration_seconds <= 0) ? 86400 : $duration_seconds;
+            $expires_at = $effective_duration > 0 ? ($now + $effective_duration) : 0;
 
-        FirewallEngine::set_ip_block_meta($ip, [
-            'ip'               => $ip,
-            'source'           => $source,
-            'reason'           => !empty($reason) ? $reason : 'Blocked by security firewall policy',
-            'duration_seconds' => $effective_duration,
-            'blocked_at'       => $now,
-            'expires_at'       => $expires_at,
-            'rule_id'          => $rule_id,
-            'rule_name'        => $rule_name,
-            'rule_category'    => $rule_category,
-            'incident_id'      => $incident_id,
-            'admin_user'       => $admin_user,
-        ]);
+            FirewallEngine::set_ip_block_meta($ip, [
+                'ip'               => $ip,
+                'source'           => $source,
+                'reason'           => !empty($reason) ? $reason : 'Blocked by security firewall policy',
+                'duration_seconds' => $effective_duration,
+                'blocked_at'       => $now,
+                'expires_at'       => $expires_at,
+                'rule_id'          => $rule_id,
+                'rule_name'        => $rule_name,
+                'rule_category'    => $rule_category,
+                'incident_id'      => $incident_id,
+                'admin_user'       => $admin_user,
+            ]);
 
-        // Context-Adaptive Firewall (CAF Phase 2): Queue IP ban for Cloudflare Edge synchronization
-        $cf_res = ['cf_sync_state' => 'disabled', 'operation_id' => null];
-        if ($sync_cloudflare && class_exists('\\WebCareProScanner\\Firewall\\CAF\\CloudflareIpListSynchronizer')) {
-            $forensic_note = FirewallEngine::build_forensic_cf_note(
-                !empty($reason) ? $reason : 'Blocked by security firewall policy',
-                $rule_id,
-                $rule_category,
-                $incident_id,
-                $effective_duration,
-                $admin_user
-            );
-            $cf_res = \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::queue_ip_ban(
-                $ip,
-                $forensic_note,
-                $effective_duration > 0 ? $effective_duration : 86400
-            );
-        }
+            // Context-Adaptive Firewall (CAF Phase 2): Queue IP ban for Cloudflare Edge synchronization
+            $cf_res = ['cf_sync_state' => 'disabled', 'operation_id' => null];
+            if ($sync_cloudflare && class_exists('\\WebCareProScanner\\Firewall\\CAF\\CloudflareIpListSynchronizer')) {
+                $forensic_note = FirewallEngine::build_forensic_cf_note(
+                    !empty($reason) ? $reason : 'Blocked by security firewall policy',
+                    $rule_id,
+                    $rule_category,
+                    $incident_id,
+                    $effective_duration,
+                    $admin_user
+                );
+                $cf_res = \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::queue_ip_ban(
+                    $ip,
+                    $forensic_note,
+                    $effective_duration > 0 ? $effective_duration : 86400
+                );
+            }
 
-        self::$last_ban_cf_result = $cf_res;
+            return $cf_res;
+        };
+
+        $cf_res = class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')
+            ? \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query($persist_and_sync)
+            : $persist_and_sync();
+
+        self::$last_ban_cf_result = is_array($cf_res) ? $cf_res : ['cf_sync_state' => 'disabled', 'operation_id' => null];
         return true;
     }
 

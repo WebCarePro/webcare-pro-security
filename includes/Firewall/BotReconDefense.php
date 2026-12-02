@@ -32,9 +32,10 @@ class BotReconDefense {
      * Map of supported search engine, indexing & social link-preview crawlers and their authorized FCrDNS host suffixes.
      */
     private const SEARCH_BOTS = [
-        'googlebot'             => ['googlebot.com', 'google.com'],
-        'adsbot-google'         => ['googlebot.com', 'google.com'],
-        'mediapartners-google'  => ['googlebot.com', 'google.com'],
+        'googlebot'              => ['googlebot.com', 'google.com'],
+        'adsbot-google'          => ['googlebot.com', 'google.com'],
+        'google-adwords-instant' => ['googlebot.com', 'google.com'],
+        'mediapartners-google'   => ['googlebot.com', 'google.com'],
         'apis-google'           => ['googlebot.com', 'google.com'],
         'google-inspectiontool' => ['googlebot.com', 'google.com'],
         'googleother'           => ['googlebot.com', 'google.com'],
@@ -772,6 +773,9 @@ class BotReconDefense {
         // 2. Check cached tri-state verdict (zero synchronous DNS on HTTP request path)
         $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
         $cached = get_transient($transient_key);
+        if ($cached === 'failed') {
+            return 'unknown';
+        }
         if (is_string($cached) && in_array($cached, ['verified', 'conflicting', 'unknown'], true)) {
             return $cached;
         }
@@ -805,6 +809,9 @@ class BotReconDefense {
 
         $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
         $cached        = get_transient($transient_key);
+        if ($cached === 'failed') {
+            return 'unknown';
+        }
         if (is_string($cached) && in_array($cached, ['verified', 'conflicting', 'unknown'], true)) {
             return $cached;
         }
@@ -946,11 +953,84 @@ class BotReconDefense {
     }
 
     /**
+     * Check whether a read-only public crawl belongs to an official non-CIDR crawler (such as Amazonbot,
+     * Slurp, Yandex, Baiduspider, Naver, Sogou, or recognized SEO crawlers) whose async FCrDNS lookup
+     * is currently pending ('unknown') rather than failed/conflicting.
+     *
+     * Never exempts crawlers that publish authoritative static CIDRs (Googlebot, Bingbot, Applebot, Meta, OpenAI,
+     * Perplexity, Claude) or AI training scrapers (meta-externalagent, GPTBot).
+     */
+    public static function is_pending_async_fcrdns_crawler(
+        string $ip,
+        string $user_agent,
+        ?string $uri = null,
+        ?string $method = null
+    ): bool {
+        if ($ip === '' || $user_agent === '') {
+            return false;
+        }
+        if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+            return false;
+        }
+        if (!self::is_read_only_public_crawl($uri, $method)) {
+            return false;
+        }
+
+        $settings = SettingsManager::get_settings();
+        $lower_ua = strtolower($user_agent);
+
+        $candidate_bots = [
+            'slurp',
+            'yandex',
+            'baiduspider',
+            'yeti/',
+            'naverbot',
+            'sogou web spider',
+            'sogou inst spider',
+            'sogou pic spider',
+        ];
+        if (!isset($settings['waf_ai_allow_search_citations']) || !empty($settings['waf_ai_allow_search_citations'])) {
+            $candidate_bots[] = 'amazonbot';
+        }
+        if (empty($settings['waf_block_seo_bots'])) {
+            $candidate_bots = array_merge($candidate_bots, [
+                'ahrefsbot',
+                'semrushbot',
+                'siteauditbot',
+                'dotbot',
+                'rogerbot',
+                'mj12bot',
+                'seokicks',
+            ]);
+        }
+
+        $matched_bot = null;
+        foreach ($candidate_bots as $token) {
+            if (str_contains($lower_ua, $token)) {
+                $matched_bot = $token;
+                break;
+            }
+        }
+        if ($matched_bot === null) {
+            return false;
+        }
+
+        $cache_key    = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $matched_bot);
+        $cached_state = function_exists('get_transient') ? get_transient($cache_key) : false;
+        if ($cached_state === 'failed' || $cached_state === 'conflicting') {
+            return false;
+        }
+
+        $dns_state = self::get_cached_bot_dns_state($ip, $matched_bot);
+        return $dns_state === 'verified' || $dns_state === 'unknown';
+    }
+
+    /**
      * Check if client IP belongs to official verified search crawler CIDR ranges.
      */
     public static function is_search_bot_in_official_cidrs(string $ip, string $bot_key): bool {
         $normalized_key = match ($bot_key) {
-            'adsbot-google', 'mediapartners-google', 'apis-google', 'google-read-aloud', 'feedfetcher-google' => 'google-special',
+            'adsbot-google', 'google-adwords-instant', 'mediapartners-google', 'apis-google', 'google-read-aloud', 'feedfetcher-google' => 'google-special',
             'google-inspectiontool', 'googleother', 'storebot-google' => 'googlebot',
             'adidxbot', 'bingpreview', 'msnbot' => 'bingbot',
             'duckassistbot' => 'duckduckbot',

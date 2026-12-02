@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Firewall\CAF;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -81,8 +82,18 @@ class CloudflareIpListSynchronizer {
      * @param mixed  $value
      * @return bool True if value is verified persisted in option store
      */
+    /**
+     * Persist a Cloudflare synchronizer option inside the SQL RASP internal-query guard when loaded.
+     */
+    private static function update_cf_option(string $option_name, mixed $value): bool {
+        if (class_exists(RuntimeSqlRaspEngine::class)) {
+            return RuntimeSqlRaspEngine::update_internal_option($option_name, $value, false);
+        }
+        return (bool) update_option($option_name, $value, false);
+    }
+
     public static function save_verified_option(string $option_name, mixed $value): bool {
-        $res = update_option($option_name, $value, false);
+        $res = self::update_cf_option($option_name, $value);
         if ($res === true) {
             return true;
         }
@@ -125,7 +136,11 @@ class CloudflareIpListSynchronizer {
         if (count($events) > 500) {
             $events = array_slice($events, -300);
         }
-        update_option(self::OPTION_SYNC_EVENTS, $events, false);
+        if (class_exists(RuntimeSqlRaspEngine::class)) {
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_SYNC_EVENTS, $events, false);
+        } else {
+            update_option(self::OPTION_SYNC_EVENTS, $events, false);
+        }
     }
 
     /**
@@ -800,132 +815,138 @@ class CloudflareIpListSynchronizer {
      * @return bool
      */
     public static function mutate_ban_queue(callable $callback): bool {
-        global $wpdb;
-        $mutex_key = 'webcare_cf_queue_mutex';
-        $acquired = false;
-        $start = microtime(true);
-        $token = bin2hex(random_bytes(16));
+        $runner = static function () use ($callback): bool {
+            global $wpdb;
+            $mutex_key = 'webcare_cf_queue_mutex';
+            $acquired = false;
+            $start = microtime(true);
+            $token = bin2hex(random_bytes(16));
 
-        // Spinlock with backoff (up to 2.5 seconds)
-        while ((microtime(true) - $start) < 2.5) {
-            $lock_val = $token . '|' . (time() + 5);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            if (add_option($mutex_key, $lock_val, '', 'no')) {
-                $acquired = true;
-                break;
-            }
-
-            // Check if existing mutex is expired
-            if ($wpdb && isset($wpdb->options)) {
+            // Spinlock with backoff (up to 2.5 seconds)
+            while ((microtime(true) - $start) < 2.5) {
+                $lock_val = $token . '|' . (time() + 5);
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $existing = (string) $wpdb->get_var($wpdb->prepare(
-                    "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
-                    $mutex_key
-                ));
-                if ($existing !== '') {
-                    $parts = explode('|', $existing, 2);
-                    $exp = (int) ($parts[1] ?? 0);
-                    if ($exp > 0 && $exp < time()) {
-                        // Expired: attempt atomic Compare-And-Swap takeover
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                        $swapped = $wpdb->query($wpdb->prepare(
-                            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                            $lock_val,
-                            $mutex_key,
-                            $existing
-                        ));
-                        if ($swapped === 1) {
-                            $acquired = true;
-                            break;
+                if (add_option($mutex_key, $lock_val, '', 'no')) {
+                    $acquired = true;
+                    break;
+                }
+
+                // Check if existing mutex is expired
+                if ($wpdb && isset($wpdb->options)) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $existing = (string) $wpdb->get_var($wpdb->prepare(
+                        "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
+                        $mutex_key
+                    ));
+                    if ($existing !== '') {
+                        $parts = explode('|', $existing, 2);
+                        $exp = (int) ($parts[1] ?? 0);
+                        if ($exp > 0 && $exp < time()) {
+                            // Expired: attempt atomic Compare-And-Swap takeover
+                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                            $swapped = $wpdb->query($wpdb->prepare(
+                                "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                                $lock_val,
+                                $mutex_key,
+                                $existing
+                            ));
+                            if ($swapped === 1) {
+                                $acquired = true;
+                                break;
+                            }
                         }
                     }
                 }
+
+                usleep(10000); // 10ms
             }
 
-            usleep(10000); // 10ms
-        }
-
-        if (!$acquired) {
-            // Finding 1.7 / Master Plan PR-A: Never mutate un-atomically when mutex acquisition fails
-            return false;
-        }
-
-        try {
-            if (function_exists('wp_cache_delete')) {
-                wp_cache_delete(self::OPTION_BAN_QUEUE, 'options');
-            }
-            $raw = null;
-            if ($wpdb && isset($wpdb->options)) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $raw = $wpdb->get_var($wpdb->prepare(
-                    "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
-                    self::OPTION_BAN_QUEUE
-                ));
-            }
-            $queue = ($raw !== null && $raw !== '') ? maybe_unserialize($raw) : get_option(self::OPTION_BAN_QUEUE, []);
-            $queue = is_array($queue) ? $queue : [];
-
-            $prev_generations = get_option(self::OPTION_IP_GENERATIONS, []);
-            $prev_ledger      = get_option(self::OPTION_IDEMPOTENCY_LEDGER, []);
-            $prev_queue = $queue;
-
-            $queue = $callback($queue);
-            if ($queue === null || !is_array($queue)) {
+            if (!$acquired) {
+                // Finding 1.7 / Master Plan PR-A: Never mutate un-atomically when mutex acquisition fails
                 return false;
             }
 
-            if (empty($queue)) {
-                delete_option(self::OPTION_BAN_QUEUE);
-                $persisted = (get_option(self::OPTION_BAN_QUEUE, null) === null);
-            } else {
-                if (count($queue) > 500) {
-                    $queue = array_slice($queue, -500, null, true);
+            try {
+                if (function_exists('wp_cache_delete')) {
+                    wp_cache_delete(self::OPTION_BAN_QUEUE, 'options');
                 }
-                $persisted = self::save_verified_option(self::OPTION_BAN_QUEUE, $queue);
-            }
+                $raw = null;
+                if ($wpdb && isset($wpdb->options)) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $raw = $wpdb->get_var($wpdb->prepare(
+                        "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
+                        self::OPTION_BAN_QUEUE
+                    ));
+                }
+                $queue = ($raw !== null && $raw !== '') ? maybe_unserialize($raw) : get_option(self::OPTION_BAN_QUEUE, []);
+                $queue = is_array($queue) ? $queue : [];
 
-            if (!$persisted) {
-                // Compensate/Rollback BOTH OPTION_IP_GENERATIONS and OPTION_IDEMPOTENCY_LEDGER inside the same held mutex
-                $rolled_back_gen    = self::save_verified_option(self::OPTION_IP_GENERATIONS, $prev_generations);
-                $rolled_back_ledger = self::save_verified_option(self::OPTION_IDEMPOTENCY_LEDGER, $prev_ledger);
-                if (!$rolled_back_gen || !$rolled_back_ledger) {
-                    // Set and verify a durable persistent reconciliation-needed marker in database
-                    $marker_persisted = self::save_verified_option(self::OPTION_RECONCILIATION_FLAG, time());
-                    if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                        \WebCareProScanner\System\AuditLogger::log_operational('cf_queue_compensation_failed', [
-                            'error'              => 'Failed to reconcile generations or idempotency ledger after queue persistence failure',
-                            'rolled_back_gen'    => $rolled_back_gen,
-                            'rolled_back_ledger' => $rolled_back_ledger,
-                            'marker_persisted'   => $marker_persisted,
-                            'timestamp'          => time(),
-                        ]);
-                        if (!$marker_persisted) {
-                            \WebCareProScanner\System\AuditLogger::log_operational('cf_reconciliation_marker_write_failed', [
-                                'error'     => 'Failed to persist durable reconciliation marker to database',
-                                'timestamp' => time(),
+                $prev_generations = get_option(self::OPTION_IP_GENERATIONS, []);
+                $prev_ledger      = get_option(self::OPTION_IDEMPOTENCY_LEDGER, []);
+                $prev_queue = $queue;
+
+                $queue = $callback($queue);
+                if ($queue === null || !is_array($queue)) {
+                    return false;
+                }
+
+                if (empty($queue)) {
+                    delete_option(self::OPTION_BAN_QUEUE);
+                    $persisted = (get_option(self::OPTION_BAN_QUEUE, null) === null);
+                } else {
+                    if (count($queue) > 500) {
+                        $queue = array_slice($queue, -500, null, true);
+                    }
+                    $persisted = self::save_verified_option(self::OPTION_BAN_QUEUE, $queue);
+                }
+
+                if (!$persisted) {
+                    // Compensate/Rollback BOTH OPTION_IP_GENERATIONS and OPTION_IDEMPOTENCY_LEDGER inside the same held mutex
+                    $rolled_back_gen    = self::save_verified_option(self::OPTION_IP_GENERATIONS, $prev_generations);
+                    $rolled_back_ledger = self::save_verified_option(self::OPTION_IDEMPOTENCY_LEDGER, $prev_ledger);
+                    if (!$rolled_back_gen || !$rolled_back_ledger) {
+                        // Set and verify a durable persistent reconciliation-needed marker in database
+                        $marker_persisted = self::save_verified_option(self::OPTION_RECONCILIATION_FLAG, time());
+                        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                            \WebCareProScanner\System\AuditLogger::log_operational('cf_queue_compensation_failed', [
+                                'error'              => 'Failed to reconcile generations or idempotency ledger after queue persistence failure',
+                                'rolled_back_gen'    => $rolled_back_gen,
+                                'rolled_back_ledger' => $rolled_back_ledger,
+                                'marker_persisted'   => $marker_persisted,
+                                'timestamp'          => time(),
                             ]);
+                            if (!$marker_persisted) {
+                                \WebCareProScanner\System\AuditLogger::log_operational('cf_reconciliation_marker_write_failed', [
+                                    'error'     => 'Failed to persist durable reconciliation marker to database',
+                                    'timestamp' => time(),
+                                ]);
+                            }
                         }
                     }
+                    return false;
                 }
-                return false;
-            }
 
-            return true;
-        } finally {
-            if ($wpdb && isset($wpdb->options)) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->query($wpdb->prepare(
-                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value LIKE %s",
-                    $mutex_key,
-                    $token . '|%'
-                ));
-            } else {
-                delete_option($mutex_key);
+                return true;
+            } finally {
+                if ($wpdb && isset($wpdb->options)) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $wpdb->query($wpdb->prepare(
+                        "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value LIKE %s",
+                        $mutex_key,
+                        $token . '|%'
+                    ));
+                } else {
+                    delete_option($mutex_key);
+                }
+                if (function_exists('wp_cache_delete')) {
+                    wp_cache_delete($mutex_key, 'options');
+                }
             }
-            if (function_exists('wp_cache_delete')) {
-                wp_cache_delete($mutex_key, 'options');
-            }
-        }
+        };
+
+        return class_exists(RuntimeSqlRaspEngine::class)
+            ? (bool) RuntimeSqlRaspEngine::run_internal_query($runner)
+            : $runner();
     }
 
     /**
@@ -935,49 +956,55 @@ class CloudflareIpListSynchronizer {
      * @return string|null Lock token if successfully acquired, null if already locked
      */
     public static function acquire_sync_lock(int $ttl = 60): ?string {
-        global $wpdb;
-        $now = time();
-        $token = bin2hex(random_bytes(16)) . '|' . ($now + $ttl);
-        $lock_key = 'webcare_cf_sync_atomic_lock';
+        $runner = static function () use ($ttl): ?string {
+            global $wpdb;
+            $now = time();
+            $token = bin2hex(random_bytes(16)) . '|' . ($now + $ttl);
+            $lock_key = 'webcare_cf_sync_atomic_lock';
 
-        // 1. Fast-path: Atomic DB insertion via add_option (fails if option already exists)
-        if (add_option($lock_key, $token, '', 'no')) {
-            return $token;
-        }
-
-        // 2. Slow-path: Check if existing lock is expired and perform atomic Compare-And-Swap (CAS)
-        if ($wpdb && isset($wpdb->options)) {
-            if (function_exists('wp_cache_delete')) {
-                wp_cache_delete($lock_key, 'options');
+            // 1. Fast-path: Atomic DB insertion via add_option (fails if option already exists)
+            if (add_option($lock_key, $token, '', 'no')) {
+                return $token;
             }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $existing = (string) $wpdb->get_var($wpdb->prepare(
-                "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
-                $lock_key
-            ));
-            if ($existing !== '') {
-                $parts = explode('|', $existing, 2);
-                $exp = (int) ($parts[1] ?? 0);
-                if ($exp > 0 && $exp < $now) {
-                    // Lock expired: atomic CAS update strictly verifying previous option_value
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $updated = $wpdb->query($wpdb->prepare(
-                        "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                        $token,
-                        $lock_key,
-                        $existing
-                    ));
-                    if ($updated === 1) {
-                        if (function_exists('wp_cache_delete')) {
-                            wp_cache_delete($lock_key, 'options');
+
+            // 2. Slow-path: Check if existing lock is expired and perform atomic Compare-And-Swap (CAS)
+            if ($wpdb && isset($wpdb->options)) {
+                if (function_exists('wp_cache_delete')) {
+                    wp_cache_delete($lock_key, 'options');
+                }
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $existing = (string) $wpdb->get_var($wpdb->prepare(
+                    "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
+                    $lock_key
+                ));
+                if ($existing !== '') {
+                    $parts = explode('|', $existing, 2);
+                    $exp = (int) ($parts[1] ?? 0);
+                    if ($exp > 0 && $exp < $now) {
+                        // Lock expired: atomic CAS update strictly verifying previous option_value
+                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                        $updated = $wpdb->query($wpdb->prepare(
+                            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+                            $token,
+                            $lock_key,
+                            $existing
+                        ));
+                        if ($updated === 1) {
+                            if (function_exists('wp_cache_delete')) {
+                                wp_cache_delete($lock_key, 'options');
+                            }
+                            return $token;
                         }
-                        return $token;
                     }
                 }
             }
-        }
 
-        return null;
+            return null;
+        };
+
+        return class_exists(RuntimeSqlRaspEngine::class)
+            ? RuntimeSqlRaspEngine::run_internal_query($runner)
+            : $runner();
     }
 
     /**
@@ -990,25 +1017,33 @@ class CloudflareIpListSynchronizer {
         if ($token === null || $token === '') {
             return;
         }
-        global $wpdb;
-        $lock_key = 'webcare_cf_sync_atomic_lock';
+        $runner = static function () use ($token): void {
+            global $wpdb;
+            $lock_key = 'webcare_cf_sync_atomic_lock';
 
-        if ($wpdb && isset($wpdb->options)) {
-            // Atomic conditional deletion in single database query
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query($wpdb->prepare(
-                "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
-                $lock_key,
-                $token
-            ));
-        } else {
-            $current = (string) get_option($lock_key, '');
-            if ($current === $token) {
-                delete_option($lock_key);
+            if ($wpdb && isset($wpdb->options)) {
+                // Atomic conditional deletion in single database query
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $wpdb->query($wpdb->prepare(
+                    "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s",
+                    $lock_key,
+                    $token
+                ));
+            } else {
+                $current = (string) get_option($lock_key, '');
+                if ($current === $token) {
+                    delete_option($lock_key);
+                }
             }
-        }
-        if (function_exists('wp_cache_delete')) {
-            wp_cache_delete($lock_key, 'options');
+            if (function_exists('wp_cache_delete')) {
+                wp_cache_delete($lock_key, 'options');
+            }
+        };
+
+        if (class_exists(RuntimeSqlRaspEngine::class)) {
+            RuntimeSqlRaspEngine::run_internal_query($runner);
+        } else {
+            $runner();
         }
     }
 
@@ -1324,7 +1359,7 @@ class CloudflareIpListSynchronizer {
             if (count($active_bans) > 2000) {
                 $active_bans = array_slice($active_bans, -2000, null, true);
             }
-            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
             return ['synced_targets' => [], 'error' => 'Pending async operation: ' . $operation_id];
         }
 
@@ -1337,7 +1372,7 @@ class CloudflareIpListSynchronizer {
         if (count($active_bans) > 2000) {
             $active_bans = array_slice($active_bans, -2000, null, true);
         }
-        update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+        self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
 
         return ['synced_targets' => $synced_targets, 'error' => ''];
     }
@@ -1357,7 +1392,7 @@ class CloudflareIpListSynchronizer {
             foreach ($lists_res['result'] as $list) {
                 if (($list['name'] ?? '') === self::LIST_NAME) {
                     $id = (string) $list['id'];
-                    update_option(self::OPTION_ACCOUNT_LIST_ID, $id, false);
+                    self::update_cf_option(self::OPTION_ACCOUNT_LIST_ID, $id);
                     return $id;
                 }
             }
@@ -1376,7 +1411,7 @@ class CloudflareIpListSynchronizer {
 
         if (!empty($create_res['success']) && !empty($create_res['result']['id'])) {
             $id = (string) $create_res['result']['id'];
-            update_option(self::OPTION_ACCOUNT_LIST_ID, $id, false);
+            self::update_cf_option(self::OPTION_ACCOUNT_LIST_ID, $id);
             return $id;
         }
 
@@ -1441,7 +1476,7 @@ class CloudflareIpListSynchronizer {
             if (count($active_bans) > 2000) {
                 $active_bans = array_slice($active_bans, -2000, null, true);
             }
-            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
         }
 
         return ['synced_targets' => $synced_targets, 'error' => $last_error];
@@ -1553,7 +1588,7 @@ class CloudflareIpListSynchronizer {
         if (count($updated_ledger) > 2000) {
             $updated_ledger = array_slice($updated_ledger, -2000, null, true);
         }
-        update_option(self::OPTION_ACTIVE_EDGE_BANS, $updated_ledger, false);
+        self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $updated_ledger);
 
         return $pruned_count;
     }
@@ -1632,7 +1667,7 @@ class CloudflareIpListSynchronizer {
             // No API token configured: safe to drop from local ledger immediately
             if (is_array($active_bans) && isset($active_bans[$ip])) {
                 unset($active_bans[$ip]);
-                update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
             }
             return true;
         }
@@ -1696,7 +1731,7 @@ class CloudflareIpListSynchronizer {
 
                                     if ($verification_state === 'confirmed_absent') {
                                         unset($active_bans[$ip]);
-                                        update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                                        self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                                         return true;
                                     }
                                 }
@@ -1706,7 +1741,7 @@ class CloudflareIpListSynchronizer {
                                 $meta['operation_id'] = $operation_id;
                                 $meta['item_id']      = $item_id;
                                 $active_bans[$ip]     = $meta;
-                                update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
 
                                 self::record_pending_operation($operation_id, $account_id, $list_id, 'delete', [$ip]);
                                 return false;
@@ -1728,7 +1763,7 @@ class CloudflareIpListSynchronizer {
 
                             if ($verification_state === 'confirmed_absent') {
                                 unset($active_bans[$ip]);
-                                update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                                 return true;
                             }
 
@@ -1736,7 +1771,7 @@ class CloudflareIpListSynchronizer {
                             $meta['unban_status']     = 'unban_retry';
                             $meta['last_unban_error'] = 'Post-verification state: ' . $verification_state;
                             $active_bans[$ip]         = $meta;
-                            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                             return false;
                         }
 
@@ -1745,7 +1780,7 @@ class CloudflareIpListSynchronizer {
                         $meta['unban_status']     = 'unban_retry';
                         $meta['last_unban_error'] = $del_res['errors'][0]['message'] ?? 'DELETE request rejected';
                         $active_bans[$ip]         = $meta;
-                        update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                        self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                         return false;
                     }
                 }
@@ -1756,7 +1791,7 @@ class CloudflareIpListSynchronizer {
             $meta['unban_status']     = 'unban_retry';
             $meta['last_unban_error'] = 'Account list lookup failed for account-tracked IP';
             $active_bans[$ip]         = $meta;
-            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
             return false;
         }
 
@@ -1772,14 +1807,14 @@ class CloudflareIpListSynchronizer {
 
                 if (!empty($del_res['success']) || $is_already_gone) {
                     unset($active_bans[$ip]);
-                    update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                    self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                     return true;
                 }
 
                 $meta['unban_status']     = 'unban_retry';
                 $meta['last_unban_error'] = $del_res['errors'][0]['message'] ?? 'Zone rule DELETE failed';
                 $active_bans[$ip]         = $meta;
-                update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                 return false;
             }
 
@@ -1796,19 +1831,19 @@ class CloudflareIpListSynchronizer {
                 }
                 if ($all_deleted) {
                     unset($active_bans[$ip]);
-                    update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                    self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                     return true;
                 }
 
                 $meta['unban_status'] = 'unban_retry';
                 $active_bans[$ip] = $meta;
-                update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
                 return false;
             }
 
             // Not found in zone rules
             unset($active_bans[$ip]);
-            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
             return true;
         }
 
@@ -1861,7 +1896,7 @@ class CloudflareIpListSynchronizer {
             'updated_at'   => time(),
         ];
 
-        update_option(self::OPTION_PENDING_OPERATIONS, $ops, false);
+        self::update_cf_option(self::OPTION_PENDING_OPERATIONS, $ops);
     }
 
     /**
@@ -2109,10 +2144,10 @@ class CloudflareIpListSynchronizer {
         }
 
         if ($ops_modified) {
-            update_option(self::OPTION_PENDING_OPERATIONS, $ops, false);
+            self::update_cf_option(self::OPTION_PENDING_OPERATIONS, $ops);
         }
         if ($bans_modified) {
-            update_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans, false);
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
         }
     }
 

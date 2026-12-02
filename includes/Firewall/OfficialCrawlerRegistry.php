@@ -429,6 +429,7 @@ final class OfficialCrawlerRegistry {
             'google-extended'        => ['cidr_key' => 'googlebot', 'identity' => 'google-extended'],
             'meta-externalagent'     => ['cidr_key' => 'meta-crawler', 'identity' => 'meta-externalagent'],
             'adsbot-google'          => ['cidr_key' => 'google-special', 'identity' => 'google-special'],
+            'google-adwords-instant' => ['cidr_key' => 'google-special', 'identity' => 'google-special'],
             'mediapartners-google'   => ['cidr_key' => 'google-special', 'identity' => 'google-special'],
             'apis-google'            => ['cidr_key' => 'google-special', 'identity' => 'google-special'],
             'google-read-aloud'      => ['cidr_key' => 'google-special', 'identity' => 'google-special'],

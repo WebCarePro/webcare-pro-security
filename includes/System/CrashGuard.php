@@ -67,6 +67,26 @@ class CrashGuard {
     }
 
     /**
+     * Persist CrashGuard option inside the SQL RASP internal-query guard when loaded.
+     */
+    private static function update_guard_option(string $option, mixed $value, bool $autoload = false): bool {
+        if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+            return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option($option, $value, $autoload);
+        }
+        return (bool) update_option($option, $value, $autoload);
+    }
+
+    /**
+     * Delete CrashGuard option inside the SQL RASP internal-query guard when loaded.
+     */
+    private static function delete_guard_option(string $option): bool {
+        if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
+            return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_option($option);
+        }
+        return (bool) delete_option($option);
+    }
+
+    /**
      * Check if the plugin is currently isolated in Safe Mode.
      * Auto-expires Safe Mode after the timeout (15 minutes).
      *
@@ -79,8 +99,8 @@ class CrashGuard {
 
         $safe_until = (int) get_option(self::OPTION_SAFE_MODE_UNTIL, 0);
         if ($safe_until > 0 && time() > $safe_until) {
-            delete_option(self::OPTION_SAFE_MODE);
-            delete_option(self::OPTION_SAFE_MODE_UNTIL);
+            self::delete_guard_option(self::OPTION_SAFE_MODE);
+            self::delete_guard_option(self::OPTION_SAFE_MODE_UNTIL);
             return false;
         }
 
@@ -130,7 +150,7 @@ class CrashGuard {
             'datetime'    => gmdate('Y-m-d H:i:s') . ' GMT',
         ]);
 
-        update_option(self::OPTION_LAST_INCIDENT, $incident, false);
+        self::update_guard_option(self::OPTION_LAST_INCIDENT, $incident, false);
         self::archive_incident($incident);
 
         // Strike threshold check: 3 crashes within 60 seconds
@@ -142,8 +162,8 @@ class CrashGuard {
         set_transient('webcareproscan_crash_strikes', $strikes, 120);
 
         if (count($strikes) >= 3) {
-            update_option(self::OPTION_SAFE_MODE, true, false);
-            update_option(self::OPTION_SAFE_MODE_UNTIL, $now + 900, false); // 15-minute auto-expiry
+            self::update_guard_option(self::OPTION_SAFE_MODE, true, false);
+            self::update_guard_option(self::OPTION_SAFE_MODE_UNTIL, $now + 900, false); // 15-minute auto-expiry
         }
 
         // Record in server error log for sysadmin visibility
@@ -197,9 +217,9 @@ class CrashGuard {
         ]);
 
         // 1. Immediately flag Safe Mode for NEXT requests (with 15-minute expiry) and record in archive
-        update_option(self::OPTION_LAST_INCIDENT, $incident, false);
-        update_option(self::OPTION_SAFE_MODE, true, false);
-        update_option(self::OPTION_SAFE_MODE_UNTIL, $now + 900, false);
+        self::update_guard_option(self::OPTION_LAST_INCIDENT, $incident, false);
+        self::update_guard_option(self::OPTION_SAFE_MODE, true, false);
+        self::update_guard_option(self::OPTION_SAFE_MODE_UNTIL, $now + 900, false);
         self::archive_incident($incident);
 
         // 2. Check multi-strike threshold (3 crashes in 5 minutes)
@@ -215,7 +235,7 @@ class CrashGuard {
         }));
 
         $history[] = $now;
-        update_option(self::OPTION_CRASH_HISTORY, $history, false);
+        self::update_guard_option(self::OPTION_CRASH_HISTORY, $history, false);
 
         // Stage 2: Automatic Deactivation if crash loop persists
         if (count($history) >= self::STRIKE_LIMIT) {
@@ -462,7 +482,7 @@ class CrashGuard {
             $archive = array_slice($archive, 0, self::MAX_ARCHIVE_ENTRIES);
         }
 
-        update_option(self::OPTION_INCIDENT_ARCHIVE, $archive, false);
+        self::update_guard_option(self::OPTION_INCIDENT_ARCHIVE, $archive, false);
     }
 
     /**
