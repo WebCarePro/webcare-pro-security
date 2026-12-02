@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T21:24:45.822Z",
+  "generated_at": "2026-12-02T21:36:03.395Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -280,8 +280,8 @@
       "size": 11248
     },
     "includes/Api/RestRouter.php": {
-      "sha256": "df42bc71698628e2fb2bf3a51e89cf329f3309149e207b449caad3991c199384",
-      "size": 9949
+      "sha256": "c59190767a6fd52a4fbf5fa1930aa4bd32718180daaee60553d8c74130bda33b",
+      "size": 10318
     },
     "includes/Api/ScannerRoutes.php": {
       "sha256": "54944d07983e6e962770f3f0d5466eccdb571f3c2493a88ad001a2ff39fad246",

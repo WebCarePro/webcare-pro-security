@@ -35,7 +35,8 @@ final class RestRouter {
         'post'                 => Controllers\ScanController::class,
         'issues'               => Controllers\ScanController::class,
         'component'            => Controllers\ScanController::class,
-        'advisor'              => Controllers\ScanController::class,
+        'scanner'              => Controllers\ScanController::class,
+        'advisor'              => [Controllers\ScanController::class, Controllers\SystemController::class],
 
         // 2. FirewallController
         'firewall'             => Controllers\FirewallController::class,
@@ -108,6 +109,7 @@ final class RestRouter {
         'reports'              => Controllers\SystemController::class,
         'comment'              => Controllers\SystemController::class,
         'correlation'          => Controllers\SystemController::class,
+        'privacy'              => Controllers\SystemController::class,
 
         // Cron management
         'cron-manager'         => CronRoutes::class,
@@ -161,17 +163,19 @@ final class RestRouter {
 
         // Case 2: Known WebCare route prefix
         if (isset(self::PREFIX_MAP[$prefix])) {
-            $controller = self::PREFIX_MAP[$prefix];
-            $permission = static function (): bool {
+            $controllers = is_array(self::PREFIX_MAP[$prefix]) ? self::PREFIX_MAP[$prefix] : [self::PREFIX_MAP[$prefix]];
+            $permission  = static function (): bool {
                 return current_user_can('manage_options');
             };
 
-            if ($controller === CronRoutes::class) {
-                if (class_exists(CronRoutes::class)) {
-                    CronRoutes::register($permission);
+            foreach ($controllers as $controller) {
+                if ($controller === CronRoutes::class) {
+                    if (class_exists(CronRoutes::class)) {
+                        CronRoutes::register($permission);
+                    }
+                } elseif (is_string($controller) && class_exists($controller) && method_exists($controller, 'register')) {
+                    $controller::register(self::NAMESPACE, $permission);
                 }
-            } elseif (class_exists($controller) && method_exists($controller, 'register')) {
-                $controller::register(self::NAMESPACE, $permission);
             }
             return;
         }
