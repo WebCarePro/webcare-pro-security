@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T20:38:22.085Z",
+  "generated_at": "2026-12-02T20:43:23.687Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -244,8 +244,8 @@
       "size": 109740
     },
     "includes/Api/Controllers/RemediationController.php": {
-      "sha256": "dc23d074fc010775d90c9d23fcbe83da80558e5a47e7097503c5e6ee771a8273",
-      "size": 42693
+      "sha256": "e85937d52cfa1cf47d527b172f9590f3f0ccd9c02b359619415463f32eb24a25",
+      "size": 45513
     },
     "includes/Api/Controllers/ScanController.php": {
       "sha256": "172008afefbcfc94c299e9b814b712e7577eb1b95696f714eb46a598cd2d5f75",
@@ -506,6 +506,10 @@
     "includes/Filesystem/UploadsScanner.php": {
       "sha256": "4c45ed9bcdbfdc19ba415638aa584590cbf7ae925db92c0537a1bacc9a77857e",
       "size": 29707
+    },
+    "includes/Findings/ConfidenceQuorumEvaluator.php": {
+      "sha256": "d28ebdba8fdaed8bd4725702462038cb71b251171139b6a828c439a6a7a43f6e",
+      "size": 5647
     },
     "includes/Findings/CorrelationEngine.php": {
       "sha256": "8be0674488e42c54f4ceda58821dcc2a50bd709c627583abcde0b86c717615fc",
@@ -888,8 +892,8 @@
       "size": 19596
     },
     "includes/Malware/HeuristicEngine.php": {
-      "sha256": "6e2af652d27fbfe90a6f8b92fbcdc8a81a09211024440b55b4890e3fdfe8c419",
-      "size": 10283
+      "sha256": "2441deb270a230cd081847664238711962bd0a183180f1105bf4acb6ef775f2f",
+      "size": 10373
     },
     "includes/Malware/JavaScriptSecurityScanner.php": {
       "sha256": "2b63a2a2192b54c118b20c93a61e503281b5f0e59263d8628714ae6b88bd8a9c",
@@ -946,6 +950,10 @@
     "includes/Remediation/RemediationManager.php": {
       "sha256": "f2dbae80055e064eb4498c59a7b66ff4c7792ca130dd690d7b169307c32498d5",
       "size": 63034
+    },
+    "includes/Remediation/SurgicalDisinfector.php": {
+      "sha256": "10f2e4c773a3699db5454ddea78f64844dc3ad0e0d81ed904d87ddd0f3baa37a",
+      "size": 14945
     },
     "includes/Remediation/TransactionalRemediation.php": {
       "sha256": "164e1723ddeef712ddfcbd87c8f441e3e42113705133efe87c867065cc7e8006",

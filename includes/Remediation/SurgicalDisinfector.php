@@ -1,0 +1,361 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Remediation;
+
+use WebCareProScanner\Core\MemoryGuard;
+use WebCareProScanner\Core\PrivacyGate;
+use WebCareProScanner\System\PulseHealthCheck;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * SurgicalDisinfector
+ *
+ * Opt-in, preview-first surgical malware disinfection for critical site files
+ * (e.g., wp-config.php, index.php, functions.php, theme templates) where full-file
+ * quarantine would break the website.
+ *
+ * Safety Guarantees:
+ *   - NEVER runs automatically/silently — requires explicit owner confirmation (`$confirmed === true`).
+ *   - Isolates only high-confidence injected PHP dropper blocks or malicious <script> injections.
+ *   - Validates resulting PHP syntax via token_get_all() + delimiter/brace/parenthesis balance before writing.
+ *   - Snapshots the original file with 0600 permissions inside the isolated WAF vault before modifying disk.
+ *   - Runs PulseHealthCheck::check_store_pulse() after writing and automatically rolls back on 5xx / fatal output.
+ *
+ * Author: Mir Alamin (WebCare Pro)
+ */
+final readonly class SurgicalDisinfector {
+
+    private const int MAX_DISINFECT_BYTES = 524288; // 512 KB
+
+    /**
+     * Dry-run preview: analyze $file_path without modifying disk and return exact blocks to be stripped.
+     *
+     * @return array<string, mixed>
+     */
+    public static function preview(string $file_path): array {
+        if ($file_path === '' || !is_file($file_path) || !is_readable($file_path)) {
+            return [
+                'success' => false,
+                'error'   => __('Target file does not exist or is not readable.', 'webcare-pro-security'),
+            ];
+        }
+
+        $size = @filesize($file_path);
+        if (!is_int($size) || $size <= 0 || $size > self::MAX_DISINFECT_BYTES) {
+            return [
+                'success' => false,
+                'error'   => __('File exceeds the 512 KB safe surgical disinfection ceiling.', 'webcare-pro-security'),
+            ];
+        }
+
+        $original = MemoryGuard::assert_safe_file_read($file_path, self::MAX_DISINFECT_BYTES);
+        if (!is_string($original) || $original === '') {
+            return [
+                'success' => false,
+                'error'   => __('Unable to read file safely within memory budget.', 'webcare-pro-security'),
+            ];
+        }
+
+        $analysis = self::strip_injected_blocks($original);
+        if (empty($analysis['removed_blocks'])) {
+            return [
+                'success'        => false,
+                'cleanable'      => false,
+                'removed_blocks' => [],
+                'error'          => __('No isolated surgical injection blocks were identified. Prefer official file restoration or manual review.', 'webcare-pro-security'),
+            ];
+        }
+
+        $cleaned      = $analysis['cleaned'];
+        $ext          = strtolower(pathinfo($file_path, PATHINFO_EXTENSION));
+        $is_php_file  = in_array($ext, ['php', 'phtml', 'inc'], true);
+        $syntax_check = $is_php_file
+            ? self::validate_php_syntax_and_balance($cleaned)
+            : ['valid' => trim($cleaned) !== '', 'error' => trim($cleaned) === '' ? 'Cleaned file is empty.' : ''];
+
+        return [
+            'success'        => true,
+            'cleanable'      => $syntax_check['valid'] && trim($cleaned) !== '',
+            'file_path'      => $file_path,
+            'original_bytes' => strlen($original),
+            'cleaned_bytes'  => strlen($cleaned),
+            'bytes_removed'  => strlen($original) - strlen($cleaned),
+            'removed_blocks' => $analysis['removed_blocks'],
+            'syntax_valid'   => $syntax_check['valid'],
+            'syntax_error'   => $syntax_check['error'],
+            'cleaned_preview' => substr($cleaned, 0, 1200),
+        ];
+    }
+
+    /**
+     * Execute surgical disinfection with mandatory confirmation, vault snapshot, syntax check,
+     * and automatic PulseHealthCheck loopback rollback on any fatal error.
+     *
+     * @param string        $file_path
+     * @param bool          $confirmed          Must be explicitly true (never silent/automatic).
+     * @param bool          $verify_pulse       Run PulseHealthCheck::check_store_pulse() after writing.
+     * @param callable|null $pulse_callback     Optional injectable health-check callback for unit tests.
+     * @return array<string, mixed>
+     */
+    public static function disinfect(
+        string $file_path,
+        bool $confirmed = false,
+        bool $verify_pulse = true,
+        ?callable $pulse_callback = null
+    ): array {
+        if (!$confirmed) {
+            return [
+                'success' => false,
+                'error'   => __('Explicit owner confirmation is required before applying surgical disinfection.', 'webcare-pro-security'),
+            ];
+        }
+
+        $preview = self::preview($file_path);
+        if (empty($preview['success']) || empty($preview['cleanable'])) {
+            return [
+                'success' => false,
+                'error'   => (string) ($preview['syntax_error'] ?: ($preview['error'] ?? __('File is not safe for surgical disinfection.', 'webcare-pro-security'))),
+                'preview' => $preview,
+            ];
+        }
+
+        $original = MemoryGuard::assert_safe_file_read($file_path, self::MAX_DISINFECT_BYTES);
+        if (!is_string($original)) {
+            return [
+                'success' => false,
+                'error'   => __('Unable to re-read target file for snapshot.', 'webcare-pro-security'),
+            ];
+        }
+
+        $analysis = self::strip_injected_blocks($original);
+        $cleaned  = $analysis['cleaned'];
+
+        // 1. Create atomic 0600 snapshot inside isolated WAF vault
+        $snapshot_path = self::create_vault_snapshot($file_path, $original);
+        if ($snapshot_path === null) {
+            return [
+                'success' => false,
+                'error'   => __('Failed to create vault backup snapshot — aborted without modifying target file.', 'webcare-pro-security'),
+            ];
+        }
+
+        // 2. Write disinfected content to disk
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        $written = @file_put_contents($file_path, $cleaned, LOCK_EX);
+        if ($written === false) {
+            return [
+                'success'       => false,
+                'snapshot_path' => $snapshot_path,
+                'error'         => __('Failed to write cleaned file to disk.', 'webcare-pro-security'),
+            ];
+        }
+
+        // 3. Loopback PulseHealthCheck verification with instant automatic rollback on 5xx / fatal
+        $pulse_result = null;
+        if ($verify_pulse) {
+            $pulse_result = $pulse_callback !== null
+                ? $pulse_callback()
+                : (class_exists(PulseHealthCheck::class) ? PulseHealthCheck::check_store_pulse() : ['all_passed' => true]);
+
+            $failed_pulse = is_array($pulse_result) && (
+                !empty($pulse_result['has_fatal_conflict'])
+                || (array_key_exists('all_passed', $pulse_result) && $pulse_result['all_passed'] === false)
+            );
+
+            if ($failed_pulse) {
+                $restored = self::restore_snapshot($snapshot_path, $file_path);
+                return [
+                    'success'       => false,
+                    'rolled_back'   => $restored,
+                    'snapshot_path' => $snapshot_path,
+                    'pulse'         => $pulse_result,
+                    'error'         => __('Site health pulse failed after disinfection; original file was automatically restored from vault snapshot.', 'webcare-pro-security'),
+                ];
+            }
+        }
+
+        return [
+            'success'        => true,
+            'rolled_back'    => false,
+            'file_path'      => $file_path,
+            'snapshot_path'  => $snapshot_path,
+            'bytes_removed'  => strlen($original) - strlen($cleaned),
+            'removed_blocks' => $analysis['removed_blocks'],
+            'pulse'          => $pulse_result,
+        ];
+    }
+
+    /**
+     * Restore a target file from a previously created vault snapshot.
+     */
+    public static function restore_snapshot(string $snapshot_path, string $target_path): bool {
+        if ($snapshot_path === '' || !is_readable($snapshot_path)) {
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $raw = @file_get_contents($snapshot_path);
+        if (!is_string($raw)) {
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        return @file_put_contents($target_path, $raw, LOCK_EX) !== false;
+    }
+
+    /**
+     * Validate PHP syntax and delimiter balance using token_get_all() (no shell exec required).
+     *
+     * @return array{valid: bool, error: string}
+     */
+    public static function validate_php_syntax_and_balance(string $code): array {
+        if (trim($code) === '') {
+            return ['valid' => false, 'error' => 'Cleaned PHP content is empty.'];
+        }
+
+        if (!MemoryGuard::can_safely_tokenize_content($code)) {
+            return ['valid' => false, 'error' => 'Content exceeds safe tokenization budget.'];
+        }
+
+        try {
+            $tokens = token_get_all($code, TOKEN_PARSE);
+        } catch (\ParseError $e) {
+            return ['valid' => false, 'error' => 'PHP ParseError: ' . $e->getMessage()];
+        } catch (\Throwable $e) {
+            return ['valid' => false, 'error' => 'Tokenization error: ' . $e->getMessage()];
+        }
+
+        $braces = 0;
+        $parens = 0;
+        $has_open_tag = false;
+
+        foreach ($tokens as $tok) {
+            if (is_array($tok)) {
+                if ($tok[0] === T_OPEN_TAG || $tok[0] === T_OPEN_TAG_WITH_ECHO) {
+                    $has_open_tag = true;
+                }
+                if ($tok[0] === T_CURLY_OPEN || $tok[0] === T_DOLLAR_OPEN_CURLY_BRACES) {
+                    $braces++;
+                }
+            } else {
+                if ($tok === '{') {
+                    $braces++;
+                } elseif ($tok === '}') {
+                    $braces--;
+                } elseif ($tok === '(') {
+                    $parens++;
+                } elseif ($tok === ')') {
+                    $parens--;
+                }
+                if ($braces < 0 || $parens < 0) {
+                    return ['valid' => false, 'error' => 'Unbalanced braces or parentheses after stripping.'];
+                }
+            }
+        }
+
+        if (!$has_open_tag) {
+            return ['valid' => false, 'error' => 'Cleaned PHP file no longer contains a valid PHP open tag.'];
+        }
+
+        if ($braces !== 0 || $parens !== 0) {
+            return ['valid' => false, 'error' => 'Unclosed braces or parentheses after stripping.'];
+        }
+
+        return ['valid' => true, 'error' => ''];
+    }
+
+    /**
+     * Isolate and strip high-confidence injected PHP dropper blocks and malicious inline <script> blocks.
+     *
+     * @return array{cleaned: string, removed_blocks: list<array{type: string, bytes: int, snippet: string}>}
+     */
+    private static function strip_injected_blocks(string $content): array {
+        $removed = [];
+        $cleaned = $content;
+
+        // 1. Standalone injected <?php ... ? > dropper blocks (commonly prepended before wp-config/index.php or appended at EOF)
+        $php_block_rx = '/<\?php\b[\s\S]{10,16384}?\?>\s*/i';
+        $dropper_rx   = '/(?:\b(?:eval|assert)\s*\(\s*(?:base64_decode|gzinflate|gzuncompress|str_rot13|\$[a-zA-Z_])|@include\s*\(?\s*["\']\\\\x[0-9a-f]{2}|\\\\x[0-9a-f]{2}(?:\\\\x[0-9a-f]{2}){6,})/i';
+
+        $cleaned = (string) preg_replace_callback(
+            $php_block_rx,
+            static function (array $m) use ($dropper_rx, &$removed): string {
+                $block = $m[0];
+                // Never strip a block that defines core WP constants (DB_NAME, ABSPATH, wp-settings.php)
+                if (preg_match('/\b(?:DB_NAME|DB_USER|ABSPATH|WP_DEBUG|wp-settings\.php|wp-blog-header\.php)\b/', $block)) {
+                    return $block;
+                }
+                if (preg_match($dropper_rx, $block)) {
+                    $removed[] = [
+                        'type'    => 'injected_php_dropper_block',
+                        'bytes'   => strlen($block),
+                        'snippet' => substr(trim($block), 0, 180),
+                    ];
+                    return '';
+                }
+                return $block;
+            },
+            $cleaned
+        );
+
+        // 2. Standalone injected obfuscated <script> blocks (e.g. Magecart/redirect skimmers in theme templates)
+        $script_rx = '/<script\b[^>]*>[\s\S]{10,16384}?<\/script>\s*/i';
+        $script_danger_rx = '/(?:String\.fromCharCode\s*\([\d,\s]{20,}\)|eval\s*\(\s*atob\s*\(|document\.write\s*\(\s*unescape\s*\()/i';
+
+        $cleaned = (string) preg_replace_callback(
+            $script_rx,
+            static function (array $m) use ($script_danger_rx, &$removed): string {
+                $block = $m[0];
+                if (preg_match($script_danger_rx, $block)) {
+                    $removed[] = [
+                        'type'    => 'injected_obfuscated_script',
+                        'bytes'   => strlen($block),
+                        'snippet' => substr(trim($block), 0, 180),
+                    ];
+                    return '';
+                }
+                return $block;
+            },
+            $cleaned
+        );
+
+        return [
+            'cleaned'        => $cleaned,
+            'removed_blocks' => $removed,
+        ];
+    }
+
+    /**
+     * Write an atomic 0600 snapshot of the original file inside the isolated WAF vault.
+     */
+    private static function create_vault_snapshot(string $file_path, string $original_content): ?string {
+        $root = PrivacyGate::resolve_storage_root();
+        if ($root === '') {
+            return null;
+        }
+
+        $dir = $root . '/surgical-snapshots';
+        if (!is_dir($dir)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+            @mkdir($dir, 0750, true);
+        }
+        if (!is_dir($dir)) {
+            return null;
+        }
+
+        $safe_name = preg_replace('/[^a-zA-Z0-9._\-]/', '_', basename($file_path)) ?: 'file';
+        $snap_path = sprintf('%s/%d_%s_%s.bak', $dir, time(), substr(sha1($file_path), 0, 10), $safe_name);
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        if (@file_put_contents($snap_path, $original_content, LOCK_EX) === false) {
+            return null;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($snap_path, 0600);
+
+        return $snap_path;
+    }
+}

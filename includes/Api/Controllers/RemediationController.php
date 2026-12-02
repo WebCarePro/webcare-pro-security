@@ -69,6 +69,18 @@ final class RemediationController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/remediation/surgical-preview', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'remediate_surgical_preview'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/remediation/surgical-apply', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'remediate_surgical_apply'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/remediation/restore-plugin', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'remediate_restore_plugin'],
@@ -954,5 +966,55 @@ final class RemediationController extends AbstractApiController {
         return rest_ensure_response(array_merge([
             'status' => \WebCareProScanner\Quarantine\ReinfectionWatchdog::get_status(),
         ], $res));
+    }
+
+    /**
+     * POST /remediation/surgical-preview
+     * Dry-run preview of surgical malware disinfection without modifying disk.
+     */
+    public static function remediate_surgical_preview(\WP_REST_Request $request): \WP_REST_Response|\WP_Error {
+        $params    = $request->get_json_params() ?: [];
+        $file_path = sanitize_text_field((string) ($params['file_path'] ?? ''));
+        $resolved  = self::resolve_contained_abspath_file($file_path);
+        if ($resolved === null) {
+            return new \WP_Error('invalid_path', __('File path must exist inside the WordPress installation root.', 'webcare-pro-security'), ['status' => 400]);
+        }
+
+        return rest_ensure_response(\WebCareProScanner\Remediation\SurgicalDisinfector::preview($resolved));
+    }
+
+    /**
+     * POST /remediation/surgical-apply
+     * Executes confirmed surgical disinfection with vault snapshot and automatic PulseHealthCheck rollback.
+     */
+    public static function remediate_surgical_apply(\WP_REST_Request $request): \WP_REST_Response|\WP_Error {
+        $params    = $request->get_json_params() ?: [];
+        $file_path = sanitize_text_field((string) ($params['file_path'] ?? ''));
+        $confirmed = !empty($params['confirmed']);
+        $resolved  = self::resolve_contained_abspath_file($file_path);
+        if ($resolved === null) {
+            return new \WP_Error('invalid_path', __('File path must exist inside the WordPress installation root.', 'webcare-pro-security'), ['status' => 400]);
+        }
+
+        return rest_ensure_response(
+            \WebCareProScanner\Remediation\SurgicalDisinfector::disinfect($resolved, $confirmed, true)
+        );
+    }
+
+    private static function resolve_contained_abspath_file(string $file_path): ?string {
+        if ($file_path === '') {
+            return null;
+        }
+        $real_root = realpath(ABSPATH);
+        $real_file = realpath($file_path);
+        if ($real_root === false || $real_file === false || !is_file($real_file)) {
+            return null;
+        }
+        $norm_root = rtrim(str_replace('\\', '/', $real_root), '/') . '/';
+        $norm_file = str_replace('\\', '/', $real_file);
+        if (!str_starts_with($norm_file, $norm_root)) {
+            return null;
+        }
+        return $real_file;
     }
 }
