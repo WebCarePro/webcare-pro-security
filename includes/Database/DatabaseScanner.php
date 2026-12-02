@@ -121,6 +121,16 @@ class DatabaseScanner {
             $findings[] = $this->build_degraded_finding('snippet_auditor', 'Database Snippet Auditor', $e->getMessage());
         }
 
+        // 5b (Phase 4). Audit Action Scheduler fileless persistence (`wp_actionscheduler_actions`)
+        try {
+            $as_findings = $this->scan_actionscheduler_persistence((string) $scan_id);
+            if (!empty($as_findings)) {
+                $findings = array_merge($findings, $as_findings);
+            }
+        } catch (\Throwable) {
+            // Table may not exist on non-WooCommerce/ActionScheduler sites
+        }
+
         // 6. Discover all tables and calculate grand total row estimate upfront
         $tables = $this->table_scanner->get_tables();
         $tables_err = $this->table_scanner->get_last_error();
@@ -421,6 +431,94 @@ class DatabaseScanner {
             ]),
             'code_snippet' => "Engine Status: Degraded ({$label})",
         ]);
+    }
+
+    /**
+     * Phase 4: Inspect `wp_actionscheduler_actions` for fileless malware persistence payloads
+     * hidden inside scheduled hook names or serialized JSON arguments.
+     *
+     * @return Finding[]
+     */
+    public function scan_actionscheduler_persistence(string $scan_id = ''): array {
+        global $wpdb;
+        if (!is_object($wpdb) || !method_exists($wpdb, 'get_results') || !isset($wpdb->prefix)) {
+            return [];
+        }
+
+        $table = $wpdb->prefix . 'actionscheduler_actions';
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $exists = method_exists($wpdb, 'get_var') ? $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) : null;
+        if ($exists !== $table) {
+            return [];
+        }
+
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
+        $rows = $wpdb->get_results("SELECT action_id, hook, status, args FROM `{$table}` WHERE status IN ('pending', 'in-progress') ORDER BY action_id DESC LIMIT 200", ARRAY_A);
+        if (!is_array($rows) || empty($rows)) {
+            return [];
+        }
+
+        $findings = [];
+        $pattern  = '/(?:<\?php|\b(?:eval|assert|shell_exec|passthru|proc_open|system|base64_decode|gzinflate)\s*\(|<script\b|javascript:)/i';
+
+        foreach ($rows as $row) {
+            if (!is_array($row)) {
+                continue;
+            }
+            $hook = (string) ($row['hook'] ?? '');
+            $args = (string) ($row['args'] ?? '');
+            $combined = $hook . ' ' . $args;
+            if (preg_match($pattern, $combined, $m)) {
+                $action_id  = (int) ($row['action_id'] ?? 0);
+                $findings[] = new Finding([
+                    'engine'       => 'database-fileless-persistence',
+                    'type'         => 'actionscheduler_fileless_payload',
+                    'severity'     => 'critical',
+                    'confidence'   => 92,
+                    'file_path'    => "db:{$table}#action_id={$action_id}",
+                    'description'  => sprintf('Suspicious executable/script payload detected inside Action Scheduler row #%d (hook: %s).', $action_id, $hook),
+                    'evidence'     => 'Matched fileless persistence token: ' . trim($m[0]),
+                    'code_snippet' => substr($combined, 0, 300),
+                ]);
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * Phase 4: Inspect Gutenberg block comment attributes (`<!-- wp:... {...} -->`) for
+     * stored XSS / fileless script injections hidden inside block JSON attributes.
+     *
+     * @return Finding[]
+     */
+    public static function inspect_gutenberg_block_attributes(string $content, int $post_id = 0, string $scan_id = ''): array {
+        if (!str_contains($content, '<!-- wp:')) {
+            return [];
+        }
+
+        $findings = [];
+        if (preg_match_all('/<!--\s*wp:([a-z0-9\/_-]+)\s+(\{[\s\S]*?\})\s*\/?-->/i', $content, $matches, PREG_SET_ORDER)) {
+            $danger_rx = '/(?:<script\b|javascript\s*:|\bon(?:error|load|click|mouseover|focus)\s*=|eval\s*\(|atob\s*\(|fromCharCode\s*\(|base64_decode\s*\()/i';
+            foreach ($matches as $block) {
+                $block_name = (string) ($block[1] ?? 'unknown');
+                $json_attr  = (string) ($block[2] ?? '');
+                if (preg_match($danger_rx, $json_attr, $dm)) {
+                    $findings[] = new Finding([
+                        'engine'       => 'database-gutenberg-sentinel',
+                        'type'         => 'gutenberg_block_attribute_injection',
+                        'severity'     => 'high',
+                        'confidence'   => 90,
+                        'file_path'    => $post_id > 0 ? "db:posts#ID={$post_id}" : 'db:gutenberg-block',
+                        'description'  => sprintf('Malicious script/event payload detected inside Gutenberg block "wp:%s" JSON attributes.', $block_name),
+                        'evidence'     => 'Matched token in block JSON: ' . trim($dm[0]),
+                        'code_snippet' => substr($json_attr, 0, 300),
+                    ]);
+                }
+            }
+        }
+
+        return $findings;
     }
 
     public function get_table_scanner() {

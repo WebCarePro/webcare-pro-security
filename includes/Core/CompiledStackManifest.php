@@ -310,6 +310,7 @@ final class CompiledStackManifest {
                 'WebCareProScanner\\Firewall\\Core\\ExploitSignatureEngine',
                 'WebCareProScanner\\Firewall\\Evaluators\\ProtocolAndBotEvaluator',
                 'WebCareProScanner\\Firewall\\NextGen\\ModernApiShield',
+                'WebCareProScanner\\Firewall\\NextGen\\AbilitiesApiShield',
             ],
             RouteClass::AdminAjax->value => [
                 'WebCareProScanner\\Firewall\\Core\\AlwaysOnCoreGuard',

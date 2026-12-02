@@ -634,6 +634,29 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             }
         }
 
+        // Rule 23b (Phase 4): Always-On Upgrade-Window RCE & Race-Condition Shield (CVE-2026-119977 class)
+        // Blocks unauthenticated access to upgrade.php / update-core.php / setup-config.php even during
+        // transient core upgrade windows when is_blog_installed() or DB schema state may be mid-flight.
+        $decoded_upgrade_path = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri)));
+        if (
+            str_contains($decoded_upgrade_path, 'wp-admin/upgrade.php')
+            || str_contains($decoded_upgrade_path, 'wp-admin/update-core.php')
+            || str_contains($decoded_upgrade_path, 'wp-admin/setup-config.php')
+        ) {
+            if (!FirewallEngine::is_authenticated_administrator()) {
+                return WafVerdict::block(
+                    'WAF-UPGRADE-WINDOW-RCE-LOCK',
+                    __('Unauthenticated access to WordPress upgrade/setup endpoints is blocked (CVE-2026-119977 upgrade-window RCE defense).', 'webcare-pro-security'),
+                    [
+                        'category'    => 'Upgrade-Window RCE Defense',
+                        'path'        => $decoded_upgrade_path,
+                        'status_code' => 403,
+                    ],
+                    95
+                );
+            }
+        }
+
         // Rule 23: Lockdown install.php & upgrade.php on Already Installed Sites
         if (!empty($settings['waf_block_install_php'])) {
             $clean_path = strtolower(wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);

@@ -232,9 +232,9 @@ final class FastLocalStore {
      */
     public static function reset_for_testing(?string $custom_dir = null, bool $force_file_tier = true): void {
         self::$force_file_tier_for_testing = $force_file_tier;
-        if ($custom_dir !== null) {
-            self::$test_state_dir = rtrim(str_replace('\\', '/', $custom_dir), '/');
-        }
+        self::$test_state_dir              = ($custom_dir !== null && $custom_dir !== '')
+            ? rtrim(str_replace('\\', '/', $custom_dir), '/')
+            : null;
 
         $dir = self::get_state_directory();
         if ($dir !== '' && is_dir($dir)) {

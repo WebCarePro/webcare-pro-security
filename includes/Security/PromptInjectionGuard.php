@@ -103,6 +103,7 @@ class PromptInjectionGuard {
         if ($has_woo && !empty($settings['inspect_woocommerce'])) {
             add_action('woocommerce_checkout_create_order', [__CLASS__, 'inspect_woocommerce_order'], 10, 2);
             add_filter('woocommerce_new_order_data', [__CLASS__, 'filter_woocommerce_order_data'], 10, 1);
+            add_filter('woocommerce_new_order_note_data', [__CLASS__, 'filter_woocommerce_order_note_data'], 10, 1);
         }
 
         // 3. Post & Page Content (REST, XML-RPC, and Editor Submissions)
@@ -397,6 +398,59 @@ class PromptInjectionGuard {
             'findings'         => $findings,
             'cleaned_text'     => $cleaned,
             'context'          => $context,
+        ];
+    }
+
+    /**
+     * Phase 4: Independently inspect and sanitize WooCommerce order note fields against indirect prompt injection
+     * (never concatenating or overwriting one field with another).
+     *
+     * @param array<string, mixed> $commentdata
+     * @return array<string, mixed>
+     */
+    public static function filter_woocommerce_order_note_data(array $commentdata): array {
+        foreach (['comment_author', 'comment_content'] as $field) {
+            if (!empty($commentdata[$field]) && is_string($commentdata[$field])) {
+                $res = self::inspect_prompt($commentdata[$field], 'woocommerce_order_note:' . $field);
+                if (empty($res['is_safe']) && isset($res['cleaned_text']) && is_string($res['cleaned_text'])) {
+                    $commentdata[$field] = $res['cleaned_text'];
+                }
+            }
+        }
+        return $commentdata;
+    }
+
+    /**
+     * Phase 4: Independently inspect and sanitize untrusted contact form or REST write payload fields.
+     * Each scalar string field is normalized and neutralized independently to preserve field boundaries.
+     *
+     * @param array<string, mixed> $fields
+     * @param string               $context
+     * @return array{fields: array<string, mixed>, flagged_fields: list<string>, max_risk_score: int}
+     */
+    public static function inspect_form_or_rest_fields(array $fields, string $context = 'form_submission'): array {
+        $sanitized      = $fields;
+        $flagged_fields = [];
+        $max_risk       = 0;
+
+        foreach ($fields as $key => $value) {
+            if (!is_string($value) || $value === '') {
+                continue;
+            }
+            $res = self::inspect_prompt($value, $context . ':' . (string) $key);
+            if (empty($res['is_safe'])) {
+                $flagged_fields[] = (string) $key;
+                $max_risk         = max($max_risk, (int) ($res['risk_score'] ?? 0));
+                if (isset($res['cleaned_text']) && is_string($res['cleaned_text'])) {
+                    $sanitized[$key] = $res['cleaned_text'];
+                }
+            }
+        }
+
+        return [
+            'fields'         => $sanitized,
+            'flagged_fields' => $flagged_fields,
+            'max_risk_score' => $max_risk,
         ];
     }
 
