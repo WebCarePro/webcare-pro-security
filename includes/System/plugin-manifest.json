@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T22:51:58.779Z",
+  "generated_at": "2026-12-02T22:59:46.391Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -916,8 +916,8 @@
       "size": 10105
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "d986ae03c5c4d249d912530d982314f5136a394ccb11457c38ce2d4ef3570318",
-      "size": 122828
+      "sha256": "18d8689ac160c2b51743ad93c9c7776a48ca6e8d008179d115869dc50b8ac073",
+      "size": 130227
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "c7553607977b85bc1ca61cd97811af139bdc82b688ff338d3bb0101abaa65a73",
@@ -1192,8 +1192,8 @@
       "size": 34318
     },
     "includes/WordPress/UserScanner.php": {
-      "sha256": "ede6abe6bc128a035a19a4b0b818379c1842934fee2387f76edb3a5c012c3f58",
-      "size": 38601
+      "sha256": "19bdfb76ff6280ededf45a228c1304e4b142731b42314d8d9eb5f3dfae152e26",
+      "size": 39304
     },
     "includes/WordPress/WordPressSecurityScanner.php": {
       "sha256": "42f6b1d5487208ee8ccc84e84f54a6a8c525d3921a714b67aaecc5d33b1e85d5",

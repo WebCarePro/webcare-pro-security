@@ -478,53 +478,8 @@ class UserScanner {
 
         // 5. Audit Global Role Definitions in wp_user_roles (wp_options)
         // Detect if subscriber or customer role definition itself was tampered with globally
-        $global_roles = get_option($wpdb->prefix . 'user_roles');
-        if (is_array($global_roles)) {
-            $privileged_builtin_roles = ['administrator', 'editor', 'author', 'shop_manager', 'seo_manager', 'seo_editor'];
-            $check_roles = array_values(array_diff(
-                array_unique(array_merge(['subscriber', 'customer', 'contributor'], array_keys($global_roles))),
-                $privileged_builtin_roles
-            ));
-            $forbidden_global_caps = [
-                'upload_files', 'edit_plugins', 'edit_themes', 'edit_files', 
-                'manage_options', 'unfiltered_html', 'activate_plugins', 'edit_users'
-            ];
-
-            foreach ($check_roles as $r_name) {
-                if (isset($global_roles[$r_name]['capabilities']) && is_array($global_roles[$r_name]['capabilities'])) {
-                    $r_caps = $global_roles[$r_name]['capabilities'];
-                    $poisoned = [];
-                    foreach ($forbidden_global_caps as $f_cap) {
-                        if (!empty($r_caps[$f_cap])) {
-                            // Yoast SEO intentionally grants upload_files & unfiltered_html to wpseo_editor / wpseo_manager,
-                            // and LMS platforms (Tutor LMS, LearnPress, LearnDash, LifterLMS) intentionally grant upload_files / unfiltered_html to instructor roles.
-                            if (in_array($r_name, ['wpseo_editor', 'wpseo_manager', 'tutor_instructor', 'lp_teacher', 'group_leader', 'ld_instructor', 'wdm_instructor', 'stm_lms_instructor', 'llms_instructor'], true) && in_array($f_cap, ['upload_files', 'unfiltered_html'], true)) {
-                                continue;
-                            }
-                            $poisoned[] = $f_cap;
-                        }
-                    }
-
-                    if (!empty($poisoned)) {
-                        $p_list = implode(', ', $poisoned);
-                        $findings[] = new Finding([
-                            'engine'      => 'wordpress-users',
-                            'type'        => 'tampered_role_definition',
-                            'severity'    => 'critical',
-                            'confidence'  => 99,
-                            'file_path'   => "wp_options:{$wpdb->prefix}user_roles [Role: {$r_name}]",
-                            'description' => sprintf(
-                                /* translators: 1: role name, 2: list of capabilities, 3: role name */
-                                __('CRITICAL: Global role definition for \'%1$s\' in wp_user_roles has been compromised to grant dangerous capability(ies): [%2$s]. Every single user with role \'%3$s\' automatically receives this permission.', 'webcare-pro-security'),
-                                $r_name,
-                                $p_list,
-                                $r_name
-                            ),
-                            'evidence'    => "Role: {$r_name}, Compromised Capabilities: [{$p_list}], Stored in option: {$wpdb->prefix}user_roles"
-                        ]);
-                    }
-                }
-            }
+        foreach (self::audit_global_role_definitions() as $role_finding) {
+            $findings[] = $role_finding;
         }
 
         // 6. Orphaned Post Author Detection
@@ -666,6 +621,75 @@ class UserScanner {
                             $total_app_pass
                         ),
                         'evidence'    => sprintf('Stale tokens: %d / %d. Recommended action: Revoke unused credentials in Authentication > REST App Passwords.', count($stale_passwords), $total_app_pass),
+                    ]);
+                }
+            }
+        }
+
+        return $findings;
+    }
+
+    /**
+     * Audit wp_user_roles for tampered role capability definitions.
+     *
+     * @return Finding[]
+     */
+    public static function audit_global_role_definitions(): array {
+        global $wpdb;
+        $findings = [];
+        $prefix = (isset($wpdb) && is_object($wpdb) && !empty($wpdb->prefix)) ? $wpdb->prefix : 'wp_';
+        $global_roles = get_option($prefix . 'user_roles');
+        if (!is_array($global_roles)) {
+            return [];
+        }
+
+        $privileged_builtin_roles = ['administrator', 'editor', 'author', 'shop_manager', 'seo_manager', 'seo_editor'];
+        $check_roles = array_values(array_diff(
+            array_unique(array_merge(['subscriber', 'customer', 'contributor'], array_keys($global_roles))),
+            $privileged_builtin_roles
+        ));
+        $low_priv_core_roles = ['subscriber', 'contributor', 'customer'];
+        $admin_exec_caps = [
+            'manage_options', 'edit_plugins', 'install_plugins', 'edit_themes',
+            'edit_files', 'activate_plugins', 'unfiltered_html',
+            'promote_users', 'create_users', 'delete_users', 'edit_users',
+        ];
+        $low_priv_forbidden_caps = array_merge(['upload_files'], $admin_exec_caps);
+
+        foreach ($check_roles as $r_name) {
+            if (isset($global_roles[$r_name]['capabilities']) && is_array($global_roles[$r_name]['capabilities'])) {
+                $r_caps = $global_roles[$r_name]['capabilities'];
+                $caps_to_check = in_array($r_name, $low_priv_core_roles, true)
+                    ? $low_priv_forbidden_caps
+                    : $admin_exec_caps;
+                $poisoned = [];
+                foreach ($caps_to_check as $f_cap) {
+                    if (!empty($r_caps[$f_cap])) {
+                        // Yoast SEO intentionally grants upload_files & unfiltered_html to wpseo_editor / wpseo_manager,
+                        // and LMS platforms (Tutor LMS, LearnPress, LearnDash, LifterLMS) intentionally grant upload_files / unfiltered_html to instructor roles.
+                        if (in_array($r_name, ['wpseo_editor', 'wpseo_manager', 'tutor_instructor', 'lp_teacher', 'group_leader', 'ld_instructor', 'wdm_instructor', 'stm_lms_instructor', 'llms_instructor'], true) && in_array($f_cap, ['upload_files', 'unfiltered_html'], true)) {
+                            continue;
+                        }
+                        $poisoned[] = $f_cap;
+                    }
+                }
+
+                if (!empty($poisoned)) {
+                    $p_list = implode(', ', $poisoned);
+                    $findings[] = new Finding([
+                        'engine'      => 'wordpress-users',
+                        'type'        => 'tampered_role_definition',
+                        'severity'    => 'critical',
+                        'confidence'  => 99,
+                        'file_path'   => "wp_options:{$prefix}user_roles [Role: {$r_name}]",
+                        'description' => sprintf(
+                            /* translators: 1: role name, 2: list of capabilities, 3: role name */
+                            __('CRITICAL: Global role definition for \'%1$s\' in wp_user_roles has been compromised to grant dangerous capability(ies): [%2$s]. Every single user with role \'%3$s\' automatically receives this permission.', 'webcare-pro-security'),
+                            $r_name,
+                            $p_list,
+                            $r_name
+                        ),
+                        'evidence'    => "Role: {$r_name}, Compromised Capabilities: [{$p_list}], Stored in option: {$prefix}user_roles"
                     ]);
                 }
             }

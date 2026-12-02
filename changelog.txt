@@ -1,4 +1,9 @@
 ﻿v:0.0.1 - 2026-12-03
+- Scanner False-Positive & Severity Calibration (`UserScanner.php`, `TaintAnalysisEngine.php`):
+  * **Scoped `tampered_role_definition` (`UserScanner`):** Restricted `upload_files` role-tampering checks to low-privilege core roles (`subscriber`, `contributor`, `customer`); custom plugin roles (`kanbanz_staff`, `kanbanz_manager`, `deskuss_staff`, etc.) are now flagged as `critical` only when granted admin/code-execution capabilities (`manage_options`, `edit_plugins`, `install_plugins`, `edit_themes`, `edit_files`, `activate_plugins`, `unfiltered_html`, `promote_users`, `create_users`, `delete_users`, `edit_users`).
+  * **Static Literal Array Dispatch (`TaintAnalysisEngine`):** Treated lookups into hardcoded static literal/callable dispatch arrays (`$func = $validators[$key]`) as untainted allowlist dispatch.
+  * **Path-Sanitized `include`/`require` Routers (`TaintAnalysisEngine`):** Exempted `include`/`require` sinks protected by `sanitize_file_name()`, `sanitize_key()`, or `basename()` (when free of dangerous stream wrappers).
+  * **Guarded Admin Shell Downgrade (`TaintAnalysisEngine`):** Classified un-obfuscated plugin shell sinks (`proc_open`/`exec`/etc.) using `escapeshellcmd()` inside `current_user_can('manage_options')` + nonce-verified handlers as `medium` (`risky_admin_shell_execution`) instead of `critical` (`polymorphic_taint_webshell`).
 - Kept "Scan Logs & History" Navigation on the Scanner Page (`App.tsx`):
   * Updated `handleNavTabChange('logs')` and `popstate` routing in `App.tsx` so clicking **Scan Logs & History** from `admin.php?page=webcare-pro-scanner` switches in-place to `webcare-pro-scanner&tab=scans` instead of redirecting away to `admin.php?page=webcare-pro-logs&tab=scans`.
 - Synced "Outbound Network Channels" in Scan Options Modal (`ScanOptionsModal.tsx`):
