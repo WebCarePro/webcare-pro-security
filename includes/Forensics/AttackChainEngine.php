@@ -709,19 +709,16 @@ class AttackChainEngine {
                 $backup = $remediation_mgr->create_file_backup($file_path, 'attack_chain_eradication');
                 if ($backup['success']) {
                     $vault_backups[] = $backup['backup_id'];
-                    global $wp_filesystem;
-                    $moved = false;
-                    if ($wp_filesystem) {
-                        $moved = $wp_filesystem->move($file_path, $quarantined_name);
-                    }
-                    if ($moved || wp_delete_file($file_path)) {
+                    wp_delete_file($file_path);
+                    clearstatcache(true, $file_path);
+                    if (!file_exists($file_path)) {
                         $actions_taken[] = sprintf(
                             /* translators: %s: file basename */
                             __('Quarantined file: %s', 'webcare-pro-security'),
                             basename($file_path)
                         );
                     } else {
-                        $errors[] = "Could not delete/rename file: {$file_path}";
+                        $errors[] = "Could not delete/quarantine file: {$file_path}";
                     }
                 } else {
                     $errors[] = "Safety backup failed for: {$file_path}";

@@ -240,11 +240,11 @@ class SiteCapabilityProfiler {
             ],
         ];
 
-        // 1. Scan active plugins against known ecosystems
+        // 1. Scan active plugins against known ecosystems using exact directory-segment matching
         foreach ($active_plugins as $plugin) {
             foreach (self::KNOWN_ECOSYSTEMS as $cap => $patterns) {
                 foreach ($patterns as $pattern => $label) {
-                    if (strpos($plugin, $pattern) !== false || $plugin === $pattern) {
+                    if (\WebCareProScanner\Core\CompiledStackManifest::plugin_matches_pattern((string) $plugin, (string) $pattern)) {
                         $capabilities[$cap]['detected']   = true;
                         $capabilities[$cap]['evidence'][] = [
                             'type'   => 'plugin',

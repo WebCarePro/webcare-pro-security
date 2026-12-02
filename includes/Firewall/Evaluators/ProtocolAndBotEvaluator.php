@@ -95,9 +95,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
         // Auth array type-confusion coverage for Commerce (?wc-ajax=...) and Membership (/my-account/) login routes
         // where AuthAndAjaxSurfaceEvaluator is not scheduled directly
+        // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- Pre-auth WAF array type-confusion defense
         if (class_exists(AuthAndAjaxSurfaceEvaluator::class)
             && (!empty($ctx->queryParams) || !empty($ctx->formParams) || !empty($_GET) || !empty($_POST))
         ) {
+        // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
             $route_class = \WebCareProScanner\Core\RouteClassifier::classify(
                 !empty($ctx->server) ? $ctx->server : ['REQUEST_METHOD' => $method, 'REQUEST_URI' => $request_uri]
             );

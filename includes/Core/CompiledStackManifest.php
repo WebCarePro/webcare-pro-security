@@ -156,22 +156,53 @@ final class CompiledStackManifest {
             $sitewide_plugins = array_keys((array) get_site_option('active_sitewide_plugins', []));
             $active_plugins = array_values(array_unique(array_merge($active_plugins, $sitewide_plugins)));
         }
-        $active_str = implode(' ', $active_plugins);
 
         // Invalidate transient cache cleanly on manifest compile without unconditionally loading affiliate runtime
         delete_transient('webcareproscan_affiliate_detected_stack');
 
-        // Detect ecosystems
-        $has_woo = str_contains($active_str, 'woocommerce');
-        $has_edd = (bool) preg_match('/(?:easy-digital-downloads|surecart|fluent-cart|wp-easycart)/i', $active_str);
+        // Detect ecosystems using strict directory-segment plugin matching (never bare substring checks)
+        $has_woo = self::plugins_match_any($active_plugins, [
+            'woocommerce/',
+            'woocommerce-subscriptions/',
+            'woocommerce-memberships/',
+            'woo-gutenberg-products-block/',
+        ]) || class_exists('WooCommerce', false);
+        $has_edd = self::plugins_match_any($active_plugins, [
+            'easy-digital-downloads/',
+            'easy-digital-downloads-pro/',
+            'surecart/',
+            'fluent-cart/',
+            'wp-easycart/',
+        ]);
         $has_commerce = $has_woo || $has_edd;
-        $has_lms = (bool) preg_match('/(?:learndash|sfwd-lms|memberpress|lifterlms|simple-membership|ultimate-member)/i', $active_str);
-        $has_graphql = str_contains($active_str, 'wp-graphql');
+        $has_lms = self::plugins_match_any($active_plugins, [
+            'sfwd-lms/',
+            'learndash/',
+            'memberpress/',
+            'lifterlms/',
+            'simple-membership/',
+            'ultimate-member/',
+            'paid-memberships-pro/',
+            'paid-member-subscriptions/',
+            'restrict-content-pro/',
+            'armember/',
+            'woocommerce-memberships/',
+        ]);
+        $has_graphql = self::plugins_match_any($active_plugins, [
+            'wp-graphql/',
+            'wp-graphql-woocommerce/',
+            'wpgraphql-acf/',
+        ]) || function_exists('graphql');
 
-        $has_affiliate = (bool) preg_match(
-            '/(?:affiliate|slicewp|solid-affiliate|easy-affiliate|indeed-affiliate-pro|yith-woocommerce-affiliates|coupon-affiliates|post-affiliate-pro|thirstyaffiliates|pretty-link)/i',
-            $active_str
-        ) || defined('AFFILIATEWP_VERSION') || defined('SLICEWP_VERSION') || defined('SOLID_AFFILIATE_VERSION') || defined('EASY_AFFILIATE_VERSION') || defined('UAP_PATH') || defined('YITH_WCAF_VERSION');
+        $has_affiliate = defined('AFFILIATEWP_VERSION') || defined('SLICEWP_VERSION') || defined('SOLID_AFFILIATE_VERSION') || defined('EASY_AFFILIATE_VERSION') || defined('UAP_PATH') || defined('YITH_WCAF_VERSION');
+        if (!$has_affiliate) {
+            foreach ($active_plugins as $plugin_file) {
+                if (is_string($plugin_file) && self::matches_affiliate_plugin_slug($plugin_file)) {
+                    $has_affiliate = true;
+                    break;
+                }
+            }
+        }
         if (!$has_affiliate && function_exists('wp_get_theme')) {
             $theme = wp_get_theme();
             if ($theme->exists()) {
@@ -701,6 +732,94 @@ final class CompiledStackManifest {
         }
 
         self::compile();
+    }
+
+    /**
+     * Strictly match a WordPress plugin basename against a directory-prefix or exact file pattern
+     * using first directory-segment boundaries (never raw substring matches like str_contains).
+     */
+    public static function plugin_matches_pattern(string $plugin_file, string $pattern): bool {
+        $norm_plugin  = ltrim(strtolower(str_replace('\\', '/', trim($plugin_file))), '/');
+        $norm_pattern = ltrim(strtolower(str_replace('\\', '/', trim($pattern))), '/');
+        if ($norm_plugin === '' || $norm_pattern === '') {
+            return false;
+        }
+
+        $segments   = explode('/', $norm_plugin);
+        $plugin_dir = count($segments) > 1 ? $segments[0] : '';
+
+        if (str_ends_with($norm_pattern, '/')) {
+            $target_dir = rtrim($norm_pattern, '/');
+            if ($target_dir === '') {
+                return false;
+            }
+            return $plugin_dir === $target_dir || $norm_plugin === $target_dir;
+        }
+
+        if (str_contains($norm_pattern, '/') || str_ends_with($norm_pattern, '.php')) {
+            return $norm_plugin === $norm_pattern;
+        }
+
+        if ($plugin_dir !== '') {
+            return $plugin_dir === $norm_pattern;
+        }
+
+        return pathinfo($norm_plugin, PATHINFO_FILENAME) === $norm_pattern;
+    }
+
+    /**
+     * Check whether any active plugin matches at least one strict directory/file pattern.
+     *
+     * @param array<int, mixed> $active_plugins
+     * @param array<int, string> $patterns
+     */
+    public static function plugins_match_any(array $active_plugins, array $patterns): bool {
+        foreach ($active_plugins as $plugin_file) {
+            if (!is_string($plugin_file) || $plugin_file === '') {
+                continue;
+            }
+            foreach ($patterns as $pattern) {
+                if (is_string($pattern) && self::plugin_matches_pattern($plugin_file, $pattern)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Match known or cleanly named affiliate plugins strictly by directory slug/filename
+     * while rejecting negated slugs such as "not-affiliate/plugin.php".
+     */
+    public static function matches_affiliate_plugin_slug(string $plugin_file): bool {
+        $known_patterns = [
+            'affiliate-wp/',
+            'slicewp/',
+            'solid-affiliate/',
+            'easy-affiliate/',
+            'indeed-affiliate-pro/',
+            'yith-woocommerce-affiliates/',
+            'coupon-affiliates/',
+            'post-affiliate-pro/',
+            'thirstyaffiliates/',
+            'pretty-link/',
+        ];
+        foreach ($known_patterns as $pattern) {
+            if (self::plugin_matches_pattern($plugin_file, $pattern)) {
+                return true;
+            }
+        }
+
+        $norm     = ltrim(strtolower(str_replace('\\', '/', trim($plugin_file))), '/');
+        $segments = explode('/', $norm);
+        $slug     = count($segments) > 1 ? $segments[0] : pathinfo($norm, PATHINFO_FILENAME);
+        if ($slug === '' || preg_match('/^(?:not|no|anti|fake|dummy|mock)[-_]/', $slug) === 1) {
+            return false;
+        }
+
+        return str_starts_with($slug, 'affiliatewp-')
+            || str_starts_with($slug, 'affiliate-wp-')
+            || preg_match('/(?:^|[-_])affiliates?(?:$|[-_])/', $slug) === 1;
     }
 
     /**

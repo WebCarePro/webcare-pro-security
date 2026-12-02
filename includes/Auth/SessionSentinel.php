@@ -1193,11 +1193,12 @@ class SessionSentinel {
         }
 
         try {
+            $hashed = hash('sha256', $session_token);
+
             // 1. Direct destruction from WordPress core 'session_tokens' user meta.
             // In WP core, sessions are stored in user meta 'session_tokens' keyed by the SHA-256 verifier hash.
             $sessions = get_user_meta($user_id, 'session_tokens', true);
             if (is_array($sessions)) {
-                $hashed = hash('sha256', $session_token);
                 $modified = false;
 
                 // Check if $session_token is already the verifier hash (as returned by session_tokens user meta)

@@ -8645,11 +8645,15 @@ export const FirewallPage = ({
                                 </div>
                               ) : (
                                 <div>
-                                  <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '2px 6px', fontWeight: 600 }}>
-                                    Global Full Bypass
+                                  <span
+                                    className="webcare-badge-pill webcare-badge-clean"
+                                    style={{ fontSize: '10px', padding: '2px 6px', fontWeight: 600 }}
+                                    title="Exempts operational throttles and custom blocks; authenticated admins get full pass while pre-auth SQLi/RCE shields remain active."
+                                  >
+                                    Operational Bypass (Admin Full Pass)
                                   </span>
                                   <div style={{ fontSize: '10.5px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px' }}>
-                                    All 30+ Firewall Rules
+                                    Operational Rules (Pre-Auth Core Exploit Guard Stays Active)
                                   </div>
                                 </div>
                               )}
@@ -11473,10 +11477,15 @@ export const FirewallPage = ({
                   className="webcare-firewall-input"
                   style={{ width: '100%', fontSize: '12.5px', padding: '8px 10px' }}
                 >
-                  <option value="global">All Firewall Rules (Global Full Bypass)</option>
+                  <option value="global">Operational Bypass (Full Pass When Admin Signed In)</option>
                   <option value="rule">Single Firewall Rule (Safest)</option>
                   <option value="category">Group Category (e.g. Identity Defense)</option>
                 </select>
+                {editWhitelistItem.scope === 'global' && (
+                  <p style={{ margin: '6px 0 0', fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', lineHeight: 1.4 }}>
+                    Exempts IP blocklists and operational throttles. Signed-in administrators receive full firewall bypass; unauthenticated SQLi/RCE exploit signatures remain enforced for safety.
+                  </p>
+                )}
               </div>
 
               {editWhitelistItem.scope === 'rule' && (

@@ -281,4 +281,40 @@ final class PipelineAllowShortCircuitTest extends TestCase {
         $this->assertNull(FirewallEngine::$last_incident_id);
         $this->assertTrue(BotReconDefense::has_valid_clearance_cookie($ip, $ua));
     }
+
+    public function test_full_bypass_allowlist_policy_exempts_operational_checks_and_grants_admin_full_pass(): void {
+        $_SERVER['REMOTE_ADDR'] = '198.51.100.77';
+        $_SERVER['REQUEST_METHOD'] = 'GET';
+        $_SERVER['REQUEST_URI'] = '/?id=1%20UNION%20SELECT%201,user()--';
+        $_GET['id'] = '1 UNION SELECT 1,user()--';
+        ClientIpResolver::reset_cache();
+
+        $settings = [
+            'waf_enabled'                 => true,
+            'waf_mode'                    => 'enabled',
+            'waf_block_sqli'              => true,
+            'waf_whitelisted_ips'         => '198.51.100.77',
+            'waf_whitelist_require_admin' => false,
+        ];
+        update_option('webcareproscan_settings', $settings, false);
+        SettingsManager::reset_settings_cache();
+
+        $ctx = RequestContext::from_globals();
+
+        // AlwaysOnCoreGuard grants non-terminal Allow so downstream evaluators still evaluate critical exploits.
+        $guard        = new \WebCareProScanner\Firewall\Core\AlwaysOnCoreGuard();
+        $guardVerdict = $guard->evaluate_runtime_request($ctx);
+        $this->assertInstanceOf(WafVerdict::class, $guardVerdict);
+        $this->assertSame(WafAction::Allow, $guardVerdict->action);
+        $this->assertFalse($guardVerdict->is_terminal());
+
+        $wlCtx = \WebCareProScanner\Firewall\Core\AllowlistManager::check_ip_whitelist_context('198.51.100.77', $settings);
+        $this->assertTrue($wlCtx['is_whitelisted']);
+        $this->assertTrue($wlCtx['full_bypass']);
+
+        // Operational rules bypass when pre-auth global bypass is configured, while critical exploits stay enforced until admin-verified.
+        $this->assertTrue(\WebCareProScanner\Firewall\Core\AllowlistManager::can_ip_whitelist_bypass_rule(false, true, false, false));
+        $this->assertFalse(\WebCareProScanner\Firewall\Core\AllowlistManager::can_ip_whitelist_bypass_rule(false, true, false, true));
+        $this->assertTrue(\WebCareProScanner\Firewall\Core\AllowlistManager::can_ip_whitelist_bypass_rule(true, true, false, true));
+    }
 }

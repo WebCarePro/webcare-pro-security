@@ -230,4 +230,50 @@ final class SmartRulesLifecycleTest extends TestCase {
         $this->assertStringContainsString('waf_woo_checkout_max_attempts', $controllerSrc);
         $this->assertStringContainsString('waf_woo_reg_max_per_ip', $controllerSrc);
     }
+
+    public function test_misleading_plugin_slugs_do_not_trigger_smart_rules_or_capabilities(): void {
+        update_option('active_plugins', [
+            'not-woocommerce/custom-plugin.php',
+            'not-woocommerce/woocommerce.php',
+            'fake-elementor/init.php',
+            'my-jetpack-helper/plugin.php',
+            'not-affiliate-utility/plugin.php',
+            'anti-wp-graphql-cache/cache.php',
+        ]);
+        delete_transient(\WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::TRANSIENT_AFFILIATE_STACK);
+        SettingsManager::reset_settings_cache();
+
+        $payload = SmartRuleCatalog::get_ui_payload(SettingsManager::get_defaults());
+        $this->assertSame([], $payload['detected_rules'], 'Misleading non-matching plugin directories must NEVER activate ecosystem Smart Rules.');
+
+        $stack = SmartRuleCatalog::detect_stack();
+        $this->assertFalse($stack['ecosystems']['woocommerce']['detected'] ?? true);
+        $this->assertFalse($stack['ecosystems']['commerce']['detected'] ?? true);
+        $this->assertFalse($stack['ecosystems']['builder']['detected'] ?? true);
+        $this->assertFalse($stack['ecosystems']['jetpack']['detected'] ?? true);
+        $this->assertFalse($stack['ecosystems']['affiliate']['detected'] ?? true);
+        $this->assertFalse($stack['ecosystems']['graphql']['detected'] ?? true);
+
+        $profile = \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile();
+        $caps    = $profile['capabilities'] ?? [];
+        $this->assertFalse($caps['commerce']['detected'] ?? true);
+        $this->assertFalse($caps['forms']['detected'] ?? true);
+        $this->assertFalse($caps['builder']['detected'] ?? true);
+        $this->assertFalse($caps['membership']['detected'] ?? true);
+        $this->assertFalse($caps['lms']['detected'] ?? true);
+
+        \WebCareProScanner\Core\CompiledStackManifest::reset_request_cache();
+        $compiled = \WebCareProScanner\Core\CompiledStackManifest::compile();
+        $this->assertTrue($compiled['success'] ?? false);
+        \WebCareProScanner\Core\CompiledStackManifest::reset_request_cache();
+        $loadedManifest = \WebCareProScanner\Core\CompiledStackManifest::load(false);
+        $this->assertSame('editorial', $loadedManifest['archetype'] ?? null);
+        $this->assertFalse($loadedManifest['ecosystems']['woocommerce'] ?? true);
+        $this->assertFalse($loadedManifest['ecosystems']['commerce'] ?? true);
+        $this->assertFalse($loadedManifest['ecosystems']['graphql'] ?? true);
+        $this->assertFalse($loadedManifest['ecosystems']['affiliate'] ?? true);
+
+        $aff = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem();
+        $this->assertFalse($aff['is_active'] ?? true);
+    }
 }

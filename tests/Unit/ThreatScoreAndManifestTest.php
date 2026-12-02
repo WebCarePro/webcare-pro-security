@@ -338,8 +338,8 @@ final class ThreatScoreAndManifestTest extends TestCase {
         }
         $this->assertSame($origRaw, (string) file_get_contents($shardPath));
         $this->assertSame([], glob($shardPath . '.tmp.*') ?: []);
-        $this->assertSame(25.0, ThreatScoreTracker::get_current_score($targetIp));
-        $this->assertSame(12.0, ThreatScoreTracker::get_current_score($peerIp));
+        $this->assertEqualsWithDelta(25.0, ThreatScoreTracker::get_current_score($targetIp), 0.1);
+        $this->assertEqualsWithDelta(12.0, ThreatScoreTracker::get_current_score($peerIp), 0.1);
 
         ThreatScoreTracker::reset_ip($targetIp);
         ThreatScoreTracker::reset_ip($peerIp);

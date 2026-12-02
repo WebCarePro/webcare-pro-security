@@ -581,7 +581,7 @@ final class BehavioralCampaignEngine {
         }
 
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard')) {
-            if (\WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session() || \WebCareProScanner\Firewall\Core\CommerceSessionGuard::is_exempt_from_operational_ban($ip)) {
+            if (\WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session() || \WebCareProScanner\Firewall\Core\CommerceSessionGuard::is_exempt_from_operational_ban()) {
                 $res = ['local_banned' => false, 'cf_sync_state' => 'not_queued', 'cf_operation_id' => null];
                 if ($op_option !== null && $op_owner !== null && $op_claim_raw !== null) {
                     self::finalize_campaign_operation($op_option, $op_claim_raw, $op_owner, 'retryable', $res);

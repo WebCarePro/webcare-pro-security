@@ -621,11 +621,10 @@ final class ScanController extends AbstractApiController {
                     $uncommitted_bytes += $in_progress_bytes;
                     set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Skipped timed-out/heavy file: ' . basename($in_progress_filepath), 120);
                     if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                        \WebCareProScanner\System\AuditLogger::log(
-                            'scan_file_skipped_recovery',
-                            sprintf('Skipped heavy/timed-out file during batch recovery (Scan #%d): %s', $scan_id, $in_progress_filepath),
-                            'warning'
-                        );
+                        \WebCareProScanner\System\AuditLogger::log_operational('scan_file_skipped_recovery', [
+                            'message'  => sprintf('Skipped heavy/timed-out file during batch recovery (Scan #%d): %s', $scan_id, $in_progress_filepath),
+                            'severity' => 'warning',
+                        ]);
                     }
                 }
 
@@ -2179,33 +2178,6 @@ final class ScanController extends AbstractApiController {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
                 fwrite($output, "# ====================================================================\r\n");
             }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Target: {$site_name} ({$site_url})\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Peak RAM: {$peak_ram}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Throughput: {$throughput}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# CPU Load: {$cpu_str}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Server Software: {$server_soft}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Platform & OS: {$server_os}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# PHP Environment: {$php_info}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Database: {$db_info}\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Active Engines: " . ($diagnostics['engines_active'] ?? 23) . " Core Security Engines\r\n");
-            if (!empty($diagnostics['degraded_engines'])) {
-                $deg_labels = implode(', ', array_map(static fn(array $d): string => (string) ($d['label'] ?? $d['engine'] ?? 'unknown'), $diagnostics['degraded_engines']));
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($output, "# Engine Diagnostics: DEGRADED ({$deg_labels})\r\n");
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# Exported: " . current_time('mysql') . "\r\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($output, "# ====================================================================\r\n");
 
             $headers = [
                 'ID',

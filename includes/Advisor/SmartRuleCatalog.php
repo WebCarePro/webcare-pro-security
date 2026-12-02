@@ -176,10 +176,9 @@ final class SmartRuleCatalog {
         ];
 
         foreach ($active_plugins as $plugin_file) {
-            $norm = strtolower(str_replace('\\', '/', $plugin_file));
             foreach ($plugin_rules as $eco => $patterns) {
                 foreach ($patterns as $prefix => $label) {
-                    if ($norm === rtrim($prefix, '/') || str_contains($norm, $prefix)) {
+                    if (\WebCareProScanner\Core\CompiledStackManifest::plugin_matches_pattern((string) $plugin_file, (string) $prefix)) {
                         $add($eco, $label);
                     }
                 }
@@ -263,7 +262,7 @@ final class SmartRuleCatalog {
             }
         } else {
             foreach ($active_plugins as $plugin_file) {
-                if (preg_match('/(?:affiliate|slicewp|solid-affiliate|easy-affiliate|indeed-affiliate-pro|yith-woocommerce-affiliates)/i', $plugin_file)) {
+                if (is_string($plugin_file) && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_file)) {
                     $add('affiliate', 'Affiliate Plugin');
                     break;
                 }

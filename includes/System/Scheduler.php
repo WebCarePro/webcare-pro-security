@@ -205,9 +205,10 @@ class Scheduler {
              // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
              $wpdb->update($table_scans, ['total_files' => $total_files], ['id' => $scan_id]);
 
-             \WebCareProScanner\System\WebCareActivityLogger::info(
+             \WebCareProScanner\System\WebCareActivityLogger::log(
                  'scheduled_scan_started',
                  'scan',
+                 \WebCareProScanner\System\ActivityLogs\ActivityEventSchema::SEVERITY_INFO,
                  [
                      'description' => sprintf('Automated chunked scheduled scan #%d started.', $scan_id),
                      'scan_id'     => (int) $scan_id,
@@ -248,9 +249,10 @@ class Scheduler {
          }
 
          // Audit Trail: Log scheduled scan started (Attributed to System WP-Cron)
-         \WebCareProScanner\System\WebCareActivityLogger::info(
+         \WebCareProScanner\System\WebCareActivityLogger::log(
              'scheduled_scan_started',
              'scan',
+             \WebCareProScanner\System\ActivityLogs\ActivityEventSchema::SEVERITY_INFO,
              [
                  'description' => sprintf('Automated scheduled scan #%d started.', $scan_id),
                  'scan_id'     => (int) $scan_id,
@@ -516,9 +518,10 @@ class Scheduler {
              self::send_scan_notification($scan_id, $open_issues_count, $risk_score, $target);
 
              // Audit Trail: Log scheduled scan completed
-             \WebCareProScanner\System\WebCareActivityLogger::info(
+             \WebCareProScanner\System\WebCareActivityLogger::log(
                  'scheduled_scan_completed',
                  'scan',
+                 \WebCareProScanner\System\ActivityLogs\ActivityEventSchema::SEVERITY_INFO,
                  [
                      'description'   => sprintf('Scheduled scan #%d completed in %d ms with %d finding(s).', $scan_id, $duration_ms, $open_issues_count),
                      'duration_ms'   => (int) $duration_ms,

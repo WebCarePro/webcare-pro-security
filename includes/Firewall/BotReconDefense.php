@@ -611,7 +611,6 @@ class BotReconDefense {
             $post_action = '';
             if (isset($_POST['action'])) {
                 if (!is_string($_POST['action'])) {
-                    // phpcs:enable WordPress.Security.NonceVerification.Missing
                     return false;
                 }
                 $post_action = strtolower(trim(sanitize_text_field(wp_unslash($_POST['action']))));
@@ -1722,16 +1721,28 @@ class BotReconDefense {
         }
 
         // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Proof-of-Work challenge submission is cryptographically HMAC-bound
-        $raw_chal  = $_POST['webcare_pow_challenge'] ?? $_GET['webcare_pow_challenge'] ?? $_REQUEST['webcare_pow_challenge'] ?? null;
-        $raw_nonce = $_POST['webcare_pow_nonce'] ?? $_GET['webcare_pow_nonce'] ?? $_REQUEST['webcare_pow_nonce'] ?? null;
-        // phpcs:enable
-        if ($raw_chal !== null && $raw_nonce !== null) {
-            $challenge = is_scalar($raw_chal) ? sanitize_text_field(wp_unslash((string) $raw_chal)) : '';
-            $nonce     = is_scalar($raw_nonce) ? sanitize_text_field(wp_unslash((string) $raw_nonce)) : '';
-            if ($challenge !== '' && $nonce !== '' && self::verify_pow_solution($challenge, $nonce, $ip, $ua)) {
-                self::issue_clearance_cookie($ip, $ua);
-                return true;
-            }
+        $challenge = '';
+        if (isset($_POST['webcare_pow_challenge']) && is_scalar($_POST['webcare_pow_challenge'])) {
+            $challenge = sanitize_text_field(wp_unslash((string) $_POST['webcare_pow_challenge']));
+        } elseif (isset($_GET['webcare_pow_challenge']) && is_scalar($_GET['webcare_pow_challenge'])) {
+            $challenge = sanitize_text_field(wp_unslash((string) $_GET['webcare_pow_challenge']));
+        } elseif (isset($_REQUEST['webcare_pow_challenge']) && is_scalar($_REQUEST['webcare_pow_challenge'])) {
+            $challenge = sanitize_text_field(wp_unslash((string) $_REQUEST['webcare_pow_challenge']));
+        }
+
+        $nonce = '';
+        if (isset($_POST['webcare_pow_nonce']) && is_scalar($_POST['webcare_pow_nonce'])) {
+            $nonce = sanitize_text_field(wp_unslash((string) $_POST['webcare_pow_nonce']));
+        } elseif (isset($_GET['webcare_pow_nonce']) && is_scalar($_GET['webcare_pow_nonce'])) {
+            $nonce = sanitize_text_field(wp_unslash((string) $_GET['webcare_pow_nonce']));
+        } elseif (isset($_REQUEST['webcare_pow_nonce']) && is_scalar($_REQUEST['webcare_pow_nonce'])) {
+            $nonce = sanitize_text_field(wp_unslash((string) $_REQUEST['webcare_pow_nonce']));
+        }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+
+        if ($challenge !== '' && $nonce !== '' && self::verify_pow_solution($challenge, $nonce, $ip, $ua)) {
+            self::issue_clearance_cookie($ip, $ua);
+            return true;
         }
 
         return false;

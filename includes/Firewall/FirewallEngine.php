@@ -1968,15 +1968,13 @@ class FirewallEngine {
         }
 
         // 2. MainWP Child cryptographic verification
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- MainWP worker cryptographic signature verified below
+        // phpcs:disable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact signed RPC payload bytes validated via OpenSSL RSA public key
         $mainwp_sig = !empty($_SERVER['HTTP_X_MAINWP_SIGNATURE'])
             ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_MAINWP_SIGNATURE']))
             : (isset($_POST['mainwp_signature']) && is_string($_POST['mainwp_signature']) ? sanitize_text_field(wp_unslash($_POST['mainwp_signature'])) : '');
         if ($mainwp_sig !== '' && (class_exists('MainWP_Child') || defined('MAINWP_CHILD_PLUGIN_DIR') || $has_active_plugin_prefix('mainwp-child/'))) {
             $mainwp_pems = $collect_pems(['mainwp_child_pubkey']);
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Signed MainWP RPC action + arguments validated via RSA public key
             $fn    = isset($_POST['function']) && is_string($_POST['function']) ? (string) wp_unslash($_POST['function']) : '';
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing
             $where = isset($_POST['where']) && is_string($_POST['where']) ? (string) wp_unslash($_POST['where']) : '';
             $raw_body = class_exists(Core\RequestBodyReader::class) ? Core\RequestBodyReader::get_bounded_body(524288) : '';
             foreach (array_values(array_filter([$fn . $where, $fn, $raw_body], static fn (string $v): bool => $v !== '')) as $payload) {
@@ -1987,13 +1985,11 @@ class FirewallEngine {
         }
 
         // 3. InfiniteWP Client cryptographic verification
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- InfiniteWP worker cryptographic signature verified below
         $iwp_sig = !empty($_SERVER['HTTP_X_IWP_SIGNATURE'])
             ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_IWP_SIGNATURE']))
             : (isset($_POST['iwp_signature']) && is_string($_POST['iwp_signature']) ? sanitize_text_field(wp_unslash($_POST['iwp_signature'])) : '');
         if ($iwp_sig !== '' && (class_exists('IWP_MMB_Core') || defined('IWP_MMB_USER_AGENT') || $has_active_plugin_prefix('iwp-client/'))) {
             $iwp_pems = $collect_pems(['iwp_mmb_pubkey', 'iwp_mmb_maintenance_key']);
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing
             $iwp_action = !empty($_SERVER['HTTP_IWP_ACTION'])
                 ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_IWP_ACTION']))
                 : (isset($_POST['iwp_action']) && is_string($_POST['iwp_action']) ? (string) wp_unslash($_POST['iwp_action']) : '');
@@ -2004,6 +2000,7 @@ class FirewallEngine {
                 }
             }
         }
+        // phpcs:enable WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
 
         return false;
     }
@@ -2758,6 +2755,7 @@ class FirewallEngine {
             set_transient($host_transient, $hostname ?: $ip, DAY_IN_SECONDS);
         }
         $client_asn = self::get_client_asn($ip);
+        $query_str  = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?? '');
 
         $forensic_summary = [
             'rule_id'     => $rule['id'] ?? 'unknown',

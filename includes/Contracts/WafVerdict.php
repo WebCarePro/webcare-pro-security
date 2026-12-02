@@ -12,6 +12,15 @@ if (!defined('ABSPATH')) {
  *
  * Immutable value object representing a security evaluation outcome.
  *
+ * @property-read string           $ruleId
+ * @property-read string           $reason
+ * @property-read string           $category
+ * @property-read string           $severity
+ * @property-read int              $statusCode
+ * @property-read int              $banTtl
+ * @property-read bool             $syncCloudflare
+ * @property-read array<int, mixed> $exemptRules
+ *
  * Author: Mir Alamin (WebCare Pro)
  */
 final readonly class WafVerdict {

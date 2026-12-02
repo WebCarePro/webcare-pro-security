@@ -380,18 +380,18 @@ class AffiliateSecurityEngine {
         ];
 
         foreach ($active_plugins as $plugin_path) {
-            $p_lower       = strtolower((string) $plugin_path);
+            $plugin_str    = (string) $plugin_path;
             $matched_known = false;
             foreach ($known_plugin_patterns as $pattern => $label) {
-                if (str_contains($p_lower, strtolower($pattern))) {
+                if (\WebCareProScanner\Core\CompiledStackManifest::plugin_matches_pattern($plugin_str, (string) $pattern)) {
                     $detected_plugins[$pattern] = $label;
                     $matched_known = true;
                 }
             }
-            // Broad match for any bespoke or custom affiliate plugin (skip if already matched above)
-            if (!$matched_known && str_contains($p_lower, 'affiliate')) {
-                $dir_name = basename(dirname((string) $plugin_path));
-                $detected_plugins[(string) $plugin_path] = ucwords(str_replace(['-', '_'], ' ', $dir_name !== '.' ? $dir_name : basename((string) $plugin_path, '.php')));
+            // Broad match for bespoke affiliate plugins anchored on the plugin slug (excluding negated slugs)
+            if (!$matched_known && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_str)) {
+                $dir_name = basename(dirname($plugin_str));
+                $detected_plugins[$plugin_str] = ucwords(str_replace(['-', '_'], ' ', $dir_name !== '.' ? $dir_name : basename($plugin_str, '.php')));
             }
         }
 

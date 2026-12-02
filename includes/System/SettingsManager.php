@@ -3735,18 +3735,6 @@ class SettingsManager {
             }
         }
 
-        // 3. Excluded extensions list (Step 12 Custom Excluded File Extensions)
-        $raw_exts = (string) self::get('scan_excluded_extensions', '');
-        if ($raw_exts !== '') {
-            $ext = strtolower((string) pathinfo($filename, PATHINFO_EXTENSION));
-            if ($ext !== '') {
-                $ext_list = array_filter(array_map(static fn(string $e): string => ltrim(strtolower(trim($e)), '.'), explode(',', $raw_exts)));
-                if (in_array($ext, $ext_list, true)) {
-                    return true;
-                }
-            }
-        }
-
         return false;
     }
 

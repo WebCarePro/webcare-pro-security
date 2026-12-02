@@ -417,21 +417,19 @@ class ScanLock {
 
         if ($deleted) {
             if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                \WebCareProScanner\System\AuditLogger::log(
-                    'scan_lock_force_released',
-                    sprintf('Scan lock forcefully cleared by administrative operation (Scan ID: %s).', $scan_id ? (string) $scan_id : 'any'),
-                    'warning'
-                );
+                \WebCareProScanner\System\AuditLogger::log_operational('scan_lock_force_released', [
+                    'severity' => 'warning',
+                    'message'  => sprintf('Scan lock forcefully cleared by administrative operation (Scan ID: %s).', $scan_id ? (string) $scan_id : 'any'),
+                ]);
             }
             return true;
         }
 
         if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-            \WebCareProScanner\System\AuditLogger::log(
-                'scan_lock_force_release_failed',
-                sprintf('Failed to forcefully clear scan lock due to mutex acquisition timeout, storage persistence failure, or ownership mismatch (Scan ID: %s).', $scan_id ? (string) $scan_id : 'any'),
-                'critical'
-            );
+            \WebCareProScanner\System\AuditLogger::log_operational('scan_lock_force_release_failed', [
+                'severity' => 'critical',
+                'message'  => sprintf('Failed to forcefully clear scan lock due to mutex acquisition timeout, storage persistence failure, or ownership mismatch (Scan ID: %s).', $scan_id ? (string) $scan_id : 'any'),
+            ]);
         }
         return false;
     }

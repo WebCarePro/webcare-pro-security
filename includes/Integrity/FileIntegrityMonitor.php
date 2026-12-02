@@ -1246,8 +1246,8 @@ class FileIntegrityMonitor {
             $author_uri = strtolower($plugin_data['AuthorURI'] ?? '');
 
             $is_wporg = false;
-            $type = 'custom';
-            $reason = 'Not hosted on WordPress.org repository baseline';
+            $type     = 'custom';
+            $reason   = 'Not hosted on WordPress.org repository baseline';
 
             // Check if known commercial store
             foreach ($commercial_domains as $domain) {
@@ -1314,7 +1314,8 @@ class FileIntegrityMonitor {
 
         foreach ($all_themes as $theme_slug => $theme_obj) {
             $is_wporg = false;
-            $type = 'custom';
+            $type     = 'custom';
+            $reason   = 'Custom or Third-Party Theme';
             $name = $theme_obj->get('Name') ?: $theme_slug;
             $version = $theme_obj->get('Version') ?: '';
             $author = wp_strip_all_tags($theme_obj->get('Author') ?: '');

@@ -109,23 +109,13 @@ class ServerSecurityEngine {
      * Get the isolated storage directory for generated server configs (never inside wp-content/uploads/).
      */
     public static function get_storage_dir(): string {
-        if (class_exists(Core\WafVaultManager::class)) {
-            $resolved = Core\WafVaultManager::resolve_isolated_subdir('server-configs');
-            $base     = $resolved['dir'];
-            Core\WafVaultManager::ensure_subdir_secured($base);
-            return untrailingslashit($base);
+        if (!class_exists(Core\WafVaultManager::class)) {
+            require_once __DIR__ . '/Core/WafVaultManager.php';
         }
 
-        $base_content = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : ABSPATH . 'wp-content';
-        $base = rtrim(wp_normalize_path($base_content), '/') . '/webcare-waf/server-configs';
-        if (!file_exists($base)) {
-            wp_mkdir_p($base);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($base, 0750);
-            @file_put_contents($base . '/index.php', "<?php\nhttp_response_code(403);\nexit;\n");
-            @file_put_contents($base . '/.htaccess', "<IfModule !mod_authz_core.c>\nOrder Deny,Allow\nDeny from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>");
-        }
-
+        $resolved = Core\WafVaultManager::resolve_isolated_subdir('server-configs');
+        $base     = $resolved['dir'];
+        Core\WafVaultManager::ensure_subdir_secured($base);
         return untrailingslashit($base);
     }
 

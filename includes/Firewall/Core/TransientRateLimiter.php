@@ -130,12 +130,11 @@ final class TransientRateLimiter {
             // Controlled fail-safe under file-lock contention: do not allow silent non-atomic downgrades
             // S4 Finding 10: Log internal lock contention to AuditLogger / error_log, never human admin WebCareActivityLogger
             if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                \WebCareProScanner\System\AuditLogger::log(
-                    'transient_rl_lock_contention',
-                    'system',
-                    sprintf('TransientRateLimiter file lock contention for key %s; applied fail-safe policy.', substr($key, 0, 60)),
-                    'warning'
-                );
+                \WebCareProScanner\System\AuditLogger::log_operational('transient_rl_lock_contention', [
+                    'scope'    => 'system',
+                    'severity' => 'warning',
+                    'message'  => sprintf('TransientRateLimiter file lock contention for key %s; applied fail-safe policy.', substr($key, 0, 60)),
+                ]);
             } else {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
                 error_log(sprintf('[WebCare Pro] TransientRateLimiter lock contention on key: %s', substr($key, 0, 60)));

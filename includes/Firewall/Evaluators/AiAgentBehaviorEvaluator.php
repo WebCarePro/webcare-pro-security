@@ -325,10 +325,11 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
         // Heuristic 3: Sub-250ms Form-Submit Velocity (+40 risk)
         // Validates HMAC-signed webcare_render_ts (ts:sig) to verify genuine human elapsed submit time
         if ($ctx->method === 'POST') {
+            // phpcs:disable WordPress.Security.NonceVerification.Missing -- Passive timing token read from $_POST when RequestContext formParams omitted
             $post_render_fallback = (empty($ctx->formParams) && isset($_POST['webcare_render_ts']) && is_scalar($_POST['webcare_render_ts']))
-                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive timing token read from $_POST when RequestContext formParams omitted
                 ? sanitize_text_field(wp_unslash((string) $_POST['webcare_render_ts']))
                 : '';
+            // phpcs:enable WordPress.Security.NonceVerification.Missing
             $render_field = (string) ($ctx->formParams['webcare_render_ts'] ?? ($ctx->params['webcare_render_ts'] ?? $post_render_fallback));
             if ($render_field !== '') {
                 $post_ts = self::verify_render_timestamp($render_field);

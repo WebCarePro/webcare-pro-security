@@ -1211,7 +1211,7 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
                 className="webcare-firewall-select"
                 style={{ width: '100%', fontSize: '12px', padding: '6px 10px' }}
               >
-                <option value="global">Global (Full Bypass)</option>
+                <option value="global">Operational Bypass (Admin Full Pass)</option>
                 <option value="rule">Rule-Specific</option>
                 <option value="category">Category-Scoped</option>
               </select>
@@ -1231,7 +1231,12 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
             </div>
           </div>
 
-          {/* Secondary Row: Specific Rule or Category Group Multi-select */}
+          {/* Helper note for Operational Bypass scope & Secondary Row for Specific Rule / Category */}
+          {newWhitelistScope === 'global' && (
+            <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', lineHeight: 1.4 }}>
+              Exempts custom IP blocks and operational throttles. Signed-in administrators receive full bypass; unauthenticated SQLi/RCE signatures stay enforced for safety.
+            </div>
+          )}
           {newWhitelistScope !== 'global' && (
             <div style={{ paddingTop: '8px', borderTop: '1px dashed var(--webcare-border, #e2e8f0)' }}>
               {newWhitelistScope === 'rule' && (

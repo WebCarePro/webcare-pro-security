@@ -643,7 +643,8 @@ final class WafVaultManager {
             $roots[] = rtrim(str_replace('\\', '/', $real_abspath), '/');
         }
         if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
-            // Note: $_SERVER['DOCUMENT_ROOT'] on Windows/IIS uses native backslashes; normalize before wp_unslash so realpath() never corrupts drive paths.
+            // Normalize native Windows backslashes prior to sanitize_text_field() so realpath() never corrupts drive paths.
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserves Windows drive backslashes before realpath()
             $raw_doc = sanitize_text_field(str_replace('\\', '/', (string) $_SERVER['DOCUMENT_ROOT']));
             $real_doc = @realpath($raw_doc) ?: $raw_doc;
             if ($real_doc !== '') {
@@ -745,6 +746,7 @@ final class WafVaultManager {
             $roots[] = rtrim(wp_normalize_path(@realpath((string) ABSPATH) ?: (string) ABSPATH), '/');
         }
         if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
+            // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserves Windows drive backslashes before realpath()
             $raw_doc_str = sanitize_text_field(str_replace('\\', '/', (string) $_SERVER['DOCUMENT_ROOT']));
             $roots[] = rtrim(wp_normalize_path(@realpath($raw_doc_str) ?: $raw_doc_str), '/');
         }

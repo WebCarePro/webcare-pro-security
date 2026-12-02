@@ -130,12 +130,11 @@ class WebCareActivityLogger {
             // If a rate limit rollup summary is due, log to AuditLogger rather than polluting human admin accountability log
             if ($success && !empty($limit_check['is_rollup_due']) && $limit_check['suppressed_count'] > 0) {
                 if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                    \WebCareProScanner\System\AuditLogger::log(
-                        'event_flood_rollup',
-                        'system',
-                        sprintf('Suppressed %d repeated events during throttle window for action: %s', (int) $limit_check['suppressed_count'], $action),
-                        'info'
-                    );
+                    \WebCareProScanner\System\AuditLogger::log_operational('event_flood_rollup', [
+                        'scope'    => 'system',
+                        'severity' => 'info',
+                        'message'  => sprintf('Suppressed %d repeated events during throttle window for action: %s', (int) $limit_check['suppressed_count'], $action),
+                    ]);
                 }
                 self::$is_logging = false;
                 return true;

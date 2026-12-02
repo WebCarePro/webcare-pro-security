@@ -635,7 +635,7 @@ class SessionForensicsEngine {
             return \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
         }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')) {
-            return \WebCareProScanner\Firewall\Core\ClientIpResolver::get_real_ip();
+            return \WebCareProScanner\Firewall\Core\ClientIpResolver::get_client_ip();
         }
         return isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1';
     }

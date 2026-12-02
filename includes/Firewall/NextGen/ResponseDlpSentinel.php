@@ -58,8 +58,9 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
 
     public function get_settings_defaults(): array {
         return [
-            'waf_nextgen_response_dlp_enabled' => true,
-            'waf_nextgen_dlp_auto_ban'         => false,
+            'waf_nextgen_response_dlp_enabled'   => true,
+            'waf_nextgen_dlp_auto_ban'           => false,
+            'waf_nextgen_dlp_strict_truncation'  => false,
         ];
     }
 
@@ -74,6 +75,11 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 'default' => false,
                 'type'    => 'bool',
                 'label'   => did_action('init') ? __('Auto-Ban Offenders Triggering Response DLP', 'webcare-pro-security') : 'Auto-Ban Offenders Triggering Response DLP',
+            ],
+            'waf_nextgen_dlp_strict_truncation' => [
+                'default' => false,
+                'type'    => 'bool',
+                'label'   => did_action('init') ? __('Strict DLP Fail-Closed Truncation Over 1 MB', 'webcare-pro-security') : 'Strict DLP Fail-Closed Truncation Over 1 MB',
             ],
         ];
     }
@@ -128,17 +134,45 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     public const STATE_EXCLUDED_BINARY_STREAM     = 'excluded_binary_stream';
     public const STATE_LIMIT_EXCEEDED_POLICY      = 'limit_exceeded_policy';
 
+    public const TRUNCATION_POLICY_AUDIT    = 'audit_and_stream';
+    public const TRUNCATION_POLICY_TRUNCATE = 'truncate_uninspected_tail';
+
     /**
-     * Maximum per-chunk window (256 KB) and bounded guest total text inspection ceiling (1 MB)
-     * to prevent memory exhaustion on large responses.
+     * Maximum per-chunk window (256 KB), bounded guest total text inspection ceiling (1 MB),
+     * live PHP output handler flush chunk size (64 KB), and cross-chunk secret overlap (4 KB)
+     * to guarantee bounded O(chunk) RAM without missing secrets split across flush boundaries.
      */
-    const MAX_INSPECT_BYTES = 262144;
+    const MAX_INSPECT_BYTES    = 262144;
     const MAX_TOTAL_SCAN_BYTES = 1048576;
+    public const STREAM_CHUNK_BYTES   = 65536;
+    public const STREAM_OVERLAP_BYTES = 4096;
 
     /**
      * Most recent inspection state classification for diagnostics and verification.
      */
     public static string $last_inspection_state = self::STATE_INSPECTED_FULL;
+
+    /**
+     * Incremental guest output buffer streaming state.
+     */
+    private static string $stream_overlap_tail = '';
+    private static int $stream_bytes_seen = 0;
+    private static bool $stream_excluded_binary = false;
+    private static bool $stream_prefix_truncated = false;
+    private static bool $stream_truncation_logged = false;
+    private static bool $stream_tail_withheld_emitted = false;
+
+    /**
+     * Reset streaming overlap/accounting state without altering $last_inspection_state.
+     */
+    public static function reset_stream_state(): void {
+        self::$stream_overlap_tail          = '';
+        self::$stream_bytes_seen            = 0;
+        self::$stream_excluded_binary       = false;
+        self::$stream_prefix_truncated      = false;
+        self::$stream_truncation_logged     = false;
+        self::$stream_tail_withheld_emitted = false;
+    }
 
     /**
      * Pure detector analyzing outbound response text for high-confidence credential/system leaks.
@@ -371,12 +405,13 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             return;
         }
 
-        // Skip buffering if standard file download/attachment headers were already sent
-        if (headers_sent()) {
+        // Skip buffering if headers were already sent or queued headers declare a binary/compressed/download stream
+        if (headers_sent() || self::has_excluded_response_headers()) {
             return;
         }
 
-        ob_start([__CLASS__, 'filter_guest_output_buffer']);
+        self::reset_stream_state();
+        ob_start([__CLASS__, 'filter_guest_output_buffer'], self::STREAM_CHUNK_BYTES);
     }
 
     /**
@@ -387,14 +422,13 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     public static ?array $custom_headers_list = null;
 
     /**
-     * Output buffer callback inspecting HTML/text guest responses.
-     * Inlines redaction without serving 403s or banning visitors.
+     * Determine whether active HTTP response headers mark this stream as binary,
+     * attachment download, SSE, or compressed content that must not be buffered/parsed.
      */
-    public static function filter_guest_output_buffer(string $buffer): string {
-        // Fast-path bypass for binary, attachment, SSE, or compressed streams
+    private static function has_excluded_response_headers(): bool {
         $active_headers = self::$custom_headers_list ?? (function_exists('headers_list') ? headers_list() : []);
         foreach ($active_headers as $header_line) {
-            $hl = strtolower($header_line);
+            $hl = strtolower((string) $header_line);
             if (
                 (str_contains($hl, 'content-disposition:') && str_contains($hl, 'attachment'))
                 || str_contains($hl, 'content-type: text/event-stream')
@@ -412,18 +446,251 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                     || str_contains($hl, 'zstd')
                 ))
             ) {
-                self::$last_inspection_state = self::STATE_EXCLUDED_BINARY_STREAM;
-                return $buffer;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Resolve explicit policy for guest responses exceeding MAX_TOTAL_SCAN_BYTES.
+     */
+    private static function resolve_truncation_policy(): string {
+        $strict   = false;
+        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+        if (is_array($settings) && !empty($settings['waf_nextgen_dlp_strict_truncation'])) {
+            $strict = true;
+        }
+
+        $policy = $strict ? self::TRUNCATION_POLICY_TRUNCATE : self::TRUNCATION_POLICY_AUDIT;
+        if (function_exists('apply_filters')) {
+            $filtered = apply_filters('webcareproscan_dlp_truncation_policy', $policy, self::$stream_bytes_seen, self::MAX_TOTAL_SCAN_BYTES);
+            if ($filtered === self::TRUNCATION_POLICY_TRUNCATE || $filtered === self::TRUNCATION_POLICY_AUDIT) {
+                $policy = $filtered;
             }
         }
 
-        $result = self::inspect_and_redact($buffer, true);
-        if (empty($result['leaked'])) {
+        return $policy;
+    }
+
+    /**
+     * Record a throttled operational notice when guest response DLP inspection reaches the bounded 1 MB cap.
+     */
+    private static function record_truncation_notice(int $total_bytes, string $policy): void {
+        if (self::$stream_truncation_logged) {
+            return;
+        }
+        self::$stream_truncation_logged = true;
+
+        $uri = (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']))
+            ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI']))
+            : '/';
+        $uri_key = 'webcareproscan_dlp_trunc_' . md5($uri . '|' . $policy);
+
+        // Throttle persistent disk logs per URI+policy while always invoking active unit test hooks immediately.
+        $hook_active = class_exists('\\WebCareProScanner\\System\\AuditLogger')
+            && \WebCareProScanner\System\AuditLogger::$operational_log_hook !== null;
+        if (!$hook_active && function_exists('get_transient') && get_transient($uri_key)) {
+            return;
+        }
+        if (!$hook_active && function_exists('set_transient')) {
+            set_transient($uri_key, 1, 300);
+        }
+
+        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+            $event = $policy === self::TRUNCATION_POLICY_TRUNCATE
+                ? 'dlp_stream_limit_exceeded'
+                : 'dlp_stream_prefix_truncated';
+            \WebCareProScanner\System\AuditLogger::log_operational($event, [
+                'uri'            => substr($uri, 0, 180),
+                'bytes_seen'     => $total_bytes,
+                'scan_cap_bytes' => self::MAX_TOTAL_SCAN_BYTES,
+                'policy'         => $policy,
+            ]);
+        }
+    }
+
+    /**
+     * Fast constant-time literal prefilter for high-confidence leak indicators past 1 MB.
+     */
+    private static function has_high_confidence_leak_anchor(string $chunk): bool {
+        foreach ([
+            '-----BEGIN ',
+            'PRIVATE KEY-----',
+            'DB_PASSWORD',
+            'DB_USER',
+            'DB_NAME',
+            'AUTH_KEY',
+            'SECURE_AUTH_KEY',
+            'LOGGED_IN_KEY',
+            'NONCE_KEY',
+            'AUTH_SALT',
+            'AKIA',
+            'root:x:0:0:',
+            'sk_live_',
+            'ghp_',
+            'AIza',
+        ] as $needle) {
+            if (str_contains($chunk, $needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Bounded streaming output buffer callback inspecting HTML/text guest responses in 64 KB chunks
+     * with a 4 KB rolling cross-chunk overlap tail and explicit >1 MB truncation policy.
+     */
+    public static function filter_guest_output_buffer(string $buffer, int $phase = PHP_OUTPUT_HANDLER_FINAL): string {
+        $is_start = ($phase & PHP_OUTPUT_HANDLER_START) !== 0;
+        $is_clean = ($phase & PHP_OUTPUT_HANDLER_CLEAN) !== 0;
+        $is_final = ($phase & PHP_OUTPUT_HANDLER_FINAL) !== 0;
+
+        if ($is_start && self::$stream_bytes_seen > 0) {
+            self::reset_stream_state();
+        }
+
+        // Handle ob_clean() / buffer discard cleanly without flushing stale overlap fragments
+        if ($is_clean && !$is_final) {
+            self::reset_stream_state();
+            return '';
+        }
+
+        // Check response headers and leading magic bytes on the initial stream chunk before headers freeze
+        if (self::$stream_bytes_seen === 0 && !self::$stream_excluded_binary) {
+            $head = substr($buffer, 0, 16);
+            if (
+                self::has_excluded_response_headers()
+                || (strlen($head) >= 2 && (
+                    str_starts_with($head, "\x89PNG")
+                    || str_starts_with($head, "\xFF\xD8")
+                    || str_starts_with($head, '%PDF-')
+                    || (str_starts_with($head, 'RIFF') && str_contains(substr($head, 8, 4), 'WEBP'))
+                    || str_starts_with($head, "PK\x03\x04")
+                    || str_starts_with($head, "\x1F\x8B")
+                    || str_contains($head, 'ftyp')
+                ))
+            ) {
+                self::$stream_excluded_binary = true;
+            }
+        }
+
+        if (self::$stream_excluded_binary) {
+            self::$last_inspection_state = self::STATE_EXCLUDED_BINARY_STREAM;
+            if ($is_final) {
+                self::reset_stream_state();
+            }
             return $buffer;
         }
 
-        self::handle_dlp_breach($result['pattern']);
-        return $result['safe_body'];
+        $prev_bytes              = self::$stream_bytes_seen;
+        self::$stream_bytes_seen += strlen($buffer);
+
+        // Past the 1 MB deep-scan boundary: apply explicit configured policy instead of silently pretending full scan
+        if (self::$stream_prefix_truncated || $prev_bytes >= self::MAX_TOTAL_SCAN_BYTES) {
+            self::$stream_prefix_truncated = true;
+            $policy = self::resolve_truncation_policy();
+            self::record_truncation_notice(self::$stream_bytes_seen, $policy);
+
+            if ($policy === self::TRUNCATION_POLICY_TRUNCATE) {
+                $emit = self::$stream_overlap_tail;
+                self::$stream_overlap_tail   = '';
+                self::$last_inspection_state = self::STATE_LIMIT_EXCEEDED_POLICY;
+                if (!self::$stream_tail_withheld_emitted) {
+                    self::$stream_tail_withheld_emitted = true;
+                    $emit .= "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 1 MB inspection ceiling; uninspected tail withheld] -->";
+                }
+                if ($is_final) {
+                    self::reset_stream_state();
+                }
+                return $emit;
+            }
+
+            // Default audit_and_stream mode: explicitly record STATE_INSPECTED_PREFIX_TRUNCATED and run O(n) fixed-string prefilter
+            $window = self::$stream_overlap_tail . $buffer;
+            self::$stream_overlap_tail = '';
+            if (self::has_high_confidence_leak_anchor($window)) {
+                $result = self::inspect_and_redact($window, true);
+                if (!empty($result['leaked'])) {
+                    self::handle_dlp_breach($result['pattern']);
+                    $window = $result['safe_body'];
+                }
+            }
+            self::$last_inspection_state = self::STATE_INSPECTED_PREFIX_TRUNCATED;
+
+            if ($is_final) {
+                self::reset_stream_state();
+                return $window;
+            }
+
+            if (strlen($window) > self::STREAM_OVERLAP_BYTES) {
+                $emit = substr($window, 0, strlen($window) - self::STREAM_OVERLAP_BYTES);
+                self::$stream_overlap_tail = substr($window, -self::STREAM_OVERLAP_BYTES);
+                return $emit;
+            }
+
+            self::$stream_overlap_tail = $window;
+            return '';
+        }
+
+        // Within the 1 MB deep-scan ceiling: prepend 4 KB overlap tail from prior chunk to detect split secrets
+        $window = self::$stream_overlap_tail . $buffer;
+        self::$stream_overlap_tail = '';
+
+        if ($window === '') {
+            self::$last_inspection_state = self::STATE_INSPECTED_FULL;
+            if ($is_final) {
+                self::reset_stream_state();
+            }
+            return '';
+        }
+
+        $result    = self::inspect_and_redact($window, true);
+        $safe_body = $result['safe_body'];
+        if (!empty($result['leaked'])) {
+            self::handle_dlp_breach($result['pattern']);
+        }
+
+        $crossed_cap = (self::$stream_bytes_seen > self::MAX_TOTAL_SCAN_BYTES)
+            || ($result['inspection_state'] === self::STATE_INSPECTED_PREFIX_TRUNCATED);
+
+        if ($crossed_cap) {
+            self::$stream_prefix_truncated = true;
+            $policy = self::resolve_truncation_policy();
+            self::record_truncation_notice(self::$stream_bytes_seen, $policy);
+
+            if ($policy === self::TRUNCATION_POLICY_TRUNCATE) {
+                self::$last_inspection_state      = self::STATE_LIMIT_EXCEEDED_POLICY;
+                self::$stream_tail_withheld_emitted = true;
+                $bounded_prefix = substr($safe_body, 0, min(strlen($safe_body), self::MAX_TOTAL_SCAN_BYTES));
+                $marker         = "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 1 MB inspection ceiling; uninspected tail withheld] -->";
+                if ($is_final) {
+                    self::reset_stream_state();
+                }
+                return $bounded_prefix . $marker;
+            }
+
+            self::$last_inspection_state = self::STATE_INSPECTED_PREFIX_TRUNCATED;
+        } else {
+            self::$last_inspection_state = $result['inspection_state'];
+        }
+
+        if ($is_final) {
+            self::reset_stream_state();
+            return $safe_body;
+        }
+
+        if (strlen($safe_body) > self::STREAM_OVERLAP_BYTES) {
+            $emit = substr($safe_body, 0, strlen($safe_body) - self::STREAM_OVERLAP_BYTES);
+            self::$stream_overlap_tail = substr($safe_body, -self::STREAM_OVERLAP_BYTES);
+            return $emit;
+        }
+
+        self::$stream_overlap_tail = $safe_body;
+        return '';
     }
 
     /**
