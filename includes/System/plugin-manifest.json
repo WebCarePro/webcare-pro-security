@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T21:57:26.313Z",
+  "generated_at": "2026-12-02T22:01:21.990Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "934015a0204605e424b1ec69ae7d8b937f1546144552d1eae782b45ede02add2",
+      "sha256": "b921532ae74633757f3633bf5a5eb3c8c80c19c600e98f75f2ea59bf5965c099",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "42b83261eb0a385c4320ec7e369e2fecab4bf696b7fdc78112ef97699c6d6ed4",
-      "size": 3203989
+      "sha256": "016f013146dd547957de33490d252185ef045db6ff57f96cc553f77fa6745609",
+      "size": 3203988
     },
     "build/modular-waf.asset.php": {
       "sha256": "40ae21b8450100f86013282725c2168f34095694ab45a66ff1bf4161abebf47e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "a6365e950bd0bc8ff06afba52b9b4e59e25a5cea34a505d30e8fe28555607ff3",
+      "sha256": "e6f61f47a8a7ec966cd341bbe9c36f08421163da279feef86415e2a675696672",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "b426b2b346a85f865dc406c7a5f07e0c78e09a65787eb6f46ceee1d24409354f",
-      "size": 3195716
+      "sha256": "8fa0ccb3fe63f62736a0ec1553c597c5c83e2735a64c6324632451c1d68b628c",
+      "size": 3195715
     },
     "build/settings.asset.php": {
       "sha256": "8f3a453b9f4c9af79c978167d9f262915edf5c21a3f69510045dfd36afaad815",

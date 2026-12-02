@@ -2417,7 +2417,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </a>
                           )}
 
-                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerData?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
+                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
@@ -3268,7 +3268,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </a>
                                 )}
 
-                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerData?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
+                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
