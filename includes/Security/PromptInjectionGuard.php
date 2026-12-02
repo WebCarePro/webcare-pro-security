@@ -115,6 +115,71 @@ class PromptInjectionGuard {
         if (!empty($settings['inspect_user_bios'])) {
             add_filter('pre_user_description', [__CLASS__, 'inspect_user_description'], 10, 1);
         }
+
+        // 5. Generic REST API Write Payloads (POST/PUT/PATCH/DELETE)
+        if (!empty($settings['inspect_rest_writes'] ?? true)) {
+            add_filter('rest_pre_dispatch', [__CLASS__, 'filter_rest_pre_dispatch'], 10, 3);
+        }
+    }
+
+    /**
+     * Generic REST API write-path prompt-injection guard (`rest_pre_dispatch`).
+     *
+     * @param mixed            $result
+     * @param \WP_REST_Server  $server
+     * @param \WP_REST_Request $request
+     * @return mixed
+     */
+    public static function filter_rest_pre_dispatch($result, $server, $request) {
+        if ($result !== null || !is_object($request) || !method_exists($request, 'get_method')) {
+            return $result;
+        }
+
+        $method = strtoupper((string) $request->get_method());
+        if (!in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+            return $result;
+        }
+
+        $route = method_exists($request, 'get_route') ? (string) $request->get_route() : '';
+        if (str_starts_with($route, '/webcare-pro-security/')) {
+            return $result;
+        }
+
+        if (function_exists('current_user_can') && current_user_can('manage_options')) {
+            return $result;
+        }
+
+        $params = method_exists($request, 'get_params') ? (array) $request->get_params() : [];
+        $flat_fields = [];
+        foreach ($params as $k => $v) {
+            if (is_string($v) && $v !== '') {
+                $flat_fields[(string) $k] = $v;
+            }
+        }
+        if (empty($flat_fields)) {
+            return $result;
+        }
+
+        $inspection = self::inspect_form_or_rest_fields($flat_fields, 'rest_pre_dispatch');
+        if (empty($inspection['flagged'])) {
+            return $result;
+        }
+
+        if (($inspection['action'] ?? 'sanitize') === 'block') {
+            return new \WP_Error(
+                'webcare_prompt_injection_blocked',
+                __('Request blocked: suspicious prompt-injection payload detected in REST write request.', 'webcare-pro-security'),
+                ['status' => 403]
+            );
+        }
+
+        if (method_exists($request, 'set_param')) {
+            foreach (($inspection['sanitized'] ?? []) as $k => $clean_val) {
+                $request->set_param((string) $k, $clean_val);
+            }
+        }
+
+        return $result;
     }
 
     /**

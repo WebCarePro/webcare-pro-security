@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T23:04:16.197Z",
+  "generated_at": "2026-12-02T23:17:26.303Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "5eb294ceb4cd9754e51b1f7a654d41fbacdc1da05dc21edeb66c33e3173c40ac",
+      "sha256": "67d875f792db598d43ad965e6b8f991ae6138c48319e28705fb39026863a862b",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "c3a98294c665f75baa42602ac180297d58890580e43fc72f7442820b65dec3b5",
-      "size": 3216108
+      "sha256": "ef8f47cb16f8343c555fd311d5cf8141993e7073ea64f970fba70907c6147526",
+      "size": 3221559
     },
     "build/modular-waf.asset.php": {
       "sha256": "40ae21b8450100f86013282725c2168f34095694ab45a66ff1bf4161abebf47e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "6c285c36b5f6851f30e900e264cba697ec5a54cb5b98b52f3d55144056b445ae",
+      "sha256": "69d2b77d01f4c0e08379f022098726036c1231f21c4ad559e6a10e10cf0bc7cd",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "0bd579c6306b1b1a4b04974f9623cfaf4fd69b2ff29629ffd042dff3d21fd13f",
-      "size": 3207835
+      "sha256": "696bfb2f2fff742e55d6f77f20e3395d6b760cfe30893032dc45b0912d81a6a6",
+      "size": 3213286
     },
     "build/settings.asset.php": {
       "sha256": "8f3a453b9f4c9af79c978167d9f262915edf5c21a3f69510045dfd36afaad815",
@@ -324,8 +324,8 @@
       "size": 55401
     },
     "includes/Cli/WafCliCommand.php": {
-      "sha256": "a484196fe929631b3f5a9820dfebee79bdc3aaa6374562b813d7107124a8c4a0",
-      "size": 23417
+      "sha256": "1f9b94f59835c1d752867dd29fd6a0afcb9c625b824f689b604aa6e4a21e16cd",
+      "size": 25857
     },
     "includes/Cloudflare/CloudflareService.php": {
       "sha256": "afdfe97b2512b3865e3f1e142ebff26acd5aec3e0f61ef7a52b314b1f09063fd",
@@ -628,8 +628,8 @@
       "size": 47754
     },
     "includes/Firewall/Core/RaspPrivilegeGuard.php": {
-      "sha256": "5316173a9b1cae445f37a43c1c68e94b17fa7345ca8b11fb0024da8e8bf83543",
-      "size": 42921
+      "sha256": "222631477e10d60b227d09ec61aae8ece87a692331f77c19f8f23f520acb5b10",
+      "size": 45861
     },
     "includes/Firewall/Core/RequestBodyReader.php": {
       "sha256": "ccc10ad69f2d77ad2a0d464489907f45605448a1e7f6879a057c1f3b26de36b2",
@@ -700,8 +700,8 @@
       "size": 2377
     },
     "includes/Firewall/Evaluators/AiAgentBehaviorEvaluator.php": {
-      "sha256": "eac6167157b751e906ee9fa0018bec85911676c0578c429ffb22ada7917e6782",
-      "size": 32163
+      "sha256": "4171334ef9f08d6226d230819391c4282f8487895adf4277746af5218c41f06c",
+      "size": 33840
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
       "sha256": "07b4e76e512c73ce7ab501f6ba0efe36c9f86954b6cb787cc76a4a2ebe6d6530",
@@ -1032,8 +1032,8 @@
       "size": 26475
     },
     "includes/Security/PromptInjectionGuard.php": {
-      "sha256": "30a243159f43e1e31eabb0a57f481d8b51624dcf44cb07fc8ec090f8b698270e",
-      "size": 40562
+      "sha256": "62b769de4067f498c61f1d4e0ce8913525bbb239842b13d2def6bc2589f0315b",
+      "size": 42885
     },
     "includes/Security/SecretVault.php": {
       "sha256": "deecd0876233a597ac5db41a9de772c0f689b5c1820f0ab0e604c69d8832365c",

@@ -390,6 +390,37 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             }
         }
 
+        // Heuristic 3b: WebDriver / CDP Headless Automation Signals (+45 risk)
+        $has_webdriver_signal = preg_match('/\b(?:HeadlessChrome|Playwright|Puppeteer|Selenium|PhantomJS)\b/i', $ua) === 1
+            || !empty($ctx->headers['x-devtools-emulate-network-conditions-client-id'])
+            || !empty($ctx->server['HTTP_X_DEVTOOLS_EMULATE_NETWORK_CONDITIONS_CLIENT_ID'])
+            || !empty($ctx->headers['sec-webdriver'])
+            || !empty($ctx->server['HTTP_SEC_WEBDRIVER']);
+        if ($has_webdriver_signal) {
+            $risk_score += 45;
+            $signals[] = 'webdriver_cdp_automation';
+        }
+
+        // Heuristic 3c: RFC 9421 HTTP Message Signatures (Signature-Input / Signature) validation
+        $sig_input = (string) ($ctx->headers['signature-input'] ?? ($ctx->server['HTTP_SIGNATURE_INPUT'] ?? ''));
+        $sig_value = (string) ($ctx->headers['signature'] ?? ($ctx->server['HTTP_SIGNATURE'] ?? ''));
+        if ($sig_input !== '' || $sig_value !== '') {
+            $valid_sig_structure = $sig_input !== '' && $sig_value !== ''
+                && str_contains($sig_input, 'keyid=')
+                && str_contains($sig_input, 'created=');
+            $sig_expired = false;
+            if ($valid_sig_structure && preg_match('/created=(\d+)/', $sig_input, $sm)) {
+                $created_ts = (int) $sm[1];
+                if ($created_ts > 0 && abs(time() - $created_ts) > 300) {
+                    $sig_expired = true;
+                }
+            }
+            if (!$valid_sig_structure || $sig_expired) {
+                $risk_score += 35;
+                $signals[] = 'invalid_http_message_signature';
+            }
+        }
+
         // Heuristic 4: Zero-Asset Crawl Pattern (+40 risk)
         // Track rapid page-navigation bursts in a time-bucketed 60s window while excluding background
         // AJAX/REST/wc-ajax subrequests so multi-plugin WooCommerce storefronts behind CDNs never inflate hits.

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Advisor\SiteSurfaceGraphBuilder;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\System\SettingsManager;
 
@@ -74,16 +75,18 @@ class RaspPrivilegeGuard {
         }
 
         $client_ip = ClientIpResolver::get_client_ip();
+        $bac_context = self::resolve_surface_graph_bac_context();
         $incident_id = 'WEBCARE-' . strtoupper(substr(md5($client_ip . $option . microtime(true)), 0, 8));
         FirewallEngine::log_incident([
             'id'          => 'WAF-RASP-OPTION-TAMPER',
             'name'        => 'Runtime Privilege Escalation Guard (Rule #44)',
             'category'    => 'Runtime RASP Hook Defense',
             'description' => sprintf(
-                /* translators: 1: Option name, 2: Client IP */
-                __('Unauthenticated request from %2$s attempted unauthorized runtime tampering with core option "%1$s".', 'webcare-pro-security'),
+                /* translators: 1: Option name, 2: Client IP, 3: Optional Surface Graph BAC context */
+                __('Unauthenticated request from %2$s attempted unauthorized runtime tampering with core option "%1$s".%3$s', 'webcare-pro-security'),
                 $option,
-                $client_ip
+                $client_ip,
+                $bac_context !== '' ? ' [' . $bac_context . ']' : ''
             ),
             'match_type'  => 'Unauthorized Option Mutation',
             'match_value' => $option,
@@ -946,5 +949,62 @@ class RaspPrivilegeGuard {
         }
 
         return false;
+    }
+
+    /**
+     * Cross-reference SiteSurfaceGraphBuilder::load_cached() to identify exposed
+     * unauthenticated REST mutation routes and nopriv AJAX endpoints for BAC zero-day alerts.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function audit_surface_graph_bac_exposures(): array {
+        if (!class_exists(SiteSurfaceGraphBuilder::class)) {
+            return [];
+        }
+        $graph = SiteSurfaceGraphBuilder::load_cached();
+        if (!is_array($graph)) {
+            return [];
+        }
+
+        $alerts = [];
+        foreach (($graph['rest_routes'] ?? []) as $route) {
+            if (!empty($route['is_public_mutation'])) {
+                $alerts[] = [
+                    'vector' => 'rest_public_mutation',
+                    'target' => (string) ($route['route'] ?? ''),
+                    'plugin' => (string) ($route['plugin'] ?? 'Custom'),
+                    'file'   => (string) ($route['file'] ?? ''),
+                ];
+            }
+        }
+        foreach (($graph['ajax_actions'] ?? []) as $ajax) {
+            if (!empty($ajax['nopriv'])) {
+                $alerts[] = [
+                    'vector' => 'ajax_nopriv',
+                    'target' => (string) ($ajax['action'] ?? ''),
+                    'plugin' => (string) ($ajax['plugin'] ?? 'Custom'),
+                    'file'   => (string) ($ajax['file'] ?? ''),
+                ];
+            }
+        }
+        return $alerts;
+    }
+
+    /**
+     * Match the current request URI / AJAX action against cached Surface Graph BAC exposures.
+     */
+    private static function resolve_surface_graph_bac_context(): string {
+        $uri    = sanitize_text_field(wp_unslash((string) ($_SERVER['REQUEST_URI'] ?? '')));
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only RASP forensic attribution on unauthenticated violation
+        $action = isset($_REQUEST['action']) ? sanitize_key(wp_unslash((string) $_REQUEST['action'])) : '';
+        foreach (self::audit_surface_graph_bac_exposures() as $exposure) {
+            if ($exposure['vector'] === 'ajax_nopriv' && $action !== '' && $exposure['target'] === $action) {
+                return sprintf('BAC Zero-Day Surface Alert: nopriv AJAX "%s" (%s)', $action, $exposure['plugin']);
+            }
+            if ($exposure['vector'] === 'rest_public_mutation' && $uri !== '' && $exposure['target'] !== '' && str_contains($uri, $exposure['target'])) {
+                return sprintf('BAC Zero-Day Surface Alert: public REST mutation "%s" (%s)', $exposure['target'], $exposure['plugin']);
+            }
+        }
+        return '';
     }
 }

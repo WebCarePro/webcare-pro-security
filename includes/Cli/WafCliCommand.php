@@ -43,6 +43,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare advisor graph', [self::class, 'cmd_advisor_graph']);
         \WP_CLI::add_command('webcare policy export', [self::class, 'cmd_policy_export']);
         \WP_CLI::add_command('webcare policy import', [self::class, 'cmd_policy_import']);
+        \WP_CLI::add_command('webcare scan', [self::class, 'cmd_scan']);
     }
 
     /**
@@ -535,6 +536,60 @@ final class WafCliCommand {
             \WP_CLI::success((string) $res['message']);
         } else {
             \WP_CLI::error((string) $res['message']);
+        }
+    }
+
+    /**
+     * Trigger or inspect a local security scan (`wp webcare scan [--target=quick|full] [--format=json]` or `wp webcare scan status`).
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_scan(array $args = [], array $assoc_args = []): void {
+        $sub = strtolower((string) ($args[0] ?? 'run'));
+        if ($sub === 'status') {
+            $latest = \WebCareProScanner\Scan\ScanState::get_latest_scan();
+            if (($assoc_args['format'] ?? '') === 'json') {
+                \WP_CLI::line((string) wp_json_encode($latest ?? ['status' => 'none'], JSON_PRETTY_PRINT));
+                return;
+            }
+            if (empty($latest)) {
+                \WP_CLI::line('No scans recorded yet.');
+                return;
+            }
+            \WP_CLI::line(sprintf(
+                'Scan #%d | Status: %s | Files: %d/%d | Issues: %d',
+                (int) ($latest['id'] ?? 0),
+                (string) ($latest['status'] ?? 'unknown'),
+                (int) ($latest['scanned_files'] ?? 0),
+                (int) ($latest['total_files'] ?? 0),
+                (int) ($latest['issues_count'] ?? 0)
+            ));
+            return;
+        }
+
+        $target = sanitize_key((string) ($assoc_args['target'] ?? 'full'));
+        if (!in_array($target, ['quick', 'plugins_themes', 'full', 'custom'], true)) {
+            $target = 'full';
+        }
+        $normalized_target = $target === 'quick' ? 'plugins_themes' : $target;
+
+        $req = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/start');
+        $req->set_param('target', $normalized_target);
+        $resp = \WebCareProScanner\Api\Controllers\ScanController::start_scan($req);
+        if (is_wp_error($resp)) {
+            \WP_CLI::error($resp->get_error_message());
+            return;
+        }
+        $data = $resp->get_data();
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($data, JSON_PRETTY_PRINT));
+            return;
+        }
+        if (!empty($data['success'])) {
+            \WP_CLI::success(sprintf('Scan started (ID: %s, target: %s).', (string) ($data['scan_id'] ?? 'n/a'), $normalized_target));
+        } else {
+            \WP_CLI::error((string) ($data['message'] ?? 'Unable to start scan.'));
         }
     }
 

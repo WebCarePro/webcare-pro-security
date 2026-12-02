@@ -310,6 +310,82 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
   const [isScanOptionsModalOpen, setIsScanOptionsModalOpen] = useState<boolean>(false);
+  const [surgicalModal, setSurgicalModal] = useState<{
+    isOpen: boolean;
+    loading: boolean;
+    applying: boolean;
+    issue: IssueData | null;
+    preview: any | null;
+    error: string | null;
+  }>({
+    isOpen: false,
+    loading: false,
+    applying: false,
+    issue: null,
+    preview: null,
+    error: null,
+  });
+
+  const handleOpenSurgicalPreview = async (issue: IssueData) => {
+    if (!issue?.file_path) return;
+    setSurgicalModal({
+      isOpen: true,
+      loading: true,
+      applying: false,
+      issue,
+      preview: null,
+      error: null,
+    });
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/remediation/surgical-preview',
+        method: 'POST',
+        data: { file_path: issue.file_path },
+      });
+      setSurgicalModal((prev) => ({
+        ...prev,
+        loading: false,
+        preview: res,
+        error: res?.success === false ? (res?.message || 'Surgical preview could not isolate an injection.') : null,
+      }));
+    } catch (err: any) {
+      setSurgicalModal((prev) => ({
+        ...prev,
+        loading: false,
+        error: err?.message || 'Failed to run surgical disinfection preview.',
+      }));
+    }
+  };
+
+  const handleConfirmSurgicalApply = async () => {
+    const issue = surgicalModal.issue;
+    if (!issue?.file_path) return;
+    setSurgicalModal((prev) => ({ ...prev, applying: true, error: null }));
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/remediation/surgical-apply',
+        method: 'POST',
+        data: { file_path: issue.file_path, confirmed: true },
+      });
+      if (res?.success) {
+        showGlobalToast('success', res?.message || 'Surgical disinfection applied with vault snapshot & Pulse verification.');
+        setSurgicalModal({ isOpen: false, loading: false, applying: false, issue: null, preview: null, error: null });
+        await onReloadLatestScan(selectedDashboardScanId || undefined);
+      } else {
+        setSurgicalModal((prev) => ({
+          ...prev,
+          applying: false,
+          error: res?.message || 'Surgical disinfection failed and was safely rolled back.',
+        }));
+      }
+    } catch (err: any) {
+      setSurgicalModal((prev) => ({
+        ...prev,
+        applying: false,
+        error: err?.message || 'Network error during surgical disinfection.',
+      }));
+    }
+  };
 
   const isQuarantinable = (iss: IssueData | null | undefined): boolean => {
     if (iss.type?.includes('missing_')) {
@@ -2723,6 +2799,19 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </button>
                           )}
 
+                          {/* 3.5 Preview-First Surgical Clean (for PHP malware/taint findings) */}
+                          {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && !isUnknownFile && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                            <button
+                              type="button"
+                              className="webcare-btn-micro"
+                              onClick={() => handleOpenSurgicalPreview(issue)}
+                              title="Preview surgical injection stripping before modifying file"
+                            >
+                              <Wand2 size={13} />
+                              <span>Surgical Clean</span>
+                            </button>
+                          )}
+
                           {/* 4. Compare Visual Diff */}
                           {isFimEligible && (
                             <button
@@ -3592,6 +3681,19 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </button>
                                 )}
 
+                                {/* 3.6 Preview-First Surgical Clean */}
+                                {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && !isUnknownFile && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                                  <button
+                                    type="button"
+                                    className="webcare-btn-micro"
+                                    onClick={() => handleOpenSurgicalPreview(issue)}
+                                    title="Preview surgical malware disinfection (dry-run)"
+                                  >
+                                    <Wand2 size={12} />
+                                    <span>Surgical Clean</span>
+                                  </button>
+                                )}
+
                                 {/* 4. Fix Permissions */}
                                 {issue.status === 'open' && issue.type === 'unsafe_permissions' && (
                                   <button
@@ -4285,6 +4387,98 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         showGlobalToast={showGlobalToast}
         isScanning={scanning}
       />
+
+      {/* Preview-First Surgical Disinfection Modal */}
+      {surgicalModal.isOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(9, 13, 22, 0.78)',
+            backdropFilter: 'blur(4px)',
+            zIndex: 999999,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: '20px',
+          }}
+        >
+          <div className="webcare-firewall-rule-card" style={{ width: '100%', maxWidth: '720px', maxHeight: '88vh', display: 'flex', flexDirection: 'column', overflow: 'hidden', padding: 0 }}>
+            <div style={{ padding: '16px 20px', borderBottom: '1px solid var(--webcare-border)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <Wand2 size={18} color="#6366f1" />
+                <strong style={{ fontSize: '15px', color: 'var(--webcare-text-main)' }}>Surgical Malware Disinfection Preview</strong>
+              </div>
+              <button
+                type="button"
+                className="webcare-btn-micro"
+                onClick={() => !surgicalModal.applying && setSurgicalModal({ isOpen: false, loading: false, applying: false, issue: null, preview: null, error: null })}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div style={{ padding: '18px 20px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: '12px' }}>
+              <div style={{ fontFamily: 'monospace', fontSize: '12px', color: 'var(--webcare-text-muted)', wordBreak: 'break-all' }}>
+                Target: {surgicalModal.issue?.file_path}
+              </div>
+
+              {surgicalModal.loading && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '20px 0', color: 'var(--webcare-text-muted)' }}>
+                  <Loader2 size={16} className="webcare-spin-icon" />
+                  <span>Running dry-run AST token &amp; delimiter syntax preview...</span>
+                </div>
+              )}
+
+              {surgicalModal.error && (
+                <div className="webcare-badge-pill webcare-badge-danger" style={{ padding: '10px 14px', borderRadius: '8px' }}>
+                  {surgicalModal.error}
+                </div>
+              )}
+
+              {surgicalModal.preview && (
+                <div className="webcare-firewall-section-group" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                    <span className={`webcare-badge-pill ${surgicalModal.preview.syntax_valid ? 'webcare-badge-success' : 'webcare-badge-danger'}`}>
+                      PHP Syntax: {surgicalModal.preview.syntax_valid ? 'Valid (TOKEN_PARSE)' : 'Invalid'}
+                    </span>
+                    <span className="webcare-badge-pill webcare-badge-info">
+                      Injections Matched: {surgicalModal.preview.stripped_count ?? (surgicalModal.preview.removed_regions?.length ?? 0)}
+                    </span>
+                  </div>
+                  {surgicalModal.preview.diff_preview && (
+                    <pre style={{ margin: 0, padding: '12px', borderRadius: '6px', overflowX: 'auto', fontSize: '11.5px', maxHeight: '260px', background: 'var(--webcare-bg-deep)', color: 'var(--webcare-text-main)' }}>
+                      {String(surgicalModal.preview.diff_preview)}
+                    </pre>
+                  )}
+                  <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
+                    Applying will save a <code>0600</code> vault snapshot first and run <code>PulseHealthCheck</code> with automatic rollback on any 5xx/fatal output.
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div style={{ padding: '14px 20px', borderTop: '1px solid var(--webcare-border)', display: 'flex', justifyContent: 'flex-end', gap: '10px' }}>
+              <button
+                type="button"
+                className="webcare-btn-micro"
+                disabled={surgicalModal.applying}
+                onClick={() => setSurgicalModal({ isOpen: false, loading: false, applying: false, issue: null, preview: null, error: null })}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                className="webcare-firewall-rule-save-btn"
+                disabled={surgicalModal.loading || surgicalModal.applying || !surgicalModal.preview?.success || !surgicalModal.preview?.syntax_valid}
+                onClick={handleConfirmSurgicalApply}
+              >
+                {surgicalModal.applying ? 'Applying & Checking Pulse...' : 'Confirm & Apply Surgical Clean'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </Fragment>
   );
 };

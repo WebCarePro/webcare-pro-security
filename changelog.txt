@@ -1,4 +1,8 @@
 ﻿v:0.0.1 - 2026-12-03
+- Final Phase 4–6 Polish Sprint (`SecurityScannerPage.tsx`, `RaspPrivilegeGuard.php`, `AiAgentBehaviorEvaluator.php`, `PromptInjectionGuard.php`, `WafCliCommand.php`):
+  * **Preview-First Surgical Clean UI (`SecurityScannerPage.tsx`):** Added **Surgical Clean** action buttons (Cards & Table views) and a preview-first confirmation modal calling `POST /remediation/surgical-preview` and confirmed `POST /remediation/surgical-apply`.
+  * **Phase 4 AI-Era Hardening (`RaspPrivilegeGuard`, `AiAgentBehaviorEvaluator`, `PromptInjectionGuard`):** Cross-referenced `SiteSurfaceGraphBuilder::load_cached()` in `RaspPrivilegeGuard` for Broken Access Control (BAC) zero-day surface attribution; added WebDriver/CDP automation and RFC 9421 `Signature-Input` / `Signature` validation to `AiAgentBehaviorEvaluator`; hooked `rest_pre_dispatch` in `PromptInjectionGuard` to guard generic REST write payloads.
+  * **WP-CLI Scan Command (`WafCliCommand.php`):** Added `wp webcare scan [--target=quick|full] [--format=json]` and `wp webcare scan status`.
 - Unified Site Surface Graph UI & Multi-Advisor Synchronization (`SystemController.php`, `AdaptiveFirewallAdvisor.php`, `LocalIntelligenceAdvisor.php`, `ModularFirewallSynthesizer.php`, `SiteAdvisorCard.tsx`):
   * Added `/site-advisor/surface-graph` REST endpoint alias in `SystemController` alongside `/advisor/surface-graph`.
   * Wired `SiteSurfaceGraphBuilder::load_cached()` into `AdaptiveFirewallAdvisor` (calibrating `AbilitiesApiShield` and REST/AJAX rate-limit presets), `LocalIntelligenceAdvisor` (deduplicated high-impact Surface Graph advisory), and `ModularFirewallSynthesizer` (enriching live `wp_ajax_nopriv_*` & public REST mutations in Shadow/Observe mode).
