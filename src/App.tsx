@@ -1841,6 +1841,18 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
       return;
     }
 
+    // Stay on the Scanner page when clicking "Scan Logs & History" from webcare-pro-scanner
+    if (newTab === 'logs') {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('page') === 'webcare-pro-scanner') {
+        setNavTab('logs');
+        url.searchParams.set('tab', 'scans');
+        url.searchParams.delete('subtab');
+        window.history.pushState({ tab: 'scans' }, '', url.toString());
+        return;
+      }
+    }
+
     // Direct decoupled page navigation map strictly targeting canonical pillars
     const pageMap: Record<string, string> = {
       scan: 'webcare-pro-scanner&tab=malware',
@@ -1906,6 +1918,8 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
           setNavTab('targeted');
         } else if (tabParam === 'malware' || tabParam === 'scan') {
           setNavTab('scan');
+        } else if (tabParam === 'scans' || tabParam === 'logs') {
+          setNavTab('logs');
         }
       } else if (matched === 'firewall') {
         if (tabParam) setInitialFirewallSubTab(tabParam as any);

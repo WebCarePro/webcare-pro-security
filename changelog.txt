@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Kept "Scan Logs & History" Navigation on the Scanner Page (`App.tsx`):
+  * Updated `handleNavTabChange('logs')` and `popstate` routing in `App.tsx` so clicking **Scan Logs & History** from `admin.php?page=webcare-pro-scanner` switches in-place to `webcare-pro-scanner&tab=scans` instead of redirecting away to `admin.php?page=webcare-pro-logs&tab=scans`.
 - Synced "Outbound Network Channels" in Scan Options Modal (`ScanOptionsModal.tsx`):
   * Added an `Outbound Network Channels` tab inside `ScanOptionsModal` embedding `PrivacyControlCard` backed by the same `/webcare-pro-security/v1/settings` and `/webcare-pro-security/v1/privacy/audit` endpoints so Strict Local Mode and all 10 channel opt-ins stay 100% synchronized with `Settings & Doctor -> Privacy`.
 - Scanner Page Embedded "Scan Logs & History" Clone Tab (`SecurityScannerPage.tsx`):
