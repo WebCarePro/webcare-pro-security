@@ -201,7 +201,8 @@ final class ResponseDlpStreamSafetyTest extends TestCase
         $this->assertStringContainsString('[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $splitOut);
         $this->assertStringContainsString('CLEAN_SUFFIX_AFTER_SPLIT_END', $splitOut);
 
-        // 3. Unclosed BEGIN exceeding MAX_PEM_BLOCK_BYTES terminates suppression cleanly without leaking prior secret
+        // 3. Unclosed BEGIN exceeding MAX_PEM_BLOCK_BYTES (> 256 KB) stays in terminal suppression until END:
+        // must keep suppressing POST_LIMIT_PRIVATE_KEY_SECRET, emit truncation marker once, and resume ONLY after END.
         ResponseDlpSentinel::reset_stream_state();
         ob_start();
         ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
@@ -212,14 +213,58 @@ final class ResponseDlpStreamSafetyTest extends TestCase
             echo str_repeat('Z', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
             ob_flush();
         }
-        echo 'AFTER_BOUNDED_LIMIT_CLEAN';
+        // Emitted AFTER crossing 256 KB while END has still NOT arrived: must remain suppressed!
+        echo "\nPOST_LIMIT_PRIVATE_KEY_SECRET\n";
+        ob_flush();
+        // Now emit END marker in a later callback followed by public suffix
+        echo "TRAILING_SECRET_BEFORE_END\n-----END PRIVATE KEY-----\nSAFE_PUBLIC_SUFFIX";
         ob_end_flush();
         $unclosedOut = (string) ob_get_clean();
 
         $this->assertStringContainsString('BEFORE_UNCLOSED[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $unclosedOut);
-        $this->assertStringContainsString('[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]', $unclosedOut);
+        $this->assertSame(1, substr_count($unclosedOut, '[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]'));
         $this->assertStringNotContainsString('UNCLOSED_KEY_BYTES_01', $unclosedOut);
-        $this->assertStringContainsString('AFTER_BOUNDED_LIMIT_CLEAN', $unclosedOut);
+        $this->assertStringNotContainsString('POST_LIMIT_PRIVATE_KEY_SECRET', $unclosedOut);
+        $this->assertStringNotContainsString('TRAILING_SECRET_BEFORE_END', $unclosedOut);
+        $this->assertStringContainsString('SAFE_PUBLIC_SUFFIX', $unclosedOut);
+
+        // Verify stream state auto-reset after END completion without calling reset_stream_state()
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+        echo '<html>CLEAN_NEXT_REQUEST</html>';
+        ob_end_flush();
+        $cleanAfterReset = (string) ob_get_clean();
+        $this->assertSame('<html>CLEAN_NEXT_REQUEST</html>', $cleanAfterReset);
+        $this->assertSame(ResponseDlpSentinel::STATE_INSPECTED_FULL, ResponseDlpSentinel::$last_inspection_state);
+
+        // 4. Unclosed PEM where stream reaches EOF without ANY END marker: must never leak post-limit bytes and must reset
+        ResponseDlpSentinel::reset_stream_state();
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        echo "BEFORE_EOF_UNCLOSED-----BEGIN EC PRIVATE KEY-----\nEOF_KEY_CHUNK1";
+        ob_flush();
+        for ($i = 0; $i < 5; $i++) {
+            echo str_repeat('W', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+            ob_flush();
+        }
+        echo "\nPOST_LIMIT_NO_END_SECRET_BYTES";
+        ob_end_flush();
+        $eofUnclosedOut = (string) ob_get_clean();
+
+        $this->assertStringContainsString('BEFORE_EOF_UNCLOSED[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $eofUnclosedOut);
+        $this->assertSame(1, substr_count($eofUnclosedOut, '[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]'));
+        $this->assertStringNotContainsString('EOF_KEY_CHUNK1', $eofUnclosedOut);
+        $this->assertStringNotContainsString('POST_LIMIT_NO_END_SECRET_BYTES', $eofUnclosedOut);
+        $this->assertStringNotContainsString('WWWWWWWW', $eofUnclosedOut);
+
+        // Verify stream state auto-reset at EOF without END completion
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+        echo '<html>CLEAN_AFTER_EOF</html>';
+        ob_end_flush();
+        $cleanAfterEof = (string) ob_get_clean();
+        $this->assertSame('<html>CLEAN_AFTER_EOF</html>', $cleanAfterEof);
     }
 
     public function testPost1MbAuditAndStreamRedactsAllSupportedCredentialFamilies(): void

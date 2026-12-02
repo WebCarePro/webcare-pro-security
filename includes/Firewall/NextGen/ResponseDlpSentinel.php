@@ -170,6 +170,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     private static string $stream_header_probe = '';
     private static bool $stream_header_resolved = false;
     private static bool $stream_inside_pem = false;
+    private static bool $stream_pem_discard_until_end = false;
     private static int $stream_pem_bytes = 0;
     private static string $stream_pem_marker_tail = '';
 
@@ -186,6 +187,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         self::$stream_header_probe          = '';
         self::$stream_header_resolved       = false;
         self::$stream_inside_pem            = false;
+        self::$stream_pem_discard_until_end = false;
         self::$stream_pem_bytes             = 0;
         self::$stream_pem_marker_tail       = '';
     }
@@ -611,19 +613,21 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 $begin_len        = strlen($begin_marker);
                 $out             .= substr($text, $cursor, $begin_pos - $cursor);
                 $out             .= '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]';
-                $found_pem_leak   = true;
-                self::$stream_inside_pem = true;
-                self::$stream_pem_bytes  = $begin_len;
+                $found_pem_leak               = true;
+                self::$stream_inside_pem      = true;
+                self::$stream_pem_discard_until_end = false;
+                self::$stream_pem_bytes       = $begin_len;
                 self::$stream_pem_marker_tail = '';
-                $cursor           = $begin_pos + $begin_len;
+                $cursor                       = $begin_pos + $begin_len;
                 continue;
             }
 
             // Inside active PEM block: look for matching closing END marker
             if (preg_match(self::PEM_END_REGEX, $text, $end_match, PREG_OFFSET_CAPTURE, $cursor) === 1) {
-                $end_pos = (int) $end_match[0][1];
-                $end_len = strlen($end_match[0][0]);
+                $end_pos                      = (int) $end_match[0][1];
+                $end_len                      = strlen($end_match[0][0]);
                 self::$stream_inside_pem      = false;
+                self::$stream_pem_discard_until_end = false;
                 self::$stream_pem_bytes       = 0;
                 self::$stream_pem_marker_tail = '';
                 $found_pem_leak               = true;
@@ -631,24 +635,24 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 continue;
             }
 
-            $remaining              = $len - $cursor;
-            self::$stream_pem_bytes += $remaining;
-            $found_pem_leak         = true;
+            if (!self::$stream_pem_discard_until_end) {
+                self::$stream_pem_bytes += $len - $cursor;
+            }
+            $found_pem_leak = true;
 
             if ($is_final) {
-                self::$stream_inside_pem      = false;
-                self::$stream_pem_bytes       = 0;
-                self::$stream_pem_marker_tail = '';
+                self::$stream_inside_pem            = false;
+                self::$stream_pem_discard_until_end = false;
+                self::$stream_pem_bytes             = 0;
+                self::$stream_pem_marker_tail       = '';
                 break;
             }
 
-            // Bounded max PEM block guard if an unclosed BEGIN marker never emits END
-            if (self::$stream_pem_bytes > self::MAX_PEM_BLOCK_BYTES) {
-                self::$stream_inside_pem      = false;
-                self::$stream_pem_bytes       = 0;
-                self::$stream_pem_marker_tail = '';
-                $out                         .= '[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]';
-                break;
+            // Bounded max PEM block guard: enter terminal discard-until-END suppression,
+            // emit truncation marker once, and NEVER resume unredacted output while END is missing.
+            if (!self::$stream_pem_discard_until_end && self::$stream_pem_bytes > self::MAX_PEM_BLOCK_BYTES) {
+                self::$stream_pem_discard_until_end = true;
+                $out .= '[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]';
             }
 
             // Retain only a bounded 64-byte tail to detect END markers split across chunk boundaries
