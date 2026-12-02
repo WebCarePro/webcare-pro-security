@@ -25,9 +25,13 @@ class UserRemediationManager {
     const DISMISSED_BACKUPS_OPTION = 'webcareproscan_dismissed_user_backups';
 
     public function __construct() {
-        $uploads = wp_upload_dir();
-        $base = untrailingslashit($uploads['basedir']);
-        $this->backup_dir = $base . '/webcare-pro-security/.backups/remediation';
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('remediation-backups');
+            $this->backup_dir = $resolved['dir'];
+        } else {
+            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $this->backup_dir = wp_normalize_path($base . '/webcare-waf/remediation-backups');
+        }
         $this->ensure_backup_directory();
     }
 
@@ -56,13 +60,17 @@ class UserRemediationManager {
      * Ensure backup directory exists and is heavily locked down.
      */
     private function ensure_backup_directory() {
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
+            return;
+        }
         if (!is_dir($this->backup_dir)) {
             wp_mkdir_p($this->backup_dir);
         }
 
         $htaccess = $this->backup_dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n    <IfModule !mod_authz_core.c>\n        Order deny,allow\n        Deny from all\n    </IfModule>\n</FilesMatch>\n";
+            $rules = "# Block all public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
         }
 
@@ -315,22 +323,9 @@ class UserRemediationManager {
 
         $filepath = $backup_file;
         if (!file_exists($filepath)) {
-            $uploads = wp_upload_dir();
-            $base = untrailingslashit($uploads['basedir']);
-            $candidate_dirs = [
-                $this->backup_dir,
-                $base . '/webcare-pro-security/.backups/remediation',
-                $base . '/webcare-pro-security/.backups',
-                $base . '/webcare-pro-security/transactions',
-                $base . '/webcare-pro-security',
-                $base . '/webcare-pro-quarantine/transactions',
-                $base . '/webcare-pro-quarantine',
-            ];
-            foreach ($candidate_dirs as $cdir) {
-                if (file_exists($cdir . '/' . basename($backup_file))) {
-                    $filepath = $cdir . '/' . basename($backup_file);
-                    break;
-                }
+            $candidate_path = rtrim((string) $this->backup_dir, '/\\') . '/' . basename($backup_file);
+            if (file_exists($candidate_path)) {
+                $filepath = $candidate_path;
             }
         }
 
@@ -454,18 +449,7 @@ class UserRemediationManager {
      * @return array
      */
     public function list_user_backups(): array {
-        $uploads = wp_upload_dir();
-        $base = untrailingslashit($uploads['basedir']);
-
-        $candidate_dirs = array_unique([
-            $this->backup_dir,
-            $base . '/webcare-pro-security/.backups/remediation',
-            $base . '/webcare-pro-security/.backups',
-            $base . '/webcare-pro-security/transactions',
-            $base . '/webcare-pro-security',
-            $base . '/webcare-pro-quarantine/transactions',
-            $base . '/webcare-pro-quarantine',
-        ]);
+        $candidate_dirs = [$this->backup_dir];
 
         $backups = [];
         $seen_files = [];

@@ -68,7 +68,9 @@ final class AllowlistManager {
         if (empty($ip)) {
             return false;
         }
-        if (class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($ip)) {
+        if (class_exists(ClientIpResolver::class)
+            && (ClientIpResolver::is_unverified_cloudflare_peer($ip) || ClientIpResolver::is_unconfigured_proxy_peer($ip))
+        ) {
             return false;
         }
 

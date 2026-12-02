@@ -202,20 +202,12 @@ final class ViolationResponder {
 
         $raw_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
 
-        // Resolve Contact Support Destination (Configured URL or mailto fallback)
+        // Resolve Contact Support Destination (Configured public URL or site home; never expose raw admin_email publicly)
         $configured_contact = trim((string) ($settings['waf_contact_support_url'] ?? ''));
-        if (!empty($configured_contact)) {
+        if ($configured_contact !== '') {
             $contact_url = str_starts_with($configured_contact, '/') ? site_url($configured_contact) : $configured_contact;
         } else {
-            $admin_email = get_option('admin_email');
-            if (!empty($admin_email)) {
-                /* translators: 1: Site name, 2: Support reference code */
-                $mail_subject = rawurlencode(sprintf('[%1$s] Security Checkpoint Ref: %2$s', get_bloginfo('name'), $ref_code));
-                $mail_body    = rawurlencode(sprintf("Hello Support,\n\nI encountered an automated security checkpoint on your website.\nSupport Reference Code: %s\nIncident ID: %s\nClient IP: %s\nTime: %s UTC\n\nPlease verify and assist me with access.\n\nThank you.", $ref_code, $incident_id, $client_ip, gmdate('Y-m-d H:i:s')));
-                $contact_url  = 'mailto:' . esc_attr($admin_email) . '?subject=' . $mail_subject . '&body=' . $mail_body;
-            } else {
-                $contact_url = home_url('/');
-            }
+            $contact_url = home_url('/');
         }
 
         // Safe translation wrapper that guards against premature _load_textdomain_just_in_time notices

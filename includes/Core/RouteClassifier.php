@@ -45,8 +45,9 @@ final class RouteClassifier {
             return RouteClass::RestApi;
         }
 
-        // 4. GraphQL
-        if (str_contains($path, '/graphql')) {
+        // 4. GraphQL (bounded path-segment match)
+        $path_trailing = rtrim($path, '/') . '/';
+        if (preg_match('#/graphql(?:/|$)#', $path_trailing) === 1) {
             return RouteClass::GraphQL;
         }
 
@@ -57,7 +58,6 @@ final class RouteClassifier {
 
         // 6. Commerce Routes (WooCommerce checkout, cart, API webhooks, dynamic slugs)
         $commerce_matched = false;
-        $path_trailing = rtrim($path, '/') . '/';
 
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WAF route canonicalization must retain percent-encoded octets prior to rawurldecode() / parse_str()
         $uri_raw = (string) ($server['REQUEST_URI'] ?? (isset($_SERVER['REQUEST_URI']) ? wp_unslash($_SERVER['REQUEST_URI']) : '/'));
@@ -74,11 +74,9 @@ final class RouteClassifier {
         $has_wc_api  = isset($query_params['wc-api']) || (!$has_explicit_uri && isset($_GET['wc-api']));
 
         if (
-            str_contains($path, '/checkout')
-            || str_contains($path, '/cart')
+            preg_match('#/(?:checkout|cart|wc-api)(?:/|$)#', $path_trailing) === 1
             || $has_wc_ajax
             || $has_wc_api
-            || str_contains($path, 'wc-api')
         ) {
             $commerce_matched = true;
         }
@@ -88,7 +86,8 @@ final class RouteClassifier {
             $manifest = CompiledStackManifest::load();
             if (!empty($manifest['commerce_slugs']) && is_array($manifest['commerce_slugs'])) {
                 foreach ($manifest['commerce_slugs'] as $c_slug) {
-                    if ($c_slug !== '' && str_contains($path_trailing, '/' . trim($c_slug, '/') . '/')) {
+                    $c_slug_clean = strtolower(trim((string) $c_slug, '/'));
+                    if ($c_slug_clean !== '' && preg_match('#/' . preg_quote($c_slug_clean, '#') . '(?:/|$)#', $path_trailing) === 1) {
                         $commerce_matched = true;
                         break;
                     }
@@ -100,23 +99,16 @@ final class RouteClassifier {
             return RouteClass::Commerce;
         }
 
-        // 7. Membership / Account Routes
-        $membership_matched = false;
-        if (
-            str_contains($path, '/my-account')
-            || str_contains($path, '/account')
-            || str_contains($path, '/portal')
-            || str_contains($path, '/membership')
-        ) {
-            $membership_matched = true;
-        }
+        // 7. Membership / Account Routes (strict segment-boundary matching so slugs like /accountant/ stay PublicGet)
+        $membership_matched = preg_match('#/(?:my-account|account|portal|membership)(?:/|$)#', $path_trailing) === 1;
 
         // Match against compiled localized membership slugs if manifest exists
         if (!$membership_matched && class_exists(CompiledStackManifest::class)) {
             $manifest = CompiledStackManifest::load();
             if (!empty($manifest['membership_slugs']) && is_array($manifest['membership_slugs'])) {
                 foreach ($manifest['membership_slugs'] as $m_slug) {
-                    if ($m_slug !== '' && str_contains($path_trailing, '/' . trim($m_slug, '/') . '/')) {
+                    $m_slug_clean = strtolower(trim((string) $m_slug, '/'));
+                    if ($m_slug_clean !== '' && preg_match('#/' . preg_quote($m_slug_clean, '#') . '(?:/|$)#', $path_trailing) === 1) {
                         $membership_matched = true;
                         break;
                     }

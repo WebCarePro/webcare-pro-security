@@ -554,7 +554,9 @@ final class SystemDoctor {
         // 18. Reverse-Proxy & Client IP Attribution Integrity Check
         $remote_addr    = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REMOTE_ADDR'])) : '';
         $has_cf_header  = !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
-        $has_xff_header = !empty($_SERVER['HTTP_X_FORWARDED_FOR']) || !empty($_SERVER['HTTP_X_REAL_IP']);
+        $has_xff_header = !empty($_SERVER['HTTP_X_FORWARDED_FOR'])
+            || !empty($_SERVER['HTTP_X_REAL_IP'])
+            || !empty($_SERVER['HTTP_FORWARDED']);
         $trusted_proxies = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
             ? \WebCareProScanner\Firewall\Core\ClientIpResolver::get_configured_trusted_proxies()
             : [];
@@ -568,6 +570,10 @@ final class SystemDoctor {
         $cf_connecting_norm = stripos($cf_connecting_ip, '::ffff:') === 0 ? substr($cf_connecting_ip, 7) : $cf_connecting_ip;
         $remote_norm        = stripos($remote_addr, '::ffff:') === 0 ? substr($remote_addr, 7) : $remote_addr;
         $is_loopback_peer   = ($remote_norm === '127.0.0.1' || $remote_norm === '::1');
+        $is_private_peer    = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
+            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_private_ip($remote_norm);
+        $is_peer_trusted_proxy = class_exists(\WebCareProScanner\Firewall\Core\ClientIpResolver::class)
+            && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_trusted_proxy($remote_norm);
         // Web servers using Nginx ngx_http_realip_module / mod_cloudflare rewrite REMOTE_ADDR to match CF-Connecting-IP before PHP boots
         $server_restored_cf_ip = $has_cf_header
             && $cf_connecting_norm !== ''
@@ -596,9 +602,9 @@ final class SystemDoctor {
         $proxy_msg                 = __('Client IP resolution is properly isolated against untrusted forwarding headers.', 'webcare-pro-security');
         $proxy_current             = $remote_addr !== '' ? $remote_addr : __('Unknown', 'webcare-pro-security');
 
-        if ($is_loopback_peer && ($has_xff_header || $has_cf_header) && empty($trusted_proxies) && !$cf_trusted) {
+        if (($is_loopback_peer || $is_private_peer) && ($has_xff_header || $has_cf_header) && !$is_peer_trusted_proxy && !$cf_trusted) {
             $proxy_misconfig = true;
-            $proxy_msg = __('Server peer IP is loopback (127.0.0.1/::1) with proxy forwarding headers present, but no trusted proxy CIDR or Cloudflare secret is configured. Configure Trusted Proxies so visitors are not rate-limited together.', 'webcare-pro-security');
+            $proxy_msg = __('Server peer IP is loopback/private with proxy forwarding headers present, but the proxy CIDR or Cloudflare trust is not configured. Configure Trusted Proxies so external traffic never shares one proxy identity.', 'webcare-pro-security');
         } elseif ($origin_secret_mismatch) {
             $proxy_misconfig = true;
             $proxy_msg = __('Cloudflare Origin Secret is configured, but the incoming X-Origin-Secret / CF-Origin-Secret header is missing or mismatched. Verify your Cloudflare Transform Rule or Origin Secret setting.', 'webcare-pro-security');

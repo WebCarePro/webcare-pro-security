@@ -49,22 +49,21 @@ class ActivityRetention {
             return [];
         }
 
-        $lines = @file($path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if (empty($lines)) {
-            return [];
-        }
-
         $checkpoints = [];
-        foreach ($lines as $line) {
-            $line = trim($line);
-            if (empty($line) || strpos($line, '<?php') === 0) {
-                continue;
-            }
-            $entry = json_decode($line, true);
-            if (is_array($entry) && isset($entry['checkpoint_id'], $entry['checkpoint_hash'])) {
-                $checkpoints[] = $entry;
-            }
-        }
+        \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
+            $path,
+            static function (string $line) use (&$checkpoints): bool {
+                if (strpos($line, '<?php') === 0) {
+                    return true;
+                }
+                $entry = json_decode($line, true);
+                if (is_array($entry) && isset($entry['checkpoint_id'], $entry['checkpoint_hash'])) {
+                    $checkpoints[] = $entry;
+                }
+                return true;
+            },
+            16777216
+        );
 
         return $checkpoints;
     }
@@ -151,39 +150,40 @@ class ActivityRetention {
      * @return bool
      */
     private static function prune_single_partition(string $file_path, string $filename): bool {
-        $lines = @file($file_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        if (empty($lines)) {
-            wp_delete_file($file_path);
-            return !file_exists($file_path);
-        }
-
         $first_seq = null;
         $last_seq = null;
         $first_prev_hash = null;
         $closing_hash = null;
         $record_count = 0;
 
-        foreach ($lines as $line) {
-            $line = trim($line);
-            if (empty($line) || strpos($line, '<?php') === 0) {
-                continue;
-            }
-            $env = json_decode($line, true);
-            if (is_array($env) && isset($env['seq'], $env['h'])) {
-                if ($first_seq === null) {
-                    $first_seq = (int) $env['seq'];
-                    // Read decrypted or inner prev_hash if possible
-                    try {
-                        $decrypted = ActivityHashChain::decrypt_envelope($env);
-                        $first_prev_hash = (string) ($decrypted['prev_hash'] ?? '');
-                    } catch (\Throwable $e) {
-                        $first_prev_hash = 'unknown_corrupted';
-                    }
+        \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
+            $file_path,
+            static function (string $line) use (&$first_seq, &$last_seq, &$first_prev_hash, &$closing_hash, &$record_count): bool {
+                if (strpos($line, '<?php') === 0) {
+                    return true;
                 }
-                $last_seq = (int) $env['seq'];
-                $closing_hash = (string) $env['h'];
-                $record_count++;
+                $env = json_decode($line, true);
+                if (is_array($env) && isset($env['seq'], $env['h'])) {
+                    if ($first_seq === null) {
+                        $first_seq = (int) $env['seq'];
+                        try {
+                            $decrypted = ActivityHashChain::decrypt_envelope($env);
+                            $first_prev_hash = (string) ($decrypted['prev_hash'] ?? '');
+                        } catch (\Throwable $e) {
+                            $first_prev_hash = 'unknown_corrupted';
+                        }
+                    }
+                    $last_seq = (int) $env['seq'];
+                    $closing_hash = (string) $env['h'];
+                    $record_count++;
+                }
+                return true;
             }
+        );
+
+        if ($record_count === 0) {
+            wp_delete_file($file_path);
+            return !file_exists($file_path);
         }
 
         // If partition had valid records, commit checkpoint before deleting

@@ -799,21 +799,36 @@ final class FirewallController extends AbstractApiController {
             return new \WP_Error('not_found', 'Log file does not exist on disk.', ['status' => 404]);
         }
 
-        $lines = @file($filepath, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-        $records = [];
-        if (is_array($lines)) {
-            foreach ($lines as $line) {
+        // Support true O(1)-memory chunked download streaming (8 KB chunks) when format=raw
+        if ((string) $request->get_param('format') === 'raw') {
+            if (!headers_sent()) {
+                header('Content-Type: application/x-ndjson; charset=utf-8');
+                header('Content-Disposition: attachment; filename="' . $filename . '"');
+                header('X-Content-Type-Options: nosniff');
+            }
+            \WebCareProScanner\Core\StreamIoHelper::stream_raw_download($filepath, 8192);
+            exit;
+        }
+
+        $max_records = max(100, min(5000, (int) ($request->get_param('limit') ?: 2000)));
+        $records     = [];
+        $stream_res  = \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
+            $filepath,
+            static function (string $line) use (&$records, $max_records): bool {
                 $decoded = json_decode($line, true);
                 if (is_array($decoded)) {
                     $records[] = $decoded;
                 }
-            }
-        }
+                return count($records) < $max_records;
+            },
+            8388608 // 8 MB streaming safety cap
+        );
 
         return rest_ensure_response([
-            'filename' => $filename,
-            'count'    => count($records),
-            'records'  => $records,
+            'filename'  => $filename,
+            'count'     => count($records),
+            'truncated' => !empty($stream_res['truncated']) || count($records) >= $max_records,
+            'records'   => $records,
         ]);
     }
 

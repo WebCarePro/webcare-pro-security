@@ -121,21 +121,37 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     }
 
     /**
-     * Maximum response buffer size to inspect (256 KB) to prevent memory exhaustion on media streams.
+     * Explicit response inspection state constants for observability and memory-safety auditing.
+     */
+    public const STATE_INSPECTED_FULL             = 'inspected_full';
+    public const STATE_INSPECTED_PREFIX_TRUNCATED = 'inspected_prefix_truncated';
+    public const STATE_EXCLUDED_BINARY_STREAM     = 'excluded_binary_stream';
+    public const STATE_LIMIT_EXCEEDED_POLICY      = 'limit_exceeded_policy';
+
+    /**
+     * Maximum per-chunk window (256 KB) and bounded guest total text inspection ceiling (1 MB)
+     * to prevent memory exhaustion on large responses.
      */
     const MAX_INSPECT_BYTES = 262144;
+    const MAX_TOTAL_SCAN_BYTES = 1048576;
+
+    /**
+     * Most recent inspection state classification for diagnostics and verification.
+     */
+    public static string $last_inspection_state = self::STATE_INSPECTED_FULL;
 
     /**
      * Pure detector analyzing outbound response text for high-confidence credential/system leaks.
-     * Performs format-aware inline redaction preserving HTML/text content structure.
+     * Performs incremental chunked scanning with explicit state tracking (avoiding unnecessary string clones).
      *
      * @param string $body
      * @param bool   $is_guest
-     * @return array{leaked: bool, pattern: string, safe_body: string}
+     * @return array{leaked: bool, pattern: string, safe_body: string, inspection_state: string}
      */
     public static function inspect_and_redact(string $body, bool $is_guest = true): array {
         if (!$is_guest || strlen($body) < 16) {
-            return ['leaked' => false, 'pattern' => '', 'safe_body' => $body];
+            self::$last_inspection_state = self::STATE_INSPECTED_FULL;
+            return ['leaked' => false, 'pattern' => '', 'safe_body' => $body, 'inspection_state' => self::STATE_INSPECTED_FULL];
         }
 
         // Fast magic-byte binary media/archive stream exemption:
@@ -150,7 +166,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             || str_starts_with($head, "\x1F\x8B")
             || str_contains($head, 'ftyp')
         ) {
-            return ['leaked' => false, 'pattern' => '', 'safe_body' => $body];
+            self::$last_inspection_state = self::STATE_EXCLUDED_BINARY_STREAM;
+            return ['leaked' => false, 'pattern' => '', 'safe_body' => $body, 'inspection_state' => self::STATE_EXCLUDED_BINARY_STREAM];
         }
 
         // Sliding-window chunked inspection (256 KB chunks with 4 KB overlap)
@@ -203,31 +220,41 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
 
         $leaked          = false;
         $matched_pattern = '';
-        $redacted_body   = $body;
+        $redacted_body   = null; // Lazily allocated only if a leak actually matches
+        $scan_limit      = min($body_len, self::MAX_TOTAL_SCAN_BYTES);
+        $truncated       = ($body_len > self::MAX_TOTAL_SCAN_BYTES);
 
-        // Iterate through overlapping chunks to ensure secrets across chunk boundaries are caught
+        // Iterate incrementally across overlapping windows up to bounded prefix ceiling
         $offset = 0;
-        while ($offset < $body_len) {
-            $chunk = substr($body, $offset, $chunk_size);
+        while ($offset < $scan_limit) {
+            $chunk_len = min($chunk_size, $scan_limit - $offset);
+            $chunk = substr($body, $offset, $chunk_len);
             foreach ($redactions as $name => $cfg) {
                 if (preg_match($cfg['pattern'], $chunk) === 1) {
                     $leaked = true;
                     if (empty($matched_pattern)) {
                         $matched_pattern = $name;
                     }
+                    if ($redacted_body === null) {
+                        $redacted_body = $body;
+                    }
                     $redacted_body = (string) preg_replace($cfg['pattern'], $cfg['replacement'], $redacted_body);
                 }
             }
-            if ($offset + $chunk_size >= $body_len) {
+            if ($offset + $chunk_size >= $scan_limit) {
                 break;
             }
             $offset += ($chunk_size - $overlap);
         }
 
+        $state = $truncated ? self::STATE_INSPECTED_PREFIX_TRUNCATED : self::STATE_INSPECTED_FULL;
+        self::$last_inspection_state = $state;
+
         return [
-            'leaked'    => $leaked,
-            'pattern'   => $matched_pattern,
-            'safe_body' => $redacted_body,
+            'leaked'           => $leaked,
+            'pattern'          => $matched_pattern,
+            'safe_body'        => $redacted_body ?? $body,
+            'inspection_state' => $state,
         ];
     }
 
@@ -385,6 +412,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                     || str_contains($hl, 'zstd')
                 ))
             ) {
+                self::$last_inspection_state = self::STATE_EXCLUDED_BINARY_STREAM;
                 return $buffer;
             }
         }
@@ -430,6 +458,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                     $result->set_data($clean_data);
                 }
             } catch (\Throwable $e) {
+                self::$last_inspection_state = self::STATE_LIMIT_EXCEEDED_POLICY;
                 $code = $e->getCode();
                 $failure_type = match ($code) {
                     1001    => 'depth_limit',

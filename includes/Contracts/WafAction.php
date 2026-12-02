@@ -9,6 +9,7 @@ if (!defined('ABSPATH')) {
 
 enum WafAction: string {
     case Allow      = 'allow';
+    case Bypass     = 'bypass';
     case LogOnly    = 'log_only';
     case Sanitize   = 'sanitize';
     case Challenge  = 'challenge_pow';
@@ -20,8 +21,8 @@ enum WafAction: string {
      */
     public function is_terminal(): bool {
         return match ($this) {
-            self::Challenge, self::RateLimit, self::Block => true,
-            self::Allow, self::LogOnly, self::Sanitize    => false,
+            self::Bypass, self::Challenge, self::RateLimit, self::Block => true,
+            self::Allow, self::LogOnly, self::Sanitize                  => false,
         };
     }
 }

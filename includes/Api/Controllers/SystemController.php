@@ -758,15 +758,48 @@ final class SystemController extends AbstractApiController {
             $capability_profile = \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile();
         }
 
-        // Refresh global/WAF settings after auto-sync so Wizard UI receives synced waf_affiliate_* state
+        // Synchronize Smart Rules defaults with active plugins/themes & compute UI payload BEFORE building final response
+        $smart_rules_payload = class_exists('\\WebCareProScanner\\Advisor\\SmartRuleCatalog')
+            ? \WebCareProScanner\Advisor\SmartRuleCatalog::get_ui_payload($global_settings)
+            : null;
+
+        // Refresh global/WAF settings after auto-sync so Wizard UI receives synced Smart Rules & waf_affiliate_* state
         $waf_settings = get_option('webcareproscan_waf_settings', []);
         if (!is_array($waf_settings)) {
             $waf_settings = [];
         }
-        $global_settings = class_exists('\WebCareProScanner\System\SettingsManager')
-            ? \WebCareProScanner\System\SettingsManager::get_settings()
-            : $global_settings;
+        if (class_exists('\WebCareProScanner\System\SettingsManager')) {
+            \WebCareProScanner\System\SettingsManager::reset_settings_cache();
+            $global_settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        }
         foreach ([
+            'waf_ecommerce_safe_mode',
+            'waf_forms_safe_mode',
+            'form_spam_protection_enabled',
+            'waf_allow_page_builders',
+            'waf_allow_jetpack_xmlrpc',
+            'waf_allow_central_management',
+            'waf_nextgen_checkout_skimmer_enabled',
+            'waf_nextgen_modern_api_enabled',
+            'waf_nextgen_graphql_block_introspection',
+            'waf_nextgen_graphql_max_depth',
+            'waf_nextgen_graphql_max_batch',
+            'waf_woo_carding_protection',
+            'waf_woo_checkout_max_attempts',
+            'waf_woo_carding_lockout_duration',
+            'waf_woo_coupon_protection',
+            'waf_woo_coupon_max_failures',
+            'waf_woo_coupon_lockout_duration',
+            'waf_woo_registration_protection',
+            'waf_woo_reg_max_per_ip',
+            'waf_woo_reg_window_hours',
+            'waf_woo_reg_block_disposable_emails',
+            'waf_woo_cart_flood_protection',
+            'waf_woo_max_cart_items',
+            'waf_woo_add_to_cart_rate_limit',
+            'waf_woo_scraping_protection',
+            'waf_woo_scraping_max_requests',
+            'waf_woo_scraping_lockout_duration',
             'waf_affiliate_shield_enabled',
             'waf_affiliate_max_clicks_min',
             'waf_affiliate_anti_injection',
@@ -777,9 +810,9 @@ final class SystemController extends AbstractApiController {
             'waf_affiliate_enum_max_ids_min',
             'waf_affiliate_self_referral_guard',
             'waf_affiliate_payout_abuse_guard',
-        ] as $aff_ui_key) {
-            if (isset($global_settings[$aff_ui_key])) {
-                $waf_settings[$aff_ui_key] = $global_settings[$aff_ui_key];
+        ] as $smart_sync_key) {
+            if (isset($global_settings[$smart_sync_key])) {
+                $waf_settings[$smart_sync_key] = $global_settings[$smart_sync_key];
             }
         }
 
@@ -1024,6 +1057,7 @@ final class SystemController extends AbstractApiController {
             'php_extension_gate'    => $php_extension_gate,
             'modular_vault_summary' => $modular_vault_summary,
             'modular_rules_summary' => $modular_rules_summary,
+            'smart_rules'           => $smart_rules_payload,
             'settings'              => $safe_settings,
         ], 200);
     }
@@ -1212,17 +1246,18 @@ final class SystemController extends AbstractApiController {
                     'waf_block_bad_bots', 'waf_rasp_enabled', 'waf_allow_seo_bots',
                     'waf_caf_block_inactive_plugins', 'waf_caf_lock_dormant_rest',
                     'waf_caf_strict_guest_admin_ajax', 'waf_ecommerce_safe_mode',
+                    'waf_forms_safe_mode', 'form_spam_protection_enabled',
+                    'waf_allow_page_builders', 'waf_allow_jetpack_xmlrpc', 'waf_allow_central_management',
+                    'waf_nextgen_checkout_skimmer_enabled', 'waf_nextgen_modern_api_enabled', 'waf_nextgen_graphql_block_introspection',
                     'waf_woo_carding_protection', 'waf_woo_coupon_protection',
-                    'waf_woo_registration_protection', 'waf_woo_cart_flood_protection',
-                    'waf_woo_scraping_protection',
+                    'waf_woo_registration_protection', 'waf_woo_reg_block_disposable_emails',
+                    'waf_woo_cart_flood_protection', 'waf_woo_scraping_protection',
                     'waf_affiliate_shield_enabled', 'waf_affiliate_anti_injection',
                     'waf_affiliate_reg_spam_protection', 'waf_affiliate_direct_link_armor',
                     'waf_affiliate_cookie_stuffing_armor', 'waf_affiliate_enum_protection',
                     'waf_affiliate_self_referral_guard', 'waf_affiliate_payout_abuse_guard',
                     'waf_affiliate_allow_dynamic_conversion_amount',
                     'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
-                    'waf_smart_rule_48', 'waf_smart_rule_49', 'waf_smart_rule_50',
-                    'waf_smart_rule_51', 'waf_smart_rule_52', 'waf_smart_rule_53', 'waf_smart_rule_54',
                 ];
                 foreach ($bool_waf_keys as $k) {
                     if (isset($fs[$k])) {
@@ -1231,17 +1266,23 @@ final class SystemController extends AbstractApiController {
                 }
 
                 $int_waf_keys = [
-                    'waf_max_404_per_minute'            => [5, 200],
-                    'waf_lockout_duration_mins'         => [1, 10080],
-                    'waf_woo_carding_max_attempts'      => [2, 50],
-                    'waf_woo_carding_max_declines'      => [1, 25],
-                    'waf_woo_coupon_max_failures'       => [3, 50],
-                    'waf_woo_cart_max_adds_per_min'     => [5, 300],
-                    'waf_woo_reg_max_per_hour'          => [1, 100],
-                    'waf_woo_scraping_max_reqs_per_min' => [10, 600],
-                    'waf_affiliate_max_clicks_min'      => [3, 300],
-                    'waf_affiliate_enum_max_ids_min'    => [3, 50],
-                    'cf_ddos_threshold'                 => [20, 5000],
+                    'waf_max_404_per_minute'             => [5, 200],
+                    'waf_lockout_duration_mins'          => [1, 10080],
+                    'waf_woo_checkout_max_attempts'      => [2, 20],
+                    'waf_woo_carding_lockout_duration'   => [5, 1440],
+                    'waf_woo_coupon_max_failures'        => [2, 30],
+                    'waf_woo_coupon_lockout_duration'    => [5, 1440],
+                    'waf_woo_reg_max_per_ip'             => [1, 20],
+                    'waf_woo_reg_window_hours'           => [1, 24],
+                    'waf_woo_max_cart_items'             => [5, 500],
+                    'waf_woo_add_to_cart_rate_limit'     => [3, 60],
+                    'waf_woo_scraping_max_requests'      => [10, 300],
+                    'waf_woo_scraping_lockout_duration'  => [5, 1440],
+                    'waf_nextgen_graphql_max_depth'      => [2, 20],
+                    'waf_nextgen_graphql_max_batch'      => [1, 50],
+                    'waf_affiliate_max_clicks_min'       => [3, 300],
+                    'waf_affiliate_enum_max_ids_min'     => [3, 50],
+                    'cf_ddos_threshold'                  => [20, 5000],
                 ];
                 foreach ($int_waf_keys as $k => $bounds) {
                     if (isset($fs[$k])) {

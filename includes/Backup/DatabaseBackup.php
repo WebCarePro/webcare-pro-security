@@ -23,9 +23,13 @@ class DatabaseBackup {
     }
 
     public function __construct() {
-        $uploads = wp_upload_dir();
-        $base = untrailingslashit($uploads['basedir']);
-        $this->backup_dir = $base . '/webcare-pro-security/.db-backups';
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('db-backups');
+            $this->backup_dir = $resolved['dir'];
+        } else {
+            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $this->backup_dir = wp_normalize_path($base . '/webcare-waf/db-backups');
+        }
 
         $this->ensure_directory();
     }
@@ -43,6 +47,11 @@ class DatabaseBackup {
      * Ensure the backup directory exists and is strictly blocked from public web access.
      */
     private function ensure_directory() {
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
+            return;
+        }
+
         global $wp_filesystem;
         if (empty($wp_filesystem)) {
             require_once ABSPATH . 'wp-admin/includes/file.php';
@@ -51,33 +60,31 @@ class DatabaseBackup {
 
         if (!is_dir($this->backup_dir)) {
             wp_mkdir_p($this->backup_dir);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($this->backup_dir, 0750);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($this->backup_dir, 0750);
 
-        if (is_dir($this->backup_dir) && !wp_is_writable($this->backup_dir)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($this->backup_dir, 0750);
-        }
-
-        // Lock with .htaccess
         $htaccess = $this->backup_dir . '/.htaccess';
         if (!file_exists($htaccess) && wp_is_writable($this->backup_dir)) {
             $rules = "# Block all public access to database backups\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($htaccess, 0600);
         }
 
-        // Lock with web.config (IIS)
         $web_config = $this->backup_dir . '/web.config';
         if (!file_exists($web_config) && wp_is_writable($this->backup_dir)) {
             $iis_rules = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <authorization>\n      <deny users=\"*\" />\n    </authorization>\n  </system.webServer>\n</configuration>\n";
             @file_put_contents($web_config, $iis_rules);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($web_config, 0600);
         }
 
-        // Lock with index.php
         $index = $this->backup_dir . '/index.php';
         if (!file_exists($index) && wp_is_writable($this->backup_dir)) {
             @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
         }
     }
 
@@ -297,6 +304,7 @@ class DatabaseBackup {
             ],
             'storage' => [
                 'backup_dir'          => $this->backup_dir,
+                'is_outside_docroot'  => class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager') ? \WebCareProScanner\Firewall\Core\WafVaultManager::is_path_outside_docroot($this->backup_dir) : false,
                 'is_writable'         => wp_is_writable($this->backup_dir),
                 'free_disk_bytes'     => $free_disk_bytes,
                 'free_disk_mb'        => $free_disk_mb,
@@ -335,6 +343,23 @@ class DatabaseBackup {
                 'message' => 'Backup vault directory is not writable. Check folder permissions: ' . $this->backup_dir,
                 'error'   => 'permission_denied',
             ];
+        }
+
+        // Fail closed before dumping plaintext/gzip SQL archives into a web-accessible directory without verified denial
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            $isolation = \WebCareProScanner\Firewall\Core\WafVaultManager::verify_directory_web_isolation($this->backup_dir);
+            if (empty($isolation['protected'])) {
+                return [
+                    'success' => false,
+                    'error'   => 'backup_storage_web_exposed',
+                    'reason'  => $isolation['reason'],
+                    'message' => sprintf(
+                        /* translators: %s: resolved backup storage directory path */
+                        __('Database backup aborted (fail-closed): storage directory (%s) is potentially web-accessible without verified HTTP denial. Define WEBCARE_WAF_STORAGE_DIR above webroot or configure Nginx `location ^~ /wp-content/webcare-waf/ { deny all; return 403; }`.', 'webcare-pro-security'),
+                        $this->backup_dir
+                    ),
+                ];
+            }
         }
 
         $preflight = $this->get_preflight_info();
@@ -428,6 +453,8 @@ class DatabaseBackup {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($filepath, 0600);
 
         // Lock file permissions strictly to 0600 to prevent shared hosting unauthorized reads
         global $wp_filesystem;

@@ -249,7 +249,7 @@ class ModernApiShield implements SecurityModuleInterface, WafEvaluatorInterface 
             if (trim($raw) !== '') {
                 $queries[] = trim($raw);
             }
-        } elseif (stripos($ct, 'application/json') !== false) {
+        } elseif (RequestContext::is_json_content_type($ct)) {
             $raw = class_exists($body_reader_class)
                 ? $body_reader_class::get_bounded_body()
                 : (string) @file_get_contents('php://input', false, null, 0, 262145);

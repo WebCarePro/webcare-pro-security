@@ -210,9 +210,10 @@ class UpgraderDeltaSentinel implements SecurityModuleInterface {
                 $fpath = wp_normalize_path($file->getPathname());
                 $files_scanned++;
 
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Targeted local PHP plugin AST inspection
-                $code = @file_get_contents($fpath);
-                if (!is_string($code) || $code === '') {
+                // Bounded streaming read (256 KB cap via fread loop — prevents TOCTOU race and OOM on large generated PHP assets)
+                $read_res = \WebCareProScanner\Core\StreamIoHelper::read_bounded_prefix($fpath, 262144);
+                $code     = empty($read_res['error']) ? $read_res['content'] : '';
+                if ($code === '') {
                     continue;
                 }
 

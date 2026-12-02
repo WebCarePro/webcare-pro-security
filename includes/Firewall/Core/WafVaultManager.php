@@ -564,4 +564,267 @@ final class WafVaultManager {
             'vault_dir'      => $dir,
         ];
     }
+
+    /**
+     * Resolve an isolated private storage subdirectory for WebCare Pro artifacts
+     * (server configs, DB backups, remediation snapshots).
+     * Never defaults to wp-content/uploads/.
+     *
+     * Priority:
+     * 1. Explicit WEBCARE_WAF_STORAGE_DIR (multisite-scoped if needed)
+     * 2. Above-webroot sibling directory ({dirname(ABSPATH)}/webcare-waf/{subdir}) when strictly outside
+     *    both ABSPATH & DOCUMENT_ROOT and creatable/writable within open_basedir
+     * 3. Hardened WP_CONTENT_DIR/webcare-waf/[sites/{id}/]{subdir}
+     *
+     * @param string $subdir Clean subdirectory name (e.g. 'server-configs', 'db-backups', 'remediation-backups').
+     * @return array{dir: string, outside_docroot: bool, source: string}
+     */
+    public static function resolve_isolated_subdir(string $subdir): array {
+        $clean_sub = preg_replace('/[^a-zA-Z0-9_\-]/', '', $subdir) ?: 'vault';
+        $site_suffix = '';
+        if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
+            $blog_id = (int) get_current_blog_id();
+            if ($blog_id > 1) {
+                $site_suffix = '/sites/' . $blog_id;
+            }
+        }
+
+        // 1. Explicit operator constant
+        if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
+            $base = rtrim(wp_normalize_path(WEBCARE_WAF_STORAGE_DIR), '/\\') . $site_suffix;
+            $dir  = wp_normalize_path($base . '/' . $clean_sub);
+            return [
+                'dir'             => $dir,
+                'outside_docroot' => self::is_path_outside_docroot($dir),
+                'source'          => 'constant',
+            ];
+        }
+
+        // 2. Above-webroot sibling directory when writable and strictly outside ABSPATH & DOCUMENT_ROOT
+        $abspath_clean = defined('ABSPATH') ? rtrim(str_replace('\\', '/', (string) ABSPATH), '/') : '';
+        if ($abspath_clean !== '') {
+            $parent = rtrim(str_replace('\\', '/', dirname($abspath_clean)), '/');
+            $above_base = ($parent === '' || $parent === '.' || $parent === '/')
+                ? '/var/webcare-waf'
+                : $parent . '/webcare-waf';
+            $above_dir = wp_normalize_path($above_base . $site_suffix . '/' . $clean_sub);
+            if (self::is_path_outside_docroot($above_dir) && self::can_create_or_write_dir($above_base)) {
+                return [
+                    'dir'             => $above_dir,
+                    'outside_docroot' => true,
+                    'source'          => 'above_webroot',
+                ];
+            }
+        }
+
+        // 3. Fallback under WP_CONTENT_DIR/webcare-waf (outside uploads/)
+        $content_dir = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : (rtrim($abspath_clean, '/') . '/wp-content');
+        $fallback_dir = wp_normalize_path(rtrim(str_replace('\\', '/', $content_dir), '/') . '/webcare-waf' . $site_suffix . '/' . $clean_sub);
+        return [
+            'dir'             => $fallback_dir,
+            'outside_docroot' => self::is_path_outside_docroot($fallback_dir),
+            'source'          => 'wp_content_waf',
+        ];
+    }
+
+    /**
+     * Check whether a candidate filesystem path lies strictly outside ABSPATH and $_SERVER['DOCUMENT_ROOT'].
+     */
+    public static function is_path_outside_docroot(string $target_dir): bool {
+        $real_dir = @realpath($target_dir) ?: $target_dir;
+        $norm_dir = rtrim(str_replace('\\', '/', $real_dir), '/');
+        if ($norm_dir === '') {
+            return false;
+        }
+
+        $roots = [];
+        if (defined('ABSPATH')) {
+            $real_abspath = @realpath((string) ABSPATH) ?: (string) ABSPATH;
+            $roots[] = rtrim(str_replace('\\', '/', $real_abspath), '/');
+        }
+        if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
+            // Note: $_SERVER['DOCUMENT_ROOT'] on Windows/IIS uses native backslashes; normalize before wp_unslash so realpath() never corrupts drive paths.
+            $raw_doc = sanitize_text_field(str_replace('\\', '/', (string) $_SERVER['DOCUMENT_ROOT']));
+            $real_doc = @realpath($raw_doc) ?: $raw_doc;
+            if ($real_doc !== '') {
+                $roots[] = rtrim(str_replace('\\', '/', $real_doc), '/');
+            }
+        }
+        if (empty($roots)) {
+            return false;
+        }
+
+        $is_windows = DIRECTORY_SEPARATOR === '\\';
+        foreach (array_unique($roots) as $root) {
+            if ($root === '') {
+                continue;
+            }
+            $cmp_dir  = $is_windows ? strtolower($norm_dir) : $norm_dir;
+            $cmp_root = $is_windows ? strtolower($root) : $root;
+            if ($cmp_dir === $cmp_root || str_starts_with($cmp_dir . '/', $cmp_root . '/')) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Verify whether a directory exists (or its parent exists) and is writable within open_basedir.
+     */
+    private static function can_create_or_write_dir(string $dir): bool {
+        $probe = is_dir($dir) ? $dir : dirname(rtrim(str_replace('\\', '/', $dir), '/'));
+        if ($probe === '' || $probe === '.') {
+            return false;
+        }
+        $open_basedir = (string) ini_get('open_basedir');
+        if ($open_basedir !== '') {
+            $sep     = DIRECTORY_SEPARATOR === '\\' ? ';' : ':';
+            $allowed = false;
+            $norm_p  = wp_normalize_path(@realpath($probe) ?: $probe);
+            foreach (explode($sep, $open_basedir) as $base) {
+                $base = trim($base);
+                if ($base === '') {
+                    continue;
+                }
+                $norm_b = rtrim(wp_normalize_path(@realpath($base) ?: $base), '/');
+                if ($norm_b !== '' && ($norm_p === $norm_b || str_starts_with($norm_p . '/', $norm_b . '/'))) {
+                    $allowed = true;
+                    break;
+                }
+            }
+            if (!$allowed) {
+                return false;
+            }
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+        return @is_dir($probe) && (function_exists('wp_is_writable') ? @wp_is_writable($probe) : @is_writable($probe));
+    }
+
+    /**
+     * Create and lock down a private WebCare storage directory (.htaccess, web.config, index.php, 0750/0600).
+     */
+    public static function ensure_subdir_secured(string $dir): bool {
+        $dir = wp_normalize_path(untrailingslashit($dir));
+        if ($dir === '') {
+            return false;
+        }
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        if (!is_dir($dir)) {
+            wp_mkdir_p($dir);
+        }
+        @chmod($dir, 0750);
+        // phpcs:enable
+
+        if (!is_dir($dir) || !wp_is_writable($dir)) {
+            return false;
+        }
+
+        self::ensure_vault_secured($dir);
+        return true;
+    }
+
+    /**
+     * Verify whether a sensitive storage directory is isolated from public HTTP downloads.
+     * Fails closed if files inside webroot return HTTP 200 or run on unverified Nginx/Caddy without deny rules.
+     *
+     * @return array{protected: bool, outside_docroot: bool, http_status: ?int, reason: string}
+     */
+    public static function verify_directory_web_isolation(string $dir): array {
+        if (self::is_path_outside_docroot($dir)) {
+            return [
+                'protected'       => true,
+                'outside_docroot' => true,
+                'http_status'     => null,
+                'reason'          => 'outside_docroot',
+            ];
+        }
+
+        $real_dir = wp_normalize_path(@realpath($dir) ?: $dir);
+        $roots    = [];
+        if (defined('ABSPATH')) {
+            $roots[] = rtrim(wp_normalize_path(@realpath((string) ABSPATH) ?: (string) ABSPATH), '/');
+        }
+        if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
+            $raw_doc_str = sanitize_text_field(str_replace('\\', '/', (string) $_SERVER['DOCUMENT_ROOT']));
+            $roots[] = rtrim(wp_normalize_path(@realpath($raw_doc_str) ?: $raw_doc_str), '/');
+        }
+
+        $rel_path = '';
+        $is_windows = DIRECTORY_SEPARATOR === '\\';
+        foreach (array_unique(array_filter($roots)) as $root) {
+            $cmp_dir  = $is_windows ? strtolower($real_dir) : $real_dir;
+            $cmp_root = $is_windows ? strtolower($root) : $root;
+            if ($rel_path === '' && str_starts_with($cmp_dir . '/', $cmp_root . '/')) {
+                $rel_path = ltrim(substr($real_dir, strlen($root)), '/');
+            }
+        }
+
+        $can_http_probe = $rel_path !== ''
+            && function_exists('home_url')
+            && function_exists('wp_safe_remote_get')
+            && (PHP_SAPI !== 'cli' || (function_exists('has_filter') && has_filter('pre_http_request')) || !empty($GLOBALS['wp_mock_http_callback']));
+
+        if ($can_http_probe) {
+            $probe_name = '.wcp-isolation-probe-' . bin2hex(random_bytes(6)) . '.sql';
+            $probe_file = rtrim($real_dir, '/') . '/' . $probe_name;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            @file_put_contents($probe_file, "-- WebCare Isolation Check\n");
+            try {
+                $probe_url = rtrim((string) home_url('/'), '/') . '/' . $rel_path . '/' . $probe_name;
+                $res = wp_safe_remote_get($probe_url, [
+                    'timeout'     => 3,
+                    'redirection' => 0,
+                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core loopback SSL filter
+                    'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                    'user-agent'  => 'WEBCARE-Isolation-Probe/1.0',
+                ]);
+                if ($res && !is_wp_error($res)) {
+                    $code = (int) wp_remote_retrieve_response_code($res);
+                    if (in_array($code, [401, 403, 404], true)) {
+                        return [
+                            'protected'       => true,
+                            'outside_docroot' => false,
+                            'http_status'     => $code,
+                            'reason'          => 'http_denied_verified',
+                        ];
+                    }
+                    if ($code === 200) {
+                        return [
+                            'protected'       => false,
+                            'outside_docroot' => false,
+                            'http_status'     => 200,
+                            'reason'          => 'http_200_exposed',
+                        ];
+                    }
+                }
+            } finally {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($probe_file);
+                } elseif (file_exists($probe_file)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($probe_file);
+                }
+            }
+        }
+
+        // Without live HTTP denial confirmation inside webroot, fail closed on Nginx/Caddy (ignores .htaccess)
+        $software = isset($_SERVER['SERVER_SOFTWARE']) ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE']))) : '';
+        if (str_contains($software, 'nginx') || str_contains($software, 'caddy')) {
+            return [
+                'protected'       => false,
+                'outside_docroot' => false,
+                'http_status'     => null,
+                'reason'          => 'nginx_unverified_webroot',
+            ];
+        }
+
+        $htaccess_file = rtrim($real_dir, '/') . '/.htaccess';
+        $has_deny      = file_exists($htaccess_file) && str_contains((string) @file_get_contents($htaccess_file), 'Require all denied');
+        return [
+            'protected'       => $has_deny,
+            'outside_docroot' => false,
+            'http_status'     => null,
+            'reason'          => $has_deny ? 'htaccess_guarded' : 'missing_directory_guard',
+        ];
+    }
 }

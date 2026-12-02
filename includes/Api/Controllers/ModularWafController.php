@@ -2161,23 +2161,20 @@ final class ModularWafController extends AbstractApiController {
             }
         }
 
-        // 3. Parse Pre-Boot Micro-WAF Fail2ban log tail for MOD-* events (masking raw IPs)
+        // 3. Parse Pre-Boot Micro-WAF Fail2ban log tail for MOD-* events (bounded O(1)-memory tail read + IP masking)
         $preboot_mod_lines = [];
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
             $f2b_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_fail2ban_log_path();
             if ($f2b_path && file_exists($f2b_path) && is_readable($f2b_path)) {
-                $lines = @file($f2b_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-                if (is_array($lines)) {
-                    $tail = array_slice($lines, -200);
-                    foreach (array_reverse($tail) as $line) {
-                        if (str_contains($line, 'MOD-')) {
-                            $masked = preg_replace_callback('/\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-fA-F:]{6,39}/', static function ($m) use ($hash_ip) {
-                                return 'iphash:' . $hash_ip($m[0]);
-                            }, $line);
-                            $preboot_mod_lines[] = $masked;
-                            if (count($preboot_mod_lines) >= 50) {
-                                break;
-                            }
+                $tail = \WebCareProScanner\Core\StreamIoHelper::read_last_lines($f2b_path, 200, 262144);
+                foreach (array_reverse($tail) as $line) {
+                    if (str_contains($line, 'MOD-')) {
+                        $masked = preg_replace_callback('/\b(?:\d{1,3}\.){3}\d{1,3}\b|[0-9a-fA-F:]{6,39}/', static function ($m) use ($hash_ip) {
+                            return 'iphash:' . $hash_ip($m[0]);
+                        }, $line);
+                        $preboot_mod_lines[] = $masked;
+                        if (count($preboot_mod_lines) >= 50) {
+                            break;
                         }
                     }
                 }

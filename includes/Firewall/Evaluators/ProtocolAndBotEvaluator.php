@@ -93,6 +93,22 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
+        // Auth array type-confusion coverage for Commerce (?wc-ajax=...) and Membership (/my-account/) login routes
+        // where AuthAndAjaxSurfaceEvaluator is not scheduled directly
+        if (class_exists(AuthAndAjaxSurfaceEvaluator::class)
+            && (!empty($ctx->queryParams) || !empty($ctx->formParams) || !empty($_GET) || !empty($_POST))
+        ) {
+            $route_class = \WebCareProScanner\Core\RouteClassifier::classify(
+                !empty($ctx->server) ? $ctx->server : ['REQUEST_METHOD' => $method, 'REQUEST_URI' => $request_uri]
+            );
+            if (!in_array($route_class, [RouteClass::AuthLogin, RouteClass::AdminAjax, RouteClass::AdminUi], true)) {
+                $verdict_auth_confusion = AuthAndAjaxSurfaceEvaluator::evaluate_auth_type_confusion($ctx, $request_uri);
+                if ($verdict_auth_confusion !== null) {
+                    return $verdict_auth_confusion;
+                }
+            }
+        }
+
         // IP allowlist check
         $whitelist_ctx = AllowlistManager::check_ip_whitelist_context($client_ip, $settings);
         if ($whitelist_ctx['is_whitelisted']) {
@@ -332,7 +348,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
             if (preg_match('#/wp-content/plugins/([a-zA-Z0-9_.-]+)/#i', $decoded_check_uri, $plugin_matches)) {
                 $target_slug = strtolower($plugin_matches[1]);
-                $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', get_option('webcare_caf_stack_snapshot'));
+                $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', []);
                 $inactive_plugins = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_plugins']) ? array_keys($cached_snapshot['inactive_plugins']) : [];
 
                 if (in_array($target_slug, $inactive_plugins, true)) {
@@ -352,7 +368,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 }
             } elseif (preg_match('#/wp-content/themes/([a-zA-Z0-9_.-]+)/#i', $decoded_check_uri, $theme_matches)) {
                 $target_theme = strtolower($theme_matches[1]);
-                $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', get_option('webcare_caf_stack_snapshot'));
+                $cached_snapshot = get_option('webcareproscan_caf_stack_snapshot', []);
                 $inactive_themes = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_themes']) ? array_keys($cached_snapshot['inactive_themes']) : [];
 
                 if (in_array($target_theme, $inactive_themes, true)) {

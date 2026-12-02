@@ -153,39 +153,37 @@ class CorrelationEngine {
             }
         }
 
-        // Fact Source B: Recent Daily Partitioned WAF Logs (from WafFileLogger)
-        $upload_dir = wp_upload_dir();
-        $waf_dir = $upload_dir['basedir'] . '/webcare-pro-security/waf-logs';
+        // Fact Source B: Recent Daily Partitioned WAF Logs (via WafFileLogger isolated vault + bounded tail read)
+        $waf_dir = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
+            ? \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir()
+            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf/logs');
         if (is_dir($waf_dir)) {
-            $today_log = $waf_dir . '/' . strtolower(gmdate('F-j-Y')) . '-waf-logs.json';
+            $today_log = rtrim($waf_dir, '/\\') . '/' . strtolower(gmdate('F-j-Y')) . '-waf-logs.json';
             if (file_exists($today_log)) {
-                $lines = file($today_log, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-                if (is_array($lines)) {
-                    $recent_lines = array_slice($lines, -40);
-                    foreach ($recent_lines as $idx => $line) {
-                        $entry = json_decode($line, true);
-                        if (!is_array($entry)) {
-                            continue;
-                        }
-                        $facts[] = [
-                            'fact_id'      => 'fact-waf-' . ($entry['id'] ?? $idx),
-                            'timestamp'    => $entry['timestamp'] ?? time(),
-                            'source'       => 'firewall',
-                            'subsystem'    => 'waf_file_logger',
-                            'event_type'   => $entry['category'] ?? 'WAF_INTERCEPT',
-                            'severity'     => in_array($entry['category'] ?? '', ['RCE', 'SQLI', 'AUTH_BYPASS'], true) ? 'critical' : 'high',
-                            'target'       => $entry['uri'] ?? '/',
-                            'client_ip'    => $entry['ip'] ?? '0.0.0.0',
-                            'detail'       => sprintf(
-                                /* translators: 1: HTTP Method, 2: Target URI, 3: Rule Name */
-                                __('WAF blocked %1$s request to %2$s via rule %3$s', 'webcare-pro-security'),
-                                $entry['method'] ?? 'GET',
-                                $entry['uri'] ?? '/',
-                                $entry['rule_name'] ?? 'WAF Rule'
-                            ),
-                            'evidence'     => $entry['payload_sample'] ?? '',
-                        ];
+                $recent_lines = \WebCareProScanner\Core\StreamIoHelper::read_last_lines($today_log, 40, 131072);
+                foreach ($recent_lines as $idx => $line) {
+                    $entry = json_decode($line, true);
+                    if (!is_array($entry)) {
+                        continue;
                     }
+                    $facts[] = [
+                        'fact_id'      => 'fact-waf-' . ($entry['id'] ?? $idx),
+                        'timestamp'    => $entry['timestamp'] ?? time(),
+                        'source'       => 'firewall',
+                        'subsystem'    => 'waf_file_logger',
+                        'event_type'   => $entry['category'] ?? 'WAF_INTERCEPT',
+                        'severity'     => in_array($entry['category'] ?? '', ['RCE', 'SQLI', 'AUTH_BYPASS'], true) ? 'critical' : 'high',
+                        'target'       => $entry['uri'] ?? '/',
+                        'client_ip'    => $entry['ip'] ?? '0.0.0.0',
+                        'detail'       => sprintf(
+                            /* translators: 1: HTTP Method, 2: Target URI, 3: Rule Name */
+                            __('WAF blocked %1$s request to %2$s via rule %3$s', 'webcare-pro-security'),
+                            $entry['method'] ?? 'GET',
+                            $entry['uri'] ?? '/',
+                            $entry['rule_name'] ?? 'WAF Rule'
+                        ),
+                        'evidence'     => $entry['payload_sample'] ?? '',
+                    ];
                 }
             }
         }

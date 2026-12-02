@@ -374,78 +374,71 @@ class WebCareActivityLogger {
         $total_matched = 0;
 
         foreach ($files as $file_path) {
-            $lines = @file($file_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-            if (empty($lines)) {
-                continue;
-            }
+            \WebCareProScanner\Core\StreamIoHelper::reverse_iterate_lines(
+                $file_path,
+                static function (string $line) use ($category, $severity, $actor_type, $search, $offset, $limit, &$matched_records, &$total_matched): bool {
+                    if (strpos($line, '<?php') === 0) {
+                        return true;
+                    }
 
-            // Reverse lines in partition to process newest first
-            $lines = array_reverse($lines);
+                    $envelope = json_decode($line, true);
+                    if (!is_array($envelope) || !isset($envelope['c'])) {
+                        return true;
+                    }
 
-            foreach ($lines as $line) {
-                $line = trim($line);
-                if (empty($line) || strpos($line, '<?php') === 0) {
-                    continue;
-                }
+                    try {
+                        $record = ActivityHashChain::decrypt_envelope($envelope);
+                    } catch (\Throwable $e) {
+                        return true;
+                    }
 
-                $envelope = json_decode($line, true);
-                if (!is_array($envelope) || !isset($envelope['c'])) {
-                    continue;
-                }
+                    // Filter Category
+                    if ($category) {
+                        $rec_cat = $record['category'] ?? '';
+                        $matches_cat = ($rec_cat === $category);
 
-                try {
-                    $record = ActivityHashChain::decrypt_envelope($envelope);
-                } catch (\Throwable $e) {
-                    continue;
-                }
-
-                // Filter Category
-                if ($category) {
-                    $rec_cat = $record['category'] ?? '';
-                    $matches_cat = ($rec_cat === $category);
-
-                    // Dual-matching: If filtering for 'firewall', also include legacy records whose diff touches waf_ keys
-                    if (!$matches_cat && $category === 'firewall' && !empty($record['details']['diff'])) {
-                        foreach (array_keys($record['details']['diff']) as $diff_k) {
-                            if (strpos($diff_k, 'waf_') === 0 || strpos($diff_k, 'threat_intel_') === 0 || strpos($diff_k, 'cloudflare_') === 0) {
-                                $matches_cat = true;
-                                break;
+                        if (!$matches_cat && $category === 'firewall' && !empty($record['details']['diff'])) {
+                            foreach (array_keys($record['details']['diff']) as $diff_k) {
+                                if (strpos($diff_k, 'waf_') === 0 || strpos($diff_k, 'threat_intel_') === 0 || strpos($diff_k, 'cloudflare_') === 0) {
+                                    $matches_cat = true;
+                                    break;
+                                }
                             }
+                        }
+
+                        if (!$matches_cat) {
+                            return true;
                         }
                     }
 
-                    if (!$matches_cat) {
-                        continue;
+                    // Filter Severity
+                    if ($severity && ($record['severity'] ?? '') !== $severity) {
+                        return true;
                     }
-                }
 
-                // Filter Severity
-                if ($severity && ($record['severity'] ?? '') !== $severity) {
-                    continue;
-                }
-
-                // Filter Actor Type
-                if ($actor_type) {
-                    $rec_actor_type = $record['actor']['type'] ?? '';
-                    if ($rec_actor_type !== $actor_type) {
-                        continue;
+                    // Filter Actor Type
+                    if ($actor_type) {
+                        $rec_actor_type = $record['actor']['type'] ?? '';
+                        if ($rec_actor_type !== $actor_type) {
+                            return true;
+                        }
                     }
-                }
 
-                // Filter Search
-                if ($search) {
-                    $json_searchable = strtolower(json_encode($record));
-                    if (strpos($json_searchable, $search) === false) {
-                        continue;
+                    // Filter Search
+                    if ($search) {
+                        $json_searchable = strtolower((string) json_encode($record));
+                        if (strpos($json_searchable, $search) === false) {
+                            return true;
+                        }
                     }
-                }
 
-                // This record matches all criteria
-                if ($total_matched >= $offset && count($matched_records) < $limit) {
-                    $matched_records[] = ActivityHumanizer::humanize_record($record);
+                    if ($total_matched >= $offset && count($matched_records) < $limit) {
+                        $matched_records[] = ActivityHumanizer::humanize_record($record);
+                    }
+                    $total_matched++;
+                    return true;
                 }
-                $total_matched++;
-            }
+            );
         }
 
         $total_pages = $total_matched > 0 ? (int) ceil($total_matched / $limit) : 0;
@@ -547,99 +540,101 @@ class WebCareActivityLogger {
         }
 
         $total_checked = 0;
+        $tamper_result = null;
 
         foreach ($files as $file_path) {
             $filename = basename($file_path);
-            $lines = @file($file_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-            if (empty($lines)) {
-                continue;
-            }
+            \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
+                $file_path,
+                static function (string $line, int $line_idx) use ($filename, &$expected_seq, &$expected_prev_hash, &$total_checked, &$tamper_result): bool {
+                    if (strpos($line, '<?php') === 0) {
+                        return true;
+                    }
 
-            foreach ($lines as $line_idx => $line) {
-                $line = trim($line);
-                if (empty($line) || strpos($line, '<?php') === 0) {
-                    continue;
+                    $envelope = json_decode($line, true);
+                    if (!is_array($envelope)) {
+                        ActivityTamperNotifier::trigger('tampering_detected', [
+                            'file'   => $filename,
+                            'line'   => $line_idx,
+                            'reason' => 'Malformed JSON envelope',
+                            'seq'    => $expected_seq,
+                        ]);
+                        $tamper_result = [
+                            'broken_at_seq' => $expected_seq,
+                            'details'       => 'Corrupted envelope line in ' . $filename . ' at line ' . $line_idx,
+                            'status'        => 'tampering_detected',
+                        ];
+                        return false;
+                    }
+
+                    try {
+                        $payload = ActivityHashChain::decrypt_envelope($envelope);
+                    } catch (\Throwable $e) {
+                        ActivityTamperNotifier::trigger('tampering_detected', [
+                            'file'   => $filename,
+                            'line'   => $line_idx,
+                            'reason' => $e->getMessage(),
+                            'seq'    => $envelope['seq'] ?? $expected_seq,
+                        ]);
+                        $tamper_result = [
+                            'broken_at_seq' => $envelope['seq'] ?? $expected_seq,
+                            'details'       => 'Cryptographic verification failed: ' . $e->getMessage(),
+                            'status'        => 'tampering_detected',
+                        ];
+                        return false;
+                    }
+
+                    if ($payload['seq'] !== $expected_seq) {
+                        ActivityTamperNotifier::trigger('incomplete_history', [
+                            'file'   => $filename,
+                            'reason' => sprintf('Sequence gap: expected %d, got %d', $expected_seq, $payload['seq']),
+                            'seq'    => $expected_seq,
+                        ]);
+                        $tamper_result = [
+                            'broken_at_seq' => $expected_seq,
+                            'details'       => sprintf('Sequence gap detected: expected %d but found %d', $expected_seq, $payload['seq']),
+                            'status'        => 'incomplete_history',
+                        ];
+                        return false;
+                    }
+
+                    if ($payload['prev_hash'] !== $expected_prev_hash) {
+                        ActivityTamperNotifier::trigger('tampering_detected', [
+                            'file'   => $filename,
+                            'reason' => 'Previous record hash mismatch',
+                            'seq'    => $expected_seq,
+                        ]);
+                        $tamper_result = [
+                            'broken_at_seq' => $expected_seq,
+                            'details'       => 'Previous hash link broken at sequence ' . $expected_seq,
+                            'status'        => 'tampering_detected',
+                        ];
+                        return false;
+                    }
+
+                    $calculated_hash = ActivityHashChain::compute_record_hash($expected_prev_hash, $payload);
+                    if ($calculated_hash !== $envelope['h']) {
+                        ActivityTamperNotifier::trigger('tampering_detected', [
+                            'file'   => $filename,
+                            'reason' => 'Calculated payload hash does not match stored hash',
+                            'seq'    => $expected_seq,
+                        ]);
+                        $tamper_result = [
+                            'broken_at_seq' => $expected_seq,
+                            'details'       => 'Record hash mismatch at sequence ' . $expected_seq,
+                            'status'        => 'tampering_detected',
+                        ];
+                        return false;
+                    }
+
+                    $expected_prev_hash = $envelope['h'];
+                    $expected_seq++;
+                    $total_checked++;
+                    return true;
                 }
-
-                $envelope = json_decode($line, true);
-                if (!is_array($envelope)) {
-                    ActivityTamperNotifier::trigger('tampering_detected', [
-                        'file'   => $filename,
-                        'line'   => $line_idx + 1,
-                        'reason' => 'Malformed JSON envelope',
-                        'seq'    => $expected_seq,
-                    ]);
-                    return [
-                        'broken_at_seq' => $expected_seq,
-                        'details'       => 'Corrupted envelope line in ' . $filename . ' at line ' . ($line_idx + 1),
-                        'status'        => 'tampering_detected',
-                    ];
-                }
-
-                // Verify Decryption & GCM Authentication Tag
-                try {
-                    $payload = ActivityHashChain::decrypt_envelope($envelope);
-                } catch (\Throwable $e) {
-                    ActivityTamperNotifier::trigger('tampering_detected', [
-                        'file'   => $filename,
-                        'line'   => $line_idx + 1,
-                        'reason' => $e->getMessage(),
-                        'seq'    => $envelope['seq'] ?? $expected_seq,
-                    ]);
-                    return [
-                        'broken_at_seq' => $envelope['seq'] ?? $expected_seq,
-                        'details'       => 'Cryptographic verification failed: ' . $e->getMessage(),
-                        'status'        => 'tampering_detected',
-                    ];
-                }
-
-                // Verify Monotonic Sequence
-                if ($payload['seq'] !== $expected_seq) {
-                    ActivityTamperNotifier::trigger('incomplete_history', [
-                        'file'   => $filename,
-                        'reason' => sprintf('Sequence gap: expected %d, got %d', $expected_seq, $payload['seq']),
-                        'seq'    => $expected_seq,
-                    ]);
-                    return [
-                        'broken_at_seq' => $expected_seq,
-                        'details'       => sprintf('Sequence gap detected: expected %d but found %d', $expected_seq, $payload['seq']),
-                        'status'        => 'incomplete_history',
-                    ];
-                }
-
-                // Verify Previous Hash Link
-                if ($payload['prev_hash'] !== $expected_prev_hash) {
-                    ActivityTamperNotifier::trigger('tampering_detected', [
-                        'file'   => $filename,
-                        'reason' => 'Previous record hash mismatch',
-                        'seq'    => $expected_seq,
-                    ]);
-                    return [
-                        'broken_at_seq' => $expected_seq,
-                        'details'       => 'Previous hash link broken at sequence ' . $expected_seq,
-                        'status'        => 'tampering_detected',
-                    ];
-                }
-
-                // Recalculate record hash
-                $calculated_hash = ActivityHashChain::compute_record_hash($expected_prev_hash, $payload);
-                if ($calculated_hash !== $envelope['h']) {
-                    ActivityTamperNotifier::trigger('tampering_detected', [
-                        'file'   => $filename,
-                        'reason' => 'Calculated payload hash does not match stored hash',
-                        'seq'    => $expected_seq,
-                    ]);
-                    return [
-                        'broken_at_seq' => $expected_seq,
-                        'details'       => 'Record hash mismatch at sequence ' . $expected_seq,
-                        'status'        => 'tampering_detected',
-                    ];
-                }
-
-                // Advance chain state
-                $expected_prev_hash = $envelope['h'];
-                $expected_seq++;
-                $total_checked++;
+            );
+            if ($tamper_result !== null) {
+                return $tamper_result;
             }
         }
 

@@ -16,6 +16,7 @@ import {
   Link2
 } from 'lucide-react';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
+import { DetectedSmartRulesPanel } from '../../shared/DetectedSmartRulesPanel';
 
 interface Step05Props {
   archetype: string;
@@ -127,16 +128,6 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
       title: 'Strict Guest Admin-AJAX Policy',
       desc: 'Protects /wp-admin/admin-ajax.php from unauthenticated SQLi and SSRF exploitation.'
     }
-  ];
-
-  const smartRules = [
-    { id: '#48', name: 'W3TC CacheShell RCE', tag: 'CVE-2026-W3TC' },
-    { id: '#49', name: 'LiteSpeed Cache Crawler Priv-Esc', tag: 'CVE-2026-LSCACHE' },
-    { id: '#50', name: 'Bricks Builder Render RCE', tag: 'CVE-2026-BRICKS' },
-    { id: '#51', name: 'WP Mail SMTP / Post SMTP Takeover', tag: 'CVE-2026-MAIL-AUTH' },
-    { id: '#52', name: 'LLM AI Prompt Injection Shield', tag: 'AI-INJECTION' },
-    { id: '#53', name: 'WPGraphQL Introspection DoS', tag: 'GRAPHQL-DOS' },
-    { id: '#54', name: 'Store API Batch SKU Harvesting', tag: 'WC-BATCH-DOS' },
   ];
 
   return (
@@ -270,40 +261,14 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
         </div>
       </div>
 
-      {/* 2026 Smart Rules (#48 - #54) Matrix */}
-      <div style={{ padding: '16px 20px', borderRadius: '12px', background: 'var(--webcare-bg-elevated, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
-          <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-            2026 High-Severity Smart Rules (#48 – #54 Active)
-          </div>
-          <span style={{ fontSize: '11px', fontWeight: 700, color: '#059669', background: 'rgba(16, 185, 129, 0.1)', padding: '2px 8px', borderRadius: '8px' }}>
-            7 Rules Armed
-          </span>
-        </div>
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '8px' }}>
-          {smartRules.map((r) => (
-            <div
-              key={r.id}
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: '8px',
-                padding: '8px 10px',
-                borderRadius: '6px',
-                background: 'var(--webcare-bg-panel, #ffffff)',
-                border: '1px solid var(--webcare-border, #cbd5e1)',
-                fontSize: '11px'
-              }}
-            >
-              <span style={{ fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>{r.id}</span>
-              <span style={{ fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)', flex: 1 }}>{r.name}</span>
-              <span style={{ fontSize: '9px', fontWeight: 700, color: '#64748b', background: 'var(--webcare-bg-elevated, #f1f5f9)', padding: '1px 5px', borderRadius: '4px' }}>
-                {r.tag}
-              </span>
-            </div>
-          ))}
-        </div>
-      </div>
+      {/* Live Detected Ecosystem Smart Rules (4-Class Catalog Parity) */}
+      <DetectedSmartRulesPanel
+        smartRulesPayload={status?.smart_rules}
+        wafSettings={wafAdvanced}
+        onToggleRule={(settingKey, nextVal) =>
+          setWafAdvanced((prev: any) => ({ ...prev, [settingKey]: nextVal }))
+        }
+      />
 
       {/* Form Anti-Spam & Honeypot Shield (Only shown when a form plugin is installed) */}
       {isFormsDetected && (
@@ -626,7 +591,8 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
         </div>
       )}
 
-      {/* Developer Deep Dive: Fine-Tuning WooCommerce Sliders */}
+      {/* Developer Deep Dive: Fine-Tuning Canonical WooCommerce Sliders */}
+      {isWooDetected && (
       <DeveloperDeepDive
         title="Developer Controls: WooCommerce Attack Velocity Sliders"
         badge="SettingsManager::waf_settings"
@@ -635,18 +601,18 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
               <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Max Carding Attempts (waf_woo_carding_max_attempts):
+                Max Checkout Attempts (waf_woo_checkout_max_attempts):
               </label>
               <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
-                {wafAdvanced.waf_woo_carding_max_attempts || 5}
+                {wafAdvanced.waf_woo_checkout_max_attempts ?? 3}
               </span>
             </div>
             <input
               type="range"
               min={2}
-              max={15}
-              value={wafAdvanced.waf_woo_carding_max_attempts || 5}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_carding_max_attempts: parseInt(e.target.value, 10) }))}
+              max={20}
+              value={wafAdvanced.waf_woo_checkout_max_attempts ?? 3}
+              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_checkout_max_attempts: parseInt(e.target.value, 10) }))}
               style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
             />
           </div>
@@ -657,14 +623,14 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
                 Coupon Failure Cap (waf_woo_coupon_max_failures):
               </label>
               <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
-                {wafAdvanced.waf_woo_coupon_max_failures || 8} (+4 shopper)
+                {wafAdvanced.waf_woo_coupon_max_failures ?? 8} (+4 shopper)
               </span>
             </div>
             <input
               type="range"
-              min={3}
-              max={25}
-              value={wafAdvanced.waf_woo_coupon_max_failures || 8}
+              min={2}
+              max={30}
+              value={wafAdvanced.waf_woo_coupon_max_failures ?? 8}
               onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_coupon_max_failures: parseInt(e.target.value, 10) }))}
               style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
             />
@@ -673,18 +639,18 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
               <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Cart Additions / Min (waf_woo_cart_max_adds_per_min):
+                Add-to-Cart Rate / Min (waf_woo_add_to_cart_rate_limit):
               </label>
               <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
-                {wafAdvanced.waf_woo_cart_max_adds_per_min || 35}
+                {wafAdvanced.waf_woo_add_to_cart_rate_limit ?? 15}
               </span>
             </div>
             <input
               type="range"
-              min={10}
-              max={120}
-              value={wafAdvanced.waf_woo_cart_max_adds_per_min || 35}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_cart_max_adds_per_min: parseInt(e.target.value, 10) }))}
+              min={3}
+              max={60}
+              value={wafAdvanced.waf_woo_add_to_cart_rate_limit ?? 15}
+              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_add_to_cart_rate_limit: parseInt(e.target.value, 10) }))}
               style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
             />
           </div>
@@ -692,23 +658,24 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
               <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Catalog Scraping / Min (waf_woo_scraping_max_reqs_per_min):
+                Catalog Scraping / Min (waf_woo_scraping_max_requests):
               </label>
               <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
-                {wafAdvanced.waf_woo_scraping_max_reqs_per_min || 60}
+                {wafAdvanced.waf_woo_scraping_max_requests ?? 60}
               </span>
             </div>
             <input
               type="range"
-              min={20}
-              max={200}
-              value={wafAdvanced.waf_woo_scraping_max_reqs_per_min || 60}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_scraping_max_reqs_per_min: parseInt(e.target.value, 10) }))}
+              min={10}
+              max={300}
+              value={wafAdvanced.waf_woo_scraping_max_requests ?? 60}
+              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, waf_woo_scraping_max_requests: parseInt(e.target.value, 10) }))}
               style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
             />
           </div>
         </div>
       </DeveloperDeepDive>
+      )}
     </div>
   );
 };

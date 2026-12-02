@@ -1315,7 +1315,7 @@ class SettingsManager {
             'waf_cloudflare_proxy_trust_mode'   => 'disabled', // 'disabled' | 'auto_detected' | 'enabled'
             'waf_cloudflare_origin_secret'      => '', // Optional origin pull secret for strict CF proxy validation
             'waf_rewrite_server_remote_addr'    => false, // Opt-in rewrite of $_SERVER['REMOTE_ADDR']
-            'waf_max_inspected_body_bytes'      => 4194304, // Deep request body inspection ceiling in bytes (default 4 MB, min 1 MB, max 64 MB)
+            'waf_max_inspected_body_bytes'      => 524288,  // Deep request body inspection ceiling in bytes (default 512 KB, min 128 KB, max 2 MB)
             'waf_guest_ajax_policy'             => 'monitor', // Rule #36: Guest admin-ajax.php & admin-post.php Action Matrix ('monitor' | 'block' | 'off')
             'waf_guest_ajax_custom_allowlist'   => '',        // Newline-separated custom allowed action names
             'waf_guest_rest_policy'             => 'block',   // Rule #37: Guest REST API Mutation Guard ('block' | 'monitor' | 'off')
@@ -2335,7 +2335,7 @@ class SettingsManager {
             $clean['waf_cloudflare_origin_secret'] = (string) ($current['waf_cloudflare_origin_secret'] ?? '');
         }
         $clean['waf_rewrite_server_remote_addr'] = !empty($merged['waf_rewrite_server_remote_addr']);
-        $clean['waf_max_inspected_body_bytes']  = max(1048576, min(67108864, (int) ($merged['waf_max_inspected_body_bytes'] ?? 4194304)));
+        $clean['waf_max_inspected_body_bytes']  = max(131072, min(2097152, (int) ($merged['waf_max_inspected_body_bytes'] ?? 524288)));
 
         // Rule #36 & #37: Guest admin-ajax.php / admin-post.php and REST Security Matrix
         $in_ajax_policy = sanitize_key($merged['waf_guest_ajax_policy'] ?? 'monitor');
@@ -2723,6 +2723,10 @@ class SettingsManager {
 
         if (!$committed) {
             return false;
+        }
+
+        if (class_exists('\\WebCareProScanner\\Advisor\\SmartRuleCatalog')) {
+            \WebCareProScanner\Advisor\SmartRuleCatalog::record_optout_changes($input);
         }
 
         // Synchronize Cron Schedule

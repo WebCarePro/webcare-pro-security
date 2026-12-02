@@ -46,7 +46,7 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
       label: 'E-Commerce / WooCommerce',
       icon: <ShoppingBag size={20} />,
       desc: 'High-velocity checkout shielding, carding bot rate limits, coupon flood traps, and Store API locks.',
-      tuning: `Auto-arms WooCommerce Revenue Armor + Smart Rules #54${hasAffiliate ? ' + Rule #43 Affiliate Shield' : ''}`
+      tuning: `Auto-arms WooCommerce Revenue & Checkout Armor${hasAffiliate ? ' + Rule #43 Affiliate Shield' : ''}`
     },
     {
       id: 'membership',
@@ -67,7 +67,7 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
       label: 'Blog / Editorial / Media',
       icon: <BookOpen size={20} />,
       desc: 'Comment spam traps, high-concurrency caching bypass guards, and RSS / feed scraper mitigation.',
-      tuning: 'Auto-arms Smart Rule #48 (W3TC) & #49 (LSCache)'
+      tuning: 'Auto-arms Universal Core Exploit, SQL RASP & Prompt Injection Shields'
     }
   ];
 

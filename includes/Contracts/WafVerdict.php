@@ -17,7 +17,7 @@ if (!defined('ABSPATH')) {
 final readonly class WafVerdict {
 
     /**
-     * @param WafAction            $action     The evaluated action.
+     * @param WafAction|string     $action     The evaluated action.
      * @param string               $rule_id    Unique rule identifier (e.g. 'SQLI-CORE', 'XSS-01').
      * @param string               $message    Human-readable explanation of the finding.
      * @param array<string, mixed> $context    Forensic payload details and match data.
@@ -64,10 +64,27 @@ final readonly class WafVerdict {
     }
 
     /**
-     * Helper to instantiate an Allow verdict.
+     * Helper to instantiate a non-terminal Allow verdict (this evaluator has no objection).
      */
     public static function allow(): self {
         return new self(action: WafAction::Allow);
+    }
+
+    /**
+     * Helper to instantiate a terminal Bypass verdict (authoritatively short-circuits pipeline).
+     *
+     * @param string               $rule_id Bypass identifier.
+     * @param string               $message Reason for authoritative bypass.
+     * @param array<string, mixed> $context Additional metadata.
+     */
+    public static function bypass(string $rule_id = 'WAF-BYPASS', string $message = '', array $context = []): self {
+        return new self(
+            action: WafAction::Bypass,
+            rule_id: $rule_id,
+            message: $message,
+            context: $context,
+            risk_score: 0
+        );
     }
 
     /**

@@ -49,9 +49,6 @@ final class AdaptiveFirewallAdvisor {
 	public static function has_ecosystem( string $ecosystem ): bool {
 		if ( self::$runtime_ecosystems === null ) {
 			$cached = get_option( self::OPTION_STACK_SNAPSHOT, [] );
-			if ( ! is_array( $cached ) || empty( $cached['detected_ecosystems'] ) ) {
-				$cached = get_option( 'webcare_caf_stack_snapshot', [] );
-			}
 			if ( is_array( $cached ) && isset( $cached['detected_ecosystems'] ) && is_array( $cached['detected_ecosystems'] ) ) {
 				self::$runtime_ecosystems = $cached['detected_ecosystems'];
 			} else {
@@ -96,8 +93,7 @@ final class AdaptiveFirewallAdvisor {
 	public static function is_plugin_slug_active( string $slug ): bool {
 		if ( self::$runtime_active_slugs === null ) {
 			$cached = get_option( self::OPTION_STACK_SNAPSHOT, [] );
-			if ( ! is_array( $cached ) || empty( $cached['active_plugins'] ) ) {
-				$cached = get_option( 'webcare_caf_stack_snapshot', [] );
+			if ( is_array( $cached ) && ! empty( $cached['active_plugins'] ) && is_array( $cached['active_plugins'] ) ) {
 			}
 			if ( is_array( $cached ) && ! empty( $cached['active_plugins'] ) && is_array( $cached['active_plugins'] ) ) {
 				self::$runtime_active_slugs = array_keys( $cached['active_plugins'] );
@@ -639,9 +635,7 @@ final class AdaptiveFirewallAdvisor {
 		// Regenerate snapshot
 		$snapshot = $this->capture_stack_snapshot();
 
-		// Synchronize Rule #43 (Affiliate Ecosystem Shield) with detected stack:
-		// Auto-enable when affiliate plugins/themes are active (unless explicitly disabled by user),
-		// and force-disable when absent so non-affiliate sites pay zero runtime cost.
+		// Synchronize Rule #43 (Affiliate Ecosystem Shield) and all SmartRuleCatalog ecosystems with detected stack
 		$has_affiliate_stack = in_array( 'affiliate', $snapshot->detected_ecosystems, true );
 		if ( class_exists( '\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine' ) ) {
 			$was_enabled = ! empty( ( \WebCareProScanner\System\SettingsManager::get_settings()['waf_affiliate_shield_enabled'] ?? false ) );
@@ -649,6 +643,9 @@ final class AdaptiveFirewallAdvisor {
 			if ( $has_affiliate_stack && $is_armed && ! $was_enabled ) {
 				$auto_enabled[] = 'Affiliate Ecosystem Shield & Click-Fraud Armor (Rule #43 auto-enabled for detected affiliate stack)';
 			}
+		}
+		if ( class_exists( '\\WebCareProScanner\\Advisor\\SmartRuleCatalog' ) ) {
+			\WebCareProScanner\Advisor\SmartRuleCatalog::sync_detected_defaults( true );
 		}
 
 		// Recompile OPcache CompiledStackManifest & MicroWaf rules

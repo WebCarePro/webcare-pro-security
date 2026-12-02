@@ -742,7 +742,7 @@ class AffiliateSecurityEngine {
             || str_contains($uri_lower, 'yith-wcaf')
             || str_contains($uri_lower, 'easy-affiliate')
             || str_contains($uri_lower, '/uap/');
-        if (str_contains($content_type, 'application/json') && $is_aff_json) {
+        if (\WebCareProScanner\Contracts\RequestContext::is_json_content_type($content_type) && $is_aff_json) {
             $raw_json = @file_get_contents('php://input');
             if (is_string($raw_json) && $raw_json !== '' && strlen($raw_json) <= 131072) {
                 $decoded = json_decode($raw_json, true);

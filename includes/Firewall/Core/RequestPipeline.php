@@ -134,9 +134,11 @@ final class RequestPipeline {
                     $verdict = \WebCareProScanner\Core\ModuleRegistry::evaluate_runtime_waf($ctx, $settings);
                 }
 
-                if ($verdict !== null && $verdict->get_action_value() !== 'allow') {
-                    $action_val = $verdict->get_action_value();
+                $action_val = $verdict !== null ? $verdict->get_action_value() : '';
 
+                if ($verdict !== null && $action_val === 'bypass') {
+                    // Authoritative pipeline bypass (killswitch, disabled mode, CLI, internal cron, admin allowlist)
+                } elseif ($verdict !== null && $action_val !== 'allow') {
                     // If Safe Mode is active, downgrade heuristic/conditional blocks to observe-only ('detected')
                     // while retaining zero-tolerance exploit blocks (RCE/SQLi/LFI/XXE/SSRF/Object Injection)
                     $is_critical_exploit = in_array($verdict->ruleId, [
@@ -180,17 +182,15 @@ final class RequestPipeline {
                             'sync_cloudflare' => $verdict->syncCloudflare,
                             'ban_ttl'         => $action_val === 'block_and_ban' ? max(60, $verdict->banTtl) : $verdict->banTtl,
                         ]);
-                        foreach (['is_hard_block', 'cf_sync_state', 'cf_operation_id', 'ban_reason', 'ban_source', 'matching_entry'] as $m_key) {
+                        foreach (['is_hard_block', 'cf_sync_state', 'cf_operation_id', 'ban_reason', 'ban_source', 'matching_entry', 'param_key', 'target_param'] as $m_key) {
                             if (array_key_exists($m_key, $meta) && $meta[$m_key] !== null) {
                                 $rule[$m_key] = $meta[$m_key];
                             }
                         }
 
                         if ($action_val === 'challenge_pow' && class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
-                            if (!\WebCareProScanner\Firewall\BotReconDefense::has_valid_clearance_cookie($ctx->ip, $ctx->userAgent)) {
-                                FirewallEngine::log_incident($rule, 'challenged');
-                                \WebCareProScanner\Firewall\BotReconDefense::render_pow_challenge($ctx->ip, $verdict->reason);
-                            }
+                            self::handle_pow_challenge_verdict($ctx, $rule, $verdict->reason, $settings);
+                            return;
                         } elseif (in_array($action_val, ['block', 'block_and_ban', 'rate_limit'], true) || $verdict->is_terminal()) {
                             ViolationResponder::handle_rule_violation($rule, $settings, $ctx->ip, $verdict->statusCode);
                             return;
@@ -554,7 +554,12 @@ final class RequestPipeline {
                     $evaluator = new $evaluator_class();
                     $verdict = $evaluator->evaluate_runtime_request($ctx);
                     if ($verdict instanceof WafVerdict) {
-                        if ($verdict->get_action_value() === 'log_only') {
+                        $action_val = $verdict->get_action_value();
+                        if ($action_val === 'allow') {
+                            // Non-terminal allow: this evaluator has no objection; continue evaluating remaining pipeline rules
+                            continue;
+                        }
+                        if ($action_val === 'log_only') {
                             if (class_exists(FirewallEngine::class)) {
                                 FirewallEngine::log_incident([
                                     'id'          => $verdict->ruleId,
@@ -623,6 +628,200 @@ final class RequestPipeline {
      */
     private static function is_terminal_verdict(WafVerdict $verdict): bool {
         return $verdict->is_terminal();
+    }
+
+    /**
+     * Determine how a Proof-of-Work challenge verdict must be enforced after applying
+     * Red Team drill tokens, scoped customer trust, IP/URL/admin allowlists, Learning Mode,
+     * and already-cleared PoW cookies or active submissions.
+     *
+     * @param RequestContext       $ctx
+     * @param array<string, mixed> $rule
+     * @param array<string, mixed> $settings
+     */
+    public static function resolve_pow_challenge_disposition(RequestContext $ctx, array $rule, array $settings): string {
+        $raw_drill = $ctx->queryParams['webcare_drill_token']
+            ?? ($ctx->formParams['webcare_drill_token']
+            ?? ($ctx->headers['x-webcare-drill-token']
+            ?? ($ctx->server['HTTP_X_WEBCARE_DRILL_TOKEN'] ?? '')));
+        $drill_token = is_scalar($raw_drill) ? sanitize_text_field((string) $raw_drill) : '';
+        if ($drill_token !== ''
+            && class_exists('\\WebCareProScanner\\Security\\AttackSimulationEngine')
+            && \WebCareProScanner\Security\AttackSimulationEngine::verify_drill_token($drill_token)
+        ) {
+            return 'drill';
+        }
+
+        $rule_id_str = strtoupper(is_scalar($rule['id'] ?? '') ? (string) ($rule['id'] ?? '') : '');
+        $clean_uri   = str_replace(["\0", "\r", "\n"], '', $ctx->uri);
+        $clean_path  = (string) wp_parse_url($clean_uri, PHP_URL_PATH);
+        $user_role   = '';
+        if (function_exists('wp_get_current_user')) {
+            $u = wp_get_current_user();
+            if ($u && !empty($u->roles)) {
+                $user_role = (string) reset($u->roles);
+            }
+        }
+
+        // Scoped Customer Trust Suppression (PoW verdicts are non-exploit operational checks)
+        if (class_exists(RescueAssistantManager::class)) {
+            $raw_ajax_act   = $ctx->ajaxAction !== '' ? $ctx->ajaxAction : ($ctx->formParams['action'] ?? ($ctx->queryParams['action'] ?? ''));
+            $ajax_act       = is_scalar($raw_ajax_act) ? sanitize_key((string) $raw_ajax_act) : '';
+            $raw_rest_route = $ctx->queryParams['rest_route'] ?? '';
+            $rest_route     = is_scalar($raw_rest_route) ? sanitize_text_field((string) $raw_rest_route) : '';
+            $raw_param_key  = $rule['param_key'] ?? ($rule['target_param'] ?? '');
+            $param_key      = is_scalar($raw_param_key) ? (string) $raw_param_key : '';
+            if (RescueAssistantManager::is_rule_or_request_trusted(
+                $rule_id_str,
+                $clean_path ?: $clean_uri,
+                $ajax_act,
+                $rest_route,
+                $ctx->method,
+                $user_role,
+                $param_key
+            )) {
+                return 'bypass_trust';
+            }
+        }
+
+        // Authenticated Administrator & IP/URL/Targeted Allowlists
+        if (FirewallEngine::is_authenticated_administrator()) {
+            return 'bypass_allowlist';
+        }
+
+        $whitelist_ctx = AllowlistManager::check_ip_whitelist_context($ctx->ip, $settings, $rule);
+        if (!empty($whitelist_ctx['is_whitelisted'])) {
+            if (AllowlistManager::can_ip_whitelist_bypass_rule(
+                !empty($whitelist_ctx['is_admin']),
+                !empty($whitelist_ctx['full_bypass']),
+                !empty($whitelist_ctx['rule_bypass']),
+                false
+            )) {
+                return 'bypass_allowlist';
+            }
+        }
+
+        if (!empty($settings['waf_whitelisted_urls']) && AllowlistManager::is_url_whitelisted($ctx->uri, (string) $settings['waf_whitelisted_urls'])) {
+            return 'bypass_allowlist';
+        }
+        if (!empty($settings['waf_contact_support_url']) && AllowlistManager::is_configured_support_path($ctx->uri, (string) $settings['waf_contact_support_url'])) {
+            return 'bypass_allowlist';
+        }
+        $targeted_raw = $settings['waf_targeted_allowlist_rules'] ?? '[]';
+        $targeted     = is_array($targeted_raw) ? $targeted_raw : json_decode((string) $targeted_raw, true);
+        if (!empty($targeted) && is_array($targeted)
+            && AllowlistManager::match_targeted_allowlist_rule($ctx->uri, $ctx->userAgent, $ctx->ip, $ctx->method, $targeted) !== null
+        ) {
+            return 'bypass_allowlist';
+        }
+
+        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')
+            && \WebCareProScanner\Firewall\CAF\LearningModeEngine::is_request_exempted($ctx->uri, (string) ($rule['id'] ?? ''))
+        ) {
+            return 'bypass_allowlist';
+        }
+
+        // Global & Per-Route Learning Mode
+        $mode = (string) ($settings['waf_mode'] ?? 'enabled');
+        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')
+            && ($mode === 'learning' || !empty($settings['caf_adaptive_learning_mode']))
+        ) {
+            \WebCareProScanner\Firewall\CAF\LearningModeEngine::record_observation(
+                $rule,
+                $ctx->ip,
+                $ctx->uri,
+                array_merge($ctx->queryParams, $ctx->formParams)
+            );
+        }
+
+        if ($mode === 'learning') {
+            $graduated = class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')
+                && \WebCareProScanner\Firewall\LearningModeEngine::is_route_graduated();
+            if (!$graduated) {
+                return 'bypass_learning';
+            }
+        } elseif ($mode === 'enabled' && class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
+            $route_key = \WebCareProScanner\Firewall\LearningModeEngine::get_current_route_key();
+            $profiles  = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_PROFILES, []);
+            if (is_array($profiles) && ($profiles[$route_key]['forced_status'] ?? '') === 'learning') {
+                return 'bypass_learning';
+            }
+        }
+
+        // Clearance cookie or valid active PoW submission (header or POST form) must clear before logging a challenge
+        if (class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')
+            && (\WebCareProScanner\Firewall\BotReconDefense::has_valid_clearance_cookie($ctx->ip, $ctx->userAgent)
+                || \WebCareProScanner\Firewall\BotReconDefense::verify_and_clear_pow_submission($ctx->ip, $ctx->userAgent))
+        ) {
+            return 'cleared_pow';
+        }
+
+        return 'challenge';
+    }
+
+    /**
+     * Enforce a Proof-of-Work challenge verdict through safety, Learning Mode, allowlist,
+     * and PoW-clearance gates before logging or rendering an interstitial challenge.
+     *
+     * @param RequestContext       $ctx
+     * @param array<string, mixed> $rule
+     * @param string               $reason
+     * @param array<string, mixed> $settings
+     */
+    private static function handle_pow_challenge_verdict(RequestContext $ctx, array $rule, string $reason, array $settings): void {
+        $disposition = self::resolve_pow_challenge_disposition($ctx, $rule, $settings);
+
+        if ($disposition === 'drill') {
+            $raw_drill = $ctx->queryParams['webcare_drill_token']
+                ?? ($ctx->formParams['webcare_drill_token']
+                ?? ($ctx->headers['x-webcare-drill-token']
+                ?? ($ctx->server['HTTP_X_WEBCARE_DRILL_TOKEN'] ?? '')));
+            $drill_token = is_scalar($raw_drill) ? sanitize_text_field((string) $raw_drill) : '';
+            \WebCareProScanner\Security\AttackSimulationEngine::record_intercept($drill_token, $rule, 429);
+            header('X-WebCare-Drill-Intercepted: 1');
+            header('X-WebCare-Drill-Rule-ID: ' . rawurlencode((string) ($rule['id'] ?? 'WAF-POW-CHALLENGE')));
+            header('X-WebCare-Drill-Category: ' . rawurlencode((string) ($rule['category'] ?? 'WAF')));
+            status_header(429);
+            echo wp_json_encode([
+                'success'     => false,
+                'drill'       => true,
+                'intercepted' => true,
+                'rule_id'     => $rule['id'] ?? 'WAF-POW-CHALLENGE',
+                'category'    => $rule['category'] ?? 'WAF',
+                'status_code' => 429,
+            ]);
+            exit;
+        }
+
+        if ($disposition === 'bypass_trust' || $disposition === 'bypass_allowlist') {
+            $log_telemetry = !array_key_exists('waf_whitelist_log_telemetry', $settings) || !empty($settings['waf_whitelist_log_telemetry']);
+            if ($log_telemetry || $disposition === 'bypass_trust') {
+                $bypass_rule = $rule;
+                $suffix = $disposition === 'bypass_trust'
+                    ? ' [Suppressed via Scoped Customer Trust Exemption]'
+                    : ' [Bypassed via Allowlist Policy]';
+                $bypass_rule['description'] = (string) ($rule['description'] ?? 'PoW challenge') . $suffix;
+                FirewallEngine::log_incident($bypass_rule, 'bypassed');
+            }
+            return;
+        }
+
+        if ($disposition === 'bypass_learning') {
+            if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
+                \WebCareProScanner\Firewall\LearningModeEngine::record_threat_encountered(
+                    \WebCareProScanner\Firewall\LearningModeEngine::get_current_route_key()
+                );
+            }
+            FirewallEngine::log_incident($rule, 'detected');
+            return;
+        }
+
+        if ($disposition === 'cleared_pow') {
+            return;
+        }
+
+        FirewallEngine::log_incident($rule, 'challenged');
+        \WebCareProScanner\Firewall\BotReconDefense::render_pow_challenge($ctx->ip, $reason);
     }
 
     /**

@@ -121,10 +121,10 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        // 2. Exemption: Already solved WebCrypto PoW in current session
+        // 2. Exemption: Already solved WebCrypto PoW in current session (cookie, header, or POST submission)
         $ua = $ctx->userAgent;
         if (class_exists(BotReconDefense::class)) {
-            if (BotReconDefense::has_valid_clearance_cookie($ctx->ip, $ua)) {
+            if (BotReconDefense::has_valid_clearance_cookie($ctx->ip, $ua) || BotReconDefense::verify_and_clear_pow_submission($ctx->ip, $ua)) {
                 return null;
             }
         }
@@ -232,7 +232,8 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             );
 
             if ($is_desktop_or_mobile_ua && !$is_inapp_or_privacy_browser && !$is_declared_crawler) {
-                $risk_score += 35;
+                // Weak contextual indicator (+20): never triggers challenge without corroboration from timing, velocity, or spoofed origin signals
+                $risk_score += 20;
                 $signals[] = 'missing_sec_fetch_on_https';
             }
         }
@@ -274,7 +275,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                 && str_contains($ua, 'Chrome/')
                 && !str_contains($ua, 'AppleWebKit/');
             if ($is_declared_product_scraper || $is_truncated_chrome_ua) {
-                $risk_score += 25;
+                $risk_score += 40;
                 $signals[] = 'declared_or_malformed_agent_ua';
             }
         }
@@ -321,23 +322,27 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             }
         }
 
-        // Heuristic 3: Sub-250ms Form-Submit Velocity (+35 risk)
+        // Heuristic 3: Sub-250ms Form-Submit Velocity (+40 risk)
         // Validates HMAC-signed webcare_render_ts (ts:sig) to verify genuine human elapsed submit time
         if ($ctx->method === 'POST') {
-            $render_field = (string) ($ctx->formParams['webcare_render_ts'] ?? ($ctx->params['webcare_render_ts'] ?? ''));
+            $post_render_fallback = (empty($ctx->formParams) && isset($_POST['webcare_render_ts']) && is_scalar($_POST['webcare_render_ts']))
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive timing token read from $_POST when RequestContext formParams omitted
+                ? sanitize_text_field(wp_unslash((string) $_POST['webcare_render_ts']))
+                : '';
+            $render_field = (string) ($ctx->formParams['webcare_render_ts'] ?? ($ctx->params['webcare_render_ts'] ?? $post_render_fallback));
             if ($render_field !== '') {
                 $post_ts = self::verify_render_timestamp($render_field);
                 if ($post_ts > 0.0) {
                     $elapsed_ms = (microtime(true) - $post_ts) * 1000;
                     if ($elapsed_ms > 0 && $elapsed_ms < 250.0) {
-                        $risk_score += 35;
+                        $risk_score += 40;
                         $signals[] = 'sub_250ms_form_velocity';
                     }
                 }
             } else {
                 // Automated bot POST without render timestamp.
-                // Only soften weight (+15 instead of +25) when the request has BOTH a plausible browser UA
-                // AND a Referer matching the site's configured canonical origin (scheme, host, effective port — never trusting client-supplied HTTP_HOST).
+                // Distinguish passive absent Referer on real browsers carrying Accept/Accept-Language (+20)
+                // from cross-origin/spoofed Referers, bare headerless clients, or declared crawlers making POSTs (+40).
                 $referer       = (string) ($ctx->headers['referer'] ?? ($ctx->server['HTTP_REFERER'] ?? ''));
                 $canonical_url = function_exists('home_url') ? (string) home_url() : '';
 
@@ -366,12 +371,25 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                     }
                 }
 
-                $risk_score += $has_trusted_same_site_referer ? 15 : 25;
+                $has_browser_accept_context = !empty($ctx->headers['accept-language'])
+                    || !empty($ctx->server['HTTP_ACCEPT_LANGUAGE'])
+                    || !empty($ctx->headers['accept'])
+                    || !empty($ctx->server['HTTP_ACCEPT']);
+                $is_crawler_or_scraper_ua = $ua !== ''
+                    && preg_match('/\b(?:meta-webindexer|meta-externalagent|meta-externalfetcher|facebookexternalhit|Googlebot|Bingbot|Applebot|PetalBot|Bytespider|SemrushBot|AhrefsBot|GPTBot|ClaudeBot|PerplexityBot|OAI-SearchBot|Claude-SearchBot)\b|crawler|spider|scraper/i', $ua) === 1;
+
+                if ($has_trusted_same_site_referer) {
+                    $risk_score += 15;
+                } elseif ($referer === '' && $has_browser_accept_context && !$is_crawler_or_scraper_ua) {
+                    $risk_score += 20;
+                } else {
+                    $risk_score += 40;
+                }
                 $signals[] = 'missing_render_timestamp';
             }
         }
 
-        // Heuristic 4: Zero-Asset Crawl Pattern (+25 risk)
+        // Heuristic 4: Zero-Asset Crawl Pattern (+40 risk)
         // Track rapid page-navigation bursts in a time-bucketed 60s window while excluding background
         // AJAX/REST/wc-ajax subrequests so multi-plugin WooCommerce storefronts behind CDNs never inflate hits.
         $req_uri_lc = strtolower($ctx->uri);
@@ -389,7 +407,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             $accept_hdr = strtolower((string) ($ctx->headers['accept'] ?? ($ctx->server['HTTP_ACCEPT'] ?? '')));
             $has_html_accept = $accept_hdr !== '' && str_contains($accept_hdr, 'text/html');
             if ($hits > 45 || (!$has_accept_lang && !$has_html_accept && $hits > 25)) {
-                $risk_score += 25;
+                $risk_score += 40;
                 $signals[] = 'zero_asset_high_velocity';
             }
         }

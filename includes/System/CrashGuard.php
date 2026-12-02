@@ -341,20 +341,17 @@ class CrashGuard {
             return [];
         }
 
-        $lines = @file($file);
-        if (!$lines || !is_array($lines)) {
+        $start_line = max(1, $target_line - 10);
+        $end_line   = $target_line + 10;
+        $sliced     = \WebCareProScanner\Core\StreamIoHelper::read_line_range($file, $start_line, $end_line);
+        if (empty($sliced)) {
             return [];
         }
 
-        $total_lines = count($lines);
-        $start_line = max(1, $target_line - 10);
-        $end_line   = min($total_lines, $target_line + 10);
-
-        $has_dlp = class_exists('\\WebCareProScanner\\Firewall\\NextGen\\ResponseDlpSentinel');
-
+        $has_dlp   = class_exists('\\WebCareProScanner\\Firewall\\NextGen\\ResponseDlpSentinel');
         $raw_lines = [];
-        for ($i = $start_line; $i <= $end_line; $i++) {
-            $raw_line = rtrim($lines[$i - 1], "\r\n");
+        foreach ($sliced as $i => $line_text) {
+            $raw_line = $line_text;
             // Redact inline secrets/constants/tokens before persisting or rendering snippet
             $raw_line = (string) preg_replace(
                 '/(\b(?:DB_PASSWORD|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT)\b\s*,\s*[\'"])[^\'"]+([\'"])/i',

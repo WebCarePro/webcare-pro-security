@@ -12,6 +12,7 @@ import { applyWebCareTheme, getWebCareTheme } from '../utils/theme';
 import { WizardTopBar } from './wizard/WizardTopBar';
 import { WizardNavigationRail } from './wizard/WizardNavigationRail';
 import { BlueprintModal } from './wizard/BlueprintModal';
+import { DetectedSmartRulesPanel, SmartRulesPayload } from './shared/DetectedSmartRulesPanel';
 
 // Step Cards
 import { Step01StackArchetype } from './wizard/steps/Step01StackArchetype';
@@ -54,6 +55,7 @@ interface WizardStatus {
   stack_snapshot?: any;
   capability_profile?: any;
   notification_settings?: any;
+  smart_rules?: SmartRulesPayload | null;
 }
 
 export const SetupWizard = () => {
@@ -122,10 +124,18 @@ export const SetupWizard = () => {
     waf_caf_lock_dormant_rest: true,
     waf_caf_strict_guest_admin_ajax: true,
     waf_ecommerce_safe_mode: false,
+    waf_forms_safe_mode: true,
     form_spam_protection_enabled: false,
+    waf_allow_page_builders: false,
+    waf_allow_jetpack_xmlrpc: false,
+    waf_allow_central_management: false,
+    waf_nextgen_checkout_skimmer_enabled: true,
+    waf_nextgen_modern_api_enabled: true,
+    waf_nextgen_graphql_block_introspection: true,
     waf_woo_carding_protection: true,
     waf_woo_coupon_protection: true,
     waf_woo_registration_protection: true,
+    waf_woo_reg_block_disposable_emails: true,
     waf_woo_cart_flood_protection: true,
     waf_woo_scraping_protection: true,
     waf_affiliate_shield_enabled: false,
@@ -140,12 +150,16 @@ export const SetupWizard = () => {
     waf_affiliate_payout_abuse_guard: true,
     waf_max_404_per_minute: 20,
     waf_lockout_duration_mins: 30,
-    waf_woo_carding_max_attempts: 5,
-    waf_woo_carding_max_declines: 3,
+    waf_woo_checkout_max_attempts: 3,
+    waf_woo_carding_lockout_duration: 30,
     waf_woo_coupon_max_failures: 8,
-    waf_woo_cart_max_adds_per_min: 35,
-    waf_woo_reg_max_per_hour: 5,
-    waf_woo_scraping_max_reqs_per_min: 60,
+    waf_woo_coupon_lockout_duration: 15,
+    waf_woo_max_cart_items: 50,
+    waf_woo_add_to_cart_rate_limit: 15,
+    waf_woo_reg_max_per_ip: 3,
+    waf_woo_reg_window_hours: 1,
+    waf_woo_scraping_max_requests: 60,
+    waf_woo_scraping_lockout_duration: 15,
     waf_404_exempt_patterns: '',
     waf_blocked_countries: '',
     waf_geo_block_mode: 'admin_only',
@@ -396,12 +410,36 @@ export const SetupWizard = () => {
         waf_ecommerce_safe_mode: res.waf_settings.waf_ecommerce_safe_mode !== undefined
           ? !!res.waf_settings.waf_ecommerce_safe_mode
           : isShopStack,
+        waf_forms_safe_mode: res.waf_settings.waf_forms_safe_mode !== undefined
+          ? !!res.waf_settings.waf_forms_safe_mode
+          : isFormsStack,
+        waf_allow_page_builders: res.waf_settings.waf_allow_page_builders !== undefined
+          ? !!res.waf_settings.waf_allow_page_builders
+          : Boolean(res.smart_rules?.ecosystems?.builder?.detected),
+        waf_allow_jetpack_xmlrpc: res.waf_settings.waf_allow_jetpack_xmlrpc !== undefined
+          ? !!res.waf_settings.waf_allow_jetpack_xmlrpc
+          : Boolean(res.smart_rules?.jetpack_verified),
+        waf_allow_central_management: !!res.waf_settings.waf_allow_central_management,
+        waf_nextgen_checkout_skimmer_enabled: res.waf_settings.waf_nextgen_checkout_skimmer_enabled !== false,
+        waf_nextgen_modern_api_enabled: res.waf_settings.waf_nextgen_modern_api_enabled !== false,
         waf_affiliate_shield_enabled: isAffiliateStack
           ? (res.waf_settings.waf_affiliate_shield_enabled !== undefined ? !!res.waf_settings.waf_affiliate_shield_enabled : true)
           : false,
         form_spam_protection_enabled: isFormsStack
-          ? (res.settings?.form_spam_protection_enabled !== undefined ? !!res.settings.form_spam_protection_enabled : true)
+          ? (res.waf_settings.form_spam_protection_enabled !== undefined
+              ? !!res.waf_settings.form_spam_protection_enabled
+              : (res.settings?.form_spam_protection_enabled !== undefined ? !!res.settings.form_spam_protection_enabled : true))
           : false,
+        waf_woo_checkout_max_attempts: res.waf_settings.waf_woo_checkout_max_attempts ?? res.settings?.waf_woo_checkout_max_attempts ?? prev.waf_woo_checkout_max_attempts ?? 3,
+        waf_woo_carding_lockout_duration: res.waf_settings.waf_woo_carding_lockout_duration ?? res.settings?.waf_woo_carding_lockout_duration ?? prev.waf_woo_carding_lockout_duration ?? 30,
+        waf_woo_coupon_max_failures: res.waf_settings.waf_woo_coupon_max_failures ?? res.settings?.waf_woo_coupon_max_failures ?? prev.waf_woo_coupon_max_failures ?? 8,
+        waf_woo_coupon_lockout_duration: res.waf_settings.waf_woo_coupon_lockout_duration ?? res.settings?.waf_woo_coupon_lockout_duration ?? prev.waf_woo_coupon_lockout_duration ?? 15,
+        waf_woo_reg_max_per_ip: res.waf_settings.waf_woo_reg_max_per_ip ?? res.settings?.waf_woo_reg_max_per_ip ?? prev.waf_woo_reg_max_per_ip ?? 3,
+        waf_woo_reg_window_hours: res.waf_settings.waf_woo_reg_window_hours ?? res.settings?.waf_woo_reg_window_hours ?? prev.waf_woo_reg_window_hours ?? 1,
+        waf_woo_max_cart_items: res.waf_settings.waf_woo_max_cart_items ?? res.settings?.waf_woo_max_cart_items ?? prev.waf_woo_max_cart_items ?? 50,
+        waf_woo_add_to_cart_rate_limit: res.waf_settings.waf_woo_add_to_cart_rate_limit ?? res.settings?.waf_woo_add_to_cart_rate_limit ?? prev.waf_woo_add_to_cart_rate_limit ?? 15,
+        waf_woo_scraping_max_requests: res.waf_settings.waf_woo_scraping_max_requests ?? res.settings?.waf_woo_scraping_max_requests ?? prev.waf_woo_scraping_max_requests ?? 60,
+        waf_woo_scraping_lockout_duration: res.waf_settings.waf_woo_scraping_lockout_duration ?? res.settings?.waf_woo_scraping_lockout_duration ?? prev.waf_woo_scraping_lockout_duration ?? 15,
         waf_affiliate_max_clicks_min: res.waf_settings.waf_affiliate_max_clicks_min ?? prev.waf_affiliate_max_clicks_min ?? 10,
         waf_affiliate_anti_injection: res.waf_settings.waf_affiliate_anti_injection !== undefined ? !!res.waf_settings.waf_affiliate_anti_injection : true,
         waf_affiliate_reg_spam_protection: res.waf_settings.waf_affiliate_reg_spam_protection !== undefined ? !!res.waf_settings.waf_affiliate_reg_spam_protection : true,
@@ -639,18 +677,25 @@ export const SetupWizard = () => {
       waf_caf_lock_dormant_rest: !!wafAdvanced.waf_caf_lock_dormant_rest,
       waf_caf_strict_guest_admin_ajax: !!wafAdvanced.waf_caf_strict_guest_admin_ajax,
       waf_ecommerce_safe_mode: !!wafAdvanced.waf_ecommerce_safe_mode,
+      waf_forms_safe_mode: !!wafAdvanced.waf_forms_safe_mode,
+      waf_allow_page_builders: !!wafAdvanced.waf_allow_page_builders,
+      waf_allow_jetpack_xmlrpc: !!wafAdvanced.waf_allow_jetpack_xmlrpc,
+      waf_allow_central_management: !!wafAdvanced.waf_allow_central_management,
+      waf_nextgen_checkout_skimmer_enabled: !!wafAdvanced.waf_nextgen_checkout_skimmer_enabled,
+      waf_nextgen_modern_api_enabled: !!wafAdvanced.waf_nextgen_modern_api_enabled,
       form_spam_protection_enabled: !!(
         wafAdvanced.form_spam_protection_enabled &&
-        (status?.capability_profile?.capabilities?.forms?.detected || status?.stack_snapshot?.detected_ecosystems?.includes('forms'))
+        (status?.capability_profile?.capabilities?.forms?.detected || status?.stack_snapshot?.detected_ecosystems?.includes('forms') || status?.smart_rules?.ecosystems?.forms?.detected)
       ),
       waf_woo_carding_protection: !!wafAdvanced.waf_woo_carding_protection,
       waf_woo_coupon_protection: !!wafAdvanced.waf_woo_coupon_protection,
       waf_woo_registration_protection: !!wafAdvanced.waf_woo_registration_protection,
+      waf_woo_reg_block_disposable_emails: wafAdvanced.waf_woo_reg_block_disposable_emails !== false,
       waf_woo_cart_flood_protection: !!wafAdvanced.waf_woo_cart_flood_protection,
       waf_woo_scraping_protection: !!wafAdvanced.waf_woo_scraping_protection,
       waf_affiliate_shield_enabled: !!(
         wafAdvanced.waf_affiliate_shield_enabled &&
-        (status?.affiliate_telemetry?.is_active || status?.stack_snapshot?.detected_ecosystems?.includes('affiliate'))
+        (status?.affiliate_telemetry?.is_active || status?.stack_snapshot?.detected_ecosystems?.includes('affiliate') || status?.smart_rules?.ecosystems?.affiliate?.detected)
       ),
       waf_affiliate_max_clicks_min: wafAdvanced.waf_affiliate_max_clicks_min || 10,
       waf_affiliate_anti_injection: wafAdvanced.waf_affiliate_anti_injection !== false,
@@ -663,12 +708,16 @@ export const SetupWizard = () => {
       waf_affiliate_payout_abuse_guard: wafAdvanced.waf_affiliate_payout_abuse_guard !== false,
       waf_max_404_per_minute: wafAdvanced.waf_max_404_per_minute || 20,
       waf_lockout_duration_mins: wafAdvanced.waf_lockout_duration_mins || 30,
-      waf_woo_carding_max_attempts: wafAdvanced.waf_woo_carding_max_attempts || 5,
-      waf_woo_carding_max_declines: wafAdvanced.waf_woo_carding_max_declines || 3,
+      waf_woo_checkout_max_attempts: wafAdvanced.waf_woo_checkout_max_attempts || 3,
+      waf_woo_carding_lockout_duration: wafAdvanced.waf_woo_carding_lockout_duration || 30,
       waf_woo_coupon_max_failures: wafAdvanced.waf_woo_coupon_max_failures || 8,
-      waf_woo_cart_max_adds_per_min: wafAdvanced.waf_woo_cart_max_adds_per_min || 35,
-      waf_woo_reg_max_per_hour: wafAdvanced.waf_woo_reg_max_per_hour || 5,
-      waf_woo_scraping_max_reqs_per_min: wafAdvanced.waf_woo_scraping_max_reqs_per_min || 60,
+      waf_woo_coupon_lockout_duration: wafAdvanced.waf_woo_coupon_lockout_duration || 15,
+      waf_woo_max_cart_items: wafAdvanced.waf_woo_max_cart_items || 50,
+      waf_woo_add_to_cart_rate_limit: wafAdvanced.waf_woo_add_to_cart_rate_limit || 15,
+      waf_woo_reg_max_per_ip: wafAdvanced.waf_woo_reg_max_per_ip || 3,
+      waf_woo_reg_window_hours: wafAdvanced.waf_woo_reg_window_hours || 1,
+      waf_woo_scraping_max_requests: wafAdvanced.waf_woo_scraping_max_requests || 60,
+      waf_woo_scraping_lockout_duration: wafAdvanced.waf_woo_scraping_lockout_duration || 15,
       cf_auto_ban_sync: !!wafAdvanced.cf_auto_ban_sync,
       cf_ddos_protection_enabled: !!wafAdvanced.cf_ddos_protection_enabled,
       cf_ddos_threshold: wafAdvanced.cf_ddos_threshold || 100,
@@ -1317,6 +1366,17 @@ export const SetupWizard = () => {
                 Monitors and profiles genuine visitor traffic to eliminate false alarms before enforcing strict blocks.
               </p>
             </div>
+
+            {/* Detected Smart Rules Parity Summary (Calm Step 2) */}
+            <DetectedSmartRulesPanel
+              compact
+              title="Detected Stack Smart Rules (Auto-Armed)"
+              smartRulesPayload={status?.smart_rules}
+              wafSettings={wafAdvanced}
+              onToggleRule={(settingKey, nextVal) =>
+                setWafAdvanced((prev: any) => ({ ...prev, [settingKey]: nextVal }))
+              }
+            />
           </div>
         );
       case 3:

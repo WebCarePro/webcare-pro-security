@@ -426,16 +426,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return false;
         }
 
-        // Loopback interfaces and host server outbound IP addresses are trusted internal surfaces, never guest visitors
+        // Loopback interfaces and host server outbound IP addresses (never unconfigured proxy peers) are internal surfaces
         $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '');
-        if ($client_ip !== '') {
-            if (in_array($client_ip, ['127.0.0.1', '::1'], true)) {
+        if ($client_ip !== '' && class_exists(FirewallEngine::class)) {
+            if (FirewallEngine::is_server_origin_or_loopback($client_ip) || FirewallEngine::is_ip_whitelisted($client_ip)) {
                 return false;
-            }
-            if (class_exists(FirewallEngine::class)) {
-                if (FirewallEngine::is_server_origin_or_loopback($client_ip) || FirewallEngine::is_ip_whitelisted($client_ip)) {
-                    return false;
-                }
             }
         }
 
@@ -760,10 +755,15 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 }
 
                 if (
-                    $dml_verb === 'UPDATE'
-                    && (!empty($dml['is_update_set']) || count($dml_tables) > 1)
-                    && strcasecmp($dml_table, $raw_options_tbl) === 0
-                    && self::is_critical_options_table_mutation($uncommented)
+                    strcasecmp($dml_table, $raw_usermeta_tbl) === 0
+                    && !self::is_legitimate_usermeta_table_mutation($uncommented, $dml_verb, $dml)
+                ) {
+                    return 'UNAUTH_USERMETA_PRIVILEGE_MUTATION';
+                }
+
+                if (
+                    strcasecmp($dml_table, $raw_options_tbl) === 0
+                    && self::is_critical_options_table_mutation($uncommented, $dml_verb, count($dml_tables))
                 ) {
                     return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
                 }
@@ -1431,9 +1431,341 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * or omits a strict `option_name` literal predicate, without false-positiving when serialized `option_value` payloads
      * happen to mention words like `home` or `siteurl`.
      */
-    private static function is_critical_options_table_mutation(string $uncommented): bool {
+    /**
+     * Extract literal/non-literal expressions assigned to a target column in INSERT / REPLACE tuples
+     * (supporting positional column lists, explicit `SET` syntax, and `ON DUPLICATE KEY UPDATE`).
+     *
+     * @return array{
+     *     is_select: bool,
+     *     values: list<array{is_literal: bool, literal: string, raw: string}>,
+     *     has_duplicate_update: bool,
+     *     duplicate_update_sql: string,
+     *     has_pk_column: bool
+     * }
+     */
+    private static function inspect_insert_or_replace_column(
+        string $uncommented,
+        string $target_col,
+        int $default_col_index,
+        string $pk_col = 'option_id'
+    ): array {
+        $result = [
+            'is_select'            => false,
+            'values'               => [],
+            'has_duplicate_update' => false,
+            'duplicate_update_sql' => '',
+            'has_pk_column'        => false,
+        ];
+
+        $len = strlen($uncommented);
+        $pos = 0;
+
+        // Advance past verb + modifiers + optional INTO + [schema.]table
+        $skip_quoted_or_ident = static function (string $s, int $p, int $l): int {
+            $q = $s[$p];
+            $p++;
+            while ($p < $l) {
+                if ($s[$p] === '\\') {
+                    $p = min($l, $p + 2);
+                    continue;
+                }
+                if ($s[$p] === $q) {
+                    if ($p + 1 < $l && $s[$p + 1] === $q) {
+                        $p += 2;
+                        continue;
+                    }
+                    return $p + 1;
+                }
+                $p++;
+            }
+            return $p;
+        };
+
+        $read_word = static function (string $s, int $p, int $l) use ($skip_quoted_or_ident): array {
+            while ($p < $l && ctype_space($s[$p])) {
+                $p++;
+            }
+            if ($p >= $l) {
+                return ['', $p];
+            }
+            if ($s[$p] === '`') {
+                $start = $p + 1;
+                $end = $skip_quoted_or_ident($s, $p, $l);
+                $ident = str_replace('``', '`', substr($s, $start, max(0, $end - $start - 1)));
+                return [strtoupper($ident), $end];
+            }
+            if (ctype_alpha($s[$p]) || $s[$p] === '_') {
+                $start = $p;
+                while ($p < $l && (ctype_alnum($s[$p]) || $s[$p] === '_' || $s[$p] === '$')) {
+                    $p++;
+                }
+                return [strtoupper(substr($s, $start, $p - $start)), $p];
+            }
+            return ['', $p];
+        };
+
+        // 1. Verb + modifiers + INTO + table
+        [, $pos] = $read_word($uncommented, $pos, $len);
+        $mods = ['LOW_PRIORITY', 'DELAYED', 'HIGH_PRIORITY', 'IGNORE', 'INTO'];
+        while ($pos < $len) {
+            [$w, $next_pos] = $read_word($uncommented, $pos, $len);
+            if ($w !== '' && in_array($w, $mods, true)) {
+                $pos = $next_pos;
+                continue;
+            }
+            break;
+        }
+        // Table ref ([schema.]table)
+        [, $pos] = $read_word($uncommented, $pos, $len);
+        while ($pos < $len && ctype_space($uncommented[$pos])) {
+            $pos++;
+        }
+        if ($pos < $len && $uncommented[$pos] === '.') {
+            $pos++;
+            [, $pos] = $read_word($uncommented, $pos, $len);
+        }
+
+        while ($pos < $len && ctype_space($uncommented[$pos])) {
+            $pos++;
+        }
+
+        // Handle `INSERT INTO tbl SET col = val` syntax
+        if ($pos < $len && strtoupper(substr($uncommented, $pos, 3)) === 'SET' && ($pos + 3 === $len || !ctype_alnum($uncommented[$pos + 3]))) {
+            $result['has_duplicate_update'] = true;
+            $result['duplicate_update_sql'] = substr($uncommented, $pos + 3);
+            return $result;
+        }
+
+        // Optional column list `(col1, col2, ...)`
+        $target_idx = $default_col_index;
+        $col_list_found = false;
+        if ($pos < $len && $uncommented[$pos] === '(') {
+            $paren_start = $pos + 1;
+            $depth = 1;
+            $pos++;
+            while ($pos < $len && $depth > 0) {
+                if ($uncommented[$pos] === '`') {
+                    $pos = $skip_quoted_or_ident($uncommented, $pos, $len);
+                    continue;
+                }
+                if ($uncommented[$pos] === '(') {
+                    $depth++;
+                } elseif ($uncommented[$pos] === ')') {
+                    $depth--;
+                    if ($depth === 0) {
+                        break;
+                    }
+                }
+                $pos++;
+            }
+            $col_raw = substr($uncommented, $paren_start, $pos - $paren_start);
+            if ($pos < $len && $uncommented[$pos] === ')') {
+                $pos++;
+            }
+            $cols = array_map(
+                static fn(string $c): string => strtolower(trim(str_replace('`', '', $c))),
+                explode(',', $col_raw)
+            );
+            $col_list_found = true;
+            $idx_found = array_search(strtolower($target_col), $cols, true);
+            $target_idx = $idx_found !== false ? (int) $idx_found : -1;
+            $result['has_pk_column'] = in_array(strtolower($pk_col), $cols, true);
+        } else {
+            // Without an explicit column list, positional VALUES include column 0 (PK)
+            $result['has_pk_column'] = true;
+        }
+
+        while ($pos < $len && ctype_space($uncommented[$pos])) {
+            $pos++;
+        }
+
+        [$kw, $after_kw] = $read_word($uncommented, $pos, $len);
+        if ($kw !== 'VALUES' && $kw !== 'VALUE') {
+            $result['is_select'] = true;
+            return $result;
+        }
+        $pos = $after_kw;
+
+        // Extract tuples until semicolon or ON DUPLICATE KEY UPDATE
+        while ($pos < $len) {
+            while ($pos < $len && (ctype_space($uncommented[$pos]) || $uncommented[$pos] === ',')) {
+                $pos++;
+            }
+            if ($pos >= $len || $uncommented[$pos] === ';') {
+                break;
+            }
+            if ($uncommented[$pos] !== '(') {
+                [$tail_kw, $after_on] = $read_word($uncommented, $pos, $len);
+                if ($tail_kw === 'ON') {
+                    $rest = substr($uncommented, $after_on);
+                    if (preg_match('/^\s*DUPLICATE\s+KEY\s+UPDATE\s+(.+)$/is', $rest, $dup_m)) {
+                        $result['has_duplicate_update'] = true;
+                        $result['duplicate_update_sql'] = $dup_m[1];
+                    }
+                }
+                break;
+            }
+
+            // Parse one tuple `(elem0, elem1, ...)`
+            $pos++;
+            $elems = [];
+            $cur_start = $pos;
+            $depth = 0;
+            while ($pos < $len) {
+                $c = $uncommented[$pos];
+                if ($c === '\'' || $c === '"') {
+                    $pos = $skip_quoted_or_ident($uncommented, $pos, $len);
+                    continue;
+                }
+                if ($c === '`') {
+                    $pos = $skip_quoted_or_ident($uncommented, $pos, $len);
+                    continue;
+                }
+                if ($c === '(') {
+                    $depth++;
+                    $pos++;
+                    continue;
+                }
+                if ($c === ')') {
+                    if ($depth === 0) {
+                        $elems[] = trim(substr($uncommented, $cur_start, $pos - $cur_start));
+                        $pos++;
+                        break;
+                    }
+                    $depth--;
+                    $pos++;
+                    continue;
+                }
+                if ($c === ',' && $depth === 0) {
+                    $elems[] = trim(substr($uncommented, $cur_start, $pos - $cur_start));
+                    $cur_start = $pos + 1;
+                }
+                $pos++;
+            }
+
+            if ($col_list_found && $target_idx < 0) {
+                $result['values'][] = ['is_literal' => false, 'literal' => '', 'raw' => ''];
+            } else {
+                $eff_idx = $target_idx >= 0 ? $target_idx : $default_col_index;
+                if (!isset($elems[$eff_idx])) {
+                    $result['values'][] = ['is_literal' => false, 'literal' => '', 'raw' => ''];
+                } else {
+                    $expr = trim($elems[$eff_idx]);
+                    $is_lit = preg_match('/^(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*")$/s', $expr) === 1;
+                    $lit_val = $is_lit ? self::unquote_sql_literal($expr) : '';
+                    $result['values'][] = ['is_literal' => $is_lit, 'literal' => $lit_val, 'raw' => $expr];
+                }
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Check whether an option_name is security-critical.
+     */
+    private static function is_critical_option_name(string $option_name): bool {
+        return preg_match('/^(?:siteurl|home|users_can_register|default_role|active_plugins|admin_email|new_admin_email|template|stylesheet|.+_user_roles|webcareproscan_.+)$/i', trim($option_name)) === 1;
+    }
+
+    /**
+     * Verify whether a `{$wpdb->options}` DML query (`INSERT`, `REPLACE`, `UPDATE`, `DELETE`) mutates
+     * critical configuration options or uses unsafe structural patterns.
+     */
+    private static function is_critical_options_table_mutation(string $uncommented, string $dml_verb = 'UPDATE', int $table_count = 1): bool {
+        $verb = strtoupper($dml_verb);
+
+        // Multi-table joins/deletes touching wp_options: allow ONLY safe WordPress expired-transient cleanup
+        if ($table_count > 1 && $verb === 'DELETE') {
+            $skeleton = self::normalize_sql_skeleton($uncommented, true);
+            if (
+                preg_match('/\b(?:UNION|SELECT|OR|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX|SLEEP|BENCHMARK)\b|!=|<>/i', $skeleton)
+                || preg_match('/\b0x[0-9a-f]{4,}\b/i', $uncommented)
+            ) {
+                return true;
+            }
+            foreach (self::extract_sql_string_literals($uncommented) as $lit) {
+                if (self::is_critical_option_name($lit)) {
+                    return true;
+                }
+            }
+            return preg_match('/\b`?(?:[a-zA-Z0-9_]+`?\s*\.\s*`?)?option_name`?\s+LIKE\s+\'\'/i', $skeleton) !== 1;
+        }
+
+        if ($verb === 'INSERT' || $verb === 'REPLACE') {
+            $parsed = self::inspect_insert_or_replace_column($uncommented, 'option_name', 1, 'option_id');
+            if (!empty($parsed['is_select'])) {
+                return true;
+            }
+            // Reject INSERT ... ON DUPLICATE KEY UPDATE keyed on explicit option_id without safe option_name literal
+            foreach ($parsed['values'] as $val_info) {
+                if (!$val_info['is_literal'] || self::is_critical_option_name($val_info['literal'])) {
+                    return true;
+                }
+            }
+            if (!empty($parsed['has_duplicate_update']) && trim($parsed['duplicate_update_sql']) !== '') {
+                $dup_sql = $parsed['duplicate_update_sql'];
+                $dup_skeleton = self::normalize_sql_skeleton($dup_sql, true);
+                if (preg_match('/\b(?:SELECT|UNION|SLEEP|BENCHMARK|LOAD_FILE|0x[0-9a-f]{4,})\b/i', $dup_skeleton) || preg_match('/\b0x[0-9a-f]{4,}\b/i', $dup_sql)) {
+                    return true;
+                }
+                $found_set_option_name = false;
+                if (preg_match('/\b`?option_name`?\s*=\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*"|[^\s,;]+)/i', $dup_sql, $set_m)) {
+                    $raw_assigned = trim($set_m[1]);
+                    $is_q = (str_starts_with($raw_assigned, '\'') || str_starts_with($raw_assigned, '"'));
+                    if (!$is_q) {
+                        if (preg_match('/^VALUES\s*\(\s*`?option_name`?\s*\)$/i', $raw_assigned) !== 1) {
+                            return true;
+                        }
+                    } elseif (self::is_critical_option_name(self::unquote_sql_literal($raw_assigned))) {
+                        return true;
+                    } else {
+                        $found_set_option_name = true;
+                    }
+                }
+                if (empty($parsed['values']) && !$found_set_option_name) {
+                    return true;
+                }
+                if (!empty($parsed['has_pk_column']) && empty($parsed['values']) && !$found_set_option_name) {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        if ($verb === 'DELETE') {
+            [, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
+            if (!$has_where || trim($where_part) === '') {
+                return true;
+            }
+            $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+            if (
+                preg_match('/\b(?:OR|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX)\b|!=|<>/i', $where_skeleton)
+                || preg_match('/\b0x[0-9a-f]{4,}\b/i', $where_part)
+            ) {
+                return true;
+            }
+            foreach (self::extract_sql_string_literals($where_part) as $lit) {
+                if (self::is_critical_option_name($lit)) {
+                    return true;
+                }
+            }
+            if (preg_match('/\b`?option_name`?\s+LIKE\s+\'\'/i', $where_skeleton) === 1) {
+                $lits = self::extract_sql_string_literals($where_part);
+                foreach ($lits as $lit) {
+                    if (preg_match('/^(?:\\\\?_transient\\\\?_|\\\\?_site_transient\\\\?_)/i', trim($lit)) === 1) {
+                        return false;
+                    }
+                }
+                return true;
+            }
+            $has_eq = preg_match('/\b`?option_name`?\s*=\s*\'\'/i', $where_skeleton) === 1;
+            $has_in = preg_match('/\b`?option_name`?\s+IN\s*\(\s*\'\'(?:\s*,\s*\'\')*\s*\)/i', $where_skeleton) === 1;
+            return !$has_eq && !$has_in;
+        }
+
+        // UPDATE handling (single or multi-table)
         [$set_part, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
-        $critical_pattern = '/^(?:siteurl|home|users_can_register|default_role|active_plugins|admin_email|.+_user_roles)$/i';
 
         // Unconditional mass UPDATE across wp_options (no WHERE clause) is always critical
         if (!$has_where || trim($where_part) === '') {
@@ -1448,7 +1780,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 return true;
             }
             $assigned_name = trim(self::unquote_sql_literal($raw_assigned));
-            if (preg_match($critical_pattern, $assigned_name) === 1) {
+            if (self::is_critical_option_name($assigned_name)) {
                 return true;
             }
         }
@@ -1472,12 +1804,331 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // Inspect all quoted literals in WHERE against critical option names
         foreach (self::extract_sql_string_literals($where_part) as $lit) {
-            if (preg_match($critical_pattern, trim($lit)) === 1) {
+            if (self::is_critical_option_name($lit)) {
                 return true;
             }
         }
 
         return false;
+    }
+
+    /**
+     * Granularly authorize DML mutations targeting `{$wpdb->usermeta}` by separating:
+     * 1. Privilege-bearing keys (`*_capabilities`, `*_user_level`),
+     * 2. Session & authentication keys (`session_tokens`, `_application_passwords`, `application_passwords`, `webcareproscan_*`),
+     * 3. Ordinary customer/profile/commerce metadata (`billing_*`, `shipping_*`, `first_name`, `wc_last_active`, etc.).
+     *
+     * @param string                $uncommented
+     * @param string                $dml_verb
+     * @param array<string, mixed>  $dml
+     * @param array<int, array<string, mixed>>|null $backtrace_frames
+     */
+    public static function is_legitimate_usermeta_table_mutation(
+        string $uncommented,
+        string $dml_verb = 'UPDATE',
+        array $dml = [],
+        ?array $backtrace_frames = null
+    ): bool {
+        $verb = strtoupper($dml_verb);
+        $skeleton = self::normalize_sql_skeleton($uncommented, true);
+
+        // Always reject UNION/time/file primitives or multi-table DML on wp_usermeta
+        if (
+            (!empty($dml['tables']) && is_array($dml['tables']) && count($dml['tables']) > 1)
+            || preg_match('/\b(?:UNION|LOAD_FILE|INTO\s+(?:OUT|DUMP)FILE|SLEEP|BENCHMARK)\b/i', $skeleton) === 1
+        ) {
+            return false;
+        }
+
+        $is_privesc_key = static fn(string $k): bool => preg_match('/(?:^|_)(?:capabilities|user_level)$/i', trim($k)) === 1;
+        $is_auth_key    = static fn(string $k): bool => preg_match('/^(?:session_tokens|_?application_passwords|webcareproscan_.+)$/i', trim($k)) === 1;
+
+        $meta_keys     = [];
+        $target_uid    = 0;
+        $written_value = null;
+
+        if ($verb === 'INSERT' || $verb === 'REPLACE') {
+            $parsed_keys = self::inspect_insert_or_replace_column($uncommented, 'meta_key', 2, 'umeta_id');
+            if (!empty($parsed_keys['is_select'])) {
+                return false;
+            }
+            if (!empty($parsed_keys['has_duplicate_update']) && trim($parsed_keys['duplicate_update_sql']) !== '') {
+                $dup = $parsed_keys['duplicate_update_sql'];
+                $dup_sk = self::normalize_sql_skeleton($dup, true);
+                if (preg_match('/\b(?:SELECT|UNION|CONCAT|CHAR|UNHEX|HEX)\b/i', $dup_sk) === 1) {
+                    return false;
+                }
+                if (preg_match('/\b`?user_id`?\s*=/i', $dup_sk) === 1) {
+                    return false;
+                }
+                if (preg_match('/\b`?meta_key`?\s*=/i', $dup_sk) === 1) {
+                    return false;
+                }
+            }
+            foreach ($parsed_keys['values'] as $kv) {
+                if (!$kv['is_literal'] || trim($kv['literal']) === '') {
+                    return false;
+                }
+                $meta_keys[] = trim($kv['literal']);
+            }
+            if (empty($meta_keys)) {
+                return false;
+            }
+
+            $parsed_uids = self::inspect_insert_or_replace_column($uncommented, 'user_id', 1, 'umeta_id');
+            if (count($parsed_uids['values']) === 1 && ctype_digit(trim($parsed_uids['values'][0]['raw']))) {
+                $target_uid = (int) trim($parsed_uids['values'][0]['raw']);
+            }
+            $parsed_vals = self::inspect_insert_or_replace_column($uncommented, 'meta_value', 3, 'umeta_id');
+            if (count($parsed_vals['values']) === 1) {
+                $written_value = $parsed_vals['values'][0]['is_literal']
+                    ? $parsed_vals['values'][0]['literal']
+                    : trim($parsed_vals['values'][0]['raw']);
+            }
+        } else {
+            // UPDATE or DELETE must carry a strict top-level WHERE clause without SQLi operators
+            [$set_part, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
+            if (!$has_where || trim($where_part) === '') {
+                return false;
+            }
+
+            $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+            if (
+                preg_match('/\b(?:1\s*=\s*1|0\s*=\s*0|OR|LIKE|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX)\b|!=|<>/i', $where_skeleton)
+                || preg_match('/\b0x[0-9a-f]{4,}\b/i', $where_part)
+            ) {
+                return false;
+            }
+
+            if ($verb === 'UPDATE') {
+                $set_assign_part = preg_replace('/^.*?\bSET\s+/is', '', $set_part) ?? $set_part;
+                // Disallow mutating meta_key into sensitive key or reassigning row ownership user_id
+                if (preg_match('/\b`?user_id`?\s*=/i', self::normalize_sql_skeleton($set_assign_part, true))) {
+                    return false;
+                }
+                if (preg_match('/\b`?meta_key`?\s*=\s*(\'(?:\\\\.|\'\'|[^\'\\\\])*\'|"(?:\\\\.|""|[^"\\\\])*"|[^\s,;]+)/i', $set_assign_part, $mk_set)) {
+                    $raw_mk = trim($mk_set[1]);
+                    if (!str_starts_with($raw_mk, '\'') && !str_starts_with($raw_mk, '"')) {
+                        return false;
+                    }
+                    $meta_keys[] = trim(self::unquote_sql_literal($raw_mk));
+                }
+
+                $written_value = self::extract_set_column_string_literal($set_assign_part, 'meta_value');
+                if ($written_value === null && preg_match('/(?:^|,)\s*`?meta_value`?\s*=\s*(\d+)\s*(?=,|$)/is', $set_assign_part, $num_m)) {
+                    $written_value = $num_m[1];
+                }
+            }
+
+            if (preg_match('/\b`?user_id`?\s*=\s*([1-9]\d*)\b/i', $where_part, $uid_m)) {
+                $target_uid = (int) $uid_m[1];
+            }
+
+            if (preg_match('/\b`?meta_key`?\s*(?:=|IN\s*\()/i', $where_skeleton)) {
+                foreach (self::extract_sql_string_literals($where_part) as $wlit) {
+                    $meta_keys[] = trim($wlit);
+                }
+                if (empty($meta_keys)) {
+                    return false;
+                }
+            } elseif (preg_match('/^\s*`?umeta_id`?\s*=\s*[1-9]\d*(?:\s+LIMIT\s+\d+)?\s*$/i', trim($where_part)) === 1) {
+                // Core WordPress `update_metadata()` / `delete_metadata()` updates existing rows by `umeta_id`.
+                // Verify authentic `wp-includes/meta.php` frame and extract target meta_key/user_id from its arguments.
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- RASP caller verification for metadata ID updates
+                $frames = $backtrace_frames ?? debug_backtrace(0, 20);
+                $verified_meta_frame = null;
+                $wpinc_rel = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+                foreach ($frames as $fr) {
+                    $fn   = (string) ($fr['function'] ?? '');
+                    $file = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
+                    if (
+                        in_array($fn, ['update_metadata', 'delete_metadata', 'update_metadata_by_mid', 'delete_metadata_by_mid'], true)
+                        && $file !== ''
+                        && self::matches_core_file_path($file, $wpinc_rel . '/meta.php')
+                        && ($fr['args'][0] ?? '') === 'user'
+                    ) {
+                        $verified_meta_frame = $fr;
+                        break;
+                    }
+                }
+                if ($verified_meta_frame === null) {
+                    return false;
+                }
+                if (!empty($verified_meta_frame['args'][2]) && is_string($verified_meta_frame['args'][2])) {
+                    $meta_keys[] = trim($verified_meta_frame['args'][2]);
+                }
+                if ($target_uid === 0 && !empty($verified_meta_frame['args'][1]) && is_numeric($verified_meta_frame['args'][1])) {
+                    $target_uid = (int) $verified_meta_frame['args'][1];
+                }
+            } else {
+                // Arbitrary UPDATE/DELETE without meta_key literal or verified Core meta.php umeta_id frame is prohibited
+                return false;
+            }
+        }
+
+        $has_sensitive_key = false;
+        $needs_privesc_check = false;
+        $needs_auth_check    = false;
+        foreach (array_unique($meta_keys) as $mk) {
+            if ($is_privesc_key($mk)) {
+                $has_sensitive_key   = true;
+                $needs_privesc_check = true;
+            } elseif ($is_auth_key($mk)) {
+                $has_sensitive_key = true;
+                $needs_auth_check  = true;
+            }
+        }
+
+        // Category C: Ordinary profile, customer, billing, or plugin metadata with clean SQL structure
+        if (!$has_sensitive_key) {
+            return true;
+        }
+
+        // Sensitive metadata requires authenticated administrator OR verified Core/WooCommerce origin with strict privilege checks
+        $current_uid  = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
+        $is_logged_in = function_exists('is_user_logged_in') && is_user_logged_in() && $current_uid > 0;
+        if ($is_logged_in && function_exists('current_user_can') && (current_user_can('manage_options') || current_user_can('promote_users'))) {
+            return true;
+        }
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- RASP provenance verification for sensitive usermeta
+        $frames = $backtrace_frames ?? debug_backtrace(0, 25);
+        $origin_frame = null;
+        foreach ($frames as $frame) {
+            $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
+            if ($file === '' || self::is_internal_db_wrapper_frame($file)) {
+                continue;
+            }
+            $origin_frame = $frame;
+            break;
+        }
+        if (!$origin_frame || empty($origin_frame['file'])) {
+            return false;
+        }
+
+        $origin_raw  = (string) $origin_frame['file'];
+        $origin_real = realpath($origin_raw);
+        $origin_file = $origin_real !== false ? wp_normalize_path($origin_real) : wp_normalize_path($origin_raw);
+        $wpinc_rel   = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+        $is_core_origin = $origin_file !== '' && (
+            self::matches_core_file_path($origin_file, $wpinc_rel . '/meta.php')
+            || self::matches_core_file_path($origin_file, $wpinc_rel . '/user.php')
+            || self::matches_core_file_path($origin_file, $wpinc_rel . '/class-wp-user.php')
+            || self::matches_core_file_path($origin_file, $wpinc_rel . '/class-wp-user-meta-session-tokens.php')
+            || self::matches_core_file_path($origin_file, $wpinc_rel . '/pluggable.php')
+        );
+        $is_wc_origin = self::is_verified_plugin_descendant($origin_raw, ['woocommerce'])
+            && (
+                str_contains($origin_file, '/woocommerce/includes/wc-user-functions.php')
+                || str_contains($origin_file, '/woocommerce/includes/class-wc-form-handler.php')
+                || str_contains($origin_file, '/woocommerce/includes/data-stores/class-wc-customer-data-store')
+                || str_contains($origin_file, '/woocommerce/packages/')
+                || str_contains($origin_file, '/woocommerce/src/StoreApi/')
+            );
+        $is_verified_reg_origin = self::is_verified_plugin_descendant($origin_raw, [
+            'gravityformsuserregistration',
+            'profile-builder',
+            'wpforms-user-registration',
+            'ultimate-member',
+            'user-registration',
+        ]);
+
+        if (!$is_core_origin && !$is_wc_origin && !$is_verified_reg_origin) {
+            return false;
+        }
+
+        $target_user = ($target_uid > 0 && function_exists('get_userdata')) ? get_userdata($target_uid) : null;
+        $target_is_privileged = ($target_user instanceof \WP_User) && (
+            (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
+            || $target_user->has_cap('manage_options')
+            || $target_user->has_cap('administrator')
+            || $target_user->has_cap('edit_users')
+        );
+
+        // Category B: Session & auth metadata
+        if ($needs_auth_check) {
+            foreach ($meta_keys as $mk) {
+                if (preg_match('/^(?:_?application_passwords|webcareproscan_.+)$/i', $mk)) {
+                    // Application passwords and WebCare internal security keys are never writable unauthenticated, cross-user, or onto privileged targets
+                    if ($target_is_privileged || !$is_logged_in || $target_uid <= 0 || $target_uid !== $current_uid || !$is_core_origin) {
+                        return false;
+                    }
+                    if (stripos($mk, 'webcareproscan_') === 0) {
+                        return false;
+                    }
+                } elseif (strcasecmp($mk, 'session_tokens') === 0) {
+                    if (!$is_core_origin) {
+                        return false;
+                    }
+                    if ($verb === 'DELETE') {
+                        if ($is_logged_in && $target_uid === $current_uid) {
+                            continue;
+                        }
+                        return false;
+                    }
+                    $now = time();
+                    $has_strong_auth = ($target_uid > 0 && !empty(self::$verified_auth_users[$target_uid]) && ($now - (int) self::$verified_auth_users[$target_uid]) <= 120);
+                    $has_auth_signal = ($is_logged_in && $target_uid === $current_uid)
+                        || $has_strong_auth
+                        || (!$target_is_privileged && $target_uid > 0 && !empty(self::$verified_login_users[$target_uid]) && ($now - (int) self::$verified_login_users[$target_uid]) <= 120)
+                        || (!$target_is_privileged && $target_user instanceof \WP_User && self::is_within_registration_window($target_user, 120));
+                    if (!$has_auth_signal) {
+                        return false;
+                    }
+                }
+            }
+        }
+
+        // Category A: Privilege-bearing metadata (`*_capabilities`, `*_user_level`)
+        if ($needs_privesc_check) {
+            if ($verb === 'DELETE' || $target_is_privileged) {
+                return false;
+            }
+            if (!$is_logged_in) {
+                if (!($target_user instanceof \WP_User) || !self::is_within_registration_window($target_user, 120)) {
+                    return false;
+                }
+            } elseif ($target_uid > 0 && $target_uid !== $current_uid) {
+                return false;
+            }
+
+            if ($written_value === null) {
+                return false;
+            }
+
+            foreach ($meta_keys as $mk) {
+                if (preg_match('/(?:^|_)user_level$/i', $mk)) {
+                    $lvl_str = trim((string) $written_value);
+                    if (!ctype_digit($lvl_str) || (int) $lvl_str >= 2) {
+                        return false;
+                    }
+                } elseif (preg_match('/(?:^|_)capabilities$/i', $mk)) {
+                    // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Safely inspects written capabilities payload with allowed_classes => false
+                    $caps = is_string($written_value) ? @unserialize(trim($written_value), ['allowed_classes' => false]) : false;
+                    if (!is_array($caps) || empty($caps)) {
+                        return false;
+                    }
+                    $elevated_caps = [
+                        'manage_options', 'administrator', 'shop_manager', 'editor', 'edit_users',
+                        'promote_users', 'delete_users', 'create_users', 'activate_plugins',
+                        'edit_plugins', 'install_plugins', 'delete_plugins', 'edit_themes',
+                        'install_themes', 'switch_themes', 'manage_network', 'manage_network_options',
+                        'unfiltered_html', 'manage_woocommerce', 'edit_others_posts', 'publish_pages',
+                    ];
+                    foreach ($caps as $cap_key => $cap_granted) {
+                        if (!is_string($cap_key) || !$cap_granted) {
+                            continue;
+                        }
+                        $cap_lc = strtolower(trim($cap_key));
+                        if (in_array($cap_lc, $elevated_caps, true) || (class_exists(FirewallEngine::class) && FirewallEngine::is_privileged_role($cap_lc))) {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
+
+        return true;
     }
 
     /**

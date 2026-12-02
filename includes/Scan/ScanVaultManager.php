@@ -877,26 +877,32 @@ class ScanVaultManager {
             return null;
         }
 
-        // If in-progress temp file, convert to JSON on the fly for export
+        // If in-progress temp file, stream line-by-line up to a bounded 16 MB ceiling for export
         if (str_ends_with($file, '.temp.jsonl')) {
-            $lines = file($file, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
             $parsed_files = [];
-            foreach ($lines as $l) {
-                $dec = json_decode($l, true);
-                if (is_array($dec)) {
-                    $parsed_files[] = $dec;
-                }
-            }
+            $stream_res   = \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
+                $file,
+                static function (string $l) use (&$parsed_files): bool {
+                    $dec = json_decode($l, true);
+                    if (is_array($dec)) {
+                        $parsed_files[] = $dec;
+                    }
+                    return count($parsed_files) < 50000;
+                },
+                16777216
+            );
 
             return (string) wp_json_encode([
                 'vault_format' => 'WEBCARE_SCAN_MANIFEST_V1_IN_PROGRESS',
                 'scan_id'      => $scan_id,
                 'files_count'  => count($parsed_files),
+                'truncated'    => !empty($stream_res['truncated']) || count($parsed_files) >= 50000,
                 'files'        => $parsed_files,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         }
 
-        return @file_get_contents($file) ?: null;
+        $bounded = \WebCareProScanner\Core\StreamIoHelper::read_bounded_prefix($file, 16777216);
+        return $bounded['error'] || $bounded['content'] === '' ? null : $bounded['content'];
     }
 
     /**

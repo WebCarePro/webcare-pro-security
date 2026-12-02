@@ -79,6 +79,18 @@ class CommerceVelocityGuard {
             ];
         }
 
+        // Isolate verified shopper sessions behind shared carrier CGNAT / corporate NAT gateways
+        $shopper_id = CommerceSessionGuard::get_verified_shopper_identity_key($order_customer_id);
+        if ($shopper_id !== '') {
+            return [
+                'raw_ip'           => $raw_ip,
+                'scope_key'        => 'shopper:' . $raw_ip . '|' . $shopper_id,
+                'display_id'       => $raw_ip . ' (' . $shopper_id . ')',
+                'is_unverified_cf' => false,
+                'can_enforce'      => true,
+            ];
+        }
+
         return [
             'raw_ip'           => $raw_ip,
             'scope_key'        => $raw_ip,
@@ -865,6 +877,10 @@ class CommerceVelocityGuard {
         }
 
         $max_requests = max(1, (int) ($settings['waf_woo_scraping_max_requests'] ?? 60));
+        if (str_starts_with($identity['scope_key'], 'shopper:') || str_starts_with($identity['scope_key'], 'cf_unv:')) {
+            // Verified active shopper sessions opening multiple comparison tabs get 2x browsing headroom
+            $max_requests = max($max_requests * 2, 120);
+        }
         $lockout_mins = max(1, (int) ($settings['waf_woo_scraping_lockout_duration'] ?? 15));
         $lock_ttl = $lockout_mins * MINUTE_IN_SECONDS;
 

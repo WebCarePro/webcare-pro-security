@@ -82,6 +82,7 @@ import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
 import { formatRelativeTime, formatTelemetryDateFull } from './timeUtils';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
+import { SmartRulesPayload } from './components/shared/DetectedSmartRulesPanel';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { toast } from './utils/dialog';
 
@@ -222,6 +223,7 @@ interface FirewallStatus {
     has_central_management: boolean;
     management_names: string[];
   };
+  smart_rules?: SmartRulesPayload | null;
   active_plugin_slugs?: string[];
 }
 
@@ -501,6 +503,8 @@ export const FirewallPage = ({
     waf_upload_deep_mime_sanitizer: boolean;
     waf_sec_fetch_consistency_enabled: boolean;
     waf_strict_sec_fetch_pow: boolean;
+    waf_nextgen_checkout_skimmer_enabled: boolean;
+    waf_nextgen_modern_api_enabled: boolean;
   }>({
     waf_enabled: true,
     waf_mode: 'enabled',
@@ -610,6 +614,8 @@ export const FirewallPage = ({
     waf_upload_deep_mime_sanitizer: true,
     waf_sec_fetch_consistency_enabled: true,
     waf_strict_sec_fetch_pow: false,
+    waf_nextgen_checkout_skimmer_enabled: true,
+    waf_nextgen_modern_api_enabled: true,
   });
   const [initialWafSettingsSnapshot, setInitialWafSettingsSnapshot] = useState<string | null>(null);
 
@@ -664,6 +670,47 @@ export const FirewallPage = ({
       },
     });
   };
+
+  const smartEcosystems = status?.smart_rules?.ecosystems || {};
+  const isCommerceOrMembershipDetected = Boolean(
+    smartEcosystems.commerce?.detected ||
+    smartEcosystems.membership?.detected ||
+    smartEcosystems.lms?.detected ||
+    status?.commerce_telemetry?.has_detected_plugins
+  );
+  const isCommerceOnlyDetected = Boolean(
+    smartEcosystems.commerce?.detected ||
+    status?.commerce_telemetry?.has_woocommerce
+  );
+  const isFormsDetected = Boolean(
+    smartEcosystems.forms?.detected ||
+    status?.forms_telemetry?.is_active
+  );
+  const isAffiliateDetected = Boolean(
+    smartEcosystems.affiliate?.detected ||
+    status?.affiliate_telemetry?.is_active
+  );
+  const isBuilderDetected = Boolean(
+    smartEcosystems.builder?.detected ||
+    status?.integrations_telemetry?.has_builders
+  );
+  const isGraphqlDetected = Boolean(smartEcosystems.graphql?.detected);
+  const isJetpackDetected = Boolean(
+    smartEcosystems.jetpack?.detected ||
+    status?.integrations_telemetry?.has_jetpack
+  );
+  const isCentralMgmtDetected = Boolean(
+    smartEcosystems.central_management?.detected ||
+    status?.integrations_telemetry?.has_central_management
+  );
+  const hasAnySmartEcosystemDetected =
+    isCommerceOrMembershipDetected ||
+    isFormsDetected ||
+    isAffiliateDetected ||
+    isBuilderDetected ||
+    isGraphqlDetected ||
+    isJetpackDetected ||
+    isCentralMgmtDetected;
 
   const isRulesDirty = useMemo(() => {
     if (!initialWafSettingsSnapshot || activeTab !== 'rules') return false;
@@ -2108,6 +2155,8 @@ export const FirewallPage = ({
           waf_upload_deep_mime_sanitizer: s.waf_upload_deep_mime_sanitizer !== false,
           waf_sec_fetch_consistency_enabled: s.waf_sec_fetch_consistency_enabled !== false,
           waf_strict_sec_fetch_pow: !!s.waf_strict_sec_fetch_pow,
+          waf_nextgen_checkout_skimmer_enabled: s.waf_nextgen_checkout_skimmer_enabled !== false,
+          waf_nextgen_modern_api_enabled: s.waf_nextgen_modern_api_enabled !== false,
         };
         setWafSettings(loadedWafSettings);
         setInitialWafSettingsSnapshot(JSON.stringify(loadedWafSettings));
@@ -4043,21 +4092,40 @@ export const FirewallPage = ({
                 </div>
               </div>
 
-              {/* SECTION: Smart Shields & Verified Integrations (Zero False-Positive Protection) */}
+              {/* SECTION: Smart Shields & Verified Integrations (Detected Stack-Specific Rules Only) */}
               <div className="webcare-firewall-section-group">
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <strong style={{ fontSize: '13px', textTransform: 'uppercase', letterSpacing: '0.04em', color: '#059669', display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <Sparkles size={14} /> Smart Shields & Verified Integrations (False-Positive Prevention)
+                      <Sparkles size={14} /> Smart Shields &amp; Verified Integrations (Detected Stack Only)
                     </strong>
                   </div>
-                  <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                    Intelligent Bypasses & Cryptographic Authentication
+                  <span className="webcare-badge-pill webcare-badge-clean">
+                    {hasAnySmartEcosystemDetected
+                      ? `${status?.smart_rules?.detected_rules?.length ?? 'Active'} Stack Rule${(status?.smart_rules?.detected_rules?.length ?? 0) === 1 ? '' : 's'} Surfaced`
+                      : 'Universal Core Shield Active'}
                   </span>
                 </div>
 
+                {!hasAnySmartEcosystemDetected ? (
+                  <div className="webcare-firewall-rule-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px', padding: '14px 16px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flex: 1, minWidth: 0 }}>
+                      <ShieldCheck size={18} color="#059669" style={{ flexShrink: 0 }} />
+                      <div>
+                        <div style={{ fontSize: '13px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
+                          {status?.smart_rules?.empty_state_message || 'No stack-specific rules required — universal core shield active.'}
+                        </div>
+                        <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
+                          Zero-waste mode: WooCommerce, Forms, Page Builders, GraphQL, Affiliate, Jetpack, and Central Management Smart Rules remain hidden and unloaded unless matching plugins or themes are active.
+                        </div>
+                      </div>
+                    </div>
+                    <span className="webcare-badge-pill webcare-badge-clean">Zero-Waste Active</span>
+                  </div>
+                ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                  {/* Smart Rule 1: E-Commerce, Membership & Cart Smart Shield */}
+                  {/* Smart Rule 1: E-Commerce, Membership & Cart Smart Shield (Shown ONLY when Commerce/Membership/LMS detected) */}
+                  {isCommerceOrMembershipDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -4754,8 +4822,47 @@ export const FirewallPage = ({
                       </div>
                     )}
                   </div>
+                  )}
 
-                  {/* Smart Rule: Smart Form Plugin Shield & False-Positive Immunity */}
+                  {/* Protective Smart Rule: Checkout Magecart & Skimmer CSP Sentinel (Commerce Only) */}
+                  {isCommerceOnlyDetected && (
+                  <div className="webcare-firewall-rule-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 14px' }}>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', flex: 1, margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={wafSettings.waf_nextgen_checkout_skimmer_enabled}
+                        onChange={(e) => setWafSettings({ ...wafSettings, waf_nextgen_checkout_skimmer_enabled: e.target.checked })}
+                        style={{ accentColor: '#10b981', marginTop: '3px' }}
+                      />
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '1px 6px' }}>COMMERCE PROTECTIVE</span>
+                          <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                            Checkout Magecart &amp; Skimmer CSP Sentinel
+                          </strong>
+                          <span className="webcare-smart-shield-pill-detected-emerald">
+                            Detected: {status?.smart_rules?.ecosystems?.commerce?.evidence?.slice(0, 2).join(', ') || status?.commerce_telemetry?.detected_names?.slice(0, 2).join(', ') || 'Commerce Store'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
+                          Inspects checkout script surfaces and enforces checkout Content-Security-Policy telemetry to catch unauthorized third-party payment skimmers.
+                        </div>
+                      </div>
+                    </label>
+                    <button
+                      type="button"
+                      className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_nextgen_checkout_skimmer_enabled'] ? 'is-saved' : ''}`}
+                      onClick={() => handleSaveSingleRule('waf_nextgen_checkout_skimmer_enabled', wafSettings.waf_nextgen_checkout_skimmer_enabled)}
+                      disabled={savingSingleRuleKey === 'waf_nextgen_checkout_skimmer_enabled'}
+                    >
+                      {savingSingleRuleKey === 'waf_nextgen_checkout_skimmer_enabled' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_nextgen_checkout_skimmer_enabled'] ? <Check size={11} /> : <Save size={11} />)}
+                      {savedSingleRuleSuccess['waf_nextgen_checkout_skimmer_enabled'] ? 'Saved' : 'Save'}
+                    </button>
+                  </div>
+                  )}
+
+                  {/* Smart Rule: Smart Form Plugin Shield & False-Positive Immunity (Shown ONLY when Forms plugin detected) */}
+                  {isFormsDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -5077,9 +5184,10 @@ export const FirewallPage = ({
                       </div>
                     )}
                   </div>
+                  )}
 
                   {/* Smart Rule #43: Affiliate Ecosystem Shield & Click-Fraud Armor (Only loaded if affiliate ecosystem is detected) */}
-                  {Boolean(status?.affiliate_telemetry?.is_active) && (
+                  {isAffiliateDetected && (
                     <div className="webcare-firewall-rule-card" style={{
                       display: 'flex',
                       flexDirection: 'column',
@@ -5360,7 +5468,8 @@ export const FirewallPage = ({
                   </div>
                   )}
 
-                  {/* Smart Rule 2: Visual Page Builders & In-Admin Editors */}
+                  {/* Smart Rule 2: Visual Page Builders & In-Admin Editors (Shown ONLY when builder plugin/theme detected) */}
+                  {isBuilderDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -5442,8 +5551,47 @@ export const FirewallPage = ({
                       </div>
                     )}
                   </div>
+                  )}
 
-                  {/* Smart Rule 3: Jetpack by WordPress Smart Pass */}
+                  {/* Protective Smart Rule: GraphQL & Modern API Shield (Shown ONLY when WPGraphQL detected) */}
+                  {isGraphqlDetected && (
+                  <div className="webcare-firewall-rule-card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '12px', padding: '10px 14px' }}>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', flex: 1, margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={wafSettings.waf_nextgen_modern_api_enabled}
+                        onChange={(e) => setWafSettings({ ...wafSettings, waf_nextgen_modern_api_enabled: e.target.checked })}
+                        style={{ accentColor: '#10b981', marginTop: '3px' }}
+                      />
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '1px 6px' }}>GRAPHQL</span>
+                          <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                            GraphQL, Headless &amp; Interactivity API Shield
+                          </strong>
+                          <span className="webcare-smart-shield-pill-detected-emerald">
+                            Detected: {status?.smart_rules?.ecosystems?.graphql?.evidence?.join(', ') || 'WPGraphQL'}
+                          </span>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
+                          Blocks unauthenticated GraphQL schema introspection, deep nested AST amplification DoS, alias flooding, and batched mutation abuse.
+                        </div>
+                      </div>
+                    </label>
+                    <button
+                      type="button"
+                      className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_nextgen_modern_api_enabled'] ? 'is-saved' : ''}`}
+                      onClick={() => handleSaveSingleRule('waf_nextgen_modern_api_enabled', wafSettings.waf_nextgen_modern_api_enabled)}
+                      disabled={savingSingleRuleKey === 'waf_nextgen_modern_api_enabled'}
+                    >
+                      {savingSingleRuleKey === 'waf_nextgen_modern_api_enabled' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_nextgen_modern_api_enabled'] ? <Check size={11} /> : <Save size={11} />)}
+                      {savedSingleRuleSuccess['waf_nextgen_modern_api_enabled'] ? 'Saved' : 'Save'}
+                    </button>
+                  </div>
+                  )}
+
+                  {/* Smart Rule 3: Jetpack by WordPress Smart Pass (Shown ONLY when Jetpack detected) */}
+                  {isJetpackDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -5525,58 +5673,10 @@ export const FirewallPage = ({
                       </div>
                     )}
                   </div>
+                  )}
 
-                  {/* Smart Rule 4: Uptime Monitors & Health Checks */}
-                  <div className="webcare-firewall-rule-card" style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: '12px',
-                    padding: '10px 14px'
-                  }}>
-                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', flex: 1, margin: 0 }}>
-                      <input
-                        type="checkbox"
-                        checked={wafSettings.waf_allow_uptime_monitors}
-                        onChange={(e) => setWafSettings({ ...wafSettings, waf_allow_uptime_monitors: e.target.checked })}
-                        style={{ accentColor: '#10b981', marginTop: '3px' }}
-                      />
-                      <div>
-                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span style={{
-                            fontSize: '10px',
-                            fontWeight: 700,
-                            color: '#6366f1',
-                            background: 'rgba(99, 102, 241, 0.1)',
-                            border: '1px solid rgba(99, 102, 241, 0.25)',
-                            padding: '1px 5px',
-                            borderRadius: '4px'
-                          }}>
-                            UPTIME
-                          </span>
-                          <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                            Uptime Monitors & Health Check Immunity
-                          </strong>
-                        </div>
-                        <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
-                          Validates genuine uptime monitors (UptimeRobot, Pingdom, StatusCake, BetterUptime, GTmetrix, NodePing, Site24x7) via 24-hour cached reverse DNS (PTR/A) resolution to eliminate false-positive 404 lockouts during rapid status checks.
-                        </div>
-                      </div>
-                    </label>
-
-                    <button
-                      type="button"
-                      className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? 'is-saved' : ''}`}
-                      onClick={() => handleSaveSingleRule('waf_allow_uptime_monitors', wafSettings.waf_allow_uptime_monitors)}
-                      disabled={savingSingleRuleKey === 'waf_allow_uptime_monitors'}
-                      title="Save setting for Uptime Monitors Smart Pass"
-                    >
-                      {savingSingleRuleKey === 'waf_allow_uptime_monitors' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? <Check size={11} /> : <Save size={11} />)}
-                      {savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? 'Saved' : 'Save'}
-                    </button>
-                  </div>
-
-                  {/* Smart Rule 5: Central WordPress Management Networks */}
+                  {/* Smart Rule 5: Central WordPress Management Networks (Shown ONLY when worker plugin detected; Strict Opt-In) */}
+                  {isCentralMgmtDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
                     flexDirection: 'column',
@@ -5653,12 +5753,14 @@ export const FirewallPage = ({
                             handleSaveSingleRule('waf_allow_central_management', true);
                           }}
                         >
-                          Enable Pass
+                          Enable Opt-In Pass
                         </button>
                       </div>
                     )}
                   </div>
+                  )}
                 </div>
+                )}
               </div>
 
               {/* SECTION: Core Web Exploits & Injections */}
@@ -5751,8 +5853,8 @@ export const FirewallPage = ({
                           </button>
                         </div>
 
-                        {/* Sub-rule: Jetpack Smart Pass (Only relevant when XML-RPC is blocked) */}
-                        {rule.key === 'waf_disable_xmlrpc' && isChecked && (
+                        {/* Sub-rule: Jetpack Smart Pass (Only relevant when XML-RPC is blocked AND Jetpack detected) */}
+                        {rule.key === 'waf_disable_xmlrpc' && isChecked && isJetpackDetected && (
                           <div
                             className="webcare-firewall-subcard-nested"
                             style={{
@@ -6459,6 +6561,48 @@ export const FirewallPage = ({
                         </div>
                       </div>
                     )}
+                  </div>
+
+                  {/* Operational Perimeter Control: Uptime Monitors & Health Check Immunity (Moved out of Ecosystem Smart Rules) */}
+                  <div className="webcare-firewall-rule-card" style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: '12px',
+                    padding: '10px 14px'
+                  }}>
+                    <label style={{ display: 'flex', alignItems: 'flex-start', gap: '10px', cursor: 'pointer', flex: 1, margin: 0 }}>
+                      <input
+                        type="checkbox"
+                        checked={wafSettings.waf_allow_uptime_monitors}
+                        onChange={(e) => setWafSettings({ ...wafSettings, waf_allow_uptime_monitors: e.target.checked })}
+                        style={{ accentColor: '#6366f1', marginTop: '3px' }}
+                      />
+                      <div>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                          <span className="webcare-badge-pill webcare-badge-info" style={{ fontSize: '10px', padding: '1px 6px' }}>
+                            OPERATIONAL
+                          </span>
+                          <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #0f172a)' }}>
+                            Uptime Monitors &amp; Health Check Immunity
+                          </strong>
+                        </div>
+                        <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
+                          Optional operational control (independent of plugins/themes). Validates genuine uptime monitors (UptimeRobot, Pingdom, StatusCake, BetterUptime, GTmetrix, NodePing, Site24x7) via 24-hour cached reverse DNS (PTR/A) verification on read-only checks.
+                        </div>
+                      </div>
+                    </label>
+
+                    <button
+                      type="button"
+                      className={`webcare-btn webcare-firewall-rule-save-btn ${savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? 'is-saved' : ''}`}
+                      onClick={() => handleSaveSingleRule('waf_allow_uptime_monitors', wafSettings.waf_allow_uptime_monitors)}
+                      disabled={savingSingleRuleKey === 'waf_allow_uptime_monitors'}
+                      title="Save setting for Uptime Monitors Operational Exemption"
+                    >
+                      {savingSingleRuleKey === 'waf_allow_uptime_monitors' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? <Check size={11} /> : <Save size={11} />)}
+                      {savedSingleRuleSuccess['waf_allow_uptime_monitors'] ? 'Saved' : 'Save'}
+                    </button>
                   </div>
                 </div>
               </div>

@@ -25,6 +25,7 @@ class RequestPipelineTest extends TestCase {
         $GLOBALS['wp_mock_transients'] = [];
         $GLOBALS['wp_mock_current_user'] = null;
         $GLOBALS['wp_mock_current_user_can'] = false;
+        \WebCareProScanner\Firewall\FirewallEngine::$last_incident_id = null;
         if (function_exists('webcare_purge_test_storage')) {
             webcare_purge_test_storage();
         }
@@ -347,6 +348,10 @@ class RequestPipelineTest extends TestCase {
             'patch_id'   => 'VPATCH-LOG-TEST-001',
             'title'      => 'Log Only Virtual Patch',
             'component'  => ['slug' => 'test-plugin', 'type' => 'plugin'],
+            'php_rule'   => [
+                'target_uris' => ['/log-test-endpoint'],
+                'regex'       => '/log-test-endpoint/i',
+            ],
             'match'      => [
                 'route'     => '/log-test-endpoint',
                 'predicate' => 'true',
@@ -360,12 +365,14 @@ class RequestPipelineTest extends TestCase {
         $ctx = new RequestContext(
             ip: '198.51.100.77',
             method: 'GET',
-            uri: '/log-test-endpoint',
+            uri: '/log-test-endpoint?test=log-test-endpoint',
             userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
         );
         $settings = ['waf_enabled' => true];
 
-        $_SERVER['REQUEST_URI'] = '/log-test-endpoint';
+        $_SERVER['REQUEST_URI'] = '/log-test-endpoint?test=log-test-endpoint';
+        $_SERVER['QUERY_STRING'] = 'test=log-test-endpoint';
+        $_GET['test'] = 'log-test-endpoint';
         $_SERVER['REQUEST_METHOD'] = 'GET';
 
         // evaluate_pipeline should evaluate AlwaysOnCoreGuard, which triggers VirtualPatchManager.

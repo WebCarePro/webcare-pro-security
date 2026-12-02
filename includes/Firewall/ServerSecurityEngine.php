@@ -106,15 +106,23 @@ class ServerSecurityEngine {
     }
 
     /**
-     * Get the storage directory for generated server configs
+     * Get the isolated storage directory for generated server configs (never inside wp-content/uploads/).
      */
     public static function get_storage_dir(): string {
-        $upload_dir = wp_upload_dir();
-        $base = $upload_dir['basedir'] . '/' . self::WAF_FOLDER;
+        if (class_exists(Core\WafVaultManager::class)) {
+            $resolved = Core\WafVaultManager::resolve_isolated_subdir('server-configs');
+            $base     = $resolved['dir'];
+            Core\WafVaultManager::ensure_subdir_secured($base);
+            return untrailingslashit($base);
+        }
+
+        $base_content = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $base = rtrim(wp_normalize_path($base_content), '/') . '/webcare-waf/server-configs';
         if (!file_exists($base)) {
             wp_mkdir_p($base);
-            // Protect directory from web indexing (Apache 2.2 + 2.4 mod_authz_core compatibility)
-            @file_put_contents($base . '/index.php', '<?php // Silence is golden.');
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($base, 0750);
+            @file_put_contents($base . '/index.php', "<?php\nhttp_response_code(403);\nexit;\n");
             @file_put_contents($base . '/.htaccess', "<IfModule !mod_authz_core.c>\nOrder Deny,Allow\nDeny from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>");
         }
 
@@ -242,7 +250,7 @@ class ServerSecurityEngine {
             $c .= "}\n\n";
         }
 
-        // Block Uploads PHP Execution (prefix ^~ wins regardless of location ~ \.php$ declaration order!)
+        // Block Uploads & Cache PHP Execution (prefix ^~ wins over regex PHP location regardless of order!)
         if (!empty($opts['block_uploads_php'])) {
             $c .= "# --- 5. Block Direct PHP Script Execution in Uploads & Cache ---\n";
             $c .= "location ^~ /wp-content/uploads/ {\n";
@@ -251,9 +259,17 @@ class ServerSecurityEngine {
             $c .= "        return 403;\n";
             $c .= "    }\n";
             $c .= "}\n";
-            $c .= "location ~* /(?:files|cache)/.*\\.(?:php|phtml|pht|phar)\$ {\n";
-            $c .= "    deny all;\n";
-            $c .= "    return 403;\n";
+            $c .= "location ^~ /wp-content/blogs.dir/ {\n";
+            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
+            $c .= "        deny all;\n";
+            $c .= "        return 403;\n";
+            $c .= "    }\n";
+            $c .= "}\n";
+            $c .= "location ^~ /wp-content/cache/ {\n";
+            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
+            $c .= "        deny all;\n";
+            $c .= "        return 403;\n";
+            $c .= "    }\n";
             $c .= "}\n\n";
         }
 
@@ -273,13 +289,13 @@ class ServerSecurityEngine {
 
         // Block Sensitive & Hidden Files
         if (!empty($opts['block_sensitive_files'])) {
-            $c .= "# --- 6. Block Sensitive Files, Backups, and Git/SVN Probes ---\n";
+            $c .= "# --- 6. Block Sensitive Files, SQL Dumps, Backups, and Git/SVN Probes ---\n";
             $c .= "location ~* /\\.(?!well-known/) {\n";
             $c .= "    deny all;\n";
             $c .= "    access_log off;\n";
             $c .= "    log_not_found off;\n";
             $c .= "}\n";
-            $c .= "location ~* (?:composer\\.(?:json|lock)|package\\.(?:json|lock)|\\.env|\\.git|\\.sql|\\.bak|\\.tar|\\.gz|debug\\.log)\$ {\n";
+            $c .= "location ~* (?:composer\\.(?:json|lock)|package\\.(?:json|lock)|\\.env|\\.git|\\.sql(?:\\.gz)?|\\.bak|debug\\.log)\$ {\n";
             $c .= "    deny all;\n";
             $c .= "    access_log off;\n";
             $c .= "    log_not_found off;\n";
@@ -338,6 +354,7 @@ class ServerSecurityEngine {
 
         // Security Headers
         $c .= "# --- 13. Hardened HTTP Response Headers ---\n";
+        $c .= "# Note: Nginx drops server-level add_header directives inside any location {} that defines its own add_header.\n";
         if (!empty($opts['header_x_frame_options'])) {
             $c .= "add_header X-Frame-Options \"SAMEORIGIN\" always;\n";
         }
@@ -523,16 +540,16 @@ class ServerSecurityEngine {
             }
             $http_written = @file_put_contents($http_target_file, $http_content);
             if ($wp_filesystem) {
-                $wp_filesystem->chmod($target_file, 0644);
+                $wp_filesystem->chmod($target_file, 0640);
                 if ($http_written !== false) {
-                    $wp_filesystem->chmod($http_target_file, 0644);
+                    $wp_filesystem->chmod($http_target_file, 0640);
                 }
             } else {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                @chmod($target_file, 0644);
+                @chmod($target_file, 0640);
                 if ($http_written !== false) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                    @chmod($http_target_file, 0644);
+                    @chmod($http_target_file, 0640);
                 }
             }
             return [

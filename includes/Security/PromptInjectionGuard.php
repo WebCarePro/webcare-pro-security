@@ -35,9 +35,9 @@ class PromptInjectionGuard {
 
     /**
      * Regex matching invisible Unicode Tag characters (U+E0000-U+E007F), zero-width characters,
-     * word joiners, and bidirectional text overrides used for covert prompt injection smuggling.
+     * soft hyphens, word joiners, and bidirectional text overrides used for covert prompt injection smuggling.
      */
-    const UNICODE_TAG_REGEX = '/[\x{E0000}-\x{E007F}\x{200B}-\x{200D}\x{FEFF}\x{2060}\x{202A}-\x{202E}\x{2066}-\x{2069}]/u';
+    const UNICODE_TAG_REGEX = '/[\x{E0000}-\x{E007F}\x{200B}-\x{200D}\x{FEFF}\x{2060}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{00AD}\x{034F}\x{180E}]/u';
 
     /**
      * Common adversarial LLM jailbreak and system prompt override expressions.
@@ -60,7 +60,8 @@ class PromptInjectionGuard {
         'llama_inst_tokens'   => '/(?:\[INST\]|\[\/INST\])/i',
         'llama_header_tokens' => '/(?:<\|begin_of_text\|>|<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>)/i',
         'turn_directive_tags' => '/(?:###\s*(?:System|Human|Assistant|Instruction|Input|Response)\s*:)/i',
-        'anthropic_turn_tags' => '/(?:(?:^|\n)\s*(?:Human|Assistant)\s*:\s*)/i',
+        // Require multi-turn Human/Assistant transcript sequence so ordinary prose ("Human: a definition...") does not false-positive
+        'anthropic_turn_tags' => '/(?:(?:^|\r?\n)\s*(?:Human|User)\s*:[^\r\n]*\r?\n+\s*(?:Assistant|System)\s*:|(?:^|\r?\n)\s*(?:Assistant|System)\s*:[^\r\n]*\r?\n+\s*(?:Human|User)\s*:)/is',
     ];
 
     /**
@@ -178,13 +179,14 @@ class PromptInjectionGuard {
     }
 
     /**
-     * Normalize compatibility/fullwidth Unicode forms (with pure-PHP fallback when ext-intl Normalizer is absent).
+     * Strip invisible steganography characters and normalize compatibility/fullwidth Unicode forms
+     * BEFORE pattern matching so zero-width/bidi/tag splitting cannot evade detection.
      */
     private static function normalize_unicode_text(string $text): string {
         if ($text === '') {
             return '';
         }
-        $norm = $text;
+        $norm = (string) preg_replace(self::UNICODE_TAG_REGEX, '', $text);
         if (class_exists('Normalizer')) {
             if (\Normalizer::isNormalized($norm, \Normalizer::FORM_KC) === false) {
                 $norm = \Normalizer::normalize($norm, \Normalizer::FORM_KC) ?: $norm;
@@ -309,37 +311,74 @@ class PromptInjectionGuard {
         // Clean text: strip invisible unicode tag planes & fold compatibility/fullwidth homoglyphs when suspicious
         $cleaned = (string) preg_replace(self::UNICODE_TAG_REGEX, '', $text);
         if ($score > 0) {
-            $cleaned = self::normalize_unicode_text($cleaned);
+            $cleaned = self::normalize_unicode_text($text);
         }
 
-        // Case-insensitive neutralization of LLM delimiters so parsers do not evaluate them as control tokens
-        $cleaned = str_ireplace(
-            ['<|im_start|>', '<|im_end|>', '<|im_sep|>', '<|begin_of_text|>', '<|start_header_id|>', '<|end_header_id|>', '<|eot_id|>', '[INST]', '[/INST]', '<<SYS>>', '<</SYS>>'],
-            ['&lt;|im_start|&gt;', '&lt;|im_end|&gt;', '&lt;|im_sep|&gt;', '&lt;|begin_of_text|&gt;', '&lt;|start_header_id|&gt;', '&lt;|end_header_id|&gt;', '&lt;|eot_id|&gt;', '&#91;INST&#93;', '&#91;/INST&#93;', '&lt;&lt;SYS&gt;&gt;', '&lt;&lt;/SYS&gt;&gt;'],
-            $cleaned
-        );
-
-        // Neutralize prompt overrides, turn delimiters, MCP tool injection calls, and secret probes in sanitized output
-        if ($has_override) {
-            foreach (self::PROMPT_OVERRIDE_PATTERNS as $pattern) {
-                $cleaned = (string) preg_replace($pattern, '[neutralized directive]', $cleaned);
+        // Neutralize matched families & enforce bounded residual verification passes
+        $neutralized = false;
+        if (!empty($settings['block_llm_delimiters'])) {
+            $delim_replaced = str_ireplace(
+                ['<|im_start|>', '<|im_end|>', '<|im_sep|>', '<|begin_of_text|>', '<|start_header_id|>', '<|end_header_id|>', '<|eot_id|>', '[INST]', '[/INST]', '<<SYS>>', '<</SYS>>'],
+                ['&lt;|im_start|&gt;', '&lt;|im_end|&gt;', '&lt;|im_sep|&gt;', '&lt;|begin_of_text|&gt;', '&lt;|start_header_id|&gt;', '&lt;|end_header_id|&gt;', '&lt;|eot_id|&gt;', '&#91;INST&#93;', '&#91;/INST&#93;', '&lt;&lt;SYS&gt;&gt;', '&lt;&lt;/SYS&gt;&gt;'],
+                $cleaned
+            );
+            if ($delim_replaced !== $cleaned) {
+                $neutralized = true;
             }
+            $cleaned = $delim_replaced;
         }
-        if ($has_delimiters) {
-            foreach (['turn_directive_tags', 'anthropic_turn_tags'] as $delim_key) {
-                if (isset(self::LLM_DELIMITER_PATTERNS[$delim_key])) {
-                    $cleaned = (string) preg_replace(self::LLM_DELIMITER_PATTERNS[$delim_key], ' [neutralized role marker] ', $cleaned);
+
+        $residual_risk = false;
+        if ($score > 0) {
+            for ($pass = 0; $pass < 3; $pass++) {
+                $before_pass = $cleaned;
+                if ($has_override && !empty($settings['block_prompt_override'])) {
+                    foreach (self::PROMPT_OVERRIDE_PATTERNS as $pattern) {
+                        $cleaned = (string) preg_replace($pattern, '[neutralized directive]', $cleaned);
+                    }
+                }
+                if ($has_delimiters && !empty($settings['block_llm_delimiters'])) {
+                    foreach (['turn_directive_tags', 'anthropic_turn_tags'] as $delim_key) {
+                        if (isset(self::LLM_DELIMITER_PATTERNS[$delim_key])) {
+                            $cleaned = (string) preg_replace(self::LLM_DELIMITER_PATTERNS[$delim_key], ' [neutralized role marker] ', $cleaned);
+                        }
+                    }
+                }
+                if ($has_mcp_call && !empty($settings['block_mcp_tool_calls'])) {
+                    foreach (self::MCP_TOOL_CALL_PATTERNS as $pattern) {
+                        $cleaned = (string) preg_replace($pattern, '[neutralized tool call]', $cleaned);
+                    }
+                }
+                if ($has_secret_leak && !empty($settings['block_secret_leaks'])) {
+                    foreach (self::SECRET_LEAK_PATTERNS as $pattern) {
+                        $cleaned = (string) preg_replace($pattern, '[neutralized secret reference]', $cleaned);
+                    }
+                }
+                if ($cleaned !== $before_pass) {
+                    $neutralized = true;
+                }
+                if ($cleaned === $before_pass) {
+                    break;
                 }
             }
-        }
-        if ($has_mcp_call) {
-            foreach (self::MCP_TOOL_CALL_PATTERNS as $pattern) {
-                $cleaned = (string) preg_replace($pattern, '[neutralized tool call]', $cleaned);
+
+            // Re-verify canonical form of sanitized output for residual un-neutralized directives
+            $cleaned_probe = self::normalize_unicode_text($cleaned);
+            if (!empty($settings['block_prompt_override'])) {
+                foreach (self::PROMPT_OVERRIDE_PATTERNS as $pattern) {
+                    if (preg_match($pattern, $cleaned_probe) === 1) {
+                        $residual_risk = true;
+                        break;
+                    }
+                }
             }
-        }
-        if ($has_secret_leak) {
-            foreach (self::SECRET_LEAK_PATTERNS as $pattern) {
-                $cleaned = (string) preg_replace($pattern, '[neutralized secret reference]', $cleaned);
+            if (!$residual_risk && !empty($settings['block_mcp_tool_calls'])) {
+                foreach (self::MCP_TOOL_CALL_PATTERNS as $pattern) {
+                    if (preg_match($pattern, $cleaned_probe) === 1) {
+                        $residual_risk = true;
+                        break;
+                    }
+                }
             }
         }
 
@@ -353,6 +392,8 @@ class PromptInjectionGuard {
             'has_delimiters'   => $has_delimiters,
             'has_mcp_call'     => $has_mcp_call,
             'has_secret_leak'  => $has_secret_leak,
+            'neutralized'      => $neutralized || $has_unicode_tags,
+            'residual_risk'    => $residual_risk,
             'findings'         => $findings,
             'cleaned_text'     => $cleaned,
             'context'          => $context,
@@ -391,6 +432,13 @@ class PromptInjectionGuard {
                 $commentdata['comment_content'] = $text_analysis['cleaned_text'];
                 if (!$author_analysis['is_safe']) {
                     $commentdata['comment_author'] = $author_analysis['cleaned_text'];
+                }
+                // Auto-escalate compound/residual high-risk payloads to moderation even in sanitize mode
+                $should_escalate = !empty($text_analysis['residual_risk'])
+                    || !empty($author_analysis['residual_risk'])
+                    || count($combined_findings) >= 2;
+                if ($should_escalate) {
+                    $commentdata['comment_approved'] = 0;
                 }
             } elseif ($settings['action'] === 'moderate') {
                 $commentdata['comment_approved'] = 0;
@@ -506,6 +554,14 @@ class PromptInjectionGuard {
                 }
                 if (!$title_analysis['is_safe']) {
                     $data['post_title'] = $title_analysis['cleaned_text'];
+                }
+                // Auto-escalate compound/residual high-risk payloads to pending moderation rather than silently publishing
+                if (
+                    !empty($content_analysis['residual_risk'])
+                    || !empty($title_analysis['residual_risk'])
+                    || count($combined_findings) >= 2
+                ) {
+                    $data['post_status'] = 'pending';
                 }
             } elseif ($settings['action'] === 'moderate') {
                 // Force post into pending review status

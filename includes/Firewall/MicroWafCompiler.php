@@ -318,8 +318,12 @@ class MicroWafCompiler {
         $pool_snippet = "; Or add inside your PHP-FPM pool config (e.g. /etc/php/" . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . "/fpm/pool.d/www.conf):\n"
             . "php_admin_value[auto_prepend_file] = \"{$quoted_value}\"";
 
-        $security_snippet = "# Block direct web access to .user.ini and WebCare Micro-WAF vault artifacts (Nginx ignores .htaccess):\n"
-            . "location ~* /(?:\\.user\\.ini|\\.htaccess|wp-content/webcare-waf/) {\n"
+        $security_snippet = "# Block direct web access to WebCare Micro-WAF vault artifacts & dotfiles (Nginx ignores .htaccess; ^~ wins over regex PHP blocks):\n"
+            . "location ^~ /wp-content/webcare-waf/ {\n"
+            . "    deny all;\n"
+            . "    return 403;\n"
+            . "}\n"
+            . "location ~* /\\.(?:user\\.ini|htaccess|htpasswd)\$ {\n"
             . "    deny all;\n"
             . "    return 403;\n"
             . "}";
@@ -955,10 +959,20 @@ class MicroWafCompiler {
         $out .= "                    if (\$is_local_proxy && \$is_cand_local) {\n";
         $out .= "                        continue;\n";
         $out .= "                    }\n";
-        $out .= "                    if (filter_var(\$cand, FILTER_VALIDATE_IP) && !\$webcare_match_ip_list(\$cand, \$cf_cidrs) && !\$webcare_match_ip_list(\$cand, \$trusted_proxies)) {\n";
+        $out .= "                    if (filter_var(\$cand, FILTER_VALIDATE_IP) && !in_array(\$cand, ['127.0.0.1', '::1'], true) && !\$webcare_match_ip_list(\$cand, \$cf_cidrs) && !\$webcare_match_ip_list(\$cand, \$trusted_proxies)) {\n";
         $out .= "                        \$resolved_proxy_client = \$cand;\n";
         $out .= "                        break;\n";
         $out .= "                    }\n";
+        $out .= "                }\n";
+        $out .= "            }\n";
+        $out .= "            if (\$resolved_proxy_client === '' && !empty(\$_SERVER['HTTP_X_REAL_IP']) && is_string(\$_SERVER['HTTP_X_REAL_IP'])) {\n";
+        $out .= "                \$xr_cand = trim((string) \$_SERVER['HTTP_X_REAL_IP']);\n";
+        $out .= "                if (stripos(\$xr_cand, '::ffff:') === 0) {\n";
+        $out .= "                    \$mapped_xr = substr(\$xr_cand, 7);\n";
+        $out .= "                    if (filter_var(\$mapped_xr, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) { \$xr_cand = \$mapped_xr; }\n";
+        $out .= "                }\n";
+        $out .= "                if (filter_var(\$xr_cand, FILTER_VALIDATE_IP) && !in_array(\$xr_cand, ['127.0.0.1', '::1'], true) && !\$webcare_match_ip_list(\$xr_cand, \$cf_cidrs) && !\$webcare_match_ip_list(\$xr_cand, \$trusted_proxies)) {\n";
+        $out .= "                    \$resolved_proxy_client = \$xr_cand;\n";
         $out .= "                }\n";
         $out .= "            }\n";
         $out .= "            if (\$resolved_proxy_client !== '') {\n";
@@ -966,7 +980,9 @@ class MicroWafCompiler {
         $out .= "            }\n";
         $out .= "        }\n";
         $out .= "        \$pre_cf_unverified = (\$is_cf_ip && !\$pre_cf_verified);\n";
-        $out .= "        \$pre_proxy_trust_state = \$is_cf_ip ? (\$pre_cf_verified ? 'trusted_cf' : 'unverified_cf') : (\$is_custom_proxy || \$is_local_proxy ? 'trusted_proxy' : 'direct');\n\n";
+        $out .= "        \$pre_has_fwd = !empty(\$_SERVER['HTTP_CF_CONNECTING_IP']) || !empty(\$_SERVER['HTTP_X_FORWARDED_FOR']) || !empty(\$_SERVER['HTTP_X_REAL_IP']) || !empty(\$_SERVER['HTTP_FORWARDED']) || !empty(\$_SERVER['HTTP_X_FORWARDED']) || !empty(\$_SERVER['HTTP_VIA']);\n";
+        $out .= "        \$pre_is_local_or_priv = (\$raw_peer === '127.0.0.1' || \$raw_peer === '::1' || filter_var(\$raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false);\n";
+        $out .= "        \$pre_proxy_trust_state = \$is_cf_ip ? (\$pre_cf_verified ? 'trusted_cf' : 'unverified_cf') : (\$is_custom_proxy || \$is_local_proxy ? 'trusted_proxy' : (\$pre_is_local_or_priv && \$pre_has_fwd ? 'unconfigured_proxy' : 'direct'));\n\n";
         $out .= "        // Emergency Ed25519 asymmetric / SHA-256 single-use bypass verification (NO signing secret ever compiled here)\n";
         $out .= "        \$bypass_candidate = '';\n";
         $out .= "        if (isset(\$_GET['webcare_waf_bypass']) && is_string(\$_GET['webcare_waf_bypass'])) {\n";
@@ -2198,10 +2214,8 @@ class MicroWafCompiler {
         $log_exists   = file_exists($fail2ban_log_path);
         $log_size     = ($log_exists && is_readable($fail2ban_log_path)) ? ((int) @filesize($fail2ban_log_path)) : 0;
         if ($log_exists && is_readable($fail2ban_log_path)) {
-            $lines = @file($fail2ban_log_path, FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES);
-            if (is_array($lines)) {
-                $recent_drops = array_slice(array_reverse($lines), 0, 15);
-            }
+            $tail_lines   = \WebCareProScanner\Core\StreamIoHelper::read_last_lines($fail2ban_log_path, 15, 65536);
+            $recent_drops = array_reverse($tail_lines);
         }
 
         $opcache_enabled = false;

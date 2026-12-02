@@ -75,7 +75,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
             || (defined('WEBCAREPROSCAN_DISABLE_FIREWALL') && WEBCAREPROSCAN_DISABLE_FIREWALL)
             || (defined('WEBCARE_CAF_DISABLE_PRELOAD') && WEBCARE_CAF_DISABLE_PRELOAD)
         ) {
-            return WafVerdict::allow();
+            return WafVerdict::bypass('WAF-BYPASS-CONST', 'Firewall bypassed via disable constant.');
         }
 
         // CAF Killswitch check
@@ -83,14 +83,14 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (!empty($upload_dir['basedir'])) {
             $uploads_base = rtrim($upload_dir['basedir'], '/\\');
             if (file_exists($uploads_base . '/webcare-pro-security/.killswitch') || file_exists($uploads_base . '/webcare-vault/.killswitch')) {
-                return WafVerdict::allow();
+                return WafVerdict::bypass('WAF-BYPASS-KILLSWITCH', 'Firewall paused via emergency killswitch file.');
             }
         }
 
         // Skip CLI execution (unless running in synthetic test runner)
         if (php_sapi_name() === 'cli' || (defined('WP_CLI') && WP_CLI)) {
             if (!\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context()) {
-                return WafVerdict::allow();
+                return WafVerdict::bypass('WAF-BYPASS-CLI', 'CLI execution exempted.');
             }
         }
 
@@ -98,13 +98,13 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (defined('DOING_CRON') && DOING_CRON) {
             $clean_cron_check = strtolower(wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri);
             if (!str_contains($clean_cron_check, 'wp-cron.php')) {
-                return WafVerdict::allow();
+                return WafVerdict::bypass('WAF-BYPASS-CRON', 'Internal WordPress Cron execution exempted.');
             }
         }
 
         $settings = SettingsManager::get_settings();
         if (empty($settings['waf_enabled']) || ($settings['waf_mode'] ?? 'enabled') === 'disabled') {
-            return WafVerdict::allow();
+            return WafVerdict::bypass('WAF-BYPASS-DISABLED', 'Firewall disabled by configuration.');
         }
 
         $client_ip = $ctx->ip;
@@ -112,7 +112,9 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         $method = $ctx->method;
 
         // 2. Single Deduplicated IP Blocklist + Allowlist Check
-        // Tiered Context-Aware IP Whitelist Check
+        // Tiered Context-Aware IP Whitelist Check:
+        // Exempts AlwaysOnCoreGuard custom IP blocklist / virtual patch operational checks, while returning
+        // non-terminal Allow so mandatory downstream evaluators and Rescue Boundaries still participate.
         $whitelist_ctx = AllowlistManager::check_ip_whitelist_context($client_ip, $settings);
         if ($whitelist_ctx['is_whitelisted'] && $whitelist_ctx['full_bypass']) {
             return WafVerdict::allow();

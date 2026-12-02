@@ -360,9 +360,9 @@ class RequestContext {
                 'content_type' => $ct,
             ];
 
-            // Invariant: Truncated JSON is NEVER parsed as complete payload
-            if (!$body_reader_class::is_truncated() && stripos($ct, 'application/json') !== false && $raw_body !== '') {
-                $decoded = json_decode($raw_body, true);
+            // Invariant: Truncated JSON is NEVER parsed as complete payload; accept RFC 6838 +json structured media types too.
+            if (!$body_reader_class::is_truncated() && self::is_json_content_type($ct) && $raw_body !== '') {
+                $decoded = json_validate($raw_body) ? json_decode($raw_body, true) : null;
                 if (is_array($decoded)) {
                     foreach ($decoded as $dk => $dv) {
                         $dkey = sanitize_key((string) $dk);
@@ -508,5 +508,15 @@ class RequestContext {
             return $override;
         }
         return $base;
+    }
+
+    /**
+     * Detect standard application/json as well as RFC 6838 structured +json media types
+     * (e.g. application/problem+json, application/vnd.api+json, application/ld+json).
+     */
+    public static function is_json_content_type(string $content_type): bool {
+        $trimmed = trim($content_type);
+        return $trimmed !== ''
+            && preg_match('#^application/(?:[a-z0-9.+-]+\+)?json\b#i', $trimmed) === 1;
     }
 }

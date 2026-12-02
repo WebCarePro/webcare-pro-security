@@ -161,9 +161,41 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $request_uri = $ctx->uri;
         $is_logged_in = (function_exists('is_user_logged_in') && is_user_logged_in());
 
-        // Extract action strictly from queryParams or formParams
-        $ajax_action_raw = $ctx->queryParams['action'] ?? ($ctx->formParams['action'] ?? ($ctx->params['action'] ?? ''));
-        $ajax_action = is_string($ajax_action_raw) ? sanitize_text_field(wp_unslash($ajax_action_raw)) : '';
+        // Inspect query vs form `action` independently (config-independent smuggling rejection regardless of PHP request_order)
+        $has_get_action  = array_key_exists('action', $ctx->queryParams);
+        $has_post_action = array_key_exists('action', $ctx->formParams);
+
+        $get_action  = null;
+        $post_action = null;
+
+        if ($has_get_action) {
+            $raw_get = $ctx->queryParams['action'];
+            if (!is_scalar($raw_get)) {
+                return self::build_ajax_action_smuggling_verdict($ctx, $clean_path, '[non-scalar]', is_scalar($ctx->formParams['action'] ?? '') ? (string) ($ctx->formParams['action'] ?? '') : '[non-scalar]');
+            }
+            $get_action = sanitize_text_field(wp_unslash((string) $raw_get));
+        }
+        if ($has_post_action) {
+            $raw_post = $ctx->formParams['action'];
+            if (!is_scalar($raw_post)) {
+                return self::build_ajax_action_smuggling_verdict($ctx, $clean_path, $get_action ?? '', '[non-scalar]');
+            }
+            $post_action = sanitize_text_field(wp_unslash((string) $raw_post));
+        }
+
+        if ($get_action !== null && $post_action !== null && trim($get_action) !== trim($post_action)) {
+            return self::build_ajax_action_smuggling_verdict($ctx, $clean_path, $get_action, $post_action);
+        }
+
+        if ($post_action !== null) {
+            $ajax_action = $post_action;
+        } elseif ($get_action !== null) {
+            $ajax_action = $get_action;
+        } elseif (isset($ctx->params['action']) && is_scalar($ctx->params['action'])) {
+            $ajax_action = sanitize_text_field(wp_unslash((string) $ctx->params['action']));
+        } else {
+            $ajax_action = '';
+        }
 
         // Verify server origin loopback or cryptographically authenticated background scan loopback tick (without consuming nonce yet)
         $is_server_or_scan_loopback = self::is_verified_scan_loopback_request($ctx, $ajax_action, $is_ajax);
@@ -399,12 +431,13 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
 
         $referer_raw = $ctx->referer !== '' ? strtolower(esc_url_raw($ctx->referer)) : '';
         $referer_host = $referer_raw !== '' ? strtolower((string) wp_parse_url($referer_raw, PHP_URL_HOST)) : '';
+        $referer_path = $referer_raw !== '' ? rtrim(strtolower((string) (wp_parse_url($referer_raw, PHP_URL_PATH) ?? '')), '/') . '/' : '';
         $home_host = function_exists('home_url') ? strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST)) : '';
         $same_origin_cart = $referer_raw !== ''
             && $referer_host !== ''
             && $home_host !== ''
             && $referer_host === $home_host
-            && (str_contains($referer_raw, '/checkout') || str_contains($referer_raw, '/cart'));
+            && preg_match('#/(?:checkout|cart)(?:/|$)#', $referer_path) === 1;
 
         if (CommerceSessionGuard::has_active_shopper_session() || $same_origin_cart) {
             if (str_starts_with($action_lower, 'wc_') || str_starts_with($action_lower, 'woocommerce_') || str_contains($action_lower, 'tax') || str_contains($action_lower, 'vat') || str_contains($action_lower, 'shipping')) {
@@ -511,16 +544,55 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
     }
 
     /**
+     * Build a deterministic 403 block verdict for GET vs POST AJAX action parameter smuggling.
+     */
+    private static function build_ajax_action_smuggling_verdict(
+        RequestContext $ctx,
+        string $clean_path,
+        string $get_action,
+        string $post_action
+    ): WafVerdict {
+        $endpoint_name = str_contains($clean_path, 'admin-post.php') ? 'admin-post.php' : 'admin-ajax.php';
+        $desc = self::translatable_string('Conflicting GET and POST `action` parameters detected (request_order smuggling attempt).');
+        $rule = [
+            'id'          => 'WAF-AJAX-ACTION-SMUGGLING',
+            'name'        => 'AJAX Action Parameter Smuggling Defense',
+            'category'    => 'Protocol Defense',
+            'detector'    => 'AuthAndAjaxSurfaceEvaluator',
+            'match_type'  => 'Parameter Smuggling',
+            'match_value' => $endpoint_name,
+            'payload'     => sprintf('GET action=%s | POST action=%s | IP=%s', substr($get_action, 0, 80), substr($post_action, 0, 80), $ctx->ip),
+        ];
+
+        return new WafVerdict(
+            WafAction::Block,
+            'WAF-AJAX-ACTION-SMUGGLING',
+            $desc,
+            [
+                'category'    => 'Protocol Defense',
+                'status_code' => 403,
+                'rule'        => $rule,
+            ]
+        );
+    }
+
+    /**
      * Block 3: Authentication & Password-Reset Array Type-Confusion Trap (Rule #49).
      */
-    private static function evaluate_auth_type_confusion(RequestContext $ctx, string $request_uri): ?WafVerdict {
+    public static function evaluate_auth_type_confusion(RequestContext $ctx, string $request_uri): ?WafVerdict {
+        $uri_lc = strtolower($request_uri);
+        $path_lc = strtolower((string) (wp_parse_url($uri_lc, PHP_URL_PATH) ?? $uri_lc));
+        $path_trailing = rtrim($path_lc, '/') . '/';
+        $query_lc = strtolower((string) (wp_parse_url($uri_lc, PHP_URL_QUERY) ?? ''));
+
         $is_auth_endpoint = (
-            str_contains($request_uri, 'wp-login.php')
-            || str_contains($request_uri, '/my-account')
-            || str_contains($request_uri, 'wc-ajax')
-            || str_contains($request_uri, 'lost-password')
-            || str_contains($request_uri, 'action=rp')
-            || str_contains($request_uri, 'action=resetpass')
+            str_contains($path_lc, 'wp-login.php')
+            || preg_match('#/(?:my-account|lost-password)(?:/|$)#', $path_trailing) === 1
+            || str_contains($query_lc, 'wc-ajax')
+            || str_contains($uri_lc, 'wc-ajax')
+            || str_contains($uri_lc, 'lost-password')
+            || str_contains($query_lc, 'action=rp')
+            || str_contains($query_lc, 'action=resetpass')
         );
 
         $sensitive_auth_keys = $is_auth_endpoint

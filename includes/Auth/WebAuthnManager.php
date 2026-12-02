@@ -118,22 +118,62 @@ class WebAuthnManager {
     }
 
     /**
-     * Rate limit client IP for WebAuthn authentication attempts.
+     * Multi-layered rate limiting for public WebAuthn endpoints:
+     * 1. Verified client IP bucket (or high-headroom peer bucket + conservative CF PoP fallback when proxy trust is unconfigured).
+     * 2. Composite username + IP bucket (never username alone, preventing remote admin lockout DoS).
+     * 3. Independent buckets per action ('options' challenge issuance vs 'verify' assertion verification).
      *
      * @param string $action 'options' or 'verify'
      * @param int $max_attempts Maximum attempts allowed within window
      * @param int $window_seconds Time window in seconds
+     * @param string $login_hint Optional username/email for composite username+IP rate limit
      * @return bool True if within rate limit, false if exceeded
      */
-    public static function check_ip_rate_limit(string $action = 'verify', int $max_attempts = 15, int $window_seconds = 300): bool {
+    public static function check_ip_rate_limit(string $action = 'verify', int $max_attempts = 15, int $window_seconds = 300, string $login_hint = ''): bool {
         $ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
             ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
             : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
 
+        $identity_verified = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
+            ? \WebCareProScanner\Firewall\Core\ClientIpResolver::is_client_identity_verified()
+            : true;
+
+        $normalized_user = strtolower(trim(sanitize_text_field($login_hint)));
+
+        // Layer A: Composite username + IP bucket when account identifier is present (never keyed on username alone)
+        if ($normalized_user !== '') {
+            $uip_limit = ($action === 'verify') ? min($max_attempts, 10) : min($max_attempts, 15);
+            $uip_key   = 'webcareproscan_wa_uip_' . md5($action . '|' . $normalized_user . '|' . $ip);
+            $uip_hits  = (int) get_transient($uip_key);
+            if ($uip_hits >= $uip_limit) {
+                return false;
+            }
+            set_transient($uip_key, $uip_hits + 1, $window_seconds);
+        }
+
+        // Layer B: When proxy trust is unconfigured under Cloudflare edge traffic, enforce a conservative
+        // PoP fallback bucket alongside higher-headroom peer throttling to avoid locking out shared origin peers
+        if (!$identity_verified && !empty($_SERVER['HTTP_CF_RAY'])) {
+            $cf_ray = sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_RAY']));
+            $cf_pop = str_contains($cf_ray, '-') ? strtolower(substr($cf_ray, (int) strrpos($cf_ray, '-') + 1)) : 'edge';
+            $pop_limit = max(60, $max_attempts * 6);
+            $pop_key   = 'webcareproscan_wa_cfpop_' . md5($action . '|' . $cf_pop);
+            $pop_hits  = (int) get_transient($pop_key);
+            if ($pop_hits >= $pop_limit) {
+                return false;
+            }
+            set_transient($pop_key, $pop_hits + 1, $window_seconds);
+
+            $effective_ip_limit = max($max_attempts * 4, 60);
+        } else {
+            $effective_ip_limit = $max_attempts;
+        }
+
+        // Layer C: Authoritative IP-scoped bucket
         $transient_key = 'webcareproscan_wa_rl_' . md5($action . '_' . $ip);
         $attempts = (int) get_transient($transient_key);
 
-        if ($attempts >= $max_attempts) {
+        if ($attempts >= $effective_ip_limit) {
             return false;
         }
 
@@ -458,7 +498,7 @@ class WebAuthnManager {
      * @return array
      */
     public static function generate_login_options(string $login_hint = ''): array {
-        if (!self::check_ip_rate_limit('options', 25, 300)) {
+        if (!self::check_ip_rate_limit('options', 25, 300, $login_hint)) {
             return [
                 'success' => false,
                 'message' => __('Too many passkey requests. Please wait a few minutes.', 'webcare-pro-security'),
@@ -524,15 +564,18 @@ class WebAuthnManager {
             ];
         }
 
-        if (!self::check_ip_rate_limit('verify', 10, 300)) {
+        $transient_key = self::TRANSIENT_AUTH_PREFIX . sanitize_key($session_id);
+        $stored_peek   = get_transient($transient_key);
+        $verify_hint   = (is_array($stored_peek) && !empty($stored_peek['login_hint'])) ? (string) $stored_peek['login_hint'] : '';
+
+        if (!self::check_ip_rate_limit('verify', 10, 300, $verify_hint)) {
             return [
                 'success' => false,
                 'message' => __('Too many failed authentication attempts. Please try again in 5 minutes.', 'webcare-pro-security'),
             ];
         }
 
-        $transient_key = self::TRANSIENT_AUTH_PREFIX . sanitize_key($session_id);
-        $stored = get_transient($transient_key);
+        $stored = $stored_peek;
         delete_transient($transient_key);
 
         if (!$stored || empty($stored['challenge'])) {

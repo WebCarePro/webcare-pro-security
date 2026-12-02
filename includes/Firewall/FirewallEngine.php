@@ -1875,41 +1875,134 @@ class FirewallEngine {
      * Check whether an incoming request belongs to an authenticated central WordPress management
      * network worker (ManageWP, MainWP, InfiniteWP).
      *
-     * Validates:
-     * 1. Setting 'waf_allow_central_management' is enabled.
-     * 2. Request targets legitimate worker endpoints or carries worker cryptographic signature headers:
-     *    - ManageWP Worker: HTTP_X_MWP_SIGNATURE or HTTP_X_MANAGEWP_SIGNATURE
-     *    - MainWP Child: HTTP_X_MAINWP_SIGNATURE or POST parameter 'mainwp_signature'
-     *    - InfiniteWP: HTTP_IWP_ACTION or POST parameter 'iwp_action'
-     * 3. Confirms corresponding official worker plugin is actively installed and running.
+     * Requires BOTH:
+     * 1. Explicit opt-in setting 'waf_allow_central_management' enabled.
+     * 2. Active official worker plugin present AND valid cryptographic OpenSSL RSA signature verification
+     *    against the worker plugin's locally stored public key (never trusts unverified headers/POST keys alone).
      *
      * @param string $request_uri
-     * @param array $settings
+     * @param array<string, mixed> $settings
      * @return bool
      */
     public static function is_verified_central_management_request(string $request_uri, array $settings): bool {
-        if (empty($settings['waf_allow_central_management'])) {
+        if (empty($settings['waf_allow_central_management']) || !function_exists('openssl_verify')) {
             return false;
         }
 
-        // ManageWP Worker validation
-        $has_mwp_sig = !empty($_SERVER['HTTP_X_MWP_SIGNATURE']) || !empty($_SERVER['HTTP_X_MANAGEWP_SIGNATURE']);
-        if ($has_mwp_sig && (class_exists('MMB_Core') || defined('MMB_WORKER_VERSION') || function_exists('mwp_core'))) {
-            return true;
+        $verify_openssl_rsa = static function (string $payload, string $sig_b64, array $candidate_pems): bool {
+            $sig_b64 = trim($sig_b64);
+            if ($payload === '' || strlen($sig_b64) < 64 || strlen($sig_b64) > 2048) {
+                return false;
+            }
+            $raw_sig = base64_decode($sig_b64, true);
+            if (!is_string($raw_sig) || strlen($raw_sig) < 64) {
+                return false;
+            }
+            foreach ($candidate_pems as $pem) {
+                if (!is_string($pem) || !str_contains($pem, 'PUBLIC KEY')) {
+                    continue;
+                }
+                $pub = @openssl_pkey_get_public($pem);
+                if ($pub === false) {
+                    continue;
+                }
+                if (@openssl_verify($payload, $raw_sig, $pub, OPENSSL_ALGO_SHA256) === 1) {
+                    return true;
+                }
+                if (@openssl_verify($payload, $raw_sig, $pub, OPENSSL_ALGO_SHA1) === 1) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        $collect_pems = static function (array $option_names): array {
+            if (!function_exists('get_option')) {
+                return [];
+            }
+            $pems = [];
+            foreach ($option_names as $opt_name) {
+                $val = get_option($opt_name, null);
+                if (is_string($val) && $val !== '') {
+                    $decoded = base64_decode($val, true);
+                    if (is_string($decoded) && str_contains($decoded, 'PUBLIC KEY')) {
+                        $pems[] = $decoded;
+                    } elseif (str_contains($val, 'PUBLIC KEY')) {
+                        $pems[] = $val;
+                    }
+                } elseif (is_array($val)) {
+                    array_walk_recursive($val, static function ($leaf) use (&$pems): void {
+                        if (is_string($leaf) && str_contains($leaf, 'PUBLIC KEY')) {
+                            $pems[] = $leaf;
+                        }
+                    });
+                }
+            }
+            return $pems;
+        };
+
+        $active_worker_plugins = function_exists('get_option') ? array_map('strtolower', (array) get_option('active_plugins', [])) : [];
+        $has_active_plugin_prefix = static function (string $prefix) use ($active_worker_plugins): bool {
+            foreach ($active_worker_plugins as $slug) {
+                if (is_string($slug) && str_contains(str_replace('\\', '/', $slug), $prefix)) {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        // 1. ManageWP Worker cryptographic verification
+        $mwp_sig = !empty($_SERVER['HTTP_X_MWP_SIGNATURE'])
+            ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_MWP_SIGNATURE']))
+            : (!empty($_SERVER['HTTP_X_MANAGEWP_SIGNATURE']) ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_MANAGEWP_SIGNATURE'])) : '');
+        if ($mwp_sig !== '' && (class_exists('MMB_Core') || defined('MMB_WORKER_VERSION') || function_exists('mwp_core') || $has_active_plugin_prefix('worker/'))) {
+            $mwp_pems    = $collect_pems(['mwp_public_keys', 'mwp_worker_configuration', 'mmb_worker_public_key']);
+            $mwp_msg_id  = isset($_SERVER['HTTP_X_MWP_MESSAGE_ID']) ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_MWP_MESSAGE_ID'])) : '';
+            $raw_body    = class_exists(Core\RequestBodyReader::class) ? Core\RequestBodyReader::get_bounded_body(524288) : '';
+            $candidates  = array_values(array_filter([$raw_body, $mwp_msg_id, $mwp_msg_id . $raw_body], static fn (string $v): bool => $v !== ''));
+            foreach ($candidates as $payload) {
+                if ($verify_openssl_rsa($payload, $mwp_sig, $mwp_pems)) {
+                    return true;
+                }
+            }
         }
 
-        // MainWP Child validation
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- MainWP worker signature check
-        $has_mainwp_sig = !empty($_SERVER['HTTP_X_MAINWP_SIGNATURE']) || isset($_POST['mainwp_signature']);
-        if ($has_mainwp_sig && (class_exists('MainWP_Child') || defined('MAINWP_CHILD_PLUGIN_DIR'))) {
-            return true;
+        // 2. MainWP Child cryptographic verification
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- MainWP worker cryptographic signature verified below
+        $mainwp_sig = !empty($_SERVER['HTTP_X_MAINWP_SIGNATURE'])
+            ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_MAINWP_SIGNATURE']))
+            : (isset($_POST['mainwp_signature']) && is_string($_POST['mainwp_signature']) ? sanitize_text_field(wp_unslash($_POST['mainwp_signature'])) : '');
+        if ($mainwp_sig !== '' && (class_exists('MainWP_Child') || defined('MAINWP_CHILD_PLUGIN_DIR') || $has_active_plugin_prefix('mainwp-child/'))) {
+            $mainwp_pems = $collect_pems(['mainwp_child_pubkey']);
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Signed MainWP RPC action + arguments validated via RSA public key
+            $fn    = isset($_POST['function']) && is_string($_POST['function']) ? (string) wp_unslash($_POST['function']) : '';
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing
+            $where = isset($_POST['where']) && is_string($_POST['where']) ? (string) wp_unslash($_POST['where']) : '';
+            $raw_body = class_exists(Core\RequestBodyReader::class) ? Core\RequestBodyReader::get_bounded_body(524288) : '';
+            foreach (array_values(array_filter([$fn . $where, $fn, $raw_body], static fn (string $v): bool => $v !== '')) as $payload) {
+                if ($verify_openssl_rsa($payload, $mainwp_sig, $mainwp_pems)) {
+                    return true;
+                }
+            }
         }
 
-        // InfiniteWP Client validation
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- InfiniteWP worker action check
-        $has_iwp_action = !empty($_SERVER['HTTP_IWP_ACTION']) || isset($_POST['iwp_action']);
-        if ($has_iwp_action && (class_exists('IWP_MMB_Core') || defined('IWP_MMB_USER_AGENT'))) {
-            return true;
+        // 3. InfiniteWP Client cryptographic verification
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- InfiniteWP worker cryptographic signature verified below
+        $iwp_sig = !empty($_SERVER['HTTP_X_IWP_SIGNATURE'])
+            ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_IWP_SIGNATURE']))
+            : (isset($_POST['iwp_signature']) && is_string($_POST['iwp_signature']) ? sanitize_text_field(wp_unslash($_POST['iwp_signature'])) : '');
+        if ($iwp_sig !== '' && (class_exists('IWP_MMB_Core') || defined('IWP_MMB_USER_AGENT') || $has_active_plugin_prefix('iwp-client/'))) {
+            $iwp_pems = $collect_pems(['iwp_mmb_pubkey', 'iwp_mmb_maintenance_key']);
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing
+            $iwp_action = !empty($_SERVER['HTTP_IWP_ACTION'])
+                ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_IWP_ACTION']))
+                : (isset($_POST['iwp_action']) && is_string($_POST['iwp_action']) ? (string) wp_unslash($_POST['iwp_action']) : '');
+            $raw_body = class_exists(Core\RequestBodyReader::class) ? Core\RequestBodyReader::get_bounded_body(524288) : '';
+            foreach (array_values(array_filter([$iwp_action, $raw_body], static fn (string $v): bool => $v !== '')) as $payload) {
+                if ($verify_openssl_rsa($payload, $iwp_sig, $iwp_pems)) {
+                    return true;
+                }
+            }
         }
 
         return false;
@@ -4641,13 +4734,13 @@ class FirewallEngine {
 
         if ($is_recognized_batch_endpoint) {
             $body_params = $request->get_json_params();
-            if (!is_array($body_params) || empty($body_params['requests']) || !is_array($body_params['requests'])) {
-                // Reject or flag empty/malformed unauthenticated batch mutation requests
+            if (!is_array($body_params) || empty($body_params['requests']) || !is_array($body_params['requests']) || count($body_params['requests']) > 50) {
+                // Reject or flag empty, malformed, or oversized unauthenticated batch mutation requests
                 $rule_triggered = [
                     'id'          => 'WAF-GUEST-REST-BATCH-MUTATION',
                     'name'        => 'Unauthenticated REST Batch Mutation Probe (Rule #37)',
                     'category'    => 'Behavioral Defense',
-                    'description' => sprintf('Unauthenticated %s request to REST batch endpoint "%s" without valid sub-requests.', $method, esc_html($route)),
+                    'description' => sprintf('Unauthenticated %s request to REST batch endpoint "%s" with invalid or excessive sub-requests.', $method, esc_html($route)),
                     'match_type'  => 'Guest REST Batch Mutation',
                     'match_value' => $route,
                     'payload'     => "Method: {$method} Route: {$route} IP: {$client_ip}",
@@ -4668,20 +4761,50 @@ class FirewallEngine {
             }
 
             foreach ($body_params['requests'] as $sub_req) {
-                if (!is_array($sub_req)) {
+                if (!is_array($sub_req) || !isset($sub_req['path']) || !is_string($sub_req['path'])) {
+                    if ($policy === 'block') {
+                        return new \WP_Error('webcare_waf_rest_batch_blocked', __('Malformed guest REST batch sub-request blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
+                    }
                     continue;
                 }
-                $raw_sub_path = (string) ($sub_req['path'] ?? '');
-                $sub_path     = strtolower((string) wp_parse_url($raw_sub_path, PHP_URL_PATH));
-                $sub_method   = strtoupper((string) ($sub_req['method'] ?? 'POST'));
+                if (isset($sub_req['method']) && !is_string($sub_req['method'])) {
+                    if ($policy === 'block') {
+                        return new \WP_Error('webcare_waf_rest_batch_blocked', __('Malformed guest REST batch sub-request method blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
+                    }
+                    continue;
+                }
+                $raw_sub_path = trim($sub_req['path']);
+                $raw_sub_only = (string) (wp_parse_url($raw_sub_path, PHP_URL_PATH) ?: '');
+                $decoded_raw  = strtolower(rawurldecode($raw_sub_only));
+                if (preg_match('#(?:^|/)\.\.(?:/|$)#', $decoded_raw) === 1 || str_contains(strtolower($raw_sub_only), '%2f') || str_contains(strtolower($raw_sub_only), '%5c')) {
+                    $rule_triggered = [
+                        'id'          => 'WAF-GUEST-REST-BATCH-MUTATION',
+                        'name'        => 'Unauthenticated REST Batch Path Smuggling Probe (Rule #37)',
+                        'category'    => 'Behavioral Defense',
+                        'description' => sprintf('Path traversal or encoded separator smuggled inside REST batch sub-request "%s".', esc_html($raw_sub_only)),
+                        'match_type'  => 'Guest REST Batch Traversal',
+                        'match_value' => $raw_sub_only,
+                        'payload'     => "Route: {$route} RawSubPath: {$raw_sub_only} IP: {$client_ip}",
+                    ];
+                    if ($policy === 'block') {
+                        self::log_incident($rule_triggered, 'blocked');
+                        return new \WP_Error('webcare_waf_rest_batch_blocked', __('Malformed guest REST batch path blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
+                    }
+                    self::log_incident($rule_triggered, 'monitored');
+                    break;
+                }
+                $sub_path     = $decoded_raw;
+                // Collapse duplicate slashes cleanly
+                $sub_path = '/' . trim((string) preg_replace('#/+#', '/', $sub_path), '/');
+                $sub_method = strtoupper(trim((string) ($sub_req['method'] ?? 'POST')));
 
                 // Canonicalize method override from sub-request query parameters (?_method=DELETE)
-                $sub_query = (string) wp_parse_url($raw_sub_path, PHP_URL_QUERY);
+                $sub_query = (string) (wp_parse_url($raw_sub_path, PHP_URL_QUERY) ?: '');
                 if ($sub_query !== '') {
                     $parsed_sub_query = [];
                     wp_parse_str($sub_query, $parsed_sub_query);
-                    if (!empty($parsed_sub_query['_method'])) {
-                        $sub_method = strtoupper((string) $parsed_sub_query['_method']);
+                    if (!empty($parsed_sub_query['_method']) && is_string($parsed_sub_query['_method'])) {
+                        $sub_method = strtoupper(trim($parsed_sub_query['_method']));
                     }
                 }
 
@@ -4689,8 +4812,8 @@ class FirewallEngine {
                 if (!empty($sub_req['headers']) && is_array($sub_req['headers'])) {
                     foreach ($sub_req['headers'] as $hdr_name => $hdr_val) {
                         if (strcasecmp((string) $hdr_name, 'X-HTTP-Method-Override') === 0) {
-                            $override_val = is_array($hdr_val) ? reset($hdr_val) : (string) $hdr_val;
-                            if (!empty($override_val)) {
+                            $override_val = is_array($hdr_val) ? (string) reset($hdr_val) : (string) $hdr_val;
+                            if (trim($override_val) !== '') {
                                 $sub_method = strtoupper(trim($override_val));
                             }
                             break;
@@ -4699,19 +4822,19 @@ class FirewallEngine {
                 }
 
                 // Inspect sub-requests targeting WooCommerce Store API Products, Checkout, or Coupons
-                if (preg_match('#^/wc/store(?:/v\d+)?/products#i', $sub_path)) {
+                if (preg_match('#^/wc/store(?:/v\d+)?/products(?:/|$)#i', $sub_path)) {
                     $scrape_lock_error = self::check_and_track_catalog_scraping('Store API Batch Products Endpoint');
                     if ($scrape_lock_error) {
                         return $scrape_lock_error;
                     }
                 }
-                if (preg_match('#^/wc/store(?:/v\d+)?/checkout#i', $sub_path) && in_array($sub_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+                if (preg_match('#^/wc/store(?:/v\d+)?/checkout(?:/|$)#i', $sub_path) && in_array($sub_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
                     $block_error = self::check_woo_carding_lockout();
                     if ($block_error) {
                         return $block_error;
                     }
                 }
-                if (preg_match('#^/wc/store(?:/v\d+)?/cart/(?:coupons|apply-coupon)#i', $sub_path) && in_array($sub_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
+                if (preg_match('#^/wc/store(?:/v\d+)?/cart/(?:coupons|apply-coupon)(?:/|$)#i', $sub_path) && in_array($sub_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
                     $coupon_lock_error = self::check_woo_coupon_lockout();
                     if ($coupon_lock_error) {
                         return $coupon_lock_error;

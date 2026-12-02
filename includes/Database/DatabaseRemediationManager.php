@@ -10,9 +10,13 @@ class DatabaseRemediationManager {
     private $backup_dir;
 
     public function __construct() {
-        $uploads = wp_upload_dir();
-        $base = untrailingslashit($uploads['basedir']);
-        $this->backup_dir = $base . '/webcare-pro-security/.backups/remediation';
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('remediation-backups');
+            $this->backup_dir = $resolved['dir'];
+        } else {
+            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $this->backup_dir = wp_normalize_path($base . '/webcare-waf/remediation-backups');
+        }
         $this->ensure_backup_directory();
     }
 
@@ -20,19 +24,30 @@ class DatabaseRemediationManager {
      * Ensure backup directory exists and is heavily locked down.
      */
     private function ensure_backup_directory() {
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
+            return;
+        }
+
         if (!is_dir($this->backup_dir)) {
             wp_mkdir_p($this->backup_dir);
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($this->backup_dir, 0750);
 
         $htaccess = $this->backup_dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n    <IfModule !mod_authz_core.c>\n        Order deny,allow\n        Deny from all\n    </IfModule>\n</FilesMatch>\n";
+            $rules = "# Block all public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($htaccess, 0600);
         }
 
         $index = $this->backup_dir . '/index.php';
         if (!file_exists($index)) {
             @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
         }
     }
 
@@ -128,10 +143,12 @@ class DatabaseRemediationManager {
         ];
 
         $encoded = function_exists('wp_json_encode') ? wp_json_encode($payload, JSON_PRETTY_PRINT) : json_encode($payload, JSON_PRETTY_PRINT);
-        $written = @file_put_contents($backup_file, $encoded);
+        $written = @file_put_contents($backup_file, $encoded, LOCK_EX);
         if ($written === false) {
             return false;
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($backup_file, 0600);
 
         return [
             'backup_id'   => $backup_id,

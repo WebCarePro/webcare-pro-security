@@ -74,6 +74,18 @@ class Plugin {
         if (class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
             \WebCareProScanner\Core\CompiledStackManifest::register_lifecycle_hooks();
         }
+        $smart_rule_sync = static function (mixed $plugin_file = ''): void {
+            if (function_exists('current_filter') && (string) current_filter() === 'deactivated_plugin' && is_string($plugin_file) && str_ends_with($plugin_file, 'webcare-pro-security.php')) {
+                return;
+            }
+            if (class_exists(\WebCareProScanner\Advisor\SmartRuleCatalog::class)) {
+                \WebCareProScanner\Advisor\SmartRuleCatalog::sync_detected_defaults(true);
+            }
+        };
+        add_action('activated_plugin', $smart_rule_sync, 20, 1);
+        add_action('deactivated_plugin', $smart_rule_sync, 20, 1);
+        add_action('switch_theme', $smart_rule_sync, 20, 0);
+        add_action('upgrader_process_complete', $smart_rule_sync, 20, 0);
         if (class_exists(\WebCareProScanner\Firewall\WafFileLogger::class)) {
             \WebCareProScanner\Firewall\WafFileLogger::init();
         }
@@ -1027,17 +1039,25 @@ class Plugin {
     }
 
     /**
-     * Ensure root uploads/webcare-pro-security storage directory has an index.php directory silence guard.
+     * Harden any pre-existing uploads/webcare-pro-security directory on disk without creating new directories inside uploads/.
      */
     public static function ensure_uploads_storage_protected(): void {
         $upload_dir = wp_upload_dir();
-        $dir = $upload_dir['basedir'] . '/webcare-pro-security';
-        if (!file_exists($dir)) {
-            wp_mkdir_p($dir);
+        $dir = untrailingslashit((string) ($upload_dir['basedir'] ?? '')) . '/webcare-pro-security';
+        if ($dir === '/webcare-pro-security' || !is_dir($dir)) {
+            return;
+        }
+        if (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
+            return;
         }
         $index_file = $dir . '/index.php';
         if (!file_exists($index_file)) {
-            @file_put_contents($index_file, "<?php\n// Silence is golden.\nhttp_response_code(403);\nexit;\n");
+            @file_put_contents($index_file, "<?php\nhttp_response_code(403);\nexit;\n");
+        }
+        $htaccess_file = $dir . '/.htaccess';
+        if (!file_exists($htaccess_file)) {
+            @file_put_contents($htaccess_file, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order Allow,Deny\n    Deny from all\n</IfModule>\n");
         }
     }
 }

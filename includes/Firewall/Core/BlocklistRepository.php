@@ -103,8 +103,10 @@ final class BlocklistRepository {
             return false;
         }
 
-        // Safety Guard 1: Never block local loopback IPs or server origin / Docker dev gateways
-        if (in_array($ip, ['127.0.0.1', '::1'], true) || FirewallEngine::is_server_origin_or_loopback($ip)) {
+        // Safety Guard 1: Never block local loopback IPs or host network interface IPs (independent of proxy headers)
+        if (in_array($ip, ['127.0.0.1', '::1'], true)
+            || (class_exists(ClientIpResolver::class) ? ClientIpResolver::is_local_or_host_interface_ip($ip) : FirewallEngine::is_server_origin_or_loopback($ip))
+        ) {
             return false;
         }
 

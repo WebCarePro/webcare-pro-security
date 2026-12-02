@@ -115,6 +115,9 @@ final class FirewallTelemetryService {
                 : null,
             'server_telemetry'   => self::get_server_telemetry(),
             'available_roles'    => FirewallEngine::get_available_roles(),
+            'smart_rules'        => class_exists('\\WebCareProScanner\\Advisor\\SmartRuleCatalog')
+                ? \WebCareProScanner\Advisor\SmartRuleCatalog::get_ui_payload($settings)
+                : null,
             'commerce_telemetry' => (function () use ($settings) {
                 $detected_commerce = array_values(array_filter([
                     // Archetype Profile
@@ -226,7 +229,6 @@ final class FirewallTelemetryService {
                     defined('SITEORIGIN_PANELS_VERSION') ||
                     defined('DROIP_VERSION') ||
                     defined('DSLC_VERSION') || // Live Composer
-                    (function_exists('wp_is_block_theme') && wp_is_block_theme()) || // WP Site Editor FSE
                     defined('GENERATEBLOCKS_VERSION') ||
                     defined('KADENCE_BLOCKS_VERSION') ||
                     defined('UAGB_VER') || // Spectra
@@ -248,7 +250,6 @@ final class FirewallTelemetryService {
                     defined('SITEORIGIN_PANELS_VERSION') ? 'SiteOrigin Page Builder' : null,
                     defined('DROIP_VERSION') ? 'Droip' : null,
                     defined('DSLC_VERSION') ? 'Live Composer' : null,
-                    (function_exists('wp_is_block_theme') && wp_is_block_theme()) ? 'WordPress Site Editor (FSE)' : null,
                     defined('GENERATEBLOCKS_VERSION') ? 'GenerateBlocks' : null,
                     defined('KADENCE_BLOCKS_VERSION') ? 'Kadence Blocks' : null,
                     defined('UAGB_VER') ? 'Spectra' : null,

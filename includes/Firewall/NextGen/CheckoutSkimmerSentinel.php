@@ -45,8 +45,7 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
     public function is_applicable(): bool {
         return class_exists('WooCommerce')
             || class_exists('Easy_Digital_Downloads')
-            || defined('SURECART_PLUGIN_FILE')
-            || true;
+            || defined('SURECART_PLUGIN_FILE');
     }
 
     public function boot(): void {

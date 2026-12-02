@@ -31,11 +31,54 @@ class ClientIpResolver {
     private static ?string $connecting_peer_ip = null;
 
     /**
+     * Forwarding headers that indicate a request traversed a reverse proxy or CDN.
+     */
+    private const FORWARDING_SERVER_KEYS = [
+        'HTTP_CF_CONNECTING_IP',
+        'HTTP_X_FORWARDED_FOR',
+        'HTTP_X_REAL_IP',
+        'HTTP_FORWARDED',
+        'HTTP_X_FORWARDED',
+        'HTTP_VIA',
+    ];
+
+    /**
      * Shared proxy-trust contract state for downstream WAF evaluators & Micro-WAF parity.
      */
     public static string $remote_peer_ip = '';
     public static string $verified_client_ip = '';
-    public static string $proxy_trust_state = 'direct'; // 'direct' | 'trusted_cf' | 'trusted_proxy' | 'unverified_cf'
+    public static string $proxy_trust_state = 'direct'; // 'direct' | 'trusted_cf' | 'trusted_proxy' | 'unverified_cf' | 'unconfigured_proxy'
+
+    /**
+     * Determine whether any proxy forwarding headers are present on the current request.
+     */
+    public static function has_proxy_forwarding_headers(): bool {
+        foreach (self::FORWARDING_SERVER_KEYS as $key) {
+            if (!empty($_SERVER[$key])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Determine whether the direct peer appears to be an unconfigured reverse proxy
+     * (loopback or private/container peer sending proxy forwarding headers without trust configuration).
+     */
+    public static function is_unconfigured_proxy_peer(?string $ip = null): bool {
+        if (self::$real_ip === null) {
+            self::get_client_ip();
+        }
+        if (self::$proxy_trust_state === 'unconfigured_proxy') {
+            return true;
+        }
+        $candidate = $ip !== null ? trim($ip) : self::$remote_peer_ip;
+        if ($candidate === '' || !filter_var($candidate, FILTER_VALIDATE_IP)) {
+            return false;
+        }
+        $is_local_or_private = ($candidate === '127.0.0.1' || $candidate === '::1' || self::is_private_ip($candidate));
+        return $is_local_or_private && !self::is_trusted_proxy($candidate) && self::has_proxy_forwarding_headers();
+    }
 
     /**
      * Get the immutable direct TCP connecting peer IP.
@@ -102,13 +145,14 @@ class ClientIpResolver {
 
     /**
      * Return true only when peer identity is verified and a non-empty visitor IP was resolved.
-     * Any Cloudflare proxy connection without verified client IP extraction resolves to unverified_cf.
+     * Any Cloudflare or unconfigured reverse proxy connection without verified client IP extraction fails closed.
      */
     public static function is_client_identity_verified(): bool {
         if (self::$real_ip === null) {
             self::get_client_ip();
         }
-        return self::$proxy_trust_state !== 'unverified_cf' && self::$verified_client_ip !== '';
+        return !in_array(self::$proxy_trust_state, ['unverified_cf', 'unconfigured_proxy'], true)
+            && self::$verified_client_ip !== '';
     }
 
     /**
@@ -224,9 +268,15 @@ class ClientIpResolver {
         // DEFENSE: If REMOTE_ADDR is NOT a trusted proxy, forwarding headers MUST NOT be trusted.
         // Return REMOTE_ADDR directly to prevent spoofing of allowlists, rate limiters, and logs.
         if (!self::is_trusted_proxy($remote_addr)) {
+            $is_local_or_priv = ($remote_addr === '127.0.0.1' || $remote_addr === '::1' || self::is_private_ip($remote_addr));
             self::$real_ip = $remote_addr;
-            self::$verified_client_ip = $remote_addr;
-            self::$proxy_trust_state = 'direct';
+            if ($is_local_or_priv && self::has_proxy_forwarding_headers()) {
+                self::$verified_client_ip = '';
+                self::$proxy_trust_state  = 'unconfigured_proxy';
+            } else {
+                self::$verified_client_ip = $remote_addr;
+                self::$proxy_trust_state  = 'direct';
+            }
             return self::$real_ip;
         }
 
@@ -251,7 +301,7 @@ class ClientIpResolver {
         }
 
         // Strict Cloudflare peer boundary:
-        // When peer IP belongs to Cloudflare, NEVER fall through to X-Forwarded-For if CF trust/secret failed.
+        // When peer IP belongs to Cloudflare, NEVER fall through to X-Forwarded-For or X-Real-IP if CF trust/secret failed.
         if (self::is_cloudflare_ip($remote_addr)) {
             if ($cf_trusted && !empty($_SERVER['HTTP_CF_CONNECTING_IP'])) {
                 $cf_ip = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_CF_CONNECTING_IP'])));
@@ -288,11 +338,30 @@ class ClientIpResolver {
                     }
                 }
                 if (filter_var($candidate, FILTER_VALIDATE_IP)) {
-                    if (!self::is_trusted_proxy($candidate)) {
-                        $resolved_ip = $candidate;
-                        break;
+                    if ($candidate === '127.0.0.1' || $candidate === '::1' || self::is_trusted_proxy($candidate)) {
+                        continue;
                     }
+                    $resolved_ip = $candidate;
+                    break;
                 }
+            }
+        }
+
+        // Priority 3: X-Real-IP for Nginx / single-hop reverse proxy upstreams when peer is an explicitly trusted proxy
+        if ($resolved_ip === '' && !empty($_SERVER['HTTP_X_REAL_IP'])) {
+            $real_ip_cand = trim(sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_X_REAL_IP'])));
+            if (stripos($real_ip_cand, '::ffff:') === 0) {
+                $mapped_r = substr($real_ip_cand, 7);
+                if (filter_var($mapped_r, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                    $real_ip_cand = $mapped_r;
+                }
+            }
+            if (filter_var($real_ip_cand, FILTER_VALIDATE_IP)
+                && $real_ip_cand !== '127.0.0.1'
+                && $real_ip_cand !== '::1'
+                && !self::is_trusted_proxy($real_ip_cand)
+            ) {
+                $resolved_ip = $real_ip_cand;
             }
         }
 
@@ -652,15 +721,19 @@ class ClientIpResolver {
     }
 
     /**
-     * Check if an IP address belongs to the server itself (Loopback or Host Origin IPv4/IPv6).
-     *
-     * @param string $ip
-     * @return bool
+     * Check whether an IP address belongs strictly to local loopback or this server's OS interfaces
+     * (used for anti-self-ban safety guards, independent of HTTP proxy forwarding headers).
      */
-    public static function is_server_origin_or_loopback(string $ip): bool {
+    public static function is_local_or_host_interface_ip(string $ip): bool {
         $ip = trim($ip);
-        if (empty($ip)) {
+        if ($ip === '') {
             return false;
+        }
+        if (stripos($ip, '::ffff:') === 0) {
+            $mapped_v4 = substr($ip, 7);
+            if (filter_var($mapped_v4, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $ip = $mapped_v4;
+            }
         }
 
         // 1. Standard loopback
@@ -676,7 +749,7 @@ class ClientIpResolver {
             return true;
         }
 
-        // 3. Compare against all resolved ServerInfo IPs (IPv4 and IPv6) with binary normalization
+        // 3. Compare against resolved ServerInfo interface IPs (IPv4 and IPv6) with binary normalization
         if (class_exists(ServerInfo::class)) {
             $all_server_ips = ServerInfo::get_all_server_ips();
             if (in_array($ip, $all_server_ips, true)) {
@@ -693,17 +766,33 @@ class ClientIpResolver {
             }
         }
 
-        // 4. Local Docker / Container bridge gateway in local environments
-        if (str_starts_with($ip, '172.17.') || str_starts_with($ip, '172.18.') || str_starts_with($ip, '172.19.') || str_starts_with($ip, '10.0.2.')) {
-            $site_host = function_exists('home_url') ? (string) wp_parse_url(home_url(), PHP_URL_HOST) : '';
-            $req_host  = isset($_SERVER['HTTP_HOST']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])) : '';
-            $combined  = strtolower($site_host . ' ' . $req_host);
-            if (str_contains($combined, 'localhost') || str_contains($combined, '127.0.0.1') || str_contains($combined, '.local') || str_contains($combined, '.test')) {
-                return true;
-            }
+        return false;
+    }
+
+    /**
+     * Check if a request IP qualifies as a genuine local server-origin / loopback call.
+     * Fails closed whenever the request traversed a proxy or carries forwarding headers,
+     * and never trusts attacker-supplied HTTP_HOST strings or unverified container subnets.
+     *
+     * @param string $ip
+     * @return bool
+     */
+    public static function is_server_origin_or_loopback(string $ip): bool {
+        if (!self::is_local_or_host_interface_ip($ip)) {
+            return false;
         }
 
-        return false;
+        // Resolve proxy trust state if connecting peer context hasn't run yet during this lifecycle
+        if (self::$real_ip === null && !empty($_SERVER['REMOTE_ADDR'])) {
+            self::get_client_ip();
+        }
+
+        // Unconfigured proxies or proxied traffic must never inherit loopback WAF exemptions
+        if (self::has_proxy_forwarding_headers() || in_array(self::$proxy_trust_state, ['unconfigured_proxy', 'unverified_cf', 'trusted_cf', 'trusted_proxy'], true)) {
+            return false;
+        }
+
+        return true;
     }
 
     /**
