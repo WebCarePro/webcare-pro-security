@@ -277,6 +277,9 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   const [isScanOptionsModalOpen, setIsScanOptionsModalOpen] = useState<boolean>(false);
 
   const isQuarantinable = (iss: IssueData | null | undefined): boolean => {
+    if (iss.type?.includes('missing_')) {
+      return false;
+    }
     if (typeof canQuarantineIssue === 'function') {
       return canQuarantineIssue(iss);
     }
@@ -2414,7 +2417,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </a>
                           )}
 
-                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && issue.type !== 'tampered_role_definition' && (
+                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerData?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
@@ -3265,7 +3268,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </a>
                                 )}
 
-                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && issue.type !== 'tampered_role_definition' && (
+                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerData?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
@@ -3596,7 +3599,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 5. Compare Visual Diff */}
-                                {isFimEligible && (
+                                {isFimEligible && !issue.type?.includes('missing_') && (
                                   <button
                                     type="button"
                                     className="webcare-btn-diff"
@@ -3609,7 +3612,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 6. View Code */}
-                                {isPhysicalFile && !issue.is_dir && (
+                                {isPhysicalFile && !issue.is_dir && !issue.type?.includes('missing_') && (
                                   <button
                                     type="button"
                                     className="webcare-btn webcare-btn-view-file"
