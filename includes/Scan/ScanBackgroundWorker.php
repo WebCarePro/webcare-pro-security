@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Scan;
 
 use WebCareProScanner\Api\Controllers\ScanController;
+use WebCareProScanner\Firewall\Core\FastLocalStore;
 use WebCareProScanner\System\Cron\CronControlCenter;
 
 if (!defined('ABSPATH')) {
@@ -279,6 +280,12 @@ final class ScanBackgroundWorker {
         // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
         // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        if (!$is_testing && class_exists(FastLocalStore::class)) {
+            $debounce = FastLocalStore::increment('scan_loopback_debounce', (string) $scan_id, 3);
+            if (((int) ($debounce['count'] ?? 0)) > 1) {
+                return true;
+            }
+        }
         $max_attempts = $is_testing ? 1 : 2;
         $dispatched_ok = false;
 
@@ -721,12 +728,7 @@ final class ScanBackgroundWorker {
                             'retries'    => $conflict_retries + 1,
                         ]);
                     }
-                    self::schedule_continuation(4);
-                    if (!$is_testing && $conflict_retries < 5 && ScanLock::get_locked_scan_id() === $locked_id) {
-                        set_transient("webcareproscan_bg_conflict_retries_{$locked_id}", $conflict_retries + 1, 180);
-                        @sleep(2);
-                        self::dispatch_deferred_tick($locked_id, true);
-                    }
+                    self::schedule_continuation(12);
                     return [
                         'status'  => 'yielded',
                         'summary' => __('Batch lock currently held by another worker.', 'webcare-pro-security'),

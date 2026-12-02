@@ -1,4 +1,7 @@
 ﻿v:0.0.1 - 2026-12-03
+- Eliminated Duplicate Background Scan Loopback Worker Storm (`ScanBackgroundWorker.php`):
+  * Removed recursive `dispatch_deferred_tick()` re-spawning from the `scan_lock_conflict` branch and relaxed the passive WP-Cron safety-net continuation to 12s so yielded duplicate workers exit cleanly instead of colliding with the active worker.
+  * Added a 3-second `FastLocalStore::increment('scan_loopback_debounce', (string) $scan_id, 3)` debounce in `trigger_loopback_tick()` to prevent concurrent loopback POSTs firing milliseconds apart.
 - Final Phase 4–6 Polish Sprint (`SecurityScannerPage.tsx`, `RaspPrivilegeGuard.php`, `AiAgentBehaviorEvaluator.php`, `PromptInjectionGuard.php`, `WafCliCommand.php`):
   * **Preview-First Surgical Clean UI (`SecurityScannerPage.tsx`):** Added **Surgical Clean** action buttons (Cards & Table views) and a preview-first confirmation modal calling `POST /remediation/surgical-preview` and confirmed `POST /remediation/surgical-apply`.
   * **Phase 4 AI-Era Hardening (`RaspPrivilegeGuard`, `AiAgentBehaviorEvaluator`, `PromptInjectionGuard`):** Cross-referenced `SiteSurfaceGraphBuilder::load_cached()` in `RaspPrivilegeGuard` for Broken Access Control (BAC) zero-day surface attribution; added WebDriver/CDP automation and RFC 9421 `Signature-Input` / `Signature` validation to `AiAgentBehaviorEvaluator`; hooked `rest_pre_dispatch` in `PromptInjectionGuard` to guard generic REST write payloads.
