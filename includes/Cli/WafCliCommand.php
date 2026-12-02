@@ -41,6 +41,8 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare privacy audit', [self::class, 'cmd_privacy_audit']);
         \WP_CLI::add_command('webcare privacy strict-mode', [self::class, 'cmd_privacy_strict_mode']);
         \WP_CLI::add_command('webcare advisor graph', [self::class, 'cmd_advisor_graph']);
+        \WP_CLI::add_command('webcare policy export', [self::class, 'cmd_policy_export']);
+        \WP_CLI::add_command('webcare policy import', [self::class, 'cmd_policy_import']);
     }
 
     /**
@@ -469,6 +471,71 @@ final class WafCliCommand {
         \WP_CLI::line('WP 7.0 Abilities        : ' . (int) ($summary['wp_abilities_count'] ?? 0));
         \WP_CLI::line('Shortcodes / CPTs       : ' . (int) ($summary['shortcodes_count'] ?? 0) . ' / ' . (int) ($summary['custom_post_types_count'] ?? 0));
         \WP_CLI::line('Recommendations         : ' . count((array) ($graph['recommendations'] ?? [])));
+    }
+
+    /**
+     * Export a portable, secret-stripped JSON policy profile with SHA-256 integrity envelope.
+     *
+     * ## EXAMPLES
+     *   wp webcare policy export
+     *   wp webcare policy export --output=/path/to/webcare-policy.json
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_policy_export(array $args = [], array $assoc_args = []): void {
+        $bundle  = \WebCareProScanner\Core\PolicyManager::export_portable_policy();
+        $encoded = (string) wp_json_encode($bundle, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+        if (!empty($assoc_args['output']) && is_string($assoc_args['output'])) {
+            $out_path = trim($assoc_args['output']);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            if (@file_put_contents($out_path, $encoded) === false) {
+                \WP_CLI::error(sprintf('Unable to write policy export to %s.', $out_path));
+                return;
+            }
+            \WP_CLI::success(sprintf('Exported portable policy profile (%d keys) to %s.', count((array) $bundle['settings']), $out_path));
+            return;
+        }
+
+        \WP_CLI::line($encoded);
+    }
+
+    /**
+     * Import and verify a portable JSON policy profile.
+     *
+     * ## EXAMPLES
+     *   wp webcare policy import /path/to/webcare-policy.json
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_policy_import(array $args = [], array $assoc_args = []): void {
+        $file = trim((string) ($args[0] ?? ''));
+        if ($file === '' || !is_readable($file)) {
+            \WP_CLI::error('Usage: wp webcare policy import <path-to-json-file>');
+            return;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $raw = @file_get_contents($file);
+        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+            \WP_CLI::error('Policy file does not contain valid JSON.');
+            return;
+        }
+
+        $decoded = json_decode($raw, true);
+        if (!is_array($decoded)) {
+            \WP_CLI::error('Decoded policy payload is not an object.');
+            return;
+        }
+
+        $res = \WebCareProScanner\Core\PolicyManager::import_portable_policy($decoded);
+        if (!empty($res['success'])) {
+            \WP_CLI::success((string) $res['message']);
+        } else {
+            \WP_CLI::error((string) $res['message']);
+        }
     }
 
     /**

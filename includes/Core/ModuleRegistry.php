@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Core;
 
 use WebCareProScanner\Contracts\RequestContext;
@@ -250,7 +251,7 @@ class ModuleRegistry {
                         $old_val = class_exists('\\WebCareProScanner\\Security\\SecretVault')
                             ? SecretVault::decrypt((string) ($current[$k] ?? ''))
                             : (string) ($current[$k] ?? '');
-                        $plain = ($in_val === '' || $in_val === '••••••••') ? $old_val : sanitize_text_field($in_val);
+                        $plain = ($in_val === '' || $in_val === 'â€¢â€¢â€¢â€¢â€¢â€¢â€¢â€¢') ? $old_val : sanitize_text_field($in_val);
                         $sanitized[$k] = ($plain === $old_val && !empty($current[$k]))
                             ? $current[$k]
                             : (class_exists('\\WebCareProScanner\\Security\\SecretVault') ? SecretVault::encrypt($plain) : $plain);

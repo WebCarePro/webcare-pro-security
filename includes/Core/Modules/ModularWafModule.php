@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Core\Modules;
 
 use WebCareProScanner\Api\MCPAntiLockoutValidator;

@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Remediation;
 
 if (!defined('ABSPATH')) {
@@ -1026,7 +1027,7 @@ class RemediationManager {
             $inserted = false;
             $targets = [
                 '/* That\'s all, stop editing!',
-                '/* That’s all, stop editing!',
+                '/* Thatâ€™s all, stop editing!',
                 "require_once ABSPATH . 'wp-settings.php';",
                 'require_once(ABSPATH . \'wp-settings.php\');',
                 'require_once ABSPATH . "wp-settings.php";',

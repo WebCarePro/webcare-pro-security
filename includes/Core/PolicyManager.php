@@ -180,13 +180,71 @@ final class PolicyManager {
     ];
 
     /**
+     * Secret credentials and destructive uninstall flags that can NEVER be overridden via
+     * `webcare-policy.php` or exported in portable JSON profiles — even under WEBCAREPROSCAN_POLICY_FULL_CONTROL.
+     */
+    private const array NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS = [
+        'mcp_token',
+        'cloudflare_api_token',
+        'waf_cloudflare_origin_secret',
+        'openai_api_key',
+        'gemini_api_key',
+        'claude_api_key',
+        'deepseek_api_key',
+        'openrouter_api_key',
+        'slack_webhook_url',
+        'discord_webhook_url',
+        'clickup_webhook_url',
+        'asana_webhook_url',
+        'generic_webhook_url',
+        'delete_data_on_uninstall',
+        'uninstall_drop_tables',
+        'uninstall_delete_options',
+        'uninstall_delete_crons',
+        'uninstall_delete_uploads',
+    ];
+
+    /**
+     * Whether the server owner has explicitly opted into full GitOps control via wp-config.php.
+     */
+    public static function is_full_control_enabled(): bool {
+        return defined('WEBCAREPROSCAN_POLICY_FULL_CONTROL') && WEBCAREPROSCAN_POLICY_FULL_CONTROL;
+    }
+
+    /**
+     * Warn if full GitOps control is active while webcare-policy.php is writable by the PHP process.
+     */
+    public static function is_policy_file_writable_warning(): bool {
+        if (!self::is_full_control_enabled()) {
+            return false;
+        }
+        $path = self::get_policy_file_path();
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
+        return file_exists($path) && @is_writable($path);
+    }
+
+    /**
      * Filter a settings_overrides map through both protected denylist and explicit safe allowlist,
      * plus tighten-only privacy rules (can force strict local mode ON or channels OFF, never loosen).
+     * When WEBCAREPROSCAN_POLICY_FULL_CONTROL is explicitly true in wp-config.php, non-secret WAF/firewall
+     * settings may also be overridden for GitOps/agency workflows.
      *
      * @param array<string, mixed> $overrides
+     * @param bool|null            $full_control_override Optional test override for WEBCAREPROSCAN_POLICY_FULL_CONTROL.
      * @return array<string, mixed>
      */
-    public static function sanitize_settings_overrides(array $overrides): array {
+    public static function sanitize_settings_overrides(array $overrides, ?bool $full_control_override = null): array {
+        $full_control = $full_control_override ?? self::is_full_control_enabled();
+
+        if ($full_control) {
+            $sanitized = array_diff_key($overrides, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+            // Air-gap constant always takes precedence
+            if (defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
+                $sanitized['privacy_strict_local_mode'] = true;
+            }
+            return $sanitized;
+        }
+
         $without_denied = array_diff_key($overrides, array_flip(self::PROTECTED_SETTINGS_DENYLIST));
         $sanitized      = array_intersect_key($without_denied, array_flip(self::ALLOWED_SETTINGS_OVERRIDES));
 
@@ -203,6 +261,77 @@ final class PolicyManager {
         }
 
         return $sanitized;
+    }
+
+    /**
+     * Export a portable, secret-stripped JSON policy profile with a SHA-256 integrity envelope.
+     *
+     * @param array<string, mixed>|null $settings Optional preloaded settings array.
+     * @return array<string, mixed>
+     */
+    public static function export_portable_policy(?array $settings = null): array {
+        $raw = $settings ?? (class_exists(\WebCareProScanner\System\SettingsManager::class)
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : []);
+
+        $portable = array_diff_key($raw, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+        ksort($portable);
+
+        $encoded  = (string) json_encode($portable, JSON_UNESCAPED_SLASHES);
+        $checksum = hash('sha256', $encoded);
+
+        return [
+            'schema'      => 'webcare-pro-policy-v1',
+            'plugin'      => 'webcare-pro-security',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
+            'exported_at' => gmdate('Y-m-d\TH:i:s\Z'),
+            'sha256'      => $checksum,
+            'settings'    => $portable,
+        ];
+    }
+
+    /**
+     * Validate and import a portable policy profile exported via export_portable_policy().
+     *
+     * @param array<string, mixed> $bundle
+     * @return array{success: bool, imported_count: int, message: string}
+     */
+    public static function import_portable_policy(array $bundle): array {
+        if (($bundle['schema'] ?? '') !== 'webcare-pro-policy-v1' || !isset($bundle['settings']) || !is_array($bundle['settings'])) {
+            return [
+                'success'        => false,
+                'imported_count' => 0,
+                'message'        => __('Invalid policy bundle schema.', 'webcare-pro-security'),
+            ];
+        }
+
+        $settings = $bundle['settings'];
+        ksort($settings);
+
+        if (!empty($bundle['sha256']) && is_string($bundle['sha256'])) {
+            $expected = hash('sha256', (string) json_encode($settings, JSON_UNESCAPED_SLASHES));
+            if (!hash_equals($expected, strtolower(trim($bundle['sha256'])))) {
+                return [
+                    'success'        => false,
+                    'imported_count' => 0,
+                    'message'        => __('Policy bundle SHA-256 integrity verification failed.', 'webcare-pro-security'),
+                ];
+            }
+        }
+
+        // Strip secret/destructive keys unconditionally on import
+        $safe = array_diff_key($settings, array_flip(self::NEVER_OVERRIDE_SECRET_OR_DESTRUCTIVE_KEYS));
+        if (class_exists(\WebCareProScanner\System\SettingsManager::class)) {
+            $current = \WebCareProScanner\System\SettingsManager::get_settings();
+            \WebCareProScanner\System\SettingsManager::save_settings(array_merge($current, $safe));
+        }
+
+        return [
+            'success'        => true,
+            'imported_count' => count($safe),
+            /* translators: %d: number of imported settings keys */
+            'message'        => sprintf(__('Imported %d portable policy settings cleanly.', 'webcare-pro-security'), count($safe)),
+        ];
     }
 
     /**

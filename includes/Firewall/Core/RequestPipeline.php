@@ -400,6 +400,15 @@ final class RequestPipeline {
         ]);
         $manifest = CompiledStackManifest::load();
         $route_evaluators = $manifest['routes'][$route_class->value] ?? [];
+        if (function_exists('apply_filters')) {
+            $filtered_evals = apply_filters('webcareproscan_register_evaluators', $route_evaluators, $route_class, $ctx);
+            if (is_array($filtered_evals)) {
+                $route_evaluators = $filtered_evals;
+            }
+        }
+        if (function_exists('do_action')) {
+            do_action('webcareproscan_waf_before_evaluate', $ctx, $route_class);
+        }
 
         // Verify mandatory evaluators are present in runtime and in the active route stack
         $is_admin_session = function_exists('current_user_can') && current_user_can('manage_options');
@@ -551,8 +560,12 @@ final class RequestPipeline {
             // Instantiate or call evaluator if it implements WafEvaluatorInterface
             if (is_subclass_of($evaluator_class, WafEvaluatorInterface::class)) {
                 try {
-                    $evaluator = new $evaluator_class();
+                    $evaluator = is_object($evaluator_class) ? $evaluator_class : new $evaluator_class();
                     $verdict = $evaluator->evaluate_runtime_request($ctx);
+                    if ($verdict instanceof WafVerdict && function_exists('apply_filters')) {
+                        $filtered_verdict = apply_filters('webcareproscan_waf_verdict', $verdict, $ctx, $evaluator);
+                        $verdict          = ($filtered_verdict instanceof WafVerdict || $filtered_verdict === null) ? $filtered_verdict : $verdict;
+                    }
                     if ($verdict instanceof WafVerdict) {
                         $action_val = $verdict->get_action_value();
                         if ($action_val === 'allow') {

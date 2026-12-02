@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Findings;
 
 if (!defined('ABSPATH')) {
@@ -81,7 +82,7 @@ class FindingTranslator {
                 return [
                     /* translators: %s: file basename */
                     'what_is_this'        => sprintf(__('An unexpected extra file (%s) was found inside official WordPress or plugin folders that is not part of the official release.', 'webcare-pro-security'), $basename),
-                    'is_store_safe'       => __('Yes—the site is currently running normally. This is often an unlisted tool, temporary cache, or leftover file from an old update.', 'webcare-pro-security'),
+                    'is_store_safe'       => __('Yesâ€”the site is currently running normally. This is often an unlisted tool, temporary cache, or leftover file from an old update.', 'webcare-pro-security'),
                     'recommended_action'  => __('Review the file location. If you or your developer did not add it, isolate it in Quarantine.', 'webcare-pro-security'),
                     'action_button_label' => __('Quarantine Unknown File', 'webcare-pro-security'),
                 ];
@@ -118,7 +119,7 @@ class FindingTranslator {
 
             return [
                 'what_is_this'        => __('A database user consistency issue or orphaned post author was discovered.', 'webcare-pro-security'),
-                'is_store_safe'       => __('Yes—this is a harmless database integrity gap from previously deleted users with remaining post records.', 'webcare-pro-security'),
+                'is_store_safe'       => __('Yesâ€”this is a harmless database integrity gap from previously deleted users with remaining post records.', 'webcare-pro-security'),
                 'recommended_action'  => __('Reassign orphaned posts to an active administrator or allow the automated cleanup to resolve it.', 'webcare-pro-security'),
                 'action_button_label' => __('Resolve Author Link', 'webcare-pro-security'),
             ];

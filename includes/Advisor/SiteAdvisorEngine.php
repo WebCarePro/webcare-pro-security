@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Advisor;
 
 if (!defined('ABSPATH')) {
