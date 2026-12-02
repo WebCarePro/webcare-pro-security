@@ -2270,8 +2270,8 @@ final class FirewallController extends AbstractApiController {
             ? \WebCareProScanner\Firewall\CAF\ThreatScoreTracker::get_telemetry()
             : [];
 
-        $learning_observations = get_option(\WebCareProScanner\Firewall\CAF\LearningModeEngine::OPTION_OBSERVATIONS, []);
-        $synthesized_exemptions = get_option(\WebCareProScanner\Firewall\CAF\LearningModeEngine::OPTION_SYNTHESIZED, []);
+        $learning_observations = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, []);
+        $synthesized_exemptions = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_SYNTHESIZED, []);
 
         $pow_enforced_ips = get_option('webcare_pow_enforced_ips', []);
 
@@ -2301,14 +2301,14 @@ final class FirewallController extends AbstractApiController {
             ], 400);
         }
 
-        if (!class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')) {
+        if (!class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
             return new \WP_REST_Response([
                 'success' => false,
                 'message' => 'Learning Mode Engine is not loaded.',
             ], 500);
         }
 
-        $result = \WebCareProScanner\Firewall\CAF\LearningModeEngine::synthesize_exemption($finding_id);
+        $result = \WebCareProScanner\Firewall\LearningModeEngine::synthesize_exemption($finding_id);
         return rest_ensure_response($result);
     }
 
@@ -2326,14 +2326,14 @@ final class FirewallController extends AbstractApiController {
             ], 400);
         }
 
-        if (!class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')) {
+        if (!class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
             return new \WP_REST_Response([
                 'success' => false,
                 'message' => 'Learning Mode Engine is not loaded.',
             ], 500);
         }
 
-        $result = \WebCareProScanner\Firewall\CAF\LearningModeEngine::revoke_exemption($target);
+        $result = \WebCareProScanner\Firewall\LearningModeEngine::revoke_exemption($target);
         return rest_ensure_response($result);
     }
 

@@ -851,10 +851,10 @@ final class ViolationResponder {
         $mode = $settings['waf_mode'] ?? 'enabled';
 
         // Check Synthesized Exemptions (CAF Phase 3): 1-Click safe-passes generated via Learning Mode
-        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')) {
+        if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
             $req_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
             $r_id = (string) ($rule['id'] ?? '');
-            if (\WebCareProScanner\Firewall\CAF\LearningModeEngine::is_request_exempted($req_uri, $r_id)) {
+            if (\WebCareProScanner\Firewall\LearningModeEngine::is_request_exempted($req_uri, $r_id)) {
                 $bypass_rule = $rule;
                 $bypass_rule['description'] = ($rule['description'] ?? 'Firewall trigger') . ' [Bypassed via Synthesized Exemption]';
                 self::log_incident($bypass_rule, 'bypassed');
@@ -864,7 +864,7 @@ final class ViolationResponder {
             // If in learning mode or CAF adaptive learning mode active: record observation
             if ($mode === 'learning' || !empty($settings['caf_adaptive_learning_mode'])) {
                 // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing -- Passive observation recording of incoming request payload
-                \WebCareProScanner\Firewall\CAF\LearningModeEngine::record_observation($rule, $client_ip, $req_uri, array_merge((array)($_GET ?? []), (array)($_POST ?? [])));
+                \WebCareProScanner\Firewall\LearningModeEngine::record_observation($rule, $client_ip, $req_uri, array_merge((array)($_GET ?? []), (array)($_POST ?? [])));
             }
         }
 

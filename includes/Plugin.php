@@ -717,7 +717,7 @@ class Plugin {
         $log_max_id_before = $table_exists ? (int) $wpdb->get_var("SELECT COALESCE(MAX(id), 0) FROM {$logs_table}") : -1;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $log_checksum_before = $table_exists ? (string) $wpdb->get_var("SELECT MD5(CONCAT_WS(':', COUNT(*), COALESCE(MAX(id), 0))) FROM {$logs_table}") : '';
-        $obs_snapshot_before = md5((string) serialize(get_option(\WebCareProScanner\Firewall\CAF\LearningModeEngine::OPTION_OBSERVATIONS, [])));
+        $obs_snapshot_before = md5((string) serialize(get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, [])));
 
         $violation_cleared_cleanly = false;
         try {
@@ -737,7 +737,7 @@ class Plugin {
         $log_max_id_after = $table_exists ? (int) $wpdb->get_var("SELECT COALESCE(MAX(id), 0) FROM {$logs_table}") : -2;
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $log_checksum_after = $table_exists ? (string) $wpdb->get_var("SELECT MD5(CONCAT_WS(':', COUNT(*), COALESCE(MAX(id), 0))) FROM {$logs_table}") : '';
-        $obs_snapshot_after = md5((string) serialize(get_option(\WebCareProScanner\Firewall\CAF\LearningModeEngine::OPTION_OBSERVATIONS, [])));
+        $obs_snapshot_after = md5((string) serialize(get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, [])));
         $zero_incident_verified = ($table_exists === true)
             && empty($wpdb->last_error)
             && ($log_count_before >= 0)

@@ -715,18 +715,18 @@ final class RequestPipeline {
             return 'bypass_allowlist';
         }
 
-        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')
-            && \WebCareProScanner\Firewall\CAF\LearningModeEngine::is_request_exempted($ctx->uri, (string) ($rule['id'] ?? ''))
+        if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')
+            && \WebCareProScanner\Firewall\LearningModeEngine::is_request_exempted($ctx->uri, (string) ($rule['id'] ?? ''))
         ) {
             return 'bypass_allowlist';
         }
 
         // Global & Per-Route Learning Mode
         $mode = (string) ($settings['waf_mode'] ?? 'enabled');
-        if (class_exists('\\WebCareProScanner\\Firewall\\CAF\\LearningModeEngine')
+        if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')
             && ($mode === 'learning' || !empty($settings['caf_adaptive_learning_mode']))
         ) {
-            \WebCareProScanner\Firewall\CAF\LearningModeEngine::record_observation(
+            \WebCareProScanner\Firewall\LearningModeEngine::record_observation(
                 $rule,
                 $ctx->ip,
                 $ctx->uri,

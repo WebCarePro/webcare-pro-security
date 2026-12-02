@@ -65,6 +65,12 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/advisor/surface-graph', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_advisor_surface_graph'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/welcome/dismiss', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'dismiss_welcome_modal'],
@@ -2880,6 +2886,19 @@ final class SystemController extends AbstractApiController {
      */
     public static function get_privacy_audit(\WP_REST_Request $request): \WP_REST_Response {
         return rest_ensure_response(\WebCareProScanner\Core\PrivacyGate::get_privacy_audit_report());
+    }
+
+    /**
+     * GET /advisor/surface-graph
+     * Returns the compiled Site Function & Attack-Surface Graph (rebuilds on demand if ?refresh=1).
+     */
+    public static function get_advisor_surface_graph(\WP_REST_Request $request): \WP_REST_Response {
+        $refresh = !empty($request->get_param('refresh'));
+        $graph   = $refresh
+            ? \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true)
+            : (\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::load_cached() ?? \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true));
+
+        return rest_ensure_response($graph);
     }
 
     /**

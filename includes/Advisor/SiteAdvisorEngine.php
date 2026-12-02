@@ -80,12 +80,23 @@ class SiteAdvisorEngine {
 
         $snapshot = get_option(self::OPTION_SNAPSHOT, null);
 
+        $surface_graph = class_exists(SiteSurfaceGraphBuilder::class)
+            ? (SiteSurfaceGraphBuilder::load_cached() ?? SiteSurfaceGraphBuilder::build(true))
+            : null;
+        $surface_recs = is_array($surface_graph) ? ($surface_graph['recommendations'] ?? []) : [];
+        if (function_exists('apply_filters')) {
+            $surface_recs = (array) apply_filters('webcareproscan_advisor_recommendations', $surface_recs, $profile, $surface_graph);
+        }
+
         return [
-            'profile'         => $profile,
-            'metrics'         => $metrics,
-            'recommendations' => $recommendations,
-            'snapshot'        => $snapshot,
-            'evaluated_at'    => gmdate('Y-m-d H:i:s'),
+            'profile'                 => $profile,
+            'archetypes'              => $profile['archetypes'] ?? [],
+            'metrics'                 => $metrics,
+            'recommendations'         => $recommendations,
+            'surface_recommendations' => $surface_recs,
+            'surface_graph_summary'   => is_array($surface_graph) ? ($surface_graph['summary'] ?? []) : [],
+            'snapshot'                => $snapshot,
+            'evaluated_at'            => gmdate('Y-m-d H:i:s'),
         ];
     }
 

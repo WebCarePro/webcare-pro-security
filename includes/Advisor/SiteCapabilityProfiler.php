@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Advisor;
 
 if (!defined('ABSPATH')) {
@@ -64,6 +66,50 @@ class SiteCapabilityProfiler {
             'masterstudy-lms-learning-management-system/' => 'MasterStudy LMS',
             'sensei-lms/'                     => 'Sensei LMS',
         ],
+        'headless' => [
+            'wp-graphql/'                     => 'WPGraphQL',
+            'faustwp/'                        => 'Faust.js (Headless WP)',
+            'jwt-authentication-for-wp-rest-api/' => 'JWT Auth for WP REST API',
+            'headless-mode/'                  => 'Headless Mode',
+        ],
+        'booking_events' => [
+            'the-events-calendar/'            => 'The Events Calendar',
+            'ameliabooking/'                  => 'Amelia Booking',
+            'bookly-responsive-appointment-booking-tool/' => 'Bookly',
+            'latepoint/'                      => 'LatePoint',
+            'woocommerce-bookings/'           => 'WooCommerce Bookings',
+            'modern-events-calendar-lite/'    => 'Modern Events Calendar',
+            'sugar-calendar/'                 => 'Sugar Calendar',
+        ],
+        'directory_marketplace' => [
+            'dokan-lite/'                     => 'Dokan Marketplace',
+            'dokan-pro/'                      => 'Dokan Pro',
+            'wc-multivendor-marketplace/'     => 'WCFM Marketplace',
+            'wc-vendors/'                     => 'WC Vendors',
+            'geodirectory/'                   => 'GeoDirectory',
+            'directorist/'                    => 'Directorist',
+            'hivepress/'                      => 'HivePress Directory',
+        ],
+        'multilingual' => [
+            'sitepress-multilingual-cms/'     => 'WPML Multilingual CMS',
+            'polylang/'                       => 'Polylang',
+            'polylang-pro/'                   => 'Polylang Pro',
+            'translatepress-multilingual/'    => 'TranslatePress',
+            'weglot/'                         => 'Weglot Translate',
+        ],
+        'editorial_news' => [
+            'publishpress/'                   => 'PublishPress',
+            'co-authors-plus/'                => 'Co-Authors Plus',
+            'edit-flow/'                      => 'Edit Flow',
+            'newspack-plugin/'                => 'Newspack',
+            'web-stories/'                    => 'Web Stories',
+        ],
+        'api_mcp_hub' => [
+            'wp-webhooks/'                    => 'WP Webhooks',
+            'uncanny-automator/'              => 'Uncanny Automator',
+            'bit-integrations/'               => 'Bit Integrations',
+            'wp-rest-api-controller/'         => 'WP REST API Controller',
+        ],
     ];
 
     /**
@@ -98,10 +144,12 @@ class SiteCapabilityProfiler {
         $active_plugins = self::get_active_plugins();
         $theme_info     = self::get_theme_info();
         $capabilities   = self::detect_capabilities($active_plugins, $theme_info);
+        $archetypes     = self::detect_archetypes($capabilities, $theme_info, $active_plugins);
         $proxy_status   = self::inspect_proxy_status();
 
         return [
             'capabilities'   => $capabilities,
+            'archetypes'     => $archetypes,
             'theme'          => $theme_info,
             'active_plugins' => $active_plugins,
             'proxy'          => $proxy_status,
@@ -233,7 +281,37 @@ class SiteCapabilityProfiler {
                 'evidence'   => [],
                 'confidence' => 'none',
             ],
-            'lms'        => [
+            'lms'                   => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'headless'              => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'booking_events'        => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'directory_marketplace' => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'multilingual'          => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'editorial_news'        => [
+                'detected'   => false,
+                'evidence'   => [],
+                'confidence' => 'none',
+            ],
+            'api_mcp_hub'           => [
                 'detected'   => false,
                 'evidence'   => [],
                 'confidence' => 'none',
@@ -277,7 +355,80 @@ class SiteCapabilityProfiler {
             $capabilities['commerce']['checkout_ready'] = function_exists('wc_get_page_id') && wc_get_page_id('checkout') > 0;
         }
 
+        // WordPress 7.0 Abilities API runtime detection
+        if (function_exists('wp_get_abilities')) {
+            $abilities = wp_get_abilities();
+            if (is_array($abilities) && count($abilities) > 0) {
+                $capabilities['api_mcp_hub']['detected']   = true;
+                $capabilities['api_mcp_hub']['confidence'] = 'high';
+                $capabilities['api_mcp_hub']['evidence'][] = [
+                    'type' => 'wp_core_api',
+                    'slug' => 'wp-abilities',
+                    'name' => sprintf('WordPress 7.0 Abilities API (%d registered)', count($abilities)),
+                ];
+            }
+        }
+
         return $capabilities;
+    }
+
+    /**
+     * Classify the site into 12+ concrete archetypes based on capabilities, plugins, and theme.
+     *
+     * @param array<string, mixed> $capabilities
+     * @param array<string, mixed> $theme_info
+     * @param list<string>         $active_plugins
+     * @return array{primary: string, primary_label: string, detected: list<array{id: string, label: string, confidence: string}>}
+     */
+    public static function detect_archetypes(array $capabilities, array $theme_info = [], array $active_plugins = []): array {
+        $detected = [];
+
+        $map = [
+            'commerce'              => ['id' => 'ecommerce_store', 'label' => 'E-Commerce Store (WooCommerce / EDD / SureCart)'],
+            'directory_marketplace' => ['id' => 'directory_marketplace', 'label' => 'Multi-Vendor Marketplace / Directory'],
+            'lms'                   => ['id' => 'lms_academy', 'label' => 'Online Learning / LMS Academy'],
+            'membership'            => ['id' => 'membership_community', 'label' => 'Membership / Community Portal'],
+            'booking_events'        => ['id' => 'booking_events', 'label' => 'Booking, Appointments & Events'],
+            'headless'              => ['id' => 'headless_graphql', 'label' => 'Headless / Decoupled WPGraphQL'],
+            'api_mcp_hub'           => ['id' => 'api_mcp_hub', 'label' => 'SaaS / Automation & WP 7.0 Abilities Hub'],
+            'multilingual'          => ['id' => 'multilingual_portal', 'label' => 'Multilingual International Site'],
+            'editorial_news'        => ['id' => 'editorial_news', 'label' => 'Editorial / Magazine / Newsroom'],
+            'builder'               => ['id' => 'page_builder_marketing', 'label' => 'Page-Builder Heavy Marketing Site'],
+        ];
+
+        foreach ($map as $cap_key => $meta) {
+            if (!empty($capabilities[$cap_key]['detected'])) {
+                $detected[] = [
+                    'id'         => $meta['id'],
+                    'label'      => $meta['label'],
+                    'confidence' => (string) ($capabilities[$cap_key]['confidence'] ?? 'high'),
+                ];
+            }
+        }
+
+        // Secondary archetypes when no specialized vertical dominates
+        $theme_class = (string) ($theme_info['classification'] ?? '');
+        if ($theme_class === 'custom_child_theme' || $theme_class === 'recognized_commercial') {
+            $detected[] = [
+                'id'         => 'agency_portfolio',
+                'label'      => 'Agency / Custom Theme Portfolio',
+                'confidence' => 'medium',
+            ];
+        }
+
+        if (empty($detected)) {
+            $detected[] = [
+                'id'         => 'corporate_brochure',
+                'label'      => 'Corporate / Brochure / Standard Blog',
+                'confidence' => 'medium',
+            ];
+        }
+
+        return [
+            'primary'       => $detected[0]['id'],
+            'primary_label' => $detected[0]['label'],
+            'detected'      => $detected,
+        ];
     }
 
     /**

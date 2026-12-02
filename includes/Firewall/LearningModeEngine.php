@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall;
 
 use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
@@ -20,9 +22,12 @@ if (!defined('ABSPATH')) {
  */
 class LearningModeEngine {
 
-    const OPTION_PROFILES = 'webcareproscan_learning_route_profiles';
-    const OPTION_SETTINGS = 'webcareproscan_learning_settings';
+    const OPTION_PROFILES              = 'webcareproscan_learning_route_profiles';
+    const OPTION_SETTINGS              = 'webcareproscan_learning_settings';
     const DEFAULT_GRADUATION_THRESHOLD = 25; // Legitimate requests required to graduate a route
+    public const OPTION_OBSERVATIONS   = 'webcareproscan_caf_learning_observations';
+    public const OPTION_SYNTHESIZED    = 'webcareproscan_caf_synthesized_exemptions';
+    public const MAX_OBSERVATIONS      = 250;
 
     /**
      * Get route profiles configuration settings.
@@ -386,5 +391,327 @@ class LearningModeEngine {
             'average_confidence'    => $avg_confidence,
             'settings'              => self::get_settings(),
         ];
+    }
+
+    /**
+     * Recursively redact sensitive keys and sanitize values from observation payloads.
+     *
+     * @param array<string|int, mixed> $payload
+     * @return array<string|int, mixed>
+     */
+    public static function redact_sensitive_payload(array $payload): array {
+        $sensitive_keys = [
+            'pwd', 'pass', 'password', 'user_pass', 'new_pass', 'secret',
+            'token', 'access_token', 'refresh_token', 'auth', 'authorization',
+            'cookie', 'cookie_sample', 'nonce', '_wpnonce', 'api_key', 'apikey',
+            'session_token', 'app_password', 'private_key',
+        ];
+
+        $sanitized = [];
+        foreach ($payload as $k => $v) {
+            $key_str = strtolower((string) $k);
+            $is_sensitive = false;
+            foreach ($sensitive_keys as $pattern) {
+                if ($key_str === $pattern || str_contains($key_str, $pattern)) {
+                    $is_sensitive = true;
+                    break;
+                }
+            }
+
+            if ($is_sensitive) {
+                $sanitized[$k] = '******** [REDACTED]';
+            } elseif (is_array($v)) {
+                $sanitized[$k] = self::redact_sensitive_payload($v);
+            } elseif (is_scalar($v)) {
+                $sanitized[$k] = sanitize_text_field(substr((string) $v, 0, 500));
+            } else {
+                $sanitized[$k] = '[OBJECT/RESOURCE]';
+            }
+        }
+        return $sanitized;
+    }
+
+    /**
+     * Record a passive learning mode observation when a rule would have blocked a request.
+     *
+     * @param array<string, mixed> $rule            Rule metadata
+     * @param string               $client_ip       Client IP
+     * @param string               $request_uri     Target URI
+     * @param array<string, mixed> $request_payload Key-value payload elements
+     */
+    public static function record_observation(array $rule, string $client_ip, string $request_uri, array $request_payload = []): void {
+        $observations = get_option(self::OPTION_OBSERVATIONS, []);
+        if (!is_array($observations)) {
+            $observations = [];
+        }
+
+        $now        = time();
+        $obs_id     = 'OBS-' . strtoupper(substr(md5($client_ip . $request_uri . microtime(true)), 0, 8));
+        $clean_uri  = (string) wp_parse_url($request_uri, PHP_URL_PATH);
+        $raw_method = isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET';
+        $method     = strtoupper($raw_method);
+        $is_logged  = function_exists('is_user_logged_in') && is_user_logged_in();
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Passive observation of request auth context
+        $has_nonce  = !empty($_SERVER['HTTP_X_WP_NONCE']) || !empty($_REQUEST['_wpnonce']);
+
+        $redacted_payload = self::redact_sensitive_payload($request_payload);
+
+        $entry = [
+            'id'             => $obs_id,
+            'rule_id'        => $rule['id'] ?? 'WAF-GENERIC',
+            'rule_name'      => $rule['name'] ?? 'Firewall Rule',
+            'rule_category'  => $rule['category'] ?? 'Security Policy',
+            'ip'             => $client_ip,
+            'method'         => $method,
+            'uri'            => substr($request_uri, 0, 300),
+            'clean_route'    => substr($clean_uri, 0, 150),
+            'payload_sample' => substr((string) wp_json_encode($redacted_payload), 0, 500),
+            'is_logged_in'   => $is_logged,
+            'has_nonce'      => $has_nonce,
+            'auth_context'   => $is_logged ? ($has_nonce ? 'authenticated_nonce' : 'authenticated_session') : 'anonymous_guest',
+            'observed_at'    => $now,
+            'status'         => 'observed',
+        ];
+
+        array_unshift($observations, $entry);
+
+        if (count($observations) > self::MAX_OBSERVATIONS) {
+            $observations = array_slice($observations, 0, self::MAX_OBSERVATIONS);
+        }
+
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
+    }
+
+    /**
+     * Synthesize a targeted safe-pass exemption for a blocked finding/incident ID.
+     *
+     * @param string $finding_id Incident reference ID (e.g. WEBCARE-XXXX or OBS-XXXX)
+     * @return array<string, mixed>
+     */
+    public static function synthesize_exemption(string $finding_id): array {
+        $incident = self::locate_incident_record($finding_id);
+        if (!$incident) {
+            return [
+                'success' => false,
+                /* translators: %s: incident or finding ID */
+                'message' => sprintf(__('Incident record "%s" not found in active WAF telemetry or learning observations.', 'webcare-pro-security'), esc_html($finding_id)),
+            ];
+        }
+
+        $raw_uri       = (string) ($incident['uri'] ?? ($incident['url'] ?? ($incident['request_uri'] ?? '')));
+        $clean_path    = (string) (wp_parse_url($raw_uri, PHP_URL_PATH) ?: '/');
+        $rule_id       = (string) ($incident['rule_id'] ?? ($incident['id'] ?? 'WAF-GENERIC'));
+        $rule_category = (string) ($incident['category'] ?? ($incident['rule_category'] ?? 'Generic'));
+
+        $param_target = '';
+        if (!empty($incident['match_value'])) {
+            $param_target = (string) $incident['match_value'];
+        } elseif (!empty($incident['payload'])) {
+            if (preg_match('/(?:param|field|key)[:=]\s*([a-zA-Z0-9_-]+)/i', (string) $incident['payload'], $m)) {
+                $param_target = $m[1];
+            }
+        }
+
+        $capability = 'manage_options';
+        if (str_contains($clean_path, 'admin-ajax.php') || str_contains($clean_path, 'wp-json')) {
+            $capability = 'edit_posts';
+        }
+
+        $exemption_id   = 'EXEMPT-' . strtoupper(substr(md5($clean_path . $rule_id . $param_target), 0, 8));
+        $exemption_rule = [
+            'id'            => $exemption_id,
+            'source_id'     => $finding_id,
+            'route'         => $clean_path,
+            'rule_id'       => $rule_id,
+            'rule_category' => $rule_category,
+            'param_key'     => $param_target,
+            'capability'    => $capability,
+            'description'   => sprintf(
+                'Surgical safe-pass for "%s" on route "%s" (%s) synthesized via 1-click learning mode.',
+                $param_target ?: $rule_id,
+                $clean_path,
+                $capability
+            ),
+            'created_at'    => time(),
+            'status'        => 'active',
+        ];
+
+        $synthesized = get_option(self::OPTION_SYNTHESIZED, []);
+        if (!is_array($synthesized)) {
+            $synthesized = [];
+        }
+
+        $synthesized[$exemption_id] = $exemption_rule;
+        update_option(self::OPTION_SYNTHESIZED, $synthesized, false);
+
+        self::mark_observation_synthesized($finding_id);
+
+        return [
+            'success'   => true,
+            /* translators: %s: exemption ID */
+            'message'   => sprintf(__('Surgical safe-pass exemption "%s" created successfully.', 'webcare-pro-security'), esc_html($exemption_id)),
+            'exemption' => $exemption_rule,
+        ];
+    }
+
+    /**
+     * Revoke / undo an active synthesized exemption and restore normal enforcement.
+     *
+     * @param string $target Identifier: either exemption rule ID (EXEMPT-XXXX) or source finding/incident ID
+     * @return array<string, mixed>
+     */
+    public static function revoke_exemption(string $target): array {
+        $synthesized = get_option(self::OPTION_SYNTHESIZED, []);
+        if (!is_array($synthesized)) {
+            $synthesized = [];
+        }
+
+        $removed_id = null;
+        $source_id  = null;
+
+        if (isset($synthesized[$target])) {
+            $removed_id = $target;
+            $source_id  = $synthesized[$target]['source_id'] ?? null;
+            unset($synthesized[$target]);
+        } else {
+            foreach ($synthesized as $exId => $rule) {
+                if (($rule['source_id'] ?? '') === $target || ($rule['id'] ?? '') === $target) {
+                    $removed_id = $exId;
+                    $source_id  = $rule['source_id'] ?? null;
+                    unset($synthesized[$exId]);
+                    break;
+                }
+            }
+        }
+
+        if ($removed_id === null) {
+            return [
+                'success' => false,
+                /* translators: %s: target exemption or observation ID */
+                'message' => sprintf(__('No active synthesized exemption found for "%s".', 'webcare-pro-security'), esc_html($target)),
+            ];
+        }
+
+        update_option(self::OPTION_SYNTHESIZED, $synthesized, false);
+
+        $lookup_id = $source_id ?: $target;
+        self::revert_observation_status((string) $lookup_id);
+
+        return [
+            'success'    => true,
+            /* translators: %s: exemption ID */
+            'message'    => sprintf(__('Surgical exemption "%s" revoked. Normal firewall enforcement restored.', 'webcare-pro-security'), esc_html($removed_id)),
+            'revoked_id' => $removed_id,
+            'source_id'  => $source_id,
+        ];
+    }
+
+    /**
+     * Get all active synthesized exemptions.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function get_synthesized_exemptions(): array {
+        $stored = get_option(self::OPTION_SYNTHESIZED, []);
+        return is_array($stored) ? array_values($stored) : [];
+    }
+
+    /**
+     * Check if a request matches any active synthesized exemption.
+     */
+    public static function is_request_exempted(string $route, string $rule_id): bool {
+        $exemptions = self::get_synthesized_exemptions();
+        if (empty($exemptions)) {
+            return false;
+        }
+
+        $clean_route = (string) (wp_parse_url($route, PHP_URL_PATH) ?: $route);
+
+        foreach ($exemptions as $ex) {
+            if (($ex['status'] ?? '') !== 'active') {
+                continue;
+            }
+            if (!empty($ex['rule_id']) && $ex['rule_id'] !== $rule_id) {
+                continue;
+            }
+            if (!empty($ex['route']) && !str_contains($clean_route, (string) $ex['route'])) {
+                continue;
+            }
+            if (!empty($ex['capability']) && function_exists('current_user_can')) {
+                if (!current_user_can((string) $ex['capability'])) {
+                    continue;
+                }
+            }
+
+            return true;
+        }
+
+        return false;
+    }
+
+    private static function revert_observation_status(string $id): void {
+        $observations = get_option(self::OPTION_OBSERVATIONS, []);
+        if (!is_array($observations)) {
+            return;
+        }
+
+        $modified = false;
+        foreach ($observations as &$obs) {
+            if (($obs['id'] ?? '') === $id || ($obs['source_id'] ?? '') === $id) {
+                $obs['status'] = 'pending';
+                $modified      = true;
+                break;
+            }
+        }
+        unset($obs);
+
+        if ($modified) {
+            RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
+        }
+    }
+
+    /**
+     * @return array<string, mixed>|null
+     */
+    private static function locate_incident_record(string $id): ?array {
+        $observations = get_option(self::OPTION_OBSERVATIONS, []);
+        if (is_array($observations)) {
+            foreach ($observations as $obs) {
+                if (($obs['id'] ?? '') === $id) {
+                    return $obs;
+                }
+            }
+        }
+
+        if (class_exists(WafFileLogger::class)) {
+            $logs    = WafFileLogger::query_logs(['limit' => 100]);
+            $entries = $logs['logs'] ?? ($logs['items'] ?? []);
+            if (!empty($entries) && is_array($entries)) {
+                foreach ($entries as $item) {
+                    if (($item['incident_id'] ?? '') === $id || ($item['id'] ?? '') === $id) {
+                        return $item;
+                    }
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static function mark_observation_synthesized(string $id): void {
+        $observations = get_option(self::OPTION_OBSERVATIONS, []);
+        if (!is_array($observations)) {
+            return;
+        }
+
+        foreach ($observations as &$obs) {
+            if (($obs['id'] ?? '') === $id) {
+                $obs['status'] = 'synthesized';
+                break;
+            }
+        }
+        unset($obs);
+
+        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_OBSERVATIONS, $observations, false);
     }
 }

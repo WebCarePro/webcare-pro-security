@@ -84,6 +84,9 @@ final class CompiledStackManifest {
         $result = self::compile_internal();
         if (!empty($result['success'])) {
             RuntimeSqlRaspEngine::delete_internal_option(self::OPTION_MANIFEST_DEGRADED);
+            if (class_exists(\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::class)) {
+                \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true);
+            }
         } else {
             self::record_degraded((string) ($result['message'] ?? 'Stack manifest compilation failed.'), true);
         }

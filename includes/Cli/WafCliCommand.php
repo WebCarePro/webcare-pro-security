@@ -40,6 +40,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare waf quarantine', [self::class, 'cmd_quarantine']);
         \WP_CLI::add_command('webcare privacy audit', [self::class, 'cmd_privacy_audit']);
         \WP_CLI::add_command('webcare privacy strict-mode', [self::class, 'cmd_privacy_strict_mode']);
+        \WP_CLI::add_command('webcare advisor graph', [self::class, 'cmd_advisor_graph']);
     }
 
     /**
@@ -436,6 +437,38 @@ final class WafCliCommand {
             'WebCare Pro Strict Local Mode is now %s.',
             $mode === 'on' ? 'ON (zero external connections)' : 'OFF (explicit per-channel opt-in active)'
         ));
+    }
+
+    /**
+     * Inspect or rebuild the Site Function & Attack-Surface Graph via WP-CLI.
+     *
+     * ## EXAMPLES
+     *   wp webcare advisor graph
+     *   wp webcare advisor graph --refresh
+     *   wp webcare advisor graph --format=json
+     *
+     * @param array<int, string>   $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_advisor_graph(array $args = [], array $assoc_args = []): void {
+        $refresh = !empty($assoc_args['refresh']);
+        $graph   = $refresh
+            ? \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true)
+            : (\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::load_cached() ?? \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true));
+
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($graph, JSON_PRETTY_PRINT));
+            return;
+        }
+
+        $archetypes = $graph['archetypes'] ?? [];
+        $summary    = $graph['summary'] ?? [];
+        \WP_CLI::line('Primary Archetype       : ' . (string) ($archetypes['primary_label'] ?? 'Unknown'));
+        \WP_CLI::line('REST Routes             : ' . (int) ($summary['rest_routes_total'] ?? 0) . ' (' . (int) ($summary['public_rest_mutations_count'] ?? 0) . ' public mutations)');
+        \WP_CLI::line('AJAX Actions            : ' . (int) ($summary['ajax_actions_total'] ?? 0) . ' (' . (int) ($summary['ajax_nopriv_count'] ?? 0) . ' nopriv)');
+        \WP_CLI::line('WP 7.0 Abilities        : ' . (int) ($summary['wp_abilities_count'] ?? 0));
+        \WP_CLI::line('Shortcodes / CPTs       : ' . (int) ($summary['shortcodes_count'] ?? 0) . ' / ' . (int) ($summary['custom_post_types_count'] ?? 0));
+        \WP_CLI::line('Recommendations         : ' . count((array) ($graph['recommendations'] ?? [])));
     }
 
     /**
