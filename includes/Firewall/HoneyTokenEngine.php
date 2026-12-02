@@ -376,9 +376,8 @@ class HoneyTokenEngine {
         $is_form_autofill = in_array($trap_type, ['login_autofill', 'registration_autofill', 'comment_autofill'], true);
         $autofill_hits = 1;
         if ($is_form_autofill) {
-            $hit_transient = 'webcare_honeypot_form_hit_' . md5($client_ip);
-            $autofill_hits = (int) get_transient($hit_transient) + 1;
-            set_transient($hit_transient, $autofill_hits, 600);
+            $hit_res = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('honeypot_form', md5($client_ip), 600, 1);
+            $autofill_hits = (int) $hit_res['count'];
         }
 
         // 2. Zero-Automatic-Ban Architecture: Trapped bot requests are recorded and terminated (HTTP 403),
@@ -450,8 +449,8 @@ class HoneyTokenEngine {
             }
         }
 
-        // Set transient with expiration for telemetry
-        set_transient('webcareproscan_bot_ban_' . md5($ip), [
+        // Set FastLocalStore entry with expiration for telemetry (zero DB writes)
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('honeypot_ban', md5($ip), [
             'ip'         => $ip,
             'banned_at'  => time(),
             'expires_at' => time() + ($duration_hours * 3600),
@@ -475,7 +474,7 @@ class HoneyTokenEngine {
             $ip_list = array_values(array_filter($ip_list, fn($item) => $item !== $ip));
             SettingsManager::save_settings(['waf_blocked_ips' => implode("\n", $ip_list)]);
         }
-        delete_transient('webcareproscan_bot_ban_' . md5($ip));
+        \WebCareProScanner\Firewall\Core\FastLocalStore::delete('honeypot_ban', md5($ip));
 
         AuditLogger::log(
             'honeytoken_ip_unbanned',

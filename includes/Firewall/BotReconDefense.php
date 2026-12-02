@@ -333,9 +333,8 @@ class BotReconDefense {
             $throttle_training = !empty($settings['waf_ai_throttle_training_scrapers']);
             if ($throttle_training || !empty($settings['waf_block_ai_scrapers'])) {
                 // Apply token-bucket rate limiting (max 10 requests / minute)
-                $rate_key = 'webcare_ai_harvester_' . md5($client_ip);
-                $hits = (int) get_transient($rate_key);
-                set_transient($rate_key, $hits + 1, 60);
+                $hit_res = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('ai_harvester', md5($client_ip), 60, 1);
+                $hits    = (int) $hit_res['count'] - 1;
 
                 if ($hits > 10 || !empty($settings['waf_block_ai_scrapers'])) {
                     return [
@@ -772,7 +771,7 @@ class BotReconDefense {
 
         // 2. Check cached tri-state verdict (zero synchronous DNS on HTTP request path)
         $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
-        $cached = get_transient($transient_key);
+        $cached = \WebCareProScanner\Firewall\Core\FastLocalStore::get('bot_dns', $transient_key, false);
         if ($cached === 'failed') {
             return 'unknown';
         }
@@ -782,7 +781,7 @@ class BotReconDefense {
 
         // 3. Enqueue bounded background WP-Cron resolution; only cache 'unknown' for 5m if enqueue persisted
         if (self::enqueue_background_dns_lookup($ip, $bot_key)) {
-            set_transient($transient_key, 'unknown', 300);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('bot_dns', $transient_key, 'unknown', 300);
         }
 
         return 'unknown';
@@ -808,7 +807,7 @@ class BotReconDefense {
         }
 
         $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
-        $cached        = get_transient($transient_key);
+        $cached        = \WebCareProScanner\Firewall\Core\FastLocalStore::get('bot_dns', $transient_key, false);
         if ($cached === 'failed') {
             return 'unknown';
         }
@@ -817,7 +816,7 @@ class BotReconDefense {
         }
 
         if ($enqueue_on_miss && self::enqueue_background_dns_lookup($ip, $bot_key, $allowed_domains)) {
-            set_transient($transient_key, 'unknown', 300);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('bot_dns', $transient_key, 'unknown', 300);
         }
 
         return 'unknown';
@@ -940,7 +939,7 @@ class BotReconDefense {
                 }
             }
 
-            set_transient($transient_key, $state, $ttl);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('bot_dns', $transient_key, $state, $ttl);
         }
     }
 
@@ -1016,7 +1015,7 @@ class BotReconDefense {
         }
 
         $cache_key    = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $matched_bot);
-        $cached_state = function_exists('get_transient') ? get_transient($cache_key) : false;
+        $cached_state = \WebCareProScanner\Firewall\Core\FastLocalStore::get('bot_dns', $cache_key, false);
         if ($cached_state === 'failed' || $cached_state === 'conflicting') {
             return false;
         }
@@ -1174,7 +1173,7 @@ class BotReconDefense {
 
         foreach ($all_bot_keys as $bot_key) {
             $transient_key = 'webcareproscan_bot_dns_v2_' . md5($ip . '_' . $bot_key);
-            if (get_transient($transient_key) === 'verified') {
+            if (\WebCareProScanner\Firewall\Core\FastLocalStore::get('bot_dns', $transient_key, false) === 'verified') {
                 return true;
             }
         }
@@ -1334,7 +1333,7 @@ class BotReconDefense {
 
         // Validate via cached DNS PTR / Forward A record check
         $transient_key = 'webcareproscan_monitor_dns_' . md5($ip . '_' . $matched_key);
-        $cached = get_transient($transient_key);
+        $cached = \WebCareProScanner\Firewall\Core\FastLocalStore::get('monitor_dns', $transient_key, false);
         if ($cached !== false) {
             return ($cached === 'genuine');
         }
@@ -1366,7 +1365,7 @@ class BotReconDefense {
             }
         }
 
-        set_transient($transient_key, $is_genuine ? 'genuine' : 'fake', DAY_IN_SECONDS);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('monitor_dns', $transient_key, $is_genuine ? 'genuine' : 'fake', DAY_IN_SECONDS);
         return $is_genuine;
     }
 
@@ -1722,11 +1721,11 @@ class BotReconDefense {
             return !empty($claim['claimed']);
         }
 
-        $used_key = 'webcareproscan_pow_used_' . substr($token_hash, 0, 32);
-        if (get_transient($used_key)) {
+        $used_key = substr($token_hash, 0, 32);
+        if (\WebCareProScanner\Firewall\Core\FastLocalStore::get('pow_used', $used_key, false)) {
             return false;
         }
-        set_transient($used_key, 1, 600);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('pow_used', $used_key, 1, 600);
         return true;
     }
 

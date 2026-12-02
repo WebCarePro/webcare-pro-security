@@ -616,9 +616,9 @@ class AdaptiveRateLimiter {
         self::record_throttle_incident($client_ip, $bucket, $count, $limit);
 
         // Notify if behavioral rate limit exceeded notification is active (debounced per IP)
-        $rl_notif_lock = 'webcareproscan_rl_notif_' . md5($client_ip . '_' . $bucket);
-        if (!get_transient($rl_notif_lock)) {
-            set_transient($rl_notif_lock, 1, 900); // 15-minute debounce per IP and bucket
+        $rl_notif_lock = md5($client_ip . '_' . $bucket);
+        if (!\WebCareProScanner\Firewall\Core\FastLocalStore::get('rl_notif', $rl_notif_lock)) {
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('rl_notif', $rl_notif_lock, 1, 900); // 15-minute debounce per IP and bucket
             if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
                 \WebCareProScanner\Notifications\NotificationDispatcher::trigger('behavioral_rate_limit_exceeded', [
                     'severity' => 'high',
@@ -668,14 +668,13 @@ class AdaptiveRateLimiter {
      * Record a throttling incident.
      */
     private static function record_throttle_incident(string $ip, string $bucket, int $count, int $limit): void {
-        $transient_key = 'webcareproscan_rl_stats_day';
-        $stats = get_transient($transient_key);
+        $stats = \WebCareProScanner\Firewall\Core\FastLocalStore::get('rl_stats', 'day', null);
         if (!is_array($stats)) {
             $stats = ['total_throttled' => 0, 'by_bucket' => []];
         }
         $stats['total_throttled']++;
         $stats['by_bucket'][$bucket] = ($stats['by_bucket'][$bucket] ?? 0) + 1;
-        set_transient($transient_key, $stats, 86400);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('rl_stats', 'day', $stats, 86400);
     }
 
     /**
@@ -684,7 +683,7 @@ class AdaptiveRateLimiter {
      * @return array
      */
     public static function get_telemetry(): array {
-        $stats = get_transient('webcareproscan_rl_stats_day');
+        $stats = \WebCareProScanner\Firewall\Core\FastLocalStore::get('rl_stats', 'day', null);
         if (!is_array($stats)) {
             $stats = ['total_throttled' => 0, 'by_bucket' => []];
         }

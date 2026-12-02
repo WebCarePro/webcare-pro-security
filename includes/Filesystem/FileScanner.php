@@ -147,7 +147,7 @@ class FileScanner {
                 $abs_root = rtrim(str_replace('\\', '/', ABSPATH), '/');
                 $is_root_cfg = (dirname($norm_path) === $abs_root);
                 if (!$is_root_cfg && is_readable($file_path) && filesize($file_path) <= 262144) {
-                    $cfg_body = (string) @file_get_contents($file_path);
+                    $cfg_body = (string) (\WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, 65536) ?? '');
                     if ($basename === '.htaccess') {
                         if (preg_match('/^\s*(?:AddHandler|SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $cfg_body, $hm)
                             || preg_match('/^\s*php_value\s+auto_(?:prepend|append)_file\s+(\S+)/mi', $cfg_body, $hm)
@@ -211,33 +211,47 @@ class FileScanner {
                     || \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path);
 
                 if (!$is_authentic) {
-                    $raw_markup = (string) @file_get_contents($file_path);
-                    if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
-                        if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
-                            $combined_js = implode("\n;\n", $sm[1]);
-                            if (trim($combined_js) !== '') {
-                                $inline_js_findings = $this->js_scanner->scan_content($combined_js, $file_path, $scan_id);
-                                if (!empty($inline_js_findings)) {
-                                    $findings = array_merge($findings, $inline_js_findings);
+                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
+                        \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                    }
+                    if (!\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
+                        $raw_markup = (string) (\WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES) ?? '');
+                        if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
+                            if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
+                                foreach ($sm[1] as $script_block) {
+                                    $script_block = trim($script_block);
+                                    if ($script_block === '') {
+                                        continue;
+                                    }
+                                    $inline_js_findings = $this->js_scanner->scan_content($script_block, $file_path, $scan_id);
+                                    if (!empty($inline_js_findings)) {
+                                        $findings = array_merge($findings, $inline_js_findings);
+                                    }
+                                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
+                                        \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                                        break;
+                                    }
                                 }
                             }
+                            unset($sm);
                         }
-                    }
-                    if ($do_urls && $this->url_scanner !== null && $raw_markup !== '') {
-                        foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
-                            if (($uh['severity'] ?? 'low') === 'low') {
-                                continue;
+                        if ($do_urls && $this->url_scanner !== null && $raw_markup !== '' && !\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
+                            foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
+                                if (($uh['severity'] ?? 'low') === 'low') {
+                                    continue;
+                                }
+                                $findings[] = new Finding([
+                                    'engine'      => 'malware-url',
+                                    'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                    'severity'    => $uh['severity'] ?? 'high',
+                                    'confidence'  => $uh['confidence'] ?? 85,
+                                    'file_path'   => $file_path,
+                                    'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
+                                    'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                                ]);
                             }
-                            $findings[] = new Finding([
-                                'engine'      => 'malware-url',
-                                'type'        => $uh['type'] ?? 'suspicious_external_url',
-                                'severity'    => $uh['severity'] ?? 'high',
-                                'confidence'  => $uh['confidence'] ?? 85,
-                                'file_path'   => $file_path,
-                                'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
-                                'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
-                            ]);
                         }
+                        unset($raw_markup);
                     }
                 }
             }
@@ -250,23 +264,32 @@ class FileScanner {
                 && !\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_theme_file($file_path)
                 && !\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)
             ) {
-                $js_body = (string) @file_get_contents($file_path);
-                if ($js_body !== '') {
-                    foreach ($this->url_scanner->scan_urls($js_body) as $uh) {
-                        if (($uh['severity'] ?? 'low') === 'low') {
-                            continue;
+                $seen_js_urls = [];
+                \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(
+                    $file_path,
+                    function (string $chunk) use (&$findings, &$seen_js_urls, $file_path): bool {
+                        foreach ($this->url_scanner->scan_urls($chunk) as $uh) {
+                            if (($uh['severity'] ?? 'low') === 'low') {
+                                continue;
+                            }
+                            $u_key = (string) ($uh['url'] ?? '') . '|' . (string) ($uh['type'] ?? '');
+                            if (isset($seen_js_urls[$u_key])) {
+                                continue;
+                            }
+                            $seen_js_urls[$u_key] = true;
+                            $findings[] = new Finding([
+                                'engine'      => 'malware-url',
+                                'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                'severity'    => $uh['severity'] ?? 'high',
+                                'confidence'  => $uh['confidence'] ?? 85,
+                                'file_path'   => $file_path,
+                                'description' => $uh['desc'] ?? 'Suspicious external URL detected in JavaScript file.',
+                                'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                            ]);
                         }
-                        $findings[] = new Finding([
-                            'engine'      => 'malware-url',
-                            'type'        => $uh['type'] ?? 'suspicious_external_url',
-                            'severity'    => $uh['severity'] ?? 'high',
-                            'confidence'  => $uh['confidence'] ?? 85,
-                            'file_path'   => $file_path,
-                            'description' => $uh['desc'] ?? 'Suspicious external URL detected in JavaScript file.',
-                            'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
-                        ]);
+                        return true;
                     }
-                }
+                );
             }
         }
 

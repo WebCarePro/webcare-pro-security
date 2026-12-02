@@ -34,15 +34,8 @@ class OriginLoadCircuitBreaker {
      * Record a blocked request in the 60-second rolling window counter.
      */
     public static function record_blocked_probe(): void {
-        $now    = time();
-        $bucket = get_transient('webcare_waf_60s_bucket');
-        if (!is_array($bucket) || empty($bucket['window_start']) || ($now - (int) $bucket['window_start']) >= 60) {
-            $bucket = ['window_start' => $now, 'count' => 1];
-        } else {
-            $bucket['count'] = ((int) ($bucket['count'] ?? 0)) + 1;
-        }
-        set_transient('webcare_waf_60s_bucket', $bucket, 60);
-        set_transient('webcare_waf_probe_velocity_60s', (int) $bucket['count'], 60);
+        $res = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('origin_probe', '60s_bucket', 60, 1);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('origin_probe', 'velocity_60s', (int) $res['count'], 60);
     }
 
     /**
@@ -89,12 +82,11 @@ class OriginLoadCircuitBreaker {
         $memory_ratio = ($limit_bytes > 0) ? round($memory_usage / $limit_bytes, 4) : 0.0;
 
         // Real 60-second rolling probe velocity only (never divide 24h totals by 60 — OS-01)
-        $bucket = get_transient('webcare_waf_60s_bucket');
-        $probe_velocity = 0;
-        if (is_array($bucket) && !empty($bucket['window_start']) && (time() - (int) $bucket['window_start']) < 60) {
-            $probe_velocity = (int) ($bucket['count'] ?? 0);
+        $fast_count = \WebCareProScanner\Firewall\Core\FastLocalStore::get('origin_probe', '60s_bucket', null);
+        if (is_numeric($fast_count)) {
+            $probe_velocity = (int) $fast_count;
         } else {
-            $probe_velocity = (int) get_transient('webcare_waf_probe_velocity_60s');
+            $probe_velocity = (int) \WebCareProScanner\Firewall\Core\FastLocalStore::get('origin_probe', 'velocity_60s', 0);
         }
 
         $is_stressed = ($cpu_load >= $effective_cpu_threshold)

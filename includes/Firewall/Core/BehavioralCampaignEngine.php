@@ -643,7 +643,7 @@ final class BehavioralCampaignEngine {
             }
         }
 
-        $stored = get_transient($key);
+        $stored = FastLocalStore::get('campaign_bucket', $key, false);
         if (is_array($stored)) {
             return $stored;
         }
@@ -661,7 +661,7 @@ final class BehavioralCampaignEngine {
         if (function_exists('apcu_store')) {
             apcu_store($key, $bucket, self::CAMPAIGN_WINDOW_SECONDS);
         }
-        set_transient($key, $bucket, self::CAMPAIGN_WINDOW_SECONDS);
+        FastLocalStore::set('campaign_bucket', $key, $bucket, self::CAMPAIGN_WINDOW_SECONDS);
     }
 
     /**
@@ -674,6 +674,6 @@ final class BehavioralCampaignEngine {
         if (function_exists('apcu_delete')) {
             @apcu_delete($transient_key);
         }
-        delete_transient($transient_key);
+        FastLocalStore::delete('campaign_bucket', $transient_key);
     }
 }

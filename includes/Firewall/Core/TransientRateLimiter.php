@@ -188,11 +188,10 @@ final class TransientRateLimiter {
      * @return array{strike: int, max_strikes: int, is_terminal_ban: bool, remaining_strikes: int}
      */
     public static function get_warning_strike(string $ip, int $max_strikes = 4): array {
-        $key = 'warning_strike:' . md5($ip);
-        $transient_name = 'webcareproscan_rl_' . substr(md5($key), 0, 24);
-        $data = get_transient($transient_name);
-        $count = (is_array($data) && !empty($data['count'])) ? (int) $data['count'] : 0;
-        $strike = min($max_strikes, $count);
+        $ip_hash = md5($ip);
+        $data    = FastLocalStore::get('warning_strike', $ip_hash, null);
+        $count   = (is_array($data) && !empty($data['count'])) ? (int) $data['count'] : 0;
+        $strike  = min($max_strikes, $count);
         $remaining = max(0, $max_strikes - $strike);
 
         return [
@@ -214,6 +213,7 @@ final class TransientRateLimiter {
         $key = 'warning_strike:' . md5($ip);
         $res = self::check_rate_limit($key, $max_strikes, $window_seconds);
         $count = (int) ($res['current'] ?? 0);
+        FastLocalStore::set('warning_strike', md5($ip), ['count' => $count], $window_seconds);
         $strike = min($max_strikes, $count);
         $remaining = max(0, $max_strikes - $strike);
         $is_terminal = ($count >= $max_strikes) || !$res['allowed'];

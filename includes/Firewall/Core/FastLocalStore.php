@@ -1,0 +1,530 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Firewall\Core;
+
+use WebCareProScanner\Core\PrivacyGate;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * FastLocalStore
+ *
+ * 3-Tier Zero-MySQL hot-path key/value & atomic counter store for WAF evaluators:
+ *   Tier 1: External persistent object cache (Redis/Memcached via wp_cache_*) when wp_using_ext_object_cache() is true
+ *   Tier 2: In-memory APCu (apcu_fetch / apcu_store / apcu_inc / apcu_delete) when apcu_enabled() is true
+ *   Tier 3: 64-shard atomic flock(LOCK_EX) JSON files inside the isolated WAF vault directory (0750 dir / 0600 files)
+ *
+ * Guarantees zero wp_options / $wpdb transient contention on live public WAF traffic.
+ *
+ * Author: Mir Alamin (WebCare Pro)
+ */
+final class FastLocalStore {
+
+    private const string CACHE_GROUP     = 'webcareproscan_waf';
+    private const int    SHARD_COUNT     = 64;
+    private const int    MAX_KEYS_SHARD  = 250;
+    private const int    MAX_SHARD_BYTES = 65536; // 64 KB hard cap per shard
+
+    /**
+     * Optional override directory for deterministic isolated unit tests.
+     */
+    private static ?string $test_state_dir = null;
+
+    /**
+     * When true in unit tests, bypasses APCu/ext-object-cache to exercise Tier 3 flock shards directly.
+     */
+    private static bool $force_file_tier_for_testing = false;
+
+    /**
+     * Retrieve a value from the fastest available zero-DB tier.
+     */
+    public static function get(string $namespace, string $key, mixed $default = null): mixed {
+        $full_key = self::build_key($namespace, $key);
+
+        if (self::use_ext_object_cache()) {
+            $found = false;
+            $val   = wp_cache_get($full_key, self::CACHE_GROUP, false, $found);
+            if ($found) {
+                return $val;
+            }
+            return $default;
+        }
+
+        if (self::use_apcu()) {
+            $success = false;
+            $val     = \apcu_fetch($full_key, $success);
+            if ($success) {
+                return $val;
+            }
+            return $default;
+        }
+
+        return self::shard_get($full_key, $default);
+    }
+
+    /**
+     * Store a value with TTL in the fastest available zero-DB tier.
+     */
+    public static function set(string $namespace, string $key, mixed $value, int $ttl_seconds): bool {
+        $ttl_seconds = max(1, $ttl_seconds);
+        $full_key    = self::build_key($namespace, $key);
+
+        if (self::use_ext_object_cache()) {
+            return (bool) wp_cache_set($full_key, $value, self::CACHE_GROUP, $ttl_seconds);
+        }
+
+        if (self::use_apcu()) {
+            return (bool) \apcu_store($full_key, $value, $ttl_seconds);
+        }
+
+        return self::shard_set($full_key, $value, $ttl_seconds);
+    }
+
+    /**
+     * Atomically increment a sliding/fixed-window counter and return count, reset_at, and remaining TTL.
+     *
+     * @return array{count: int, reset_at: int, ttl: int}
+     */
+    public static function increment(string $namespace, string $key, int $ttl_seconds, int $delta = 1): array {
+        $ttl_seconds = max(1, $ttl_seconds);
+        $delta       = max(1, $delta);
+        $now         = time();
+        $full_key    = self::build_key($namespace, $key);
+
+        if (self::use_ext_object_cache()) {
+            $meta_key = $full_key . ':meta';
+            $found    = false;
+            $existing = wp_cache_get($full_key, self::CACHE_GROUP, false, $found);
+            if (!$found || !is_numeric($existing)) {
+                $reset_at = $now + $ttl_seconds;
+                wp_cache_set($full_key, $delta, self::CACHE_GROUP, $ttl_seconds);
+                wp_cache_set($meta_key, $reset_at, self::CACHE_GROUP, $ttl_seconds);
+                return ['count' => $delta, 'reset_at' => $reset_at, 'ttl' => $ttl_seconds];
+            }
+
+            $new_count = wp_cache_incr($full_key, $delta, self::CACHE_GROUP);
+            if (!is_int($new_count)) {
+                $new_count = (int) $existing + $delta;
+                wp_cache_set($full_key, $new_count, self::CACHE_GROUP, $ttl_seconds);
+            }
+            $reset_at = (int) wp_cache_get($meta_key, self::CACHE_GROUP);
+            if ($reset_at <= $now) {
+                $reset_at = $now + $ttl_seconds;
+            }
+            return ['count' => $new_count, 'reset_at' => $reset_at, 'ttl' => max(1, $reset_at - $now)];
+        }
+
+        if (self::use_apcu()) {
+            $meta_key = $full_key . ':meta';
+            $success  = false;
+            $new_val  = \apcu_inc($full_key, $delta, $success, $ttl_seconds);
+            if (!$success || !is_int($new_val)) {
+                $reset_at = $now + $ttl_seconds;
+                \apcu_store($full_key, $delta, $ttl_seconds);
+                \apcu_store($meta_key, $reset_at, $ttl_seconds);
+                return ['count' => $delta, 'reset_at' => $reset_at, 'ttl' => $ttl_seconds];
+            }
+            $meta_ok  = false;
+            $reset_at = (int) \apcu_fetch($meta_key, $meta_ok);
+            if (!$meta_ok || $reset_at <= $now) {
+                $reset_at = $now + $ttl_seconds;
+                \apcu_store($meta_key, $reset_at, $ttl_seconds);
+            }
+            return ['count' => $new_val, 'reset_at' => $reset_at, 'ttl' => max(1, $reset_at - $now)];
+        }
+
+        return self::shard_increment($full_key, $ttl_seconds, $delta);
+    }
+
+    /**
+     * Delete a key from the active zero-DB tier.
+     */
+    public static function delete(string $namespace, string $key): bool {
+        $full_key = self::build_key($namespace, $key);
+
+        if (self::use_ext_object_cache()) {
+            wp_cache_delete($full_key . ':meta', self::CACHE_GROUP);
+            return (bool) wp_cache_delete($full_key, self::CACHE_GROUP);
+        }
+
+        if (self::use_apcu()) {
+            \apcu_delete($full_key . ':meta');
+            return (bool) \apcu_delete($full_key);
+        }
+
+        return self::shard_delete($full_key);
+    }
+
+    /**
+     * Prune expired entries from up to $max_shards Tier-3 vault shard files.
+     *
+     * @return int Number of expired keys removed.
+     */
+    public static function prune_expired(int $max_shards = 8): int {
+        $dir = self::get_state_directory();
+        if ($dir === '' || !is_dir($dir)) {
+            return 0;
+        }
+
+        $removed = 0;
+        $checked = 0;
+        $now     = time();
+
+        for ($i = 0; $i < self::SHARD_COUNT && $checked < $max_shards; $i++) {
+            $path = sprintf('%s/shard_%02x.json', $dir, $i);
+            if (!file_exists($path)) {
+                continue;
+            }
+            $checked++;
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $fh = @fopen($path, 'c+b');
+            if (!is_resource($fh)) {
+                continue;
+            }
+
+            try {
+                if (@flock($fh, LOCK_EX)) {
+                    $entries = self::read_shard_from_handle($fh);
+                    $before  = count($entries);
+                    foreach ($entries as $k => $row) {
+                        if (!is_array($row) || (int) ($row['exp'] ?? 0) <= $now) {
+                            unset($entries[$k]);
+                        }
+                    }
+                    $delta = $before - count($entries);
+                    if ($delta > 0) {
+                        $removed += $delta;
+                        self::write_shard_to_handle($fh, $entries);
+                    }
+                    @flock($fh, LOCK_UN);
+                }
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                fclose($fh);
+            }
+        }
+
+        return $removed;
+    }
+
+    /**
+     * Resolve the isolated state directory (respecting WEBCARE_WAF_STORAGE_DIR).
+     */
+    public static function get_state_directory(): string {
+        if (self::$test_state_dir !== null) {
+            return self::$test_state_dir;
+        }
+
+        $root = PrivacyGate::resolve_storage_root();
+        if ($root === '') {
+            return '';
+        }
+
+        return $root . '/state';
+    }
+
+    /**
+     * Reset store state for deterministic unit tests.
+     */
+    public static function reset_for_testing(?string $custom_dir = null, bool $force_file_tier = true): void {
+        self::$force_file_tier_for_testing = $force_file_tier;
+        if ($custom_dir !== null) {
+            self::$test_state_dir = rtrim(str_replace('\\', '/', $custom_dir), '/');
+        }
+
+        $dir = self::get_state_directory();
+        if ($dir !== '' && is_dir($dir)) {
+            $files = glob($dir . '/shard_*.json');
+            if (is_array($files)) {
+                foreach ($files as $f) {
+                    if (function_exists('wp_delete_file')) {
+                        wp_delete_file($f);
+                    } else {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                        @unlink($f);
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Build a canonical collision-safe key.
+     */
+    private static function build_key(string $namespace, string $key): string {
+        $ns = preg_replace('/[^a-z0-9_\-]/i', '_', $namespace) ?: 'waf';
+        return 'wcp_' . $ns . '_' . sha1($key);
+    }
+
+    private static function use_ext_object_cache(): bool {
+        if (self::$force_file_tier_for_testing) {
+            return false;
+        }
+        return function_exists('wp_using_ext_object_cache')
+            && wp_using_ext_object_cache()
+            && function_exists('wp_cache_get')
+            && function_exists('wp_cache_set');
+    }
+
+    private static function use_apcu(): bool {
+        if (self::$force_file_tier_for_testing) {
+            return false;
+        }
+        return function_exists('apcu_enabled') && \apcu_enabled();
+    }
+
+    private static function get_shard_path(string $full_key): string {
+        $dir = self::get_state_directory();
+        if ($dir === '') {
+            return '';
+        }
+        $bucket = hexdec(substr(hash('fnv1a32', $full_key), 0, 2)) % self::SHARD_COUNT;
+        return sprintf('%s/shard_%02x.json', $dir, $bucket);
+    }
+
+    private static function shard_get(string $full_key, mixed $default): mixed {
+        $path = self::get_shard_path($full_key);
+        if ($path === '' || !is_readable($path)) {
+            return $default;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($path, 'rb');
+        if (!is_resource($fh)) {
+            return $default;
+        }
+
+        try {
+            if (@flock($fh, LOCK_SH)) {
+                $entries = self::read_shard_from_handle($fh);
+                @flock($fh, LOCK_UN);
+                if (isset($entries[$full_key]) && is_array($entries[$full_key])) {
+                    $exp = (int) ($entries[$full_key]['exp'] ?? 0);
+                    if ($exp > time()) {
+                        return $entries[$full_key]['v'] ?? $default;
+                    }
+                }
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($fh);
+        }
+
+        return $default;
+    }
+
+    private static function shard_set(string $full_key, mixed $value, int $ttl_seconds): bool {
+        $path = self::get_shard_path($full_key);
+        if ($path === '') {
+            return false;
+        }
+
+        self::ensure_state_dir(dirname($path));
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($path, 'c+b');
+        if (!is_resource($fh)) {
+            return false;
+        }
+
+        $ok = false;
+        try {
+            if (@flock($fh, LOCK_EX)) {
+                $now     = time();
+                $entries = self::prune_shard_map(self::read_shard_from_handle($fh), $now);
+                $entries[$full_key] = [
+                    'v'   => $value,
+                    'exp' => $now + $ttl_seconds,
+                    'ts'  => $now,
+                ];
+                $entries = self::enforce_shard_bounds($entries);
+                $ok      = self::write_shard_to_handle($fh, $entries);
+                @flock($fh, LOCK_UN);
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($fh);
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($path, 0600);
+        return $ok;
+    }
+
+    /**
+     * @return array{count: int, reset_at: int, ttl: int}
+     */
+    private static function shard_increment(string $full_key, int $ttl_seconds, int $delta): array {
+        $now      = time();
+        $fallback = ['count' => $delta, 'reset_at' => $now + $ttl_seconds, 'ttl' => $ttl_seconds];
+        $path     = self::get_shard_path($full_key);
+        if ($path === '') {
+            return $fallback;
+        }
+
+        self::ensure_state_dir(dirname($path));
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($path, 'c+b');
+        if (!is_resource($fh)) {
+            return $fallback;
+        }
+
+        $result = $fallback;
+        try {
+            if (@flock($fh, LOCK_EX)) {
+                $entries = self::prune_shard_map(self::read_shard_from_handle($fh), $now);
+                if (isset($entries[$full_key]) && is_array($entries[$full_key]) && (int) ($entries[$full_key]['exp'] ?? 0) > $now) {
+                    $count    = (int) ($entries[$full_key]['v'] ?? 0) + $delta;
+                    $reset_at = (int) $entries[$full_key]['exp'];
+                } else {
+                    $count    = $delta;
+                    $reset_at = $now + $ttl_seconds;
+                }
+
+                $entries[$full_key] = [
+                    'v'   => $count,
+                    'exp' => $reset_at,
+                    'ts'  => $now,
+                ];
+                $entries = self::enforce_shard_bounds($entries);
+                self::write_shard_to_handle($fh, $entries);
+                @flock($fh, LOCK_UN);
+
+                $result = [
+                    'count'    => $count,
+                    'reset_at' => $reset_at,
+                    'ttl'      => max(1, $reset_at - $now),
+                ];
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($fh);
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($path, 0600);
+        return $result;
+    }
+
+    private static function shard_delete(string $full_key): bool {
+        $path = self::get_shard_path($full_key);
+        if ($path === '' || !file_exists($path)) {
+            return true;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($path, 'c+b');
+        if (!is_resource($fh)) {
+            return false;
+        }
+
+        try {
+            if (@flock($fh, LOCK_EX)) {
+                $entries = self::read_shard_from_handle($fh);
+                if (array_key_exists($full_key, $entries)) {
+                    unset($entries[$full_key]);
+                    self::write_shard_to_handle($fh, $entries);
+                }
+                @flock($fh, LOCK_UN);
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($fh);
+        }
+
+        return true;
+    }
+
+    /**
+     * @param resource $fh
+     * @return array<string, array{v: mixed, exp: int, ts: int}>
+     */
+    private static function read_shard_from_handle($fh): array {
+        rewind($fh);
+        $raw = stream_get_contents($fh);
+        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? $decoded : [];
+    }
+
+    /**
+     * @param resource                                          $fh
+     * @param array<string, array{v: mixed, exp: int, ts: int}> $entries
+     */
+    private static function write_shard_to_handle($fh, array $entries): bool {
+        $encoded = json_encode($entries, JSON_UNESCAPED_SLASHES);
+        while (is_string($encoded) && strlen($encoded) > self::MAX_SHARD_BYTES && count($entries) > 1) {
+            array_shift($entries);
+            $encoded = json_encode($entries, JSON_UNESCAPED_SLASHES);
+        }
+        if (!is_string($encoded)) {
+            return false;
+        }
+
+        rewind($fh);
+        ftruncate($fh, 0);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+        $written = fwrite($fh, $encoded);
+        fflush($fh);
+
+        return $written !== false;
+    }
+
+    /**
+     * @param array<string, array{v: mixed, exp: int, ts: int}> $entries
+     * @return array<string, array{v: mixed, exp: int, ts: int}>
+     */
+    private static function prune_shard_map(array $entries, int $now): array {
+        foreach ($entries as $k => $row) {
+            if (!is_array($row) || (int) ($row['exp'] ?? 0) <= $now) {
+                unset($entries[$k]);
+            }
+        }
+        return $entries;
+    }
+
+    /**
+     * @param array<string, array{v: mixed, exp: int, ts: int}> $entries
+     * @return array<string, array{v: mixed, exp: int, ts: int}>
+     */
+    private static function enforce_shard_bounds(array $entries): array {
+        if (count($entries) <= self::MAX_KEYS_SHARD) {
+            return $entries;
+        }
+        uasort($entries, static fn(array $a, array $b): int => ((int) ($a['ts'] ?? 0)) <=> ((int) ($b['ts'] ?? 0)));
+        return array_slice($entries, -self::MAX_KEYS_SHARD, null, true);
+    }
+
+    private static function ensure_state_dir(string $dir): void {
+        if (!is_dir($dir)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+            @mkdir($dir, 0750, true);
+        }
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        $htaccess = $dir . '/.htaccess';
+        if (!file_exists($htaccess)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            @file_put_contents($htaccess, "Require all denied\nDeny from all\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($htaccess, 0600);
+        }
+
+        $index = $dir . '/index.php';
+        if (!file_exists($index)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
+        }
+    }
+}

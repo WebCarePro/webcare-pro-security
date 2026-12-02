@@ -426,7 +426,7 @@ class DistributedVelocityShield {
             'reason'       => $metrics['reason'] ?? 'High-velocity distributed anomaly',
         ];
 
-        set_transient(self::TRANSIENT_UNDER_ATTACK, $state, $duration);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::set('under_attack', self::TRANSIENT_UNDER_ATTACK, $state, $duration);
 
         // Record in historical attack log (keep last 25 events)
         $history = get_option(self::OPTION_ATTACK_HISTORY, []);
@@ -497,7 +497,7 @@ class DistributedVelocityShield {
      */
     public static function deactivate_under_attack(): bool {
         $was_active = self::is_under_attack();
-        delete_transient(self::TRANSIENT_UNDER_ATTACK);
+        \WebCareProScanner\Firewall\Core\FastLocalStore::delete('under_attack', self::TRANSIENT_UNDER_ATTACK);
 
         if ($was_active && class_exists(WebCareActivityLogger::class)) {
             WebCareActivityLogger::info(
@@ -524,13 +524,13 @@ class DistributedVelocityShield {
      * @return bool
      */
     public static function is_under_attack(): bool {
-        $state = get_transient(self::TRANSIENT_UNDER_ATTACK);
+        $state = \WebCareProScanner\Firewall\Core\FastLocalStore::get('under_attack', self::TRANSIENT_UNDER_ATTACK, false);
         if (!is_array($state) || empty($state['active'])) {
             return false;
         }
 
         if (time() >= ($state['expires_at'] ?? 0)) {
-            delete_transient(self::TRANSIENT_UNDER_ATTACK);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::delete('under_attack', self::TRANSIENT_UNDER_ATTACK);
             return false;
         }
 
@@ -543,7 +543,7 @@ class DistributedVelocityShield {
      * @return array
      */
     public static function get_under_attack_status(): array {
-        $state = get_transient(self::TRANSIENT_UNDER_ATTACK);
+        $state = \WebCareProScanner\Firewall\Core\FastLocalStore::get('under_attack', self::TRANSIENT_UNDER_ATTACK, false);
         if (!is_array($state) || empty($state['active']) || time() >= ($state['expires_at'] ?? 0)) {
             return [
                 'is_active'      => false,
