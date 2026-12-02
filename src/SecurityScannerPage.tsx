@@ -2417,7 +2417,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </a>
                           )}
 
-                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
+                          {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && ['rogue_admin', 'hidden_admin', 'unauthorized_admin', 'suspicious_user', 'backdoor_user'].includes(String(issue.type || '')) && (
                             <button
                               type="button"
                               onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
@@ -3268,7 +3268,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </a>
                                 )}
 
-                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && issue.type !== 'tampered_role_definition' && (
+                                {!isOrphanedAuthor && isUser && issue.status === 'open' && userId !== null && Number(userId) !== Number((window as any).webcareScannerSettings?.currentUserId || 0) && ['rogue_admin', 'hidden_admin', 'unauthorized_admin', 'suspicious_user', 'backdoor_user'].includes(String(issue.type || '')) && (
                                   <button
                                     type="button"
                                     onClick={() => handleDeleteUser(issue.id, userId, issue.user_login)}
@@ -3523,8 +3523,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </button>
                                 )}
 
-                                {/* 3.5 Delete Rogue / Unknown File */}
-                                {issue.status === 'open' && isPhysicalFile && isUnknownFile && (
+                                {/* 3.5 Delete Rogue / Unknown File (only for confirmed unlisted/rogue files, never legitimate plugin/theme files) */}
+                                {issue.status === 'open' && isPhysicalFile && ['unknown_core_file', 'unknown_plugin_file', 'unknown_theme_file', 'unbundled_file', 'quarantined_suspected_file'].includes(String(issue.type || '')) && (
                                   <button
                                     type="button"
                                     className="webcare-btn"

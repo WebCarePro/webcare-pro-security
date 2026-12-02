@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T22:01:21.990Z",
+  "generated_at": "2026-12-02T22:03:01.138Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "b921532ae74633757f3633bf5a5eb3c8c80c19c600e98f75f2ea59bf5965c099",
+      "sha256": "07d77afa0f66ec2a40a14e4669a29d4487beef472877143501a98f5642c35d71",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "016f013146dd547957de33490d252185ef045db6ff57f96cc553f77fa6745609",
-      "size": 3203988
+      "sha256": "fb4e0a4cb0a17ee271c9d2235bd0324a5239d12835411ec90993c14ee16309a7",
+      "size": 3204284
     },
     "build/modular-waf.asset.php": {
       "sha256": "40ae21b8450100f86013282725c2168f34095694ab45a66ff1bf4161abebf47e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "e6f61f47a8a7ec966cd341bbe9c36f08421163da279feef86415e2a675696672",
+      "sha256": "09d54dc22cb271ceacc8be941a58daac516e167059087efb07a881531fa2a8e8",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "8fa0ccb3fe63f62736a0ec1553c597c5c83e2735a64c6324632451c1d68b628c",
-      "size": 3195715
+      "sha256": "f77bca120dbde9f86a7328c1c6ccf32d23f4903411acc7b5d2dc129bbff056f1",
+      "size": 3196011
     },
     "build/settings.asset.php": {
       "sha256": "8f3a453b9f4c9af79c978167d9f262915edf5c21a3f69510045dfd36afaad815",
@@ -884,8 +884,8 @@
       "size": 13731
     },
     "includes/Integrity/ThemeIntegrity.php": {
-      "sha256": "098c75fe111fcaa48541ca3504dbfdb15007706a3d621b6a1031e431cdfce755",
-      "size": 11247
+      "sha256": "fdf5fb66039bccf51815cff6c368432df7a19dec2155e0c0d9765d55feb1f5be",
+      "size": 11415
     },
     "includes/Malware/DeobfuscationEngine.php": {
       "sha256": "8cd5a19b80063953e8109baf507b935a0e9b979488bc9b0fb8c7c5d37f29d60d",

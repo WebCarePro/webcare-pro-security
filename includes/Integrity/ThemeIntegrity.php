@@ -111,7 +111,8 @@ class ThemeIntegrity {
                         'package.json', 'package-lock.json', 'contributing.txt', 'contributing.md',
                         'readme.md', 'changelog.md', 'changelog.txt', '.editorconfig', '.prettierrc',
                         'composer.json', 'composer.lock', 'gruntfile.js', 'webpack.config.js',
-                        'style.min.css'
+                        'style.min.css', '.nvmrc', '.gitignore', '.eslintrc', '.eslintrc.json',
+                        '.stylelintrc', '.stylelintrc.json', '.browserslistrc', '.phpcs.xml', '.phpcs.xml.dist'
                     ];
                     if (in_array(strtolower(basename($file)), $ignored_dev_files, true)) {
                         continue;
