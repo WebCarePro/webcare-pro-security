@@ -71,6 +71,12 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/site-advisor/surface-graph', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_advisor_surface_graph'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/welcome/dismiss', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'dismiss_welcome_modal'],

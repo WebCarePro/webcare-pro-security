@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\CAF;
 
+use WebCareProScanner\Advisor\SiteSurfaceGraphBuilder;
 use WebCareProScanner\Firewall\WafFileLogger;
 use WebCareProScanner\Firewall\OfficialCrawlerRegistry;
 use WebCareProScanner\Firewall\Core\SubnetSwarmGuard;
@@ -133,6 +134,34 @@ final class LocalIntelligenceAdvisor {
                 'action_hook'  => 'process_cf_queue',
             ];
         }
+
+            // 4. Include up to 1 high-impact Surface Graph recommendation (deduplicated against existing recommendations)
+            $surface_graph = class_exists(SiteSurfaceGraphBuilder::class) ? SiteSurfaceGraphBuilder::load_cached() : null;
+            if (is_array($surface_graph) && !empty($surface_graph['recommendations'])) {
+                $existing_ids = array_column($recommendations, 'id');
+                foreach ($surface_graph['recommendations'] as $sg_rec) {
+                    if (!is_array($sg_rec)) {
+                        continue;
+                    }
+                    $sg_id = (string) ($sg_rec['id'] ?? 'REC-SURFACE-GRAPH');
+                    if (in_array($sg_id, $existing_ids, true)) {
+                        continue;
+                    }
+                    $sev = strtolower((string) ($sg_rec['severity'] ?? 'medium'));
+                    if ($sev === 'high' || $sev === 'critical' || $sev === 'medium') {
+                        $recommendations[] = [
+                            'id'           => $sg_id,
+                            'type'         => 'surface_graph',
+                            'severity'     => $sev,
+                            'title'        => (string) ($sg_rec['title'] ?? 'Harden Exposed Attack Surface'),
+                            'description'  => (string) ($sg_rec['description'] ?? ''),
+                            'action_label' => 'Review in Site Advisor',
+                            'action_hook'  => 'open_site_advisor',
+                        ];
+                        break;
+                    }
+                }
+            }
 
             // Cap to at most 3 actionable suggestions
             $sliced = array_slice($recommendations, 0, self::MAX_RECOMMENDATIONS);

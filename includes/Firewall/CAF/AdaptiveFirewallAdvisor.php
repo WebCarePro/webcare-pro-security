@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Firewall\CAF;
 
 use WebCareProScanner\Advisor\SiteCapabilityProfiler;
+use WebCareProScanner\Advisor\SiteSurfaceGraphBuilder;
 use WebCareProScanner\Firewall\VirtualPatchManager;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 
@@ -552,19 +553,43 @@ final class AdaptiveFirewallAdvisor {
 		}
 		$risk_score = min( 100, $risk_score );
 
+		$surface_graph = class_exists( SiteSurfaceGraphBuilder::class ) ? SiteSurfaceGraphBuilder::load_cached() : null;
+		$surface_summary = is_array( $surface_graph ) ? ( $surface_graph['summary'] ?? [] ) : [];
+		$surface_archetypes = is_array( $surface_graph ) ? ( $surface_graph['archetypes'] ?? [] ) : [];
+		$calibrated_presets = [];
+		if ( (int) ( $surface_summary['wp_abilities_count'] ?? 0 ) > 0 ) {
+			$calibrated_presets['abilities_api_shield'] = [
+				'recommended' => true,
+				'reason'      => sprintf( 'Detected %d registered WordPress 7.0 Abilities; enable AbilitiesApiShield.', (int) $surface_summary['wp_abilities_count'] ),
+			];
+		}
+		if ( (int) ( $surface_summary['public_rest_mutations_count'] ?? 0 ) > 0 || (int) ( $surface_summary['ajax_nopriv_count'] ?? 0 ) > 5 ) {
+			$calibrated_presets['strict_api_ajax_rate_limit'] = [
+				'recommended' => true,
+				'reason'      => sprintf(
+					'Detected %d public REST mutation routes and %d unauthenticated AJAX actions; stricter REST/AJAX rate limits recommended.',
+					(int) ( $surface_summary['public_rest_mutations_count'] ?? 0 ),
+					(int) ( $surface_summary['ajax_nopriv_count'] ?? 0 )
+				),
+			];
+		}
+
 		return [
-			'recommended_profile'    => $recommended_profile,
-			'current_profile'        => $current_profile,
-			'lock_dormant_surface'   => $lock_dormant,
-			'dormant_plugin_count'   => count( $dormant_plugins ),
-			'dormant_theme_count'    => count( $dormant_themes ),
-			'dormant_plugins'        => $dormant_plugins,
-			'dormant_themes'         => $dormant_themes,
-			'must_enable_patches'    => $must_enable_patches,
-			'conflict_exemptions'    => $conflict_exemptions,
-			'residual_risk_score'    => $risk_score,
-			'generated_at'           => $snapshot->generated_at,
-			'snapshot_hash'          => $snapshot->snapshot_hash,
+			'recommended_profile'        => $recommended_profile,
+			'current_profile'            => $current_profile,
+			'lock_dormant_surface'       => $lock_dormant,
+			'dormant_plugin_count'       => count( $dormant_plugins ),
+			'dormant_theme_count'        => count( $dormant_themes ),
+			'dormant_plugins'            => $dormant_plugins,
+			'dormant_themes'             => $dormant_themes,
+			'must_enable_patches'        => $must_enable_patches,
+			'conflict_exemptions'        => $conflict_exemptions,
+			'surface_graph_archetypes'   => $surface_archetypes,
+			'surface_graph_summary'      => $surface_summary,
+			'surface_calibrated_presets' => $calibrated_presets,
+			'residual_risk_score'        => $risk_score,
+			'generated_at'               => $snapshot->generated_at,
+			'snapshot_hash'              => $snapshot->snapshot_hash,
 		];
 	}
 

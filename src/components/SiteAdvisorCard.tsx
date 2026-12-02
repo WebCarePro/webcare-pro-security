@@ -17,7 +17,11 @@ import {
   Palette,
   Users,
   GraduationCap,
-  X
+  X,
+  Network,
+  ChevronDown,
+  RefreshCw,
+  Search
 } from 'lucide-react';
 
 interface SiteAdvisorCardProps {
@@ -33,6 +37,26 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [selectedKeys, setSelectedKeys] = useState<{ [key: string]: boolean }>({});
   const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
+  const [surfaceOpen, setSurfaceOpen] = useState<boolean>(false);
+  const [surfaceLoading, setSurfaceLoading] = useState<boolean>(false);
+  const [surfaceGraph, setSurfaceGraph] = useState<any>(null);
+  const [surfaceTab, setSurfaceTab] = useState<'rest' | 'ajax' | 'abilities' | 'mu' | 'cron'>('rest');
+  const [surfaceSearch, setSurfaceSearch] = useState<string>('');
+
+  const loadSurfaceGraph = async (forceRefresh = false) => {
+    try {
+      setSurfaceLoading(true);
+      const path = forceRefresh ? '/site-advisor/surface-graph?refresh=1' : '/site-advisor/surface-graph';
+      const res = await apiRequest({ path, method: 'GET' });
+      if (res && typeof res === 'object' && res.summary) {
+        setSurfaceGraph(res);
+      }
+    } catch (err: any) {
+      console.error('Failed to load Site Surface Graph:', err);
+    } finally {
+      setSurfaceLoading(false);
+    }
+  };
 
   const loadAdvisorData = async () => {
     try {
@@ -312,6 +336,21 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
             <GraduationCap size={13} /> LMS / Education
           </span>
         )}
+
+        {(() => {
+          const raw = data?.archetypes;
+          const list: string[] = Array.isArray(raw)
+            ? raw.map((a: any) => (typeof a === 'string' ? a : (a?.label || a?.id || ''))).filter(Boolean)
+            : [
+                ...(raw?.primary ? [String(raw.primary)] : []),
+                ...(Array.isArray(raw?.secondary) ? raw.secondary.map(String) : []),
+              ];
+          return list.map((label) => (
+            <span key={label} className="webcare-badge-pill webcare-badge-info" style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', textTransform: 'capitalize' }}>
+              <Network size={12} /> {label.replace(/_/g, ' ')}
+            </span>
+          ));
+        })()}
       </div>
 
       {/* Metric Counters Strip */}
@@ -342,6 +381,247 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
           <div className="webcare-site-advisor-metric-stale">
             <span style={{ fontSize: '11px', color: '#f59e0b', display: 'block' }}>Stale Exemptions</span>
             <span style={{ fontSize: '16px', fontWeight: 700, color: '#f59e0b' }}>{metrics.stale_count} Removable</span>
+          </div>
+        )}
+      </div>
+
+      {/* Collapsible Site Function & Attack-Surface Graph Cockpit */}
+      <div className="webcare-waf-forensic-accordion" style={{ marginTop: '14px', borderRadius: '10px', overflow: 'hidden' }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            padding: '12px 16px',
+            gap: '12px',
+            flexWrap: 'wrap',
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => {
+              const next = !surfaceOpen;
+              setSurfaceOpen(next);
+              if (next && !surfaceGraph && !surfaceLoading) {
+                loadSurfaceGraph(false);
+              }
+            }}
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: '8px',
+              background: 'transparent',
+              border: 'none',
+              padding: 0,
+              cursor: 'pointer',
+              color: 'var(--webcare-text-main)',
+              fontWeight: 700,
+              fontSize: '13.5px',
+            }}
+          >
+            {surfaceOpen ? <ChevronDown size={16} /> : <ChevronRight size={16} />}
+            <Network size={15} color="#6366f1" />
+            <span>Site Function &amp; Attack-Surface Graph</span>
+            {data?.surface_graph_summary && (
+              <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11px' }}>
+                {data.surface_graph_summary.rest_routes_total ?? data.surface_graph_summary.rest_routes_count ?? 0} REST • {data.surface_graph_summary.ajax_actions_total ?? data.surface_graph_summary.ajax_actions_count ?? 0} AJAX • {data.surface_graph_summary.wp_abilities_count ?? 0} Abilities
+              </span>
+            )}
+          </button>
+
+          {surfaceOpen && (
+            <button
+              type="button"
+              className="webcare-btn-micro"
+              onClick={() => loadSurfaceGraph(true)}
+              disabled={surfaceLoading}
+            >
+              {surfaceLoading ? <Loader2 size={13} className="webcare-spin-icon" /> : <RefreshCw size={13} />}
+              <span style={{ marginLeft: '5px' }}>{surfaceLoading ? 'Scanning...' : 'Rescan Surface Graph'}</span>
+            </button>
+          )}
+        </div>
+
+        {surfaceOpen && (
+          <div className="webcare-firewall-section-group" style={{ padding: '16px', display: 'flex', flexDirection: 'column', gap: '14px' }}>
+            {surfaceLoading && !surfaceGraph ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '8px', padding: '16px', color: 'var(--webcare-text-muted)' }}>
+                <Loader2 size={16} className="webcare-spin-icon" />
+                <span style={{ fontSize: '13px' }}>Building live WordPress attack-surface graph...</span>
+              </div>
+            ) : surfaceGraph ? (
+              <>
+                {/* 8-Tile Summary KPI Strip */}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(145px, 1fr))', gap: '10px' }}>
+                  {[
+                    { label: 'REST Routes', value: `${surfaceGraph.summary?.rest_routes_total ?? surfaceGraph.summary?.rest_routes_count ?? 0}`, sub: `${surfaceGraph.summary?.public_rest_mutations_count ?? 0} public mutations` },
+                    { label: 'AJAX Actions', value: `${surfaceGraph.summary?.ajax_actions_total ?? surfaceGraph.summary?.ajax_actions_count ?? 0}`, sub: `${surfaceGraph.summary?.ajax_nopriv_count ?? 0} nopriv` },
+                    { label: 'WP 7.0 Abilities', value: `${surfaceGraph.summary?.wp_abilities_count ?? 0}`, sub: 'Abilities API' },
+                    { label: 'Shortcodes', value: `${surfaceGraph.summary?.shortcodes_count ?? 0}`, sub: 'Registered tags' },
+                    { label: 'Custom Post Types', value: `${surfaceGraph.summary?.post_types_count ?? 0}`, sub: 'Public & private' },
+                    { label: 'Cron Hooks', value: `${surfaceGraph.summary?.cron_hooks_count ?? 0}`, sub: 'Scheduled jobs' },
+                    { label: 'MU-Plugins', value: `${surfaceGraph.summary?.mu_plugins_count ?? 0}`, sub: 'Early-boot files' },
+                    { label: 'Drop-Ins', value: `${surfaceGraph.summary?.dropins_count ?? 0}`, sub: 'Cache / DB hooks' },
+                  ].map((tile) => (
+                    <div key={tile.label} className="webcare-firewall-rule-card" style={{ padding: '10px 12px' }}>
+                      <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted)', fontWeight: 600 }}>{tile.label}</div>
+                      <div style={{ fontSize: '17px', fontWeight: 800, color: 'var(--webcare-text-main)', marginTop: '2px' }}>{tile.value}</div>
+                      <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted)' }}>{tile.sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Filterable Surface Tabs + Search */}
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                  <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                    {[
+                      { id: 'rest', label: 'Public REST Mutations' },
+                      { id: 'ajax', label: 'Unauth AJAX (nopriv)' },
+                      { id: 'abilities', label: 'WP 7.0 Abilities' },
+                      { id: 'mu', label: 'MU-Plugins & Drop-Ins' },
+                      { id: 'cron', label: 'Cron Hooks' },
+                    ].map((t) => (
+                      <button
+                        key={t.id}
+                        type="button"
+                        className={`webcare-findings-subtab-btn ${surfaceTab === t.id ? 'is-active' : ''}`}
+                        onClick={() => setSurfaceTab(t.id as any)}
+                      >
+                        {t.label}
+                      </button>
+                    ))}
+                  </div>
+                  <div style={{ position: 'relative', minWidth: '210px' }}>
+                    <Search size={13} style={{ position: 'absolute', left: '10px', top: '50%', transform: 'translateY(-50%)', color: 'var(--webcare-text-muted)' }} />
+                    <input
+                      type="text"
+                      className="webcare-input"
+                      placeholder="Filter routes, plugins, hooks..."
+                      value={surfaceSearch}
+                      onChange={(e) => setSurfaceSearch(e.target.value)}
+                      style={{ paddingLeft: '30px', fontSize: '12px', height: '32px' }}
+                    />
+                  </div>
+                </div>
+
+                {/* Surface Inventory Table */}
+                <div className="webcare-waf-table-card" style={{ maxHeight: '280px', overflowY: 'auto' }}>
+                  <table className="webcare-table">
+                    <thead>
+                      <tr>
+                        <th>Endpoint / Identifier</th>
+                        <th>Backing Plugin / File</th>
+                        <th>Risk</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(() => {
+                        const q = surfaceSearch.trim().toLowerCase();
+                        let rows: Array<{ name: string; source: string; risk: string }> = [];
+                        if (surfaceTab === 'rest') {
+                          rows = (surfaceGraph.rest_routes || [])
+                            .filter((r: any) => r.is_public_mutation)
+                            .map((r: any) => ({
+                              name: `${(r.methods || ['POST']).join(',')} ${r.route}`,
+                              source: r.plugin || r.file || 'WordPress Core',
+                              risk: 'elevated',
+                            }));
+                        } else if (surfaceTab === 'ajax') {
+                          rows = (surfaceGraph.ajax_actions || [])
+                            .filter((a: any) => a.nopriv)
+                            .map((a: any) => ({
+                              name: `wp_ajax_nopriv_${a.action}`,
+                              source: a.plugin || a.file || 'Unknown',
+                              risk: 'moderate',
+                            }));
+                        } else if (surfaceTab === 'abilities') {
+                          rows = (surfaceGraph.wp_abilities || []).map((ab: any) => ({
+                            name: ab.name || ab.id || 'ability',
+                            source: ab.plugin || ab.category || 'WordPress 7.0',
+                            risk: ab.readonly ? 'low' : 'moderate',
+                          }));
+                        } else if (surfaceTab === 'mu') {
+                          rows = (surfaceGraph.mu_and_dropins || []).map((m: any) => ({
+                            name: `${m.name || m.file} (${m.type || 'mu-plugin'})`,
+                            source: m.file || 'wp-content',
+                            risk: 'moderate',
+                          }));
+                        } else if (surfaceTab === 'cron') {
+                          rows = (surfaceGraph.cron_hooks || []).map((c: any) => ({
+                            name: `${c.hook} (${c.schedule || 'single'})`,
+                            source: c.plugin || 'WordPress',
+                            risk: 'low',
+                          }));
+                        }
+                        const filtered = rows.filter((r) => !q || r.name.toLowerCase().includes(q) || r.source.toLowerCase().includes(q));
+                        if (filtered.length === 0) {
+                          return (
+                            <tr>
+                              <td colSpan={3} style={{ textAlign: 'center', color: 'var(--webcare-text-muted)', padding: '18px' }}>
+                                No matching items in this surface category.
+                              </td>
+                            </tr>
+                          );
+                        }
+                        return filtered.slice(0, 100).map((r, idx) => (
+                          <tr key={`${r.name}-${idx}`}>
+                            <td style={{ fontFamily: 'monospace', fontSize: '12px' }}>{r.name}</td>
+                            <td style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>{r.source}</td>
+                            <td>
+                              <span className={`webcare-badge-pill ${r.risk === 'elevated' ? 'webcare-badge-warning' : r.risk === 'moderate' ? 'webcare-badge-info' : 'webcare-badge-success'}`}>
+                                {r.risk}
+                              </span>
+                            </td>
+                          </tr>
+                        ));
+                      })()}
+                    </tbody>
+                  </table>
+                </div>
+
+                {/* Graph Recommendations + Pulse Auto-Rollback Action Bar */}
+                {Array.isArray(surfaceGraph.recommendations) && surfaceGraph.recommendations.length > 0 && (
+                  <div className="webcare-firewall-rule-card" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                      <strong style={{ fontSize: '13px', color: 'var(--webcare-text-main)' }}>
+                        Surface Graph Hardening Recommendations ({surfaceGraph.recommendations.length})
+                      </strong>
+                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+                        <button
+                          type="button"
+                          className="webcare-firewall-rule-save-btn"
+                          onClick={handleApply}
+                          disabled={applying || Object.values(selectedKeys).filter(Boolean).length === 0}
+                        >
+                          {applying ? 'Applying...' : 'Apply Selected Safely (Pulse Auto-Rollback)'}
+                        </button>
+                        {snapshot && (
+                          <button
+                            type="button"
+                            className="webcare-btn-micro"
+                            onClick={handleRollback}
+                            disabled={rollingBack}
+                          >
+                            {rollingBack ? 'Rolling Back...' : 'Undo / Rollback Last Apply'}
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    {surfaceGraph.recommendations.map((gRec: any, idx: number) => (
+                      <div key={gRec.id || idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12.5px' }}>
+                        <span className={`webcare-badge-pill ${gRec.severity === 'high' ? 'webcare-badge-warning' : 'webcare-badge-info'}`}>
+                          {gRec.severity || 'info'}
+                        </span>
+                        <div>
+                          <div style={{ fontWeight: 700, color: 'var(--webcare-text-main)' }}>{gRec.title}</div>
+                          <div style={{ color: 'var(--webcare-text-muted)' }}>{gRec.description}</div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </>
+            ) : null}
           </div>
         )}
       </div>

@@ -332,6 +332,52 @@ class ModularFirewallSynthesizer {
             }
         }
 
+        // Enrich findings with compiled SiteSurfaceGraphBuilder live AJAX nopriv & public REST mutations (defaulting to monitor/shadow mode)
+        if (class_exists(\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::class)) {
+            $surface_graph = \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::load_cached();
+            if (is_array($surface_graph)) {
+                $known_actions = [];
+                $known_routes  = [];
+                foreach ($findings as $ef) {
+                    if (($ef['type'] ?? '') === 'unprotected_guest_ajax' && !empty($ef['action'])) {
+                        $known_actions[self::normalize_action_token((string) $ef['action'])] = true;
+                    }
+                    if (($ef['type'] ?? '') === 'permissive_rest_route' && !empty($ef['route'])) {
+                        $known_routes[(string) $ef['route']] = true;
+                    }
+                }
+                foreach (($surface_graph['ajax_actions'] ?? []) as $ax) {
+                    $act = self::normalize_action_token((string) ($ax['action'] ?? ''));
+                    if ($act !== '' && !empty($ax['nopriv']) && !isset($known_actions[$act])) {
+                        $known_actions[$act] = true;
+                        $findings[] = [
+                            'type'               => 'unprotected_guest_ajax',
+                            'action'             => $act,
+                            'component'          => $ax['plugin'] ?? 'Custom',
+                            'file'               => $ax['file'] ?? '',
+                            'has_dangerous_sink' => false,
+                            'surface_graph'      => true,
+                        ];
+                    }
+                }
+                foreach (($surface_graph['rest_routes'] ?? []) as $rr) {
+                    $rt = (string) ($rr['route'] ?? '');
+                    if ($rt !== '' && !empty($rr['is_public_mutation']) && !isset($known_routes[$rt])) {
+                        $known_routes[$rt] = true;
+                        $findings[] = [
+                            'type'               => 'permissive_rest_route',
+                            'route'              => $rt,
+                            'component'          => $rr['plugin'] ?? 'Custom',
+                            'file'               => $rr['file'] ?? '',
+                            'has_dangerous_sink' => false,
+                            'scope_found'        => true,
+                            'surface_graph'      => true,
+                        ];
+                    }
+                }
+            }
+        }
+
         // 0. Synthesize MOD-TAMPER-* Rules for Modified/Injected Files in Official Plugins/Themes
         foreach ($findings as $f) {
             if (($f['type'] ?? '') === 'integrity_tamper_mismatch') {

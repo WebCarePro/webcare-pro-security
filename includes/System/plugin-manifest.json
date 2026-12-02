@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T22:59:46.391Z",
+  "generated_at": "2026-12-02T23:04:16.197Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -64,12 +64,12 @@
       "size": 295541
     },
     "build/firewall.asset.php": {
-      "sha256": "a60b8c3671729b7f3ce61e5c81086cce8f0c1d01e55b9de50f16c695d9c5613b",
+      "sha256": "f130c274b732d425ded34119691cf7865cece5029cfab7ea365e92f95d96efb6",
       "size": 163
     },
     "build/firewall.js": {
-      "sha256": "8c6c3a7bc1a5260a76194e3a95afe6bdb5a2460a4b19126c0e78c3a2d4b06e21",
-      "size": 1280119
+      "sha256": "dbf6cb44d732717843c1804a2ea1c8f0978137855d44e4b96afa72f9eeb3a807",
+      "size": 1289589
     },
     "build/global-rtl.css": {
       "sha256": "404b1aafd74359ca2403188300a8323302381709cbc35266c358b639820e9d10",
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "a2a19a2bbbd8dc8bf8a3af8dee3aec06710a0722751c9952f00c1078869dcd57",
+      "sha256": "5eb294ceb4cd9754e51b1f7a654d41fbacdc1da05dc21edeb66c33e3173c40ac",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "98033c156975b48a496ba2eda72b0225d228c4a3970d5f84303b663baa2d60cf",
-      "size": 3206974
+      "sha256": "c3a98294c665f75baa42602ac180297d58890580e43fc72f7442820b65dec3b5",
+      "size": 3216108
     },
     "build/modular-waf.asset.php": {
       "sha256": "40ae21b8450100f86013282725c2168f34095694ab45a66ff1bf4161abebf47e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "7ffdab62948ea9aefc3f142df13938aa923bc5c2076bbaa8a5106b20716a98e2",
+      "sha256": "6c285c36b5f6851f30e900e264cba697ec5a54cb5b98b52f3d55144056b445ae",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "5f718c98b3ce421d350f3a8cad98c3e76eda8c42d2702694819fad1be097f8b1",
-      "size": 3198701
+      "sha256": "0bd579c6306b1b1a4b04974f9623cfaf4fd69b2ff29629ffd042dff3d21fd13f",
+      "size": 3207835
     },
     "build/settings.asset.php": {
       "sha256": "8f3a453b9f4c9af79c978167d9f262915edf5c21a3f69510045dfd36afaad815",
@@ -252,8 +252,8 @@
       "size": 368803
     },
     "includes/Api/Controllers/SystemController.php": {
-      "sha256": "f0f7a95c00b79b24b2119511868588d0d7bcca47e7987c40b2ed4993c6939d44",
-      "size": 144972
+      "sha256": "b89c3c41f11e1550823ff70b4dc0dd1e2c3aa5a8849ab27f7b8666f49d1cef04",
+      "size": 145233
     },
     "includes/Api/CronRoutes.php": {
       "sha256": "6235e1c35a4a7eb1193b3bafb04dbab636661dcf5094ab9245a694fa367dbc60",
@@ -544,8 +544,8 @@
       "size": 94993
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "d5a99ef37a96631c30a14b1f21e1b6913bd2ee042bbeafaa7abf41ad44d2c016",
-      "size": 33569
+      "sha256": "91ce4fa56852f8e912a35327881ac7c0cc2f76dd99f06aa4ce59f27fe921f6b2",
+      "size": 35009
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "ebee82044bfbb06014f412535a481e40abafa876329fc47f1a4274a5a2e9fc4e",
@@ -560,8 +560,8 @@
       "size": 6358
     },
     "includes/Firewall/CAF/LocalIntelligenceAdvisor.php": {
-      "sha256": "116bd31c6911fcdcc2756a92adcee3ed3728ecd94029c620c2c332a354893dff",
-      "size": 7271
+      "sha256": "908e8198a6baede9c78aefeff62b60e42a6d3b0c96e3de573dac0520484df3da",
+      "size": 8940
     },
     "includes/Firewall/CAF/OriginLoadCircuitBreaker.php": {
       "sha256": "653b50b8e9c109e404968ae9d5d614d655a0ad6ef2bea390f2b526a8a5ffcbe8",
@@ -668,8 +668,8 @@
       "size": 51319
     },
     "includes/Firewall/CustomRules/ModularFirewallSynthesizer.php": {
-      "sha256": "2bef3dba6ff902480400dcdcc5f7cffa939c325f979e3f3ff9cab8f8367b6409",
-      "size": 128312
+      "sha256": "3849269474c64d20e289ab12b56f59f67c5f50bed393fa6498b20341a801184e",
+      "size": 130931
     },
     "includes/Firewall/CustomRules/SiteBehavioralAnalyzer.php": {
       "sha256": "27dc5d948c2e3fbfb5cec450d59266218b7860bd8b237fd6d4a58ec22fc3c0a1",
