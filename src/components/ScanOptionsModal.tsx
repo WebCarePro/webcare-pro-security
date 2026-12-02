@@ -28,8 +28,10 @@ import {
   Workflow,
   Terminal,
   ShoppingBag,
-  Rocket
+  Rocket,
+  Globe
 } from 'lucide-react';
+import { PrivacyControlCard } from './PrivacyControlCard';
 
 export interface ScanOptionsModalProps {
   isOpen: boolean;
@@ -147,8 +149,11 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
   showGlobalToast,
   isScanning = false,
 }) => {
-  const [activeTab, setActiveTab] = useState<'performance' | 'schedule' | 'exclusions' | 'developer'>('performance');
+  const [activeTab, setActiveTab] = useState<'performance' | 'schedule' | 'exclusions' | 'outbound' | 'developer'>('performance');
   const [settings, setSettings] = useState<ScanSettingsState>(DEFAULT_SCAN_SETTINGS);
+  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({
+    privacy_strict_local_mode: true,
+  });
   const [loading, setLoading] = useState<boolean>(true);
   const [saving, setSaving] = useState<boolean>(false);
   const [startingScan, setStartingScan] = useState<boolean>(false);
@@ -198,6 +203,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
           };
 
           setSettings(loaded);
+          setPrivacySettings({ ...s });
           detectPreset(loaded);
 
           if (res.schedule_time_info) {
@@ -351,6 +357,43 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
     }
   };
 
+  const handleUpdatePrivacySetting = (key: string, value: boolean) => {
+    setPrivacySettings((prev) => ({
+      ...prev,
+      [key]: value,
+    }));
+    if (key === 'scan_nist_cve_audit_enabled') {
+      setSettings((prev) => ({
+        ...prev,
+        scan_nist_cve_audit_enabled: value,
+      }));
+    }
+  };
+
+  const handleSavePrivacyOnly = async () => {
+    setSaving(true);
+    try {
+      await apiRequest({
+        path: '/webcare-pro-security/v1/settings',
+        method: 'POST',
+        data: {
+          ...privacySettings,
+          ...settings,
+          ...privacySettings,
+        },
+      });
+      if (showGlobalToast) {
+        showGlobalToast('success', 'Outbound network channel settings saved and synced.');
+      }
+    } catch (err: any) {
+      if (showGlobalToast) {
+        showGlobalToast('error', err?.message || 'Failed to save outbound network channel settings.');
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleSave = async (andStartScan = false) => {
     if (andStartScan) {
       setStartingScan(true);
@@ -362,7 +405,10 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
       await apiRequest({
         path: '/webcare-pro-security/v1/settings',
         method: 'POST',
-        data: settings,
+        data: {
+          ...privacySettings,
+          ...settings,
+        },
       });
 
       if (showGlobalToast) {
@@ -572,6 +618,15 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
           >
             <Filter size={14} />
             <span>Exclusions &amp; Paths</span>
+          </button>
+
+          <button
+            type="button"
+            className={`webcare-scan-options-tab-btn ${activeTab === 'outbound' ? 'is-active' : ''}`}
+            onClick={() => setActiveTab('outbound')}
+          >
+            <Globe size={14} />
+            <span>Outbound Network Channels</span>
           </button>
 
           <button
@@ -1018,7 +1073,20 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
               )}
 
               {/* ==============================================================
-                  TAB 4: DEVELOPER DIAGNOSTICS & STAGING
+                  TAB 4: OUTBOUND NETWORK CHANNELS (SYNCED WITH PRIVACY SETTINGS)
+                  ============================================================== */}
+              {activeTab === 'outbound' && (
+                <PrivacyControlCard
+                  apiRequest={apiRequest}
+                  settings={privacySettings}
+                  onUpdateSetting={handleUpdatePrivacySetting}
+                  onSave={handleSavePrivacyOnly}
+                  saving={saving}
+                />
+              )}
+
+              {/* ==============================================================
+                  TAB 5: DEVELOPER DIAGNOSTICS & STAGING
                   ============================================================== */}
               {activeTab === 'developer' && (
                 <div className="webcare-scan-options-section-grid">

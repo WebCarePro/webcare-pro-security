@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Synced "Outbound Network Channels" in Scan Options Modal (`ScanOptionsModal.tsx`):
+  * Added an `Outbound Network Channels` tab inside `ScanOptionsModal` embedding `PrivacyControlCard` backed by the same `/webcare-pro-security/v1/settings` and `/webcare-pro-security/v1/privacy/audit` endpoints so Strict Local Mode and all 10 channel opt-ins stay 100% synchronized with `Settings & Doctor -> Privacy`.
 - Scanner Page Embedded "Scan Logs & History" Clone Tab (`SecurityScannerPage.tsx`):
   * Added a bookmarkable `Scan Logs & History` (`&subtab=logs`) sub-tab directly inside `SecurityScannerPage` rendering `ScanLogsPage` inline on the main Scanner page, and synchronized all Scanner sub-tabs with `&subtab=` URL routing + `popstate` navigation.
 - WordPress Plugin Check (PCP) Compliance (`PrivacyGate.php`, `ScanBackgroundWorker.php`, `ClientIpResolver.php`, `DatabaseScanner.php`):
