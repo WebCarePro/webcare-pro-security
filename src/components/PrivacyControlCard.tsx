@@ -9,6 +9,7 @@ import {
   XCircle,
   EyeOff,
   Loader2,
+  Save,
 } from 'lucide-react';
 
 interface PrivacyChannel {
@@ -50,12 +51,80 @@ interface PrivacyControlCardProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
   settings: Record<string, any>;
   onUpdateSetting: (key: string, value: boolean) => void;
+  onSave?: () => Promise<void> | void;
+  saving?: boolean;
 }
+
+const PrivacyTogglePill = ({
+  checked,
+  disabled = false,
+  onChange,
+  activeLabel = 'Enabled',
+  inactiveLabel = 'Off',
+  activeColor = '#10b981',
+}: {
+  checked: boolean;
+  disabled?: boolean;
+  onChange: (next: boolean) => void;
+  activeLabel?: string;
+  inactiveLabel?: string;
+  activeColor?: string;
+}) => (
+  <button
+    type="button"
+    role="switch"
+    aria-checked={checked}
+    disabled={disabled}
+    onClick={() => !disabled && onChange(!checked)}
+    style={{
+      display: 'inline-flex',
+      alignItems: 'center',
+      gap: '8px',
+      background: 'transparent',
+      border: 'none',
+      padding: 0,
+      cursor: disabled ? 'not-allowed' : 'pointer',
+      opacity: disabled ? 0.6 : 1,
+    }}
+  >
+    <span
+      style={{
+        width: '38px',
+        height: '22px',
+        borderRadius: '999px',
+        background: checked ? activeColor : 'var(--webcare-border-strong, #cbd5e1)',
+        position: 'relative',
+        transition: 'background 0.2s ease',
+        display: 'inline-block',
+        flexShrink: 0,
+      }}
+    >
+      <span
+        style={{
+          width: '16px',
+          height: '16px',
+          borderRadius: '50%',
+          background: '#ffffff',
+          position: 'absolute',
+          top: '3px',
+          left: checked ? '19px' : '3px',
+          transition: 'left 0.2s ease',
+          boxShadow: '0 1px 2px rgba(0,0,0,0.2)',
+        }}
+      />
+    </span>
+    <span style={{ fontSize: '12px', fontWeight: 700, color: checked ? activeColor : 'var(--webcare-text-muted)' }}>
+      {checked ? activeLabel : inactiveLabel}
+    </span>
+  </button>
+);
 
 export const PrivacyControlCard = ({
   apiRequest,
   settings,
   onUpdateSetting,
+  onSave,
+  saving = false,
 }: PrivacyControlCardProps) => {
   const [report, setReport] = useState<PrivacyAuditReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -141,27 +210,31 @@ export const PrivacyControlCard = ({
           </div>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
-          <label
-            style={{
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: '8px',
-              fontWeight: 600,
-              fontSize: '13px',
-              color: 'var(--webcare-text-main)',
-              cursor: isConstantLocked ? 'not-allowed' : 'pointer',
-              opacity: isConstantLocked ? 0.65 : 1,
-            }}
-          >
-            <input
-              type="checkbox"
+        <div style={{ display: 'flex', alignItems: 'center', gap: '12px', flexWrap: 'wrap' }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: '8px' }}>
+            <PrivacyTogglePill
               checked={strictLocalMode}
               disabled={isConstantLocked}
-              onChange={(e) => onUpdateSetting('privacy_strict_local_mode', e.target.checked)}
+              activeLabel="Strict Local"
+              inactiveLabel="Selective"
+              onChange={(val) => onUpdateSetting('privacy_strict_local_mode', val)}
             />
-            Strict Local Mode (Zero External Connections)
-          </label>
+          </div>
+          {onSave && (
+            <button
+              type="button"
+              className="webcare-firewall-rule-save-btn"
+              onClick={async () => {
+                await onSave();
+                fetchAudit();
+              }}
+              disabled={saving || isConstantLocked}
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
+            >
+              {saving ? <Loader2 size={14} className="webcare-spin" /> : <Save size={14} />}
+              <span>{saving ? 'Saving...' : 'Save Privacy Settings'}</span>
+            </button>
+          )}
           <button
             type="button"
             className="webcare-btn-micro"
@@ -235,15 +308,13 @@ export const PrivacyControlCard = ({
                       Last contact: <strong>{formatTimestamp(ch.last_contact_timestamp)}</strong>
                     </div>
                   </div>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', cursor: disabled ? 'not-allowed' : 'pointer', fontSize: '12px', fontWeight: 600 }}>
-                    <input
-                      type="checkbox"
-                      checked={!strictLocalMode && savedVal}
-                      disabled={disabled}
-                      onChange={(e) => onUpdateSetting(ch.setting_key, e.target.checked)}
-                    />
-                    {!strictLocalMode && savedVal ? 'Allowed' : 'Blocked'}
-                  </label>
+                  <PrivacyTogglePill
+                    checked={!strictLocalMode && savedVal}
+                    disabled={disabled}
+                    activeLabel="Enabled"
+                    inactiveLabel="Off"
+                    onChange={(val) => onUpdateSetting(ch.setting_key, val)}
+                  />
                 </div>
 
                 <p style={{ margin: 0, fontSize: '12px', lineHeight: 1.5, color: 'var(--webcare-text-muted)' }}>

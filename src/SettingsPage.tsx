@@ -2220,6 +2220,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           onUpdateSetting={(key, value) =>
             setSettings((prev) => (prev ? { ...prev, [key]: value } : prev))
           }
+          onSave={() => handleSave()}
+          saving={saving}
         />
       )}
 

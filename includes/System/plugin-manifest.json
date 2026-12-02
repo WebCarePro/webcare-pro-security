@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T21:39:33.902Z",
+  "generated_at": "2026-12-02T21:47:13.014Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 26394
     },
     "build/index.asset.php": {
-      "sha256": "66a2222696a3a3804c5da2134928b12c20c3084bd7b26ea062960847b09ea3f7",
+      "sha256": "f127f547a9e21bb26a624a0d7f25d38bcdf09ee2674a9c54ed363b8573c761cb",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 26389
     },
     "build/index.js": {
-      "sha256": "dcfc0d4881eae2d8e09e3bda251cb3730610d5d9869f6b263a892b4d05ad9f5a",
-      "size": 3202705
+      "sha256": "024b17974c06f3ec08ae13098eb5bbb9de33f5ac3dfcfdea1138c0fe76f94f9a",
+      "size": 3203756
     },
     "build/modular-waf.asset.php": {
       "sha256": "40ae21b8450100f86013282725c2168f34095694ab45a66ff1bf4161abebf47e",
@@ -124,7 +124,7 @@
       "size": 26394
     },
     "build/scan.asset.php": {
-      "sha256": "744e373ec28d63f715c2b913aa46646470cd6a1a0306ea1db5ffbe63ef0af64d",
+      "sha256": "15df4482c621d826682af538fe4556ca45c6aa0ccf9146afbabdfe0d133af9ed",
       "size": 174
     },
     "build/scan.css": {
@@ -132,16 +132,16 @@
       "size": 26389
     },
     "build/scan.js": {
-      "sha256": "7f15e4d712379a9dba42439e7b4886f1145b2cac3d25317394753e0b3035cd67",
-      "size": 3194432
+      "sha256": "c66231548c12e4ca0bd1b4172d3e09b5e7c0acba4641ac7d341bd23afd04acda",
+      "size": 3195483
     },
     "build/settings.asset.php": {
-      "sha256": "c55dba805e2443800301d303eea7ef0b575997201f680b1ff004a9e4c5299626",
+      "sha256": "8f3a453b9f4c9af79c978167d9f262915edf5c21a3f69510045dfd36afaad815",
       "size": 163
     },
     "build/settings.js": {
-      "sha256": "a7edcdff56a411bace9504db0be9ae97b498a4bf8c0c184dff58a93b40b7d78e",
-      "size": 530070
+      "sha256": "22033aeb8fae0a9892b2cfb29c6fe87d55770781baed2ca7d34ba85317a2d92a",
+      "size": 531121
     },
     "build/vault.asset.php": {
       "sha256": "545843c867577c9ae7189e0d0a38b1395590147376ce6e491d57e0219930a1c4",
