@@ -440,7 +440,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                     All virus scans, malware quarantines, and database backups are kept strictly on your own web hosting space in a password-guarded folder. You own everything.
                   </p>
                   <a
-                    href="https://webcarepro.dev/blog/post/webcare-wordpress-security-scanner"
+                    href="https://webcarepro.dev/blog/post/webcare-pro-security-firewall-wp7-architecture"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="webcare-welcome-link"
@@ -1071,7 +1071,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
             </div>
             <span style={{ color: 'rgba(255, 255, 255, 0.2)' }}>•</span>
             <a
-              href="https://webcarepro.dev/blog/post/webcare-wordpress-security-scanner"
+              href="https://webcarepro.dev/blog/post/webcare-pro-security-firewall-wp7-architecture"
               target="_blank"
               rel="noopener noreferrer"
               style={{
