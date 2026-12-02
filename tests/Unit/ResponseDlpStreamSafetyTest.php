@@ -151,4 +151,170 @@ final class ResponseDlpStreamSafetyTest extends TestCase
         $this->assertStringNotContainsString('UNINSPECTED_TAIL_SENTINEL_XYZ', $strictOut);
         $this->assertStringContainsString('uninspected tail withheld', $strictOut);
     }
+
+    public function testMultiChunkPemPrivateKeyAcrossThreeCallbacksAndSplitMarkers(): void
+    {
+        // 1. RSA PEM private key spanning three full 64 KB callbacks with END in final callback
+        ResponseDlpSentinel::reset_stream_state();
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        echo '<header>PUBLIC_BEFORE</header>'
+            . "-----BEGIN RSA PRIVATE KEY-----\n"
+            . 'PEM_BODY_CHUNK1_' . str_repeat('K', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+        ob_flush();
+
+        echo 'PEM_BODY_CHUNK2_' . str_repeat('M', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+        ob_flush();
+
+        echo 'PEM_BODY_CHUNK3_' . str_repeat('N', ResponseDlpSentinel::STREAM_CHUNK_BYTES)
+            . "\n-----END RSA PRIVATE KEY-----\n"
+            . '<footer>PUBLIC_AFTER</footer>';
+        ob_end_flush();
+        $out = (string) ob_get_clean();
+
+        $this->assertStringContainsString('<header>PUBLIC_BEFORE</header>', $out);
+        $this->assertStringContainsString('<footer>PUBLIC_AFTER</footer>', $out);
+        $this->assertStringContainsString('[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $out);
+        $this->assertStringNotContainsString('PEM_BODY_CHUNK1_', $out);
+        $this->assertStringNotContainsString('PEM_BODY_CHUNK2_', $out);
+        $this->assertStringNotContainsString('PEM_BODY_CHUNK3_', $out);
+        $this->assertStringNotContainsString('END RSA PRIVATE KEY', $out);
+        $this->assertSame(1, substr_count($out, '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]'));
+
+        // 2. Both BEGIN and END markers split directly across chunk boundaries
+        ResponseDlpSentinel::reset_stream_state();
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        echo str_repeat('P', 65520) . '-----BEGIN OPENSSH PRIV';
+        ob_flush();
+
+        echo "ATE KEY-----\nSPLIT_OPENSSH_BODY_SECRET\n" . str_repeat('Q', 65500) . '-----END OPENSSH PRIV';
+        ob_flush();
+
+        echo "ATE KEY-----\nCLEAN_SUFFIX_AFTER_SPLIT_END";
+        ob_end_flush();
+        $splitOut = (string) ob_get_clean();
+
+        $this->assertStringNotContainsString('SPLIT_OPENSSH_BODY_SECRET', $splitOut);
+        $this->assertStringContainsString('[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $splitOut);
+        $this->assertStringContainsString('CLEAN_SUFFIX_AFTER_SPLIT_END', $splitOut);
+
+        // 3. Unclosed BEGIN exceeding MAX_PEM_BLOCK_BYTES terminates suppression cleanly without leaking prior secret
+        ResponseDlpSentinel::reset_stream_state();
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        echo "BEFORE_UNCLOSED-----BEGIN PRIVATE KEY-----\nUNCLOSED_KEY_BYTES_01";
+        ob_flush();
+        for ($i = 0; $i < 5; $i++) {
+            echo str_repeat('Z', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+            ob_flush();
+        }
+        echo 'AFTER_BOUNDED_LIMIT_CLEAN';
+        ob_end_flush();
+        $unclosedOut = (string) ob_get_clean();
+
+        $this->assertStringContainsString('BEFORE_UNCLOSED[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]', $unclosedOut);
+        $this->assertStringContainsString('[REDACTED_UNCLOSED_PEM_TRUNCATED_BY_WEBCARE_DLP]', $unclosedOut);
+        $this->assertStringNotContainsString('UNCLOSED_KEY_BYTES_01', $unclosedOut);
+        $this->assertStringContainsString('AFTER_BOUNDED_LIMIT_CLEAN', $unclosedOut);
+    }
+
+    public function testPost1MbAuditAndStreamRedactsAllSupportedCredentialFamilies(): void
+    {
+        $_SERVER['REQUEST_URI'] = '/post-1mb-all-families/';
+        ResponseDlpSentinel::reset_stream_state();
+
+        ob_start();
+        ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+
+        // Stream 17 clean 64 KB chunks (> 1 MB) to enter audit_and_stream tail mode
+        for ($i = 0; $i < 17; $i++) {
+            echo str_repeat('H', ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+            ob_flush();
+        }
+
+        // Inject one secret from every supported redaction family after the 1 MB ceiling
+        echo "\n" . implode("\n", [
+            'define("auth_key", "LowercaseDefineSecret_999");',
+            'webcare_gcm:YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4',
+            'webcareproscan_mcp_0123456789abcdef0123456789abcdef',
+            'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'sk-ant-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'AIzaSyDummyGoogleApiKey123456789012345678',
+            'cfut_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'cfat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'https://hooks.slack.com/services/T00000000/B00000000/XXXXXXXXXXXXXXXXXXXX',
+            'https://discord.com/api/webhooks/123456789012/abcdefghijklmnopqrstuvwxyz012345',
+            'root:x:0:0:root:/root:/bin/bash',
+            'AKIAIOSFODNN7EXAMPLE',
+            "Access denied for user 'wp_db_user'@'192.0.2.55' (using password: YES)",
+            "-----BEGIN EC PRIVATE KEY-----\nPOST_1MB_EC_CHUNK1_SECRET",
+        ]);
+        ob_flush();
+        echo "\nPOST_1MB_EC_CHUNK2_SECRET\n-----END EC PRIVATE KEY-----\nTAIL_OK";
+        ob_end_flush();
+
+        $out = (string) ob_get_clean();
+
+        $this->assertSame(ResponseDlpSentinel::STATE_INSPECTED_PREFIX_TRUNCATED, ResponseDlpSentinel::$last_inspection_state);
+        foreach ([
+            'LowercaseDefineSecret_999',
+            'YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4',
+            'webcareproscan_mcp_0123456789abcdef0123456789abcdef',
+            'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'sk-ant-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'AIzaSyDummyGoogleApiKey123456789012345678',
+            'cfut_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'cfat_ABCDEFGHIJKLMNOPQRSTUVWXYZ123456',
+            'hooks.slack.com/services/T00000000',
+            'discord.com/api/webhooks/123456789012',
+            'root:x:0:0:root:/root:/bin/bash',
+            'AKIAIOSFODNN7EXAMPLE',
+            "'wp_db_user'@'192.0.2.55'",
+            'POST_1MB_EC_CHUNK1_SECRET',
+            'POST_1MB_EC_CHUNK2_SECRET',
+        ] as $secret) {
+            $this->assertStringNotContainsString($secret, $out, "Failed asserting secret redacted past 1 MB: {$secret}");
+        }
+        $this->assertStringContainsString('TAIL_OK', $out);
+    }
+
+    public function testFragmentedInitialBinarySignaturesBypassInspection(): void
+    {
+        $samples = [
+            'PNG' => ["\x89P", "NG\r\n", "\x1a\n" . str_repeat("\x00", 64) . 'define("DB_PASSWORD", "KeepBinary");'],
+            'ZIP' => ['P', "K\x03\x04", str_repeat("\x00", 64) . 'AKIAIOSFODNN7EXAMPLE'],
+            'WEBP' => ['RI', "FF\x24\x00\x00\x00", 'WE', "BP" . str_repeat("\x00", 64) . 'webcareproscan_mcp_0123456789abcdef'],
+            'GZIP' => ["\x1F", "\x8B", "\x08\x00" . str_repeat("\x00", 64) . 'sk-proj-ABCDEFGHIJKLMNOPQRSTUVWXYZ123456'],
+        ];
+
+        foreach ($samples as $label => $chunks) {
+            ResponseDlpSentinel::reset_stream_state();
+            ob_start();
+            ob_start([ResponseDlpSentinel::class, 'filter_guest_output_buffer'], ResponseDlpSentinel::STREAM_CHUNK_BYTES);
+            $lastIdx = count($chunks) - 1;
+            foreach ($chunks as $idx => $part) {
+                echo $part;
+                if ($idx < $lastIdx) {
+                    ob_flush();
+                }
+            }
+            ob_end_flush();
+            $out = (string) ob_get_clean();
+
+            $this->assertSame(
+                implode('', $chunks),
+                $out,
+                "Fragmented {$label} binary signature must pass through unmodified."
+            );
+            $this->assertSame(
+                ResponseDlpSentinel::STATE_EXCLUDED_BINARY_STREAM,
+                ResponseDlpSentinel::$last_inspection_state,
+                "Fragmented {$label} stream must resolve to STATE_EXCLUDED_BINARY_STREAM."
+            );
+        }
+    }
 }
