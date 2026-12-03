@@ -116,7 +116,7 @@ export default function ExportResultsDropdown({
       duration: scan?.duration_formatted || (scan?.duration ? `${scan.duration}s` : undefined),
       startedAt: scan?.started_at || scan?.created_at,
       completedAt: scan?.completed_at,
-      healthScore: summary?.score,
+      healthScore: typeof summary?.score === 'number' ? Math.max(0, Math.min(100, 100 - summary.score)) : undefined,
       siteUrl: (window as any).webcareScannerSettings?.siteUrl,
       siteName: (window as any).webcareScannerSettings?.siteName,
       version: (window as any).webcareScannerSettings?.version,

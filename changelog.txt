@@ -1,4 +1,8 @@
 ﻿v:0.0.2 - 2026-12-03
+- Re-Scan Follow-Up Polish (`SerializedDataScanner.php`, `UpdateScanner.php`, `ExportResultsDropdown.tsx`):
+  * Expanded `SerializedDataScanner` to allow all `CronExpression*` child classes (`CronExpression_FieldFactory`, etc.).
+  * Filtered cached and merged CVE arrays in `UpdateScanner::get_plugin_cves()` via `NistCveVaultSync::is_third_party_addon_cve_for_parent()`.
+  * Converted backend `summary.score` (risk score) via `100 - summary.score` in `ExportResultsDropdown::buildMeta()` so exported `health_score` is never inverted.
 - Live Scan False-Positive & Export Score Calibration (`SerializedDataScanner.php`, `UploadsScanner.php`, `NistCveVaultSync.php`, `UpdateScanner.php`, `exportUtils.ts`):
   * **CronExpression Allowlist (`SerializedDataScanner.php`):** Added `CronExpression` and `Cron\` namespace to the allowed value-object list for `ActionScheduler_CronSchedule::$recurrence` while keeping `KNOWN_GADGET_PATTERNS` critical.
   * **IIS `web.config` Hardening Exemption (`UploadsScanner.php`):** Expanded `$is_protective` to recognize benign IIS hardening directives (`<staticContent`, `<defaultDocument`, `<directoryBrowse`, `<requestFiltering`) when no execution/handler/rewrite overrides exist.

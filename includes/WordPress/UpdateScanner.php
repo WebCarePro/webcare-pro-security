@@ -735,7 +735,7 @@ class UpdateScanner {
         $cache_key = 'webcareproscan_cve_v2_plugin_' . sanitize_key($canon_slug . '_' . $version);
         $cached = get_transient($cache_key);
         if ($cached !== false && is_array($cached)) {
-            return $cached;
+            return self::filter_addon_cves_for_parent($cached, $canon_slug);
         }
 
         $cves = [];
@@ -761,8 +761,28 @@ class UpdateScanner {
         self::merge_nist_vault_cves($cves, 'plugin', $canon_slug, (string) $version);
         self::merge_wpvulnerability_cves($cves, 'plugin', $canon_slug, (string) $version, (string) $name);
 
+        $cves = self::filter_addon_cves_for_parent($cves, $canon_slug);
         set_transient($cache_key, $cves, self::CACHE_TTL);
         return $cves;
+    }
+
+    /**
+     * Exclude third-party add-on CVEs targeting a core parent plugin slug.
+     *
+     * @param array<int, array<string, mixed>> $cves
+     * @return array<int, array<string, mixed>>
+     */
+    private static function filter_addon_cves_for_parent(array $cves, string $slug): array {
+        if (empty($cves) || !class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync')) {
+            return $cves;
+        }
+        return array_values(array_filter($cves, static function ($item) use ($slug): bool {
+            if (!is_array($item)) {
+                return false;
+            }
+            $title_desc = trim((string) ($item['title'] ?? '') . ' ' . (string) ($item['cve_details'] ?? ($item['description'] ?? '')));
+            return !\WebCareProScanner\Firewall\NistCveVaultSync::is_third_party_addon_cve_for_parent($title_desc, $slug);
+        }));
     }
 
     /**
