@@ -20,6 +20,23 @@ class SerializedDataScanner {
         'WC_Order_Item_Product',
         'WC_Tax',
         'WC_DateTime',
+        'WP_Error',
+        'WP_Post',
+        'WP_User',
+        'WP_Term',
+        'WP_Role',
+        'WP_Theme',
+        'WP_Query',
+        'WP_Dependencies',
+        '_WP_Dependency',
+        'Requests_Cookie',
+        'FS_Plugin',
+        'FS_Site',
+        'FS_User',
+        'FS_Plugin_License',
+        'FS_Plugin_Plan',
+        'FS_Subscription',
+        'Yoast_Notification',
         'ActionScheduler_SimpleSchedule',
         'ActionScheduler_IntervalSchedule',
         'ActionScheduler_CronSchedule',
@@ -71,8 +88,8 @@ class SerializedDataScanner {
                     return $nested_hit;
                 }
             }
-        } elseif (preg_match_all('/(?:O|C):[+-]?\d+:"([^"]+)"/', $trimmed, $matches)) {
-            // Strategy 2: Fallback regex only for malformed/truncated serialized gadget payloads (strict case-sensitive object tokens)
+        } elseif (preg_match('/^(?:[OC]:[+-]?\d+:"|a:\d+:\{|s:\d+:")/', $trimmed) && preg_match_all('/(?:^|[;{])(?:O|C):[+-]?\d+:"([^"]+)"/', $trimmed, $matches)) {
+            // Strategy 2: Fallback regex only for malformed/truncated serialized gadget payloads (strict serialized object token boundaries)
             $classes = $matches[1];
         }
 
@@ -93,6 +110,13 @@ class SerializedDataScanner {
 
             $is_allowed_namespace = (
                 self::is_allowed_commerce_class($clean_class) ||
+                str_starts_with($clean_class, 'WC_') ||
+                str_starts_with($clean_class, 'ActionScheduler_') ||
+                str_starts_with($clean_class, 'MailChimp_WooCommerce_') ||
+                str_starts_with($clean_class, 'WPSEO_') ||
+                str_starts_with($clean_class, 'PMXE_') ||
+                str_starts_with($clean_class, 'PMXI_') ||
+                str_starts_with($clean_class, 'WpOrg\\Requests\\') ||
                 str_starts_with($clean_class, 'Gravity_Forms\\') ||
                 str_starts_with($clean_class, 'WooCommerce\\') ||
                 str_starts_with($clean_class, 'Elementor\\') ||

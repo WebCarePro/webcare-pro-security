@@ -145,7 +145,7 @@ class UpdateScanner {
             $plugin_cves = self::get_plugin_cves($plugin_slug, $cur_version, $plugin_name);
 
             if ($is_outdated || !empty($plugin_cves)) {
-                $severity = !empty($plugin_cves) ? 'critical' : ($is_outdated ? 'medium' : 'low');
+                $severity = !empty($plugin_cves) ? self::resolve_cve_severity($plugin_cves) : ($is_outdated ? 'medium' : 'low');
                 $cve_count = count($plugin_cves);
                 $cve_str = $cve_count > 0 ? " [{$cve_count} Known CVE Reference(s)]" : '';
 
@@ -179,7 +179,7 @@ class UpdateScanner {
 
                 if (!empty($plugin_cves) && class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
                     \WebCareProScanner\Notifications\NotificationDispatcher::trigger('vuln_plugin_theme_cve', [
-                        'severity' => 'high',
+                        'severity' => $severity,
                         /* translators: 1: plugin name, 2: version number, 3: CVE count */
                         'message'  => sprintf(__('Vulnerability Alert: Plugin "%1$s" (v%2$s) has %3$d documented CVE security advisory(s).', 'webcare-pro-security'), $plugin_name, $cur_version, count($plugin_cves)),
                         'details'  => [
@@ -232,7 +232,7 @@ class UpdateScanner {
             $theme_cves = self::get_theme_cves($theme_slug, $cur_version, $theme_name);
 
             if ($is_outdated || !empty($theme_cves)) {
-                $severity = !empty($theme_cves) ? 'critical' : ($is_outdated ? 'medium' : 'low');
+                $severity = !empty($theme_cves) ? self::resolve_cve_severity($theme_cves) : ($is_outdated ? 'medium' : 'low');
                 $cve_count = count($theme_cves);
                 $cve_str = $cve_count > 0 ? " [{$cve_count} Known CVE Reference(s)]" : '';
 
@@ -265,7 +265,7 @@ class UpdateScanner {
 
                 if (!empty($theme_cves) && class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
                     \WebCareProScanner\Notifications\NotificationDispatcher::trigger('vuln_plugin_theme_cve', [
-                        'severity' => 'high',
+                        'severity' => $severity,
                         /* translators: 1: theme name, 2: version number, 3: CVE count */
                         'message'  => sprintf(__('Vulnerability Alert: Theme "%1$s" (v%2$s) has %3$d documented CVE security advisory(s).', 'webcare-pro-security'), $theme_name, $cur_version, count($theme_cves)),
                         'details'  => [
@@ -1248,5 +1248,56 @@ class UpdateScanner {
                 ]
             ]
         ];
+    }
+
+    /**
+     * Resolve the highest severity across a list of CVE advisories using CVSS score
+     * first, then advisory text severity, defaulting to 'high'.
+     *
+     * @param array<int, array<string, mixed>> $cves
+     */
+    private static function resolve_cve_severity(array $cves): string {
+        $max_cvss = 0.0;
+        $has_cvss = false;
+        $severity_rank = ['low' => 1, 'medium' => 2, 'high' => 3, 'critical' => 4];
+        $highest_text_rank = 0;
+        $highest_text = '';
+
+        foreach ($cves as $cve) {
+            if (!is_array($cve)) {
+                continue;
+            }
+            if (isset($cve['cvss']) && is_numeric($cve['cvss'])) {
+                $score = (float) $cve['cvss'];
+                if ($score > 0.0) {
+                    $has_cvss = true;
+                    if ($score > $max_cvss) {
+                        $max_cvss = $score;
+                    }
+                }
+            }
+            if (isset($cve['severity']) && is_string($cve['severity'])) {
+                $sev = strtolower(trim($cve['severity']));
+                if (isset($severity_rank[$sev]) && $severity_rank[$sev] > $highest_text_rank) {
+                    $highest_text_rank = $severity_rank[$sev];
+                    $highest_text = $sev;
+                }
+            }
+        }
+
+        if ($has_cvss) {
+            if ($max_cvss >= 9.0) {
+                return 'critical';
+            }
+            if ($max_cvss >= 7.0) {
+                return 'high';
+            }
+            if ($max_cvss >= 4.0) {
+                return 'medium';
+            }
+            return 'low';
+        }
+
+        return $highest_text !== '' ? $highest_text : 'high';
     }
 }

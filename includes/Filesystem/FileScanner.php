@@ -149,19 +149,34 @@ class FileScanner {
                 if (!$is_root_cfg && is_readable($file_path) && filesize($file_path) <= 262144) {
                     $cfg_body = (string) (\WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, 65536) ?? '');
                     if ($basename === '.htaccess') {
-                        if (preg_match('/^\s*(?:AddHandler|SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $cfg_body, $hm)
-                            || preg_match('/^\s*php_value\s+auto_(?:prepend|append)_file\s+(\S+)/mi', $cfg_body, $hm)
-                        ) {
-                            $findings[] = new Finding([
-                                'engine'       => 'filesystem',
-                                'type'         => 'rogue_subdirectory_htaccess',
-                                'severity'     => 'critical',
-                                'confidence'   => 95,
-                                'file_path'    => $file_path,
-                                'code_snippet' => trim($hm[0]),
-                                'description'  => 'Subdirectory .htaccess enables rogue PHP/CGI execution or auto_prepend_file hijacking.',
-                                'evidence'     => 'Malicious Apache directive in subdirectory .htaccess: ' . trim($hm[0]),
-                            ]);
+                        $has_handler_match = (bool) preg_match('/^\s*(?:AddHandler|SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $cfg_body, $hm);
+                        $has_php_auto_match = (bool) preg_match('/^\s*php_value\s+auto_(?:prepend|append)_file\s+(\S+)/mi', $cfg_body, $hm_php);
+
+                        if ($has_handler_match || $has_php_auto_match) {
+                            $matched_line = $has_php_auto_match ? $hm_php[0] : $hm[0];
+
+                            // Safe hardening pattern: uploads/.htaccess files commonly combine
+                            // "Options -ExecCGI" with "AddHandler cgi-script .php .pl ..." to disable
+                            // PHP/CGI execution (e.g. WooCommerce / Imagify / WordPress hardening).
+                            $is_only_cgi_script_disabled = (
+                                !$has_php_auto_match
+                                && preg_match('/^\s*Options\b[^\r\n]*-ExecCGI\b/mi', $cfg_body)
+                                && !preg_match('/^\s*(?:SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $cfg_body)
+                                && !preg_match('/^\s*AddHandler\s+(?!cgi-script\b)[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $cfg_body)
+                            );
+
+                            if (!$is_only_cgi_script_disabled) {
+                                $findings[] = new Finding([
+                                    'engine'       => 'filesystem',
+                                    'type'         => 'rogue_subdirectory_htaccess',
+                                    'severity'     => 'critical',
+                                    'confidence'   => 95,
+                                    'file_path'    => $file_path,
+                                    'code_snippet' => trim($matched_line),
+                                    'description'  => 'Subdirectory .htaccess enables rogue PHP/CGI execution or auto_prepend_file hijacking.',
+                                    'evidence'     => 'Malicious Apache directive in subdirectory .htaccess: ' . trim($matched_line),
+                                ]);
+                            }
                         }
                     } else {
                         if (preg_match('/^\s*auto_(?:prepend|append)_file\s*=\s*([^\r\n;]+)/mi', $cfg_body, $im)) {

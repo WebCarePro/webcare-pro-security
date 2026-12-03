@@ -422,14 +422,22 @@ class TableScanner {
                 if (SerializedDataScanner::is_serialized($raw_val)) {
                     $pop_hit = $this->serialized_scanner->inspect_serialized_string($raw_val);
                     if ($pop_hit !== null) {
+                        $finding_type = $pop_hit['type'] ?? 'serialized_object_injection';
+                        if ($finding_type === 'serialized_unexpected_object' && preg_match('/_mailchimp_jobs$/i', $table)) {
+                            continue;
+                        }
+                        $evidence = $pop_hit['evidence'] ?? '';
+                        if ($evidence === '' && !empty($pop_hit['class'])) {
+                            $evidence = 'Serialized class: ' . $pop_hit['class'];
+                        }
                         $findings[] = new Finding([
                             'engine'       => 'database-table',
-                            'type'         => $pop_hit['type'] ?? 'serialized_object_injection',
+                            'type'         => $finding_type,
                             'severity'     => $pop_hit['severity'] ?? 'critical',
                             'confidence'   => $pop_hit['confidence'] ?? 95,
                             'file_path'    => "{$table}.{$column}" . ($row_id !== null ? " [ID: {$row_id}]" : ''),
-                            'description'  => $pop_hit['desc'] ?? 'Serialized PHP Object Injection gadget detected in database row.',
-                            'evidence'     => $pop_hit['evidence'] ?? '',
+                            'description'  => $pop_hit['reason'] ?? ($pop_hit['desc'] ?? 'Serialized PHP Object Injection gadget detected in database row.'),
+                            'evidence'     => $evidence,
                             'code_snippet' => substr($raw_val, 0, 180),
                         ]);
                     }
