@@ -4,7 +4,7 @@ Tags: security, malware, ai-security, firewall, 2fa
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.3
-Stable tag: 0.0.1
+Stable tag: 0.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -243,6 +243,6 @@ To compile the React admin application from source:
 
 == Changelog ==
 
-= 0.0.1 =
-* Initial Release: Clean architecture baseline, calm executive dashboard, 7-pillar navigation, and enterprise security suite.
+= 0.0.2 =
+* Version 0.0.2 release baseline.
 

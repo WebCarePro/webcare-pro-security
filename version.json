@@ -1,7 +1,7 @@
 {
   "name": "WebCare Pro Security & Firewall",
   "slug": "webcare-pro-security",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "requires_wp": "7.0",
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-11-23:\n- Initial Release: Clean architecture baseline, calm executive dashboard, 7-pillar navigation, and enterprise security suite."
+    "changelog": "v:0.0.2 - 2026-12-03:\n- Version 0.0.2 release baseline."
   },
   "previous_versions": []
 }
