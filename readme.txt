@@ -53,6 +53,9 @@ Yes! WebCare Pro Security & Firewall provides 100% Free Plan compatible Cloudfla
 = Does this plugin phone home or collect telemetry? =
 No. WebCare Pro Security & Firewall contains zero tracking, zero telemetry, and zero analytics. All scans and security checks execute 100% locally on your server.
 
+= Does this plugin support WordPress Multisite? =
+No. WebCare Pro Security & Firewall is built for single-site WordPress 7.0+ / PHP 8.3+ installations and fails closed on WordPress Multisite.
+
 = What if I get locked out? How do I unblock myself? =
 If your IP address gets temporarily blocked by login rate-limiting, honeypot traps, or firewall rules, you can immediately restore access using any of these simple methods:
 

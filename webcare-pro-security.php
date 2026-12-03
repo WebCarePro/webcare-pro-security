@@ -100,6 +100,37 @@ if (PHP_VERSION_ID < 80300 || empty($webcareproscan_wp_version) || version_compa
     return;
 }
 
+// -------------------------------------------------------------------------
+// Single-Site Only Enforcement (Fail-Closed on WordPress Multisite)
+// -------------------------------------------------------------------------
+if (function_exists('is_multisite') && is_multisite()) {
+    register_activation_hook(__FILE__, static function ($network_wide = false): void {
+        if (function_exists('deactivate_plugins')) {
+            deactivate_plugins(plugin_basename(__FILE__), true, (bool) $network_wide);
+        }
+        $msg = (function_exists('did_action') && did_action('init'))
+            ? esc_html__('WebCare Pro Security & Firewall is designed for single-site WordPress installations and does not support WordPress Multisite.', 'webcare-pro-security')
+            : 'WebCare Pro Security & Firewall is designed for single-site WordPress installations and does not support WordPress Multisite.';
+        if (function_exists('wp_die')) {
+            wp_die(esc_html($msg), '', ['back_link' => true]);
+        }
+    });
+
+    $webcareproscan_multisite_notice = static function (): void {
+        if (!function_exists('current_user_can') || (!current_user_can('manage_network_plugins') && !current_user_can('manage_options'))) {
+            return;
+        }
+        $msg = (function_exists('did_action') && did_action('init'))
+            ? esc_html__('WebCare Pro Security & Firewall is single-site only and has paused execution on WordPress Multisite.', 'webcare-pro-security')
+            : 'WebCare Pro Security & Firewall is single-site only and has paused execution on WordPress Multisite.';
+        echo '<div class="notice notice-error"><p>' . esc_html($msg) . '</p></div>';
+    };
+
+    add_action('admin_notices', $webcareproscan_multisite_notice);
+    add_action('network_admin_notices', $webcareproscan_multisite_notice);
+    return;
+}
+
 define('WEBCAREPROSCAN_VERSION', '0.0.2');
 define('WEBCAREPROSCAN_FILE', __FILE__);
 define('WEBCAREPROSCAN_PATH', plugin_dir_path(__FILE__));
@@ -146,7 +177,17 @@ if (file_exists(WEBCAREPROSCAN_PATH . 'vendor/autoload.php')) {
 }
 
 // Activation hook
-register_activation_hook(__FILE__, function () {
+register_activation_hook(__FILE__, function ($network_wide = false) {
+    if ((function_exists('is_multisite') && is_multisite()) || $network_wide) {
+        if (function_exists('deactivate_plugins')) {
+            deactivate_plugins(plugin_basename(__FILE__), true, (bool) $network_wide);
+        }
+        $msg = (function_exists('did_action') && did_action('init'))
+            ? esc_html__('WebCare Pro Security & Firewall is designed for single-site WordPress installations and does not support WordPress Multisite.', 'webcare-pro-security')
+            : 'WebCare Pro Security & Firewall is designed for single-site WordPress installations and does not support WordPress Multisite.';
+        wp_die(esc_html($msg), '', ['back_link' => true]);
+    }
+
     // 1. Run Pre-Flight Environment & Cryptographic Requirements Gate
     \WebCareProScanner\System\SystemReadinessChecker::run_activation_check();
 

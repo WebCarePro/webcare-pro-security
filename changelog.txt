@@ -1,2 +1,5 @@
 ﻿v:0.0.2 - 2026-12-03
+- Enforced Single-Site WordPress Only Policy (`webcare-pro-security.php`, `readme.txt`, `README.md`, `AGENTS.md`):
+  * Added an activation guard in `register_activation_hook` (`$network_wide = false`) that deactivates the plugin and calls `wp_die()` on WordPress Multisite or network-wide activation.
+  * Added a fail-closed runtime gate right after the PHP 8.3+ / WordPress 7.0+ compatibility check (before autoloading, REST routes, WAF hooks, or crons) that registers capability-gated `admin_notices` and `network_admin_notices` errors and returns immediately on Multisite.
 - Version 0.0.2 release baseline.
