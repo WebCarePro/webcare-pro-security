@@ -1,4 +1,6 @@
 ﻿v:0.0.2 - 2026-12-03
+- WordPress Plugin Check (PCP) Compliance in `CommerceSessionGuard.php`:
+  * Added `phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound` comments on official WPML filter hooks (`wpml_active_languages`, `wpml_object_id`) and unslashed + sanitized `$_POST['action']` via `sanitize_key(wp_unslash(...))` before `is_active_commerce_admin_ajax()`.
 - Cloudflare Stale Managed Rule ID Self-Healing (`CloudflareSlotOptimizer.php`):
   * Intersected stored `webcareproscan_cf_managed_rule_ids` and `webcareproscan_cf_visual_managed_rule_ids` against live Cloudflare ruleset IDs in both `calculate_webcare_slot_budget()` and `deploy_to_cloudflare()`, and recognized canonical `[WebCare Pro] Rule 1..4:` / `[WebCare Pro Security] Rule 1..4:` rules via `is_canonical_master_rule()` so stale IDs never misclassify WebCare's own rules or lock out slot budgets.
   * Preserved matching existing Cloudflare rule IDs on `PUT` updates and cleared stale `OPTION_VISUAL_MANAGED_RULE_IDS` / `OPTION_MANAGED_RULE_IDS` when empty.

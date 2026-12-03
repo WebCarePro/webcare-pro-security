@@ -688,9 +688,11 @@ class CommerceSessionGuard {
 
                 // WPML active translations
                 if (function_exists('apply_filters') && function_exists('has_filter') && has_filter('wpml_object_id')) {
+                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
                     $langs = apply_filters('wpml_active_languages', null);
                     if (is_array($langs)) {
                         foreach (array_keys($langs) as $lang_code) {
+                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
                             $tr_id = (int) apply_filters('wpml_object_id', $pid, 'page', false, $lang_code);
                             if ($tr_id > 0 && $tr_id !== $pid) {
                                 $add_page_id_path($tr_id);
@@ -1290,8 +1292,14 @@ class CommerceSessionGuard {
 
         // 0. Verified admin-ajax.php commerce/builder/theme callbacks (active-gated + registered hook)
         if ($parsed_path === '/wp-admin/admin-ajax.php') {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
-            $ajax_action = (string) ($merged_query['action'] ?? ($_POST['action'] ?? ''));
+            $ajax_action = '';
+            if (isset($merged_query['action']) && is_scalar($merged_query['action'])) {
+                $ajax_action = sanitize_key((string) $merged_query['action']);
+            } else {
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Pre-auth admin-ajax route classification verified against registered hooks.
+                $raw_post_action = isset($_POST['action']) && is_scalar($_POST['action']) ? sanitize_key(wp_unslash((string) $_POST['action'])) : '';
+                $ajax_action = $raw_post_action;
+            }
             return self::is_active_commerce_admin_ajax($ajax_action);
         }
 
