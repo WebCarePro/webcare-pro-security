@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T15:18:16.929Z",
+  "generated_at": "2026-12-03T15:28:54.761Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -272,8 +272,8 @@
       "size": 34280
     },
     "includes/Api/McpOAuthServer.php": {
-      "sha256": "2a3c9d1ab9392034d9a55583dc97480b1cf2550f56c6c03d50c7db7fe4cf6590",
-      "size": 58410
+      "sha256": "ba929f2c86c6f645e02567363dcf003694d09038c4e9eb0df8cccc28b4ddc390",
+      "size": 58654
     },
     "includes/Api/MCPSettingsPolicy.php": {
       "sha256": "dafb1a258268fcb5664633efda35730a325599b43b9f1c3d9d2f37d5d88e83c2",

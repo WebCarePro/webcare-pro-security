@@ -978,6 +978,7 @@ final class McpOAuthServer {
         // Built-in client strictly restricts browser callback targets to verified AI OAuth relay hosts or loopback
         $parsed = wp_parse_url($redirect_uri);
         $host   = strtolower((string) ($parsed['host'] ?? ''));
+        // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Trusted OAuth 2.1 redirect relay hostname allowlist, not an offloaded frontend asset.
         $trusted_hosts = apply_filters('webcareproscan_mcp_oauth_allowed_redirect_hosts', [
             'oauth-redirect.googleusercontent.com',
             'claude.ai',
@@ -989,6 +990,7 @@ final class McpOAuthServer {
             '127.0.0.1',
             '::1',
         ]);
+        // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
 
         return in_array($host, is_array($trusted_hosts) ? $trusted_hosts : [], true);
     }
