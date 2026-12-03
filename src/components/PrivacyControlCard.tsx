@@ -10,6 +10,7 @@ import {
   EyeOff,
   Loader2,
   Save,
+  ExternalLink
 } from 'lucide-react';
 
 interface PrivacyChannel {
@@ -211,6 +212,21 @@ export const PrivacyControlCard = ({
                 ? 'All local WAF rules, malware scanning, heuristic/taint detection, and bundled self-defense checks run 100% locally on your server. No external APIs, threat feeds, or checksum servers are contacted.'
                 : 'Strict Local Mode is off. Only the individual outbound channels you explicitly enable below are allowed to contact their allowlisted hosts.'}
             </p>
+            <div style={{ marginTop: '8px', display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px', fontSize: '12px', color: 'var(--webcare-text-muted)', lineHeight: 1.5 }}>
+              <span>
+                Every outbound HTTP request from WebCare Pro is gated by <strong>PrivacyGate</strong> (hostname-allowlisted, zero telemetry, zero DB writes, audited in the 100-entry vault ledger below). For air-gapped servers, lock strict offline mode in <code>wp-config.php</code> with <code>WEBCAREPROSCAN_STRICT_LOCAL_ONLY</code>.
+              </span>
+              <a
+                href="https://webcarepro.dev/blog/docs/security/strict-local-privacy-and-selective-outbound-mode"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="webcare-badge-pill webcare-badge-info"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: '5px', textDecoration: 'none', fontWeight: 600 }}
+              >
+                <span>Read PrivacyGate Docs</span>
+                <ExternalLink size={12} />
+              </a>
+            </div>
           </div>
         </div>
 

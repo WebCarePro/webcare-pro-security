@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- PrivacyGate Hero Details & Documentation Link (`PrivacyControlCard.tsx`):
+  * Added architectural details (zero-telemetry guarantee, vault-only audit ledger, and `WEBCAREPROSCAN_STRICT_LOCAL_ONLY` wp-config air-gap lock) plus a direct link to the PrivacyGate documentation (`https://webcarepro.dev/blog/docs/security/strict-local-privacy-and-selective-outbound-mode`) in `PrivacyControlCard`.
 - Embedded Privacy & Outbound Gate into Wizard Step 7 (`SetupWizard.tsx`, `WizardNavigationRail.tsx`):
   * Renamed Step 7 in `WizardNavigationRail` from `Outbound Egress & SMTP` to `Privacy Gate, Egress & SMTP` and embedded `<PrivacyControlCard />` (with all 10 channels enabled by default and 1-click **Enable All**) directly inside Step 7 (Developer) and Express Egress steps.
 - Setup Wizard "Privacy & Outbound Gate" Tab & 1-Click Enable All (`SetupWizard.tsx`, `PrivacyControlCard.tsx`):
