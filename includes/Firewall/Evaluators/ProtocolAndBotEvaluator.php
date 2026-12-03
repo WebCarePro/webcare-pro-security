@@ -142,144 +142,58 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             }
         }
 
-        // 2. Adaptive Rate Limiter & Token-Bucket Throttling
+        // 2. Unified Adaptive Rate Limiter & Token-Bucket Throttling (Single Source of Truth)
         if (class_exists(AdaptiveRateLimiter::class) && !in_array($client_ip, ['127.0.0.1', '::1'], true)) {
-            $rl_settings = AdaptiveRateLimiter::get_settings();
-            if (!empty($rl_settings['enabled'])) {
-                // Determine rate limiting bucket
-                $bucket = AdaptiveRateLimiter::BUCKET_GLOBAL;
-                $limit = (int) ($rl_settings['limit_global'] ?? AdaptiveRateLimiter::LIMIT_GLOBAL);
-                $window = (int) ($rl_settings['window_global'] ?? AdaptiveRateLimiter::WINDOW_GLOBAL);
+            $decoded_uri = AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri);
+            $is_passive_wp_login_status = str_contains($decoded_uri, 'wp-login.php')
+                && self::is_passive_wp_login_status_get($ctx, $method);
+            $is_auth_visitor = self::is_authenticated_visitor($ctx);
 
-                $decoded_uri = AdaptiveRateLimiter::normalize_rate_limit_uri($request_uri);
-                $is_passive_wp_login_status = str_contains($decoded_uri, 'wp-login.php')
-                    && self::is_passive_wp_login_status_get($ctx, $method);
-                $is_unauth_account_post = ($method === 'POST')
-                    && !self::is_authenticated_visitor($ctx)
-                    && self::is_account_portal_request($ctx, $decoded_uri);
+            $rate_result = AdaptiveRateLimiter::evaluate_request_for_pipeline($ctx, [
+                'skip_auth_bucket'         => ($is_verified_jetpack || $is_passive_wp_login_status),
+                'is_authenticated_visitor' => $is_auth_visitor,
+            ]);
+
+            if (empty($rate_result['allowed'])) {
+                $bucket = (string) ($rate_result['bucket'] ?? AdaptiveRateLimiter::BUCKET_GLOBAL);
+                $limit  = (int) ($rate_result['limit'] ?? AdaptiveRateLimiter::LIMIT_GLOBAL);
+                $throttle_meta = [];
                 if (
-                    !$is_verified_jetpack && !$is_passive_wp_login_status && (
-                        str_contains($decoded_uri, 'wp-login.php') ||
-                        str_contains($decoded_uri, 'xmlrpc.php') ||
-                        str_contains($decoded_uri, '/wp-json/jwt-auth/') ||
-                        str_contains($decoded_uri, 'wc-ajax=login') ||
-                        $is_unauth_account_post
-                    )
+                    $bucket === AdaptiveRateLimiter::BUCKET_AUTH
+                    && $client_ip !== ''
+                    && !CommerceSessionGuard::has_active_shopper_session()
+                    && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')
                 ) {
-                    $bucket = AdaptiveRateLimiter::BUCKET_AUTH;
-                    $limit = (int) ($rl_settings['limit_auth'] ?? AdaptiveRateLimiter::LIMIT_AUTH);
-                    $window = (int) ($rl_settings['window_auth'] ?? AdaptiveRateLimiter::WINDOW_AUTH);
-                } elseif (
-                    str_contains($decoded_uri, 'wc-ajax=checkout') ||
-                    str_contains($decoded_uri, '/wp-json/wc/store/v1/checkout') ||
-                    str_contains($decoded_uri, '/wp-json/wc/v3/orders')
-                ) {
-                    $bucket = AdaptiveRateLimiter::BUCKET_CHECKOUT;
-                    $limit = (int) ($rl_settings['limit_checkout'] ?? AdaptiveRateLimiter::LIMIT_CHECKOUT);
-                    $window = (int) ($rl_settings['window_checkout'] ?? AdaptiveRateLimiter::WINDOW_CHECKOUT);
-                } elseif (
-                    str_contains($decoded_uri, 'wc-ajax=') ||
-                    str_contains($decoded_uri, 'add_to_cart') ||
-                    str_contains($decoded_uri, 'update_order_review') ||
-                    str_contains($decoded_uri, 'get_refreshed_fragments')
-                ) {
-                    $bucket = AdaptiveRateLimiter::BUCKET_CART_AJAX;
-                    $limit = (int) ($rl_settings['limit_cart_ajax'] ?? AdaptiveRateLimiter::LIMIT_CART_AJAX);
-                    $window = (int) ($rl_settings['window_cart_ajax'] ?? AdaptiveRateLimiter::WINDOW_CART_AJAX);
-                } elseif (
-                    str_contains($decoded_uri, '/wp-json/') &&
-                    in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true)
-                ) {
-                    $bucket = AdaptiveRateLimiter::BUCKET_REST_WRITE;
-                    $limit = (int) ($rl_settings['limit_rest_write'] ?? AdaptiveRateLimiter::LIMIT_REST_WRITE);
-                    $window = (int) ($rl_settings['window_rest_write'] ?? AdaptiveRateLimiter::WINDOW_REST_WRITE);
-                } elseif (!empty($ctx->queryParams['s']) || str_contains($decoded_uri, '/wp-json/wp/v2/search')) {
-                    $bucket = AdaptiveRateLimiter::BUCKET_SEARCH_PROBE;
-                    $limit = (int) ($rl_settings['limit_search_probe'] ?? AdaptiveRateLimiter::LIMIT_SEARCH_PROBE);
-                    $window = (int) ($rl_settings['window_search_probe'] ?? AdaptiveRateLimiter::WINDOW_SEARCH_PROBE);
-                }
-
-                // Multi-dimensional NAT identity key calculation (CGNAT / Office NAT Safety)
-                $identity_key = '';
-                if ($bucket === AdaptiveRateLimiter::BUCKET_AUTH) {
-                    $raw_log = $ctx->formParams['log'] ?? ($ctx->formParams['username'] ?? '');
-                    $submitted_user = is_string($raw_log) ? $raw_log : (is_scalar($raw_log) ? (string) $raw_log : '');
-                    if ($submitted_user !== '') {
-                        $identity_key = 'u:' . strtolower(trim($submitted_user));
-                    }
-                } elseif ($bucket === AdaptiveRateLimiter::BUCKET_CHECKOUT || $bucket === AdaptiveRateLimiter::BUCKET_CART_AJAX) {
-                    $wc_cookie_val = '';
-                    if (!empty($_COOKIE) && is_array($_COOKIE)) {
-                        foreach ($_COOKIE as $c_name => $c_val) {
-                            if (is_string($c_name) && is_string($c_val) && str_starts_with($c_name, 'wp_woocommerce_session_')) {
-                                $wc_cookie_val = $c_val;
-                                break;
-                            }
-                        }
-                    }
-                    if ($wc_cookie_val !== '') {
-                        $identity_key = 'wc:' . $wc_cookie_val;
-                    }
-                } elseif ($bucket === AdaptiveRateLimiter::BUCKET_SEARCH_PROBE) {
-                    $phpsessid = isset($_COOKIE['PHPSESSID']) ? sanitize_text_field(wp_unslash((string) $_COOKIE['PHPSESSID'])) : '';
-                    $wc_cart   = isset($_COOKIE['woocommerce_cart_hash']) ? sanitize_text_field(wp_unslash((string) $_COOKIE['woocommerce_cart_hash'])) : '';
-                    $sess_token = $phpsessid !== '' ? $phpsessid : ($wc_cart !== '' ? $wc_cart : $ctx->userAgent);
-                    if ($sess_token !== '') {
-                        $identity_key = 's:' . substr((string) $sess_token, 0, 64);
-                    }
-                } elseif ($bucket === AdaptiveRateLimiter::BUCKET_REST_WRITE) {
-                    $user_id = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
-                    $route_path = explode('?', $decoded_uri)[0];
-                    $identity_key = 'rest:' . $user_id . ':' . substr($route_path, 0, 48);
-                }
-
-                // Dual-Layer Rate Limiting: Check individual identity budget AND aggregate per-IP ceiling
-                $rate_result = AdaptiveRateLimiter::check_bucket_velocity($bucket, $client_ip, $limit, $window, $identity_key);
-                if (!empty($rate_result['allowed']) && $identity_key !== '') {
-                    $ip_multiplier = ($bucket === AdaptiveRateLimiter::BUCKET_AUTH) ? 4 : 5;
-                    $ip_ceiling = $limit * $ip_multiplier;
-                    $ip_result = AdaptiveRateLimiter::check_bucket_velocity($bucket, $client_ip, $ip_ceiling, $window, '');
-                    if (empty($ip_result['allowed'])) {
-                        $rate_result = $ip_result;
-                        $limit = $ip_ceiling;
-                    }
-                }
-                if (empty($rate_result['allowed'])) {
-                    $throttle_meta = [];
-                    if (
-                        $bucket === AdaptiveRateLimiter::BUCKET_AUTH
-                        && $client_ip !== ''
-                        && !CommerceSessionGuard::has_active_shopper_session()
-                        && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')
-                    ) {
-                        // Escalate persistent login/XML-RPC brute-force floods (>= 5 throttled bursts) to 24h local + CF Edge ban
-                        $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe(
-                            $client_ip,
-                            'auth_bruteforce_throttle',
-                            rtrim($decoded_uri, '/') . '/burst-' . (int) (microtime(true) * 1000) . '-' . wp_rand(100, 999)
-                        );
-                        if (!empty($camp_res['escalate_ban'])) {
-                            $throttle_meta['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                            $throttle_meta['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                        }
-                    }
-                    return WafVerdict::rate_limit(
-                        'WAF-RATE-LIMIT-THROTTLED',
-                        self::translatable_string(sprintf('Too many %s requests. Velocity threshold reached.', esc_html($bucket))),
-                        array_merge([
-                            'category'    => 'Velocity Defense',
-                            'status_code' => 429,
-                            'bucket'      => $bucket,
-                            'retry_after' => $rate_result['retry_after'] ?? 30,
-                            'limit'       => $limit,
-                        ], $throttle_meta)
+                    // Escalate persistent login/XML-RPC brute-force floods (>= 5 throttled bursts) to 24h local + CF Edge ban
+                    $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe(
+                        $client_ip,
+                        'auth_bruteforce_throttle',
+                        rtrim($decoded_uri, '/') . '/burst-' . (int) (microtime(true) * 1000) . '-' . wp_rand(100, 999)
                     );
+                    if (!empty($camp_res['escalate_ban'])) {
+                        $throttle_meta['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
+                        $throttle_meta['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
+                    }
                 }
+                return WafVerdict::rate_limit(
+                    'WAF-RATE-LIMIT-THROTTLED',
+                    self::translatable_string(sprintf('Too many %s requests. Velocity threshold reached.', esc_html($bucket))),
+                    array_merge([
+                        'category'    => 'Velocity Defense',
+                        'status_code' => 429,
+                        'bucket'      => $bucket,
+                        'retry_after' => (int) ($rate_result['retry_after'] ?? 30),
+                        'limit'       => $limit,
+                    ], $throttle_meta)
+                );
             }
         }
 
-        // 3. WebCrypto PoW Enforced Suspicious IP Sentinel
-        $pow_ips = !$is_verified_jetpack ? get_option('webcare_pow_enforced_ips', []) : [];
+        // 3. WebCrypto PoW Enforced Suspicious IP Sentinel (never break verified active shopper checkout/cart AJAX or temp-unblocked IPs)
+        $is_verified_shopper = class_exists(CommerceSessionGuard::class)
+            && CommerceSessionGuard::has_active_shopper_session();
+        $is_temp_unblocked = $client_ip !== '' && function_exists('get_transient') && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
+        $pow_ips = (!$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked) ? get_option('webcare_pow_enforced_ips', []) : [];
         if (is_array($pow_ips) && isset($pow_ips[$client_ip])) {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
             if ($pow_exp > 0 && time() > $pow_exp) {

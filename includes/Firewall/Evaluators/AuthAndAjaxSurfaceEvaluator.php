@@ -160,6 +160,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         $client_ip = $ctx->ip;
         $request_uri = $ctx->uri;
         $is_logged_in = (function_exists('is_user_logged_in') && is_user_logged_in());
+        $current_uid = ($is_logged_in && function_exists('get_current_user_id')) ? (int) get_current_user_id() : 0;
+        $can_manage_wc = ($is_logged_in && function_exists('current_user_can') && current_user_can('manage_woocommerce'));
 
         // Inspect query vs form `action` independently (config-independent smuggling rejection regardless of PHP request_order)
         $has_get_action  = array_key_exists('action', $ctx->queryParams);
@@ -200,8 +202,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         // Verify server origin loopback or cryptographically authenticated background scan loopback tick (without consuming nonce yet)
         $is_server_or_scan_loopback = self::is_verified_scan_loopback_request($ctx, $ajax_action, $is_ajax);
 
-        // Burst rate limiter for unauthenticated admin-ajax.php hits
-        if ($is_ajax && !$is_logged_in && !$is_server_or_scan_loopback && !empty($settings['waf_limit_admin_ajax'])) {
+        // Burst rate limiter for guests and low-privilege logged-in accounts (customers/subscribers get 2x headroom, never unlimited immunity)
+        if ($is_ajax && !$can_manage_wc && !$is_server_or_scan_loopback && !empty($settings['waf_limit_admin_ajax'])) {
             $is_woo_public = !empty($settings['waf_ecommerce_safe_mode']) && in_array($ajax_action, [
                 'woocommerce_get_refreshed_fragments',
                 'woocommerce_apply_coupon',
@@ -233,15 +235,30 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             );
 
             if (!$is_woo_public && !$is_form_submission) {
-                $limit_per_min = (int) ($settings['waf_admin_ajax_limit_per_min'] ?? 60);
-                $rate_check = TransientRateLimiter::check_rate_limit('ajax:' . md5($client_ip), $limit_per_min, 60);
+                $limit_per_min = max(1, (int) ($settings['waf_admin_ajax_limit_per_min'] ?? 60));
+                $is_unverified_cf = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
+                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
+
+                if ($is_logged_in && $current_uid > 0) {
+                    $effective_limit = $limit_per_min * 2;
+                    $rate_check = TransientRateLimiter::check_rate_limit('ajax_u:' . $current_uid, $effective_limit, 60);
+                    if ($rate_check['allowed'] && !$is_unverified_cf) {
+                        $rate_check = TransientRateLimiter::check_rate_limit('ajax:' . md5($client_ip), $limit_per_min * 4, 60);
+                    }
+                } else {
+                    $effective_limit = $limit_per_min;
+                    $rate_check = $is_unverified_cf
+                        ? ['allowed' => true, 'retry_after' => 0]
+                        : TransientRateLimiter::check_rate_limit('ajax:' . md5($client_ip), $effective_limit, 60);
+                }
+
                 if (!$rate_check['allowed']) {
                     return new WafVerdict(
                         WafAction::RateLimit,
                         'WAF-ADMIN-AJAX-BURST',
                         sprintf(
-                            self::translatable_string('Unauthenticated client exceeded rate threshold (%d requests/min) on admin-ajax.php.'),
-                            $limit_per_min
+                            self::translatable_string('Client exceeded rate threshold (%d requests/min) on admin-ajax.php.'),
+                            $effective_limit
                         ),
                         [
                             'category'    => 'DoS & Resource Shield',
@@ -423,31 +440,26 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             return null;
         }
 
-        // Smart E-Commerce & Checkout Context Heuristic
+        // Verified E-Commerce & Checkout Context Exemption (never trust spoofable Referer or raw _wpnonce presence)
         $action_lower = strtolower($action);
         if (str_starts_with($action_lower, 'eascompliance_') || str_starts_with($action_lower, 'eas_')) {
             return null;
         }
 
-        $referer_raw = $ctx->referer !== '' ? strtolower(esc_url_raw($ctx->referer)) : '';
-        $referer_host = $referer_raw !== '' ? strtolower((string) wp_parse_url($referer_raw, PHP_URL_HOST)) : '';
-        $referer_path = $referer_raw !== '' ? rtrim(strtolower((string) (wp_parse_url($referer_raw, PHP_URL_PATH) ?? '')), '/') . '/' : '';
-        $home_host = function_exists('home_url') ? strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST)) : '';
-        $same_origin_cart = $referer_raw !== ''
-            && $referer_host !== ''
-            && $home_host !== ''
-            && $referer_host === $home_host
-            && preg_match('#/(?:checkout|cart)(?:/|$)#', $referer_path) === 1;
+        if (CommerceSessionGuard::has_active_shopper_session()) {
+            $is_commerce_prefix = str_starts_with($action_lower, 'wc_')
+                || str_starts_with($action_lower, 'woocommerce_')
+                || str_contains($action_lower, 'tax')
+                || str_contains($action_lower, 'vat')
+                || str_contains($action_lower, 'shipping');
 
-        if (CommerceSessionGuard::has_active_shopper_session() || $same_origin_cart) {
-            if (str_starts_with($action_lower, 'wc_') || str_starts_with($action_lower, 'woocommerce_') || str_contains($action_lower, 'tax') || str_contains($action_lower, 'vat') || str_contains($action_lower, 'shipping')) {
-                return null;
-            }
-
-            $has_valid_nonce = !empty($ctx->queryParams['_wpnonce']) || !empty($ctx->formParams['_wpnonce']) || !empty($ctx->headers['x-wp-nonce']);
-            if ($same_origin_cart || $has_valid_nonce) {
-                if ($policy === 'block') {
-                    $policy = 'monitor';
+            if ($is_commerce_prefix) {
+                $hook_registered = !function_exists('has_action')
+                    || !function_exists('did_action')
+                    || did_action('init') === 0
+                    || (bool) has_action('wp_ajax_nopriv_' . $action);
+                if ($hook_registered) {
+                    return null;
                 }
             }
         }

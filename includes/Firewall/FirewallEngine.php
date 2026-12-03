@@ -2227,9 +2227,10 @@ class FirewallEngine {
         ?string $rule_category = null,
         ?string $incident_id = null,
         ?string $admin_user = null,
-        bool $sync_cloudflare = true
+        bool $sync_cloudflare = true,
+        bool $is_confirmed_exploit = false
     ): bool {
-        return Core\BlocklistRepository::add_blocked_ip($ip, $reason, $duration_seconds, $rule_id, $rule_name, $rule_category, $incident_id, $admin_user, $sync_cloudflare);
+        return Core\BlocklistRepository::add_blocked_ip($ip, $reason, $duration_seconds, $rule_id, $rule_name, $rule_category, $incident_id, $admin_user, $sync_cloudflare, $is_confirmed_exploit);
     }
 
     /**

@@ -85,6 +85,8 @@ final class BlocklistRepository {
      * @param string|null $rule_category Rule category
      * @param string|null $incident_id Incident tracking ID (e.g. 'WEBCARE-80458BF3')
      * @param string|null $admin_user Username of administrator who added manual block
+     * @param bool        $sync_cloudflare Whether to enqueue Cloudflare Edge sync
+     * @param bool        $is_confirmed_exploit Whether block originates from a confirmed exploit signature (bypasses shopper-session immunity while keeping short origin TTL)
      * @return bool
      */
     public static function add_blocked_ip(
@@ -96,7 +98,8 @@ final class BlocklistRepository {
         ?string $rule_category = null,
         ?string $incident_id = null,
         ?string $admin_user = null,
-        bool $sync_cloudflare = true
+        bool $sync_cloudflare = true,
+        bool $is_confirmed_exploit = false
     ): bool {
         $ip = trim($ip);
         if (!filter_var($ip, FILTER_VALIDATE_IP) && strpos($ip, '/') === false) {
@@ -142,15 +145,22 @@ final class BlocklistRepository {
             }
         }
 
-        // Safety Guard 4: Automated Ban Immunity for Whitelisted IPs & Active Shoppers.
-        // Refuse automated bans (empty $admin_user) if IP is explicitly whitelisted or belongs to an active shopper.
+        // Safety Guard 4: Automated Ban Immunity for Whitelisted IPs & Operational Active Shoppers.
+        // Refuse automated bans (empty $admin_user) if IP is explicitly whitelisted, or belongs to an active shopper on non-exploit rules.
+        // Confirmed exploits with an active shopper session still receive a short 15-min local origin ban (no sitewide Cloudflare Edge ban).
+        $has_shopper = class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard')
+            && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session();
         if (empty($admin_user)) {
             if (AllowlistManager::is_ip_whitelisted($ip)) {
                 return false;
             }
-            if (class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session()) {
+            if (!$is_confirmed_exploit && $has_shopper) {
                 return false;
             }
+        }
+        if ($is_confirmed_exploit && $has_shopper) {
+            $duration_seconds = min(max(60, $duration_seconds > 0 ? $duration_seconds : 900), 900);
+            $sync_cloudflare  = false;
         }
 
         $persist_and_sync = static function () use (
@@ -162,7 +172,8 @@ final class BlocklistRepository {
             $rule_category,
             $incident_id,
             $admin_user,
-            $sync_cloudflare
+            $sync_cloudflare,
+            $is_confirmed_exploit
         ): array {
             $settings = SettingsManager::get_settings();
             $current = trim($settings['waf_blocked_ips'] ?? '');
@@ -183,17 +194,18 @@ final class BlocklistRepository {
             $expires_at = $effective_duration > 0 ? ($now + $effective_duration) : 0;
 
             FirewallEngine::set_ip_block_meta($ip, [
-                'ip'               => $ip,
-                'source'           => $source,
-                'reason'           => !empty($reason) ? $reason : 'Blocked by security firewall policy',
-                'duration_seconds' => $effective_duration,
-                'blocked_at'       => $now,
-                'expires_at'       => $expires_at,
-                'rule_id'          => $rule_id,
-                'rule_name'        => $rule_name,
-                'rule_category'    => $rule_category,
-                'incident_id'      => $incident_id,
-                'admin_user'       => $admin_user,
+                'ip'                   => $ip,
+                'source'               => $source,
+                'reason'               => !empty($reason) ? $reason : 'Blocked by security firewall policy',
+                'duration_seconds'     => $effective_duration,
+                'blocked_at'           => $now,
+                'expires_at'           => $expires_at,
+                'rule_id'              => $rule_id,
+                'rule_name'            => $rule_name,
+                'rule_category'        => $rule_category,
+                'incident_id'          => $incident_id,
+                'admin_user'           => $admin_user,
+                'is_confirmed_exploit' => $is_confirmed_exploit,
             ]);
 
             // Context-Adaptive Firewall (CAF Phase 2): Queue IP ban for Cloudflare Edge synchronization

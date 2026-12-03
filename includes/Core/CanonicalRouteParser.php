@@ -95,6 +95,27 @@ final class CanonicalRouteParser {
     }
 
     /**
+     * Determine whether a normalized path targets the WordPress front controller (`/` or `/index.php`)
+     * or a subdirectory WordPress site root front controller.
+     *
+     * @param string $normalized_path Canonical normalized path.
+     * @return bool
+     */
+    public static function is_front_controller_path(string $normalized_path): bool {
+        $trimmed = strtolower(rtrim($normalized_path, '/'));
+        if ($trimmed === '' || $trimmed === '/index.php') {
+            return true;
+        }
+        if (function_exists('home_url')) {
+            $home_path = strtolower(rtrim((string) (wp_parse_url((string) home_url('/'), PHP_URL_PATH) ?: ''), '/'));
+            if ($home_path !== '' && ($trimmed === $home_path || $trimmed === $home_path . '/index.php')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Resolve the canonical REST API route string if the request is a REST call.
      *
      * Note: If a caller passes $server['REQUEST_URI'], it must already be unslashed once.
@@ -114,10 +135,10 @@ final class CanonicalRouteParser {
             parse_str($query_str, $query_params);
         }
 
-        // 1. Check ?rest_route= query parameter (from server URI first, falling back to $_GET only when $server lacks REQUEST_URI)
+        // 1. Check ?rest_route= query parameter (only valid when hitting the WordPress front controller `/` or `/index.php`)
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WAF route canonicalization must retain percent-encoded octets prior to rawurldecode()
         $rest_route_param = $query_params['rest_route'] ?? (!$has_explicit_uri ? (isset($_GET['rest_route']) ? str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_GET['rest_route'])) : null) : null);
-        if (is_string($rest_route_param) && $rest_route_param !== '') {
+        if (is_string($rest_route_param) && $rest_route_param !== '' && self::is_front_controller_path(self::get_normalized_path($server))) {
             $query_route = str_replace(["\0", "\r", "\n"], '', $rest_route_param);
             for ($i = 0; $i < 3; $i++) {
                 $prev = $query_route;

@@ -137,7 +137,12 @@ final class ViolationResponder {
     /**
      * Render branded 403 Forbidden Error Screen via standard wp_die()
      */
-    public static function render_block_page(array $rule, string $client_ip, ?string $incident_id = null) {
+    public static function render_block_page(array $rule, string $client_ip, ?string $incident_id = null, int $status_code = 403) {
+        $status_code = ($status_code >= 400 && $status_code < 600) ? $status_code : 403;
+        $retry_after = max(1, (int) ($rule['retry_after'] ?? 60));
+        if ($status_code === 429 && !headers_sent()) {
+            header('Retry-After: ' . $retry_after);
+        }
         // Red Team Drill Intercept Handler
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $drill_token = isset($_GET['webcare_drill_token']) ? sanitize_text_field(wp_unslash($_GET['webcare_drill_token'])) : (isset($_SERVER['HTTP_X_WEBCARE_DRILL_TOKEN']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_X_WEBCARE_DRILL_TOKEN'])) : '');
@@ -224,8 +229,10 @@ final class ViolationResponder {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Low-level firewall intercept inspects query parameters to determine structured JSON error formatting
         $is_wc_ajax = !empty($_GET['wc-ajax']) || !empty($_GET['wc-api']);
         if ($is_wc_ajax || (wp_doing_ajax() && FirewallEngine::is_commerce_or_membership_request($raw_uri))) {
-            status_header(403);
-            header('Content-Type: application/json; charset=utf-8');
+            status_header($status_code);
+            if (!headers_sent()) {
+                header('Content-Type: application/json; charset=utf-8');
+            }
             /* translators: 1: Security notice label, 2: Security explanation, 3: Support reference code label, 4: Support reference code */
             $ajax_msg = sprintf(
                 '<div class="woocommerce-error" role="alert"><strong>%1$s</strong> %2$s<br/><span style="font-size:12px;opacity:0.9;">%3$s <strong>%4$s</strong></span>%5$s</div>',
@@ -242,6 +249,7 @@ final class ViolationResponder {
                 'messages'      => $ajax_msg,
                 'reload'        => false,
                 'refresh'       => false,
+                'status_code'   => $status_code,
                 'incident_id'   => $incident_id,
                 'ref_code'      => $ref_code,
                 'is_warning'    => $is_warning,
@@ -250,6 +258,9 @@ final class ViolationResponder {
                     ? $t('Security warning active. Continued unauthorized attempts will result in an IP ban.')
                     : $t('Security checkpoint active. Please quote reference code to support.'),
             ]);
+            if (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
+                return false;
+            }
             exit;
         }
 
@@ -262,15 +273,19 @@ final class ViolationResponder {
             || (strpos($raw_uri, 'rest_route=') !== false);
 
         if ($is_rest_call) {
-            status_header(403);
-            header('Content-Type: application/json; charset=utf-8');
+            status_header($status_code);
+            if (!headers_sent()) {
+                header('Content-Type: application/json; charset=utf-8');
+            }
             echo wp_json_encode([
-                'code'          => $is_warning ? 'webcareproscan_warning_checkpoint' : 'webcareproscan_access_denied',
+                'code'          => $status_code === 429
+                    ? 'webcareproscan_rate_limited'
+                    : ($is_warning ? 'webcareproscan_warning_checkpoint' : 'webcareproscan_access_denied'),
                 'message'       => $is_warning
                     ? $t('Security Warning: Unusual activity detected. Continued unauthorized requests will result in an automated IP lockout.')
                     : $t('Your connection was temporarily held to protect this website against automated abusive traffic or invalid requests.'),
                 'data'          => [
-                    'status'      => 403,
+                    'status'      => $status_code,
                     'is_warning'  => $is_warning,
                     'incident_id' => $incident_id,
                     'ref_code'    => $ref_code,
@@ -279,6 +294,9 @@ final class ViolationResponder {
                     'contact_url' => $contact_url,
                 ],
             ]);
+            if (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
+                return false;
+            }
             exit;
         }
 
@@ -417,8 +435,11 @@ final class ViolationResponder {
             $t('WebCare Pro Security Suite • Zero-Trust Perimeter Defense')
         );
 
-        // Emit standalone 403 HTML page without invoking query-dependent hooks or wp_die()
-        self::emit_standalone_block_html($message, $t('403 Forbidden - Security Shield Block'), 403);
+        // Emit standalone HTTP status block HTML page without invoking query-dependent hooks or wp_die()
+        $page_title = ($status_code === 429)
+            ? $t('429 Too Many Requests - Rate Limit Checkpoint')
+            : $t('403 Forbidden - Security Shield Block');
+        self::emit_standalone_block_html($message, $page_title, $status_code);
 
         return false;
     }
@@ -432,11 +453,13 @@ final class ViolationResponder {
      * @return void
      */
     public static function emit_standalone_block_html(string $message, string $title = '403 Forbidden - Security Shield Block', int $status_code = 403): void {
+        if (function_exists('status_header') && (!headers_sent() || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING))) {
+            status_header($status_code);
+        }
         if (!headers_sent()) {
-            if (function_exists('status_header')) {
-                status_header($status_code);
-            } else {
-                header("HTTP/1.1 {$status_code} Forbidden", true, $status_code);
+            if (!function_exists('status_header')) {
+                $reason_phrase = ($status_code === 429) ? 'Too Many Requests' : 'Forbidden';
+                header("HTTP/1.1 {$status_code} {$reason_phrase}", true, $status_code);
             }
             header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
             header('Pragma: no-cache');
@@ -560,6 +583,7 @@ final class ViolationResponder {
 
         // Allow-list Condition B: Dedicated soft rate-limit, bot-recon, or empty-UA rule IDs
         if (str_starts_with($rule_id_upper, 'RATE-LIMIT-')
+            || str_starts_with($rule_id_upper, 'WAF-RATE-LIMIT-')
             || str_starts_with($rule_id_upper, 'BOT-')
             || $rule_id_upper === 'WAF-EMPTY-USER-AGENT'
         ) {
@@ -571,6 +595,7 @@ final class ViolationResponder {
             '404 Scanner Rate Limit',
             'Rate Limiting',
             'Traffic Velocity',
+            'Velocity Defense',
         ];
         if (in_array($category, $soft_warning_categories, true)) {
             return true;
@@ -968,9 +993,10 @@ final class ViolationResponder {
         $rule_sync_cf        = $eligible_for_ip_ban && ($cf_auto_sync_active || !empty($rule['sync_cloudflare']));
 
         // Commit the local ban and enqueue CF operation BEFORE calling self::log_incident() so telemetry writes real values
+        $is_confirmed_exploit = ($tier === FirewallEngine::TIER_CONFIRMED_EXPLOIT);
         if ($eligible_for_ip_ban) {
             $ban_reason = sprintf('[%s] %s', $rule_id_str ?: $rule_cat, $rule['description'] ?? 'Critical WAF exploit intercepted');
-            BlocklistRepository::add_blocked_ip(
+            $ban_committed = BlocklistRepository::add_blocked_ip(
                 $client_ip,
                 $ban_reason,
                 $effective_ban_ttl,
@@ -979,14 +1005,22 @@ final class ViolationResponder {
                 $rule_cat,
                 $incident_id,
                 null,
-                $rule_sync_cf
+                $rule_sync_cf,
+                $is_confirmed_exploit
             );
 
-            $last_cf = BlocklistRepository::$last_ban_cf_result ?? ['cf_sync_state' => 'disabled', 'operation_id' => null];
-            $rule['cf_operation_id'] = $last_cf['operation_id'];
-            $rule['cf_sync_state']   = $last_cf['cf_sync_state'];
-            $rule['decision']        = 'block_and_ban';
-            $rule['enforcement_outcome'] = 'completed';
+            if ($ban_committed) {
+                $last_cf = BlocklistRepository::$last_ban_cf_result ?? ['cf_sync_state' => 'disabled', 'operation_id' => null];
+                $rule['cf_operation_id']     = $last_cf['operation_id'];
+                $rule['cf_sync_state']       = $last_cf['cf_sync_state'];
+                $rule['decision']            = 'block_and_ban';
+                $rule['enforcement_outcome'] = 'completed';
+            } else {
+                $rule['cf_operation_id']     = null;
+                $rule['cf_sync_state']       = $cf_auto_sync_active ? 'not_queued' : 'disabled';
+                $rule['decision']            = $is_warning ? 'warn' : 'block';
+                $rule['enforcement_outcome'] = 'ban_suppressed';
+            }
         } else {
             $rule['decision'] = $is_warning ? 'warn' : 'block';
             $rule['enforcement_outcome'] = 'completed';
@@ -1003,7 +1037,12 @@ final class ViolationResponder {
             \WebCareProScanner\Firewall\CAF\OriginLoadCircuitBreaker::record_blocked_probe();
         }
 
-        if (!$eligible_for_ip_ban && !$has_shopper_session && class_exists('\\WebCareProScanner\\Firewall\\CAF\\ThreatScoreTracker')) {
+        $is_rate_limit_throttle = ($status_code === 429)
+            || ($rule_id_str === 'WAF-RATE-LIMIT-THROTTLED')
+            || ($rule_id_str === 'WAF-ADMIN-AJAX-BURST')
+            || str_starts_with($rule_id_str, 'RATE-LIMIT-');
+
+        if (!$eligible_for_ip_ban && !$has_shopper_session && !$is_rate_limit_throttle && class_exists('\\WebCareProScanner\\Firewall\\CAF\\ThreatScoreTracker')) {
             // Skip ThreatScoreTracker accumulation when genuine crawlers follow on-page links (?add-to-cart= or /wp-login.php) with GET/HEAD
             $req_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
             if ($rule_id_str === 'BOT-CRAWLER-MUTATION-BLOCKED' && in_array($req_method, ['GET', 'HEAD', 'OPTIONS'], true)) {
@@ -1057,7 +1096,7 @@ final class ViolationResponder {
             status_header($status_code);
         }
 
-        self::render_block_page($rule, $client_ip, $incident_id);
+        self::render_block_page($rule, $client_ip, $incident_id, $status_code);
         if (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) {
             exit;
         }

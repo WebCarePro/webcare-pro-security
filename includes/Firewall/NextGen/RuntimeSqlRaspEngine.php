@@ -3862,18 +3862,37 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
                     ? \WebCareProScanner\System\SettingsManager::get_settings()
                     : [];
-                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !FirewallEngine::is_server_origin_or_loopback($ip)) {
-                    FirewallEngine::add_blocked_ip(
-                        $ip,
-                        $reason,
-                        86400,
-                        $rule_id,
-                        'Runtime SQL RASP Guard',
-                        'Next-Gen SQL RASP Defense',
-                        null,
-                        null,
-                        true
-                    );
+                $is_unverified_cf = class_exists('\\WebCareProScanner\\Firewall\\Core\\ClientIpResolver')
+                    && \WebCareProScanner\Firewall\Core\ClientIpResolver::is_unverified_cloudflare_peer($ip);
+                if (!empty($settings['waf_nextgen_sql_rasp_auto_ban']) && !$is_unverified_cf && !FirewallEngine::is_server_origin_or_loopback($ip)) {
+                    $confirmed_anomalies = [
+                        'TIME_BLIND_SQL_FUNCTION',
+                        'STACKED_QUERY_ATTEMPT',
+                        'FILE_IO_SQLI_PRIMITIVE',
+                        'UNION_SELECT_CREDENTIAL_TABLE',
+                        'ERROR_BASED_SQLI_PRIMITIVE',
+                    ];
+                    $is_confirmed_exploit = in_array($anomaly, $confirmed_anomalies, true);
+                    $req_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
+                    $hit_count = class_exists('\\WebCareProScanner\\Firewall\\AdaptiveRateLimiter')
+                        ? (int) (\WebCareProScanner\Firewall\AdaptiveRateLimiter::increment_counter_atomic('sql_rasp_hits', $ip, 300, 1) ?? 1)
+                        : 1;
+
+                    // Prevent single storefront GET plugin query anomalies from banning new shoppers immediately
+                    if ($is_confirmed_exploit || $req_method !== 'GET' || $hit_count >= 2) {
+                        FirewallEngine::add_blocked_ip(
+                            $ip,
+                            $reason,
+                            86400,
+                            $rule_id,
+                            'Runtime SQL RASP Guard',
+                            'Next-Gen SQL RASP Defense',
+                            null,
+                            null,
+                            true,
+                            $is_confirmed_exploit
+                        );
+                    }
                 }
             }
         } finally {

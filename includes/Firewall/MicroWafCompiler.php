@@ -530,7 +530,7 @@ class MicroWafCompiler {
         $compiled_file = self::get_compiled_file_path();
         $fail2ban_log = self::get_fail2ban_log_path();
 
-        // 1. Gather active IP blocklists
+        // 1. Gather active IP blocklists (exclude temporary operational bans so runtime CommerceSessionGuard & temp-allow work accurately)
         $blocked_ips = [];
         $settings = SettingsManager::get_settings();
         $raw_blocked_text = !empty($settings['waf_blocked_ips']) ? (string) $settings['waf_blocked_ips'] : '';
@@ -539,7 +539,21 @@ class MicroWafCompiler {
             foreach ($lines as $line) {
                 $ip = trim($line);
                 if (!empty($ip) && !str_starts_with($ip, '#')) {
-                    $blocked_ips[] = $ip;
+                    $meta = class_exists(FirewallEngine::class) ? FirewallEngine::get_ip_block_meta($ip) : null;
+                    $include_in_preload = true;
+                    if (is_array($meta)) {
+                        $source = (string) ($meta['source'] ?? '');
+                        $rule_id_meta = (string) ($meta['rule_id'] ?? '');
+                        $is_confirmed = !empty($meta['is_confirmed_exploit']) || (
+                            $rule_id_meta !== ''
+                            && class_exists(FirewallEngine::class)
+                            && FirewallEngine::is_registered_confirmed_exploit_rule($rule_id_meta)
+                        );
+                        $include_in_preload = ($source === 'manual_admin') || $is_confirmed;
+                    }
+                    if ($include_in_preload) {
+                        $blocked_ips[] = $ip;
+                    }
                 }
             }
         }
@@ -1083,9 +1097,9 @@ class MicroWafCompiler {
         $out .= "            return;\n";
         $out .= "        }\n\n";
 
-        $out .= "        // 2. Fast IP & CIDR match (unverified Cloudflare edge IPs must never be allowlisted or self-banned)\n";
+        $out .= "        // 2. Fast IP & CIDR match (exempt authenticated preload admins and unverified Cloudflare/trusted proxies)\n";
         $out .= "        \$ip_is_trusted_proxy = \$is_cf_ip || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
-        $out .= "        \$ip_blocked = !\$pre_cf_unverified && !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
+        $out .= "        \$ip_blocked = !\$mod_is_admin_user && !\$pre_cf_unverified && !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
 
         $out .= "        if (\$ip_blocked) {\n";
         $out .= "            webcare_micro_waf_block(\$ip, 'IP-BLOCKLIST', 'Connecting IP is present in WebCare Blacklist / Threat Intel', \$fail2ban_log);\n";
@@ -1730,7 +1744,8 @@ class MicroWafCompiler {
         $out .= "    \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [BLOCKED] IP: %s | Rule: %s | URI: %s | Method: %s\\n\", \$timestamp, \$ip, \$rule_id, \$uri, \$method);\n";
         $out .= "    @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n\n";
 
-        $out .= "    \$is_json_or_ajax = str_contains(\$uri, '/wp-json/') || str_contains(\$uri, 'wc-ajax=') || str_contains(\$uri, 'admin-ajax.php') || str_contains((string) (\$_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');\n";
+        $out .= "    \$is_wc_ajax = !empty(\$_GET['wc-ajax']) || str_contains(\$uri, 'wc-ajax=');\n";
+        $out .= "    \$is_json_or_ajax = \$is_wc_ajax || str_contains(\$uri, '/wp-json/') || str_contains(\$uri, 'admin-ajax.php') || str_contains((string) (\$_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');\n";
         $out .= "    // Respond with HTTP 403 Forbidden\n";
         $out .= "    if (!headers_sent()) {\n";
         $out .= "        http_response_code(403);\n";
@@ -1741,6 +1756,10 @@ class MicroWafCompiler {
         $out .= "        header(\$is_json_or_ajax ? 'Content-Type: application/json; charset=UTF-8' : 'Content-Type: text/html; charset=UTF-8');\n";
         $out .= "        header('X-WebCare-Defense: Preload-Micro-WAF-Active');\n";
         $out .= "        header('Connection: close');\n";
+        $out .= "    }\n\n";
+        $out .= "    if (\$is_wc_ajax) {\n";
+        $out .= "        echo json_encode(['result' => 'failure', 'messages' => '<div class=\"woocommerce-error\" role=\"alert\">Access Denied (403)</div>', 'reload' => false, 'refresh' => false, 'rule_id' => \$rule_id]);\n";
+        $out .= "        exit;\n";
         $out .= "    }\n\n";
         $out .= "    if (\$is_json_or_ajax) {\n";
         $out .= "        echo json_encode(['code' => 'webcare_preload_waf_blocked', 'message' => 'Access Denied (403)', 'rule_id' => \$rule_id]);\n";

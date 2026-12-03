@@ -510,12 +510,39 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         if (!empty($override_method)) {
             $override_clean = strtoupper(is_string($override_method) ? sanitize_text_field(wp_unslash($override_method)) : 'ARRAY');
             if (in_array($override_clean, ['PUT', 'DELETE', 'PATCH', 'TRACE', 'CONNECT', 'ARRAY'], true)) {
-                $is_logged_in = (function_exists('is_user_logged_in') && is_user_logged_in())
-                    || FirewallEngine::is_authenticated_administrator()
-                    || FirewallEngine::is_authenticated_editor_or_builder();
-                if (!$is_logged_in) {
+                // Never allow TRACE, CONNECT, or non-scalar ARRAY overrides regardless of role or session
+                $always_disallowed = in_array($override_clean, ['TRACE', 'CONNECT', 'ARRAY'], true);
+
+                $is_privileged_override_user = FirewallEngine::is_authenticated_administrator()
+                    || FirewallEngine::is_authenticated_editor_or_builder()
+                    || (function_exists('current_user_can') && (current_user_can('edit_posts') || current_user_can('manage_woocommerce')));
+
+                $is_header_only_override = empty($ctx->formParams['_method'])
+                    && empty($ctx->queryParams['_method'])
+                    && empty($ctx->params['_method']);
+                $resolved_rest = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')
+                    ? strtolower(\WebCareProScanner\Core\CanonicalRouteParser::resolve_rest_route([
+                        'REQUEST_URI' => $request_uri,
+                    ]))
+                    : '';
+                $is_wc_store_route = ($resolved_rest !== '' && str_starts_with($resolved_rest, '/wc/store/'));
+
+                $has_wc_shopper = class_exists(CommerceSessionGuard::class)
+                    && CommerceSessionGuard::has_active_shopper_session();
+                $header_nonce = sanitize_text_field(wp_unslash((string) ($ctx->headers['x-wp-nonce'] ?? ($ctx->server['HTTP_X_WP_NONCE'] ?? ''))));
+                $has_valid_rest_nonce = ($header_nonce !== ''
+                    && function_exists('wp_verify_nonce')
+                    && function_exists('wp_get_current_user')
+                    && wp_verify_nonce($header_nonce, 'wp_rest') !== false);
+
+                $is_legit_wc_store_override = !$always_disallowed
+                    && $is_header_only_override
+                    && $is_wc_store_route
+                    && ($has_wc_shopper || $has_valid_rest_nonce);
+
+                if ($always_disallowed || (!$is_privileged_override_user && !$is_legit_wc_store_override)) {
                     $desc = self::translatable_string(
-                        sprintf('Unauthenticated client attempted to smuggle privileged HTTP method (%s) via override parameter/header.', esc_html($override_clean))
+                        sprintf('Client attempted to smuggle privileged HTTP method (%s) via override parameter/header.', esc_html($override_clean))
                     );
                     return new WafVerdict(
                         'block',

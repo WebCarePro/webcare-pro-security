@@ -248,8 +248,9 @@ class LoginHardening {
         }
 
         // Correlate per-IP unique usernames and cross-IP distributed spray targeting this username
+        $spray_res = ['ip_pow' => false, 'net_pow' => false, 'username_pow' => false];
         if (!empty($settings['login_spray_defense_enabled'] ?? true) && trim($username) !== '') {
-            self::record_spray_correlation($ip, $username, $settings);
+            $spray_res = self::record_spray_correlation($ip, $username, $settings);
         }
 
         // Action taken: failed attempt monitored vs locked out threshold
@@ -349,10 +350,12 @@ class LoginHardening {
                 ]);
             }
 
-            // Sync brute-force attacker to local blocklist & Cloudflare Edge with automatic TTL expiration
-            // Shopper Protection: Never escalate active shopper or customer IPs to sitewide Cloudflare Edge IP bans
+            // Keep single-account failed logins scoped to the authentication lockout layer so mistyping a password
+            // never locks a customer out of the entire storefront via Cloudflare Edge IP bans.
+            // Escalate to sitewide Cloudflare Edge ban ONLY on multi-username credential stuffing / XML-RPC abuse.
             $is_active_shopper = class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard') && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session();
-            if (!$is_active_shopper && !empty($settings['cloudflare_auto_sync_bans']) && class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
+            $is_spray_or_xmlrpc = !empty($spray_res['ip_pow']) || (defined('XMLRPC_REQUEST') && XMLRPC_REQUEST);
+            if (!$is_active_shopper && $is_spray_or_xmlrpc && !empty($settings['cloudflare_auto_sync_bans']) && class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
                 $incident_id = 'WEBCARE-' . strtoupper(substr(md5($ip . microtime(true)), 0, 8));
                 \WebCareProScanner\Firewall\FirewallEngine::add_blocked_ip(
                     $ip,

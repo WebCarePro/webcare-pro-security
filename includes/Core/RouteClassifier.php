@@ -28,35 +28,33 @@ final class RouteClassifier {
     public static function classify(array $server): RouteClass {
         $method = strtoupper((string) ($server['REQUEST_METHOD'] ?? 'GET'));
         $path = strtolower(CanonicalRouteParser::get_normalized_path($server));
-        $has_rest_query = CanonicalRouteParser::is_rest_request($server);
+        $path_trailing = rtrim($path, '/') . '/';
+        $resolved_rest_lower = strtolower(CanonicalRouteParser::resolve_rest_route($server));
 
-        // 1. Admin UI
-        if (str_contains($path, '/wp-admin/') && !str_contains($path, 'admin-ajax.php') && !str_contains($path, 'admin-post.php')) {
-            return RouteClass::AdminUi;
+        $admin_prefix = '/wp-admin/';
+        if (function_exists('admin_url')) {
+            $parsed_admin = (string) (wp_parse_url((string) admin_url(), PHP_URL_PATH) ?: '');
+            if ($parsed_admin !== '') {
+                $admin_prefix = strtolower(rtrim(CanonicalRouteParser::normalize_path($parsed_admin), '/')) . '/';
+            }
         }
 
-        // 2. Admin AJAX / Post
-        if (str_contains($path, 'admin-ajax.php') || str_contains($path, 'admin-post.php')) {
+        // 1. Admin AJAX / Post
+        if (preg_match('#(?:^|/)wp-admin/admin-(?:ajax|post)\.php(?:/|$)#', $path) === 1) {
             return RouteClass::AdminAjax;
         }
 
-        // 3. REST API (both /wp-json/ rewrite and ?rest_route= query forms)
-        if (str_contains($path, '/wp-json/') || $has_rest_query) {
-            return RouteClass::RestApi;
+        // 2. Admin UI (strictly anchored prefix match to block PATH_INFO `/wp-login.php/wp-admin/` smuggling)
+        if (str_starts_with($path_trailing, $admin_prefix) || str_starts_with($path_trailing, '/wp-admin/')) {
+            return RouteClass::AdminUi;
         }
 
-        // 4. GraphQL (bounded path-segment match)
-        $path_trailing = rtrim($path, '/') . '/';
-        if (preg_match('#/graphql(?:/|$)#', $path_trailing) === 1) {
-            return RouteClass::GraphQL;
-        }
-
-        // 5. Auth / Login & XML-RPC Entrypoints (bounded path-segment match for xmlrpc.php)
-        if (str_contains($path, 'wp-login.php') || str_contains($path, 'wp-signup.php') || preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#', $path) === 1) {
+        // 3. Auth / Login & XML-RPC Entrypoints (bounded segment match before REST query inspection)
+        if (preg_match('#(?:^|/)(?:wp-login\.php|wp-signup\.php|xmlrpc\.php)(?:/|$)#', $path) === 1) {
             return RouteClass::AuthLogin;
         }
 
-        // 6. Commerce Routes (WooCommerce checkout, cart, API webhooks, dynamic slugs)
+        // 4. Commerce Routes (WooCommerce checkout, cart, Store API checkout/cart, API webhooks, dynamic slugs)
         $commerce_matched = false;
 
         // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- WAF route canonicalization must retain percent-encoded octets prior to rawurldecode() / parse_str()
@@ -73,10 +71,16 @@ final class RouteClassifier {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $has_wc_api  = isset($query_params['wc-api']) || (!$has_explicit_uri && isset($_GET['wc-api']));
 
+        $is_store_commerce_rest = $resolved_rest_lower !== '' && (
+            str_starts_with($resolved_rest_lower, '/wc/store/v1/checkout')
+            || str_starts_with($resolved_rest_lower, '/wc/store/v1/cart')
+        );
+
         if (
             preg_match('#/(?:checkout|cart|wc-api)(?:/|$)#', $path_trailing) === 1
             || $has_wc_ajax
             || $has_wc_api
+            || $is_store_commerce_rest
         ) {
             $commerce_matched = true;
         }
@@ -97,6 +101,16 @@ final class RouteClassifier {
 
         if ($commerce_matched) {
             return RouteClass::Commerce;
+        }
+
+        // 5. GraphQL (bounded path-segment match before REST query inspection)
+        if (preg_match('#/graphql(?:/|$)#', $path_trailing) === 1) {
+            return RouteClass::GraphQL;
+        }
+
+        // 6. REST API (path-based REST prefix or front-controller `?rest_route=` query form)
+        if ($resolved_rest_lower !== '') {
+            return RouteClass::RestApi;
         }
 
         // 7. Membership / Account Routes (strict segment-boundary matching so slugs like /accountant/ stay PublicGet)

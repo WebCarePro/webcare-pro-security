@@ -116,11 +116,9 @@ final class AllowlistManager {
             }
         }
 
-        // Check active temporary customer/merchant bypass allowlists (e.g. 24-hour customer unblock)
-        if (get_transient('webcareproscan_temp_allow_' . md5($ip))) {
-            return true;
-        }
-
+        // NOTE: Do NOT treat `webcareproscan_temp_allow_<md5(ip)>` as a global IP whitelist here.
+        // Temporary customer unblocks are scoped strictly to operational blocklist / rate-limit paths
+        // in AlwaysOnCoreGuard and ProtocolAndBotEvaluator — never full virtual-patch / exploit bypasses.
         return false;
     }
 
