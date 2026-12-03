@@ -827,6 +827,10 @@ class UpdateScanner {
         }
         foreach ($nist_cves as $item) {
             $id = strtoupper((string) ($item['cve_id'] ?? ''));
+            $title_desc = trim((string) ($item['title'] ?? '') . ' ' . (string) ($item['cve_details'] ?? ($item['description'] ?? '')));
+            if ($type === 'plugin' && \WebCareProScanner\Firewall\NistCveVaultSync::is_third_party_addon_cve_for_parent($title_desc, $slug)) {
+                continue;
+            }
             if ($id !== '' && !isset($seen[$id])) {
                 $seen[$id] = true;
                 $cves[] = $item;
@@ -863,6 +867,10 @@ class UpdateScanner {
 
         foreach ($vulns as $item) {
             $cve_id = strtoupper((string) ($item['cve_id'] ?? ''));
+            $title_desc = trim((string) ($item['title'] ?? '') . ' ' . (string) ($item['cve_details'] ?? ($item['description'] ?? '')));
+            if ($type === 'plugin' && \WebCareProScanner\Firewall\NistCveVaultSync::is_third_party_addon_cve_for_parent($title_desc, $slug)) {
+                continue;
+            }
             if ($cve_id !== '' && !isset($seen[$cve_id])) {
                 $seen[$cve_id] = true;
                 $cves[]        = $item;

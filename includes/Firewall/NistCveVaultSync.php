@@ -1251,6 +1251,10 @@ class NistCveVaultSync {
         $cve_signals      = self::extract_cve_ecosystem_signals($cve, $desc, $norm_slug);
         $expected_vendors = self::build_expected_vendor_set($norm_slug, $short_name, $context);
         $subject_info     = self::extract_description_subject_info($desc);
+        $addon_check_text = $subject_info['subject'] !== '' ? $subject_info['subject'] : substr($desc, 0, 260);
+        if (!$is_core && self::is_third_party_addon_cve_for_parent($addon_check_text, $norm_slug)) {
+            return null;
+        }
 
         $has_any_cpe         = false;
         $fixed_in            = 'Latest';
@@ -1398,6 +1402,9 @@ class NistCveVaultSync {
         if ($subj_raw === '') {
             return false;
         }
+        if (self::is_third_party_addon_cve_for_parent($subj_raw, $norm_slug)) {
+            return false;
+        }
         if ($subj_type !== '' && ($expected_type === 'plugin' || $expected_type === 'theme') && $subj_type !== $expected_type) {
             return false;
         }
@@ -1426,6 +1433,38 @@ class NistCveVaultSync {
             }
         }
         return false;
+    }
+
+    /**
+     * Detect whether a CVE title/subject names a third-party add-on targeting a core parent plugin
+     * (e.g. "Styles & Layouts for Gravity Forms") rather than the parent plugin itself.
+     */
+    public static function is_third_party_addon_cve_for_parent(string $text, string $parent_slug): bool {
+        if ($text === '' || $parent_slug === '') {
+            return false;
+        }
+        $norm = strtolower(trim($parent_slug));
+        $canon = self::resolve_canonical_slug($norm);
+        if ($canon !== '') {
+            $norm = $canon;
+        }
+        $parent_patterns = [
+            'gravityforms'              => 'Gravity\s+Forms',
+            'woocommerce'               => 'WooCommerce',
+            'elementor'                 => 'Elementor',
+            'contact-form-7'            => 'Contact\s+Form\s+7',
+            'bbpress'                   => 'bbPress',
+            'wpforms'                   => 'WPForms',
+            'wpforms-lite'              => 'WPForms',
+            'wordpress-seo'             => 'Yoast\s+SEO',
+            'advanced-custom-fields'    => 'Advanced\s+Custom\s+Fields',
+            'advanced-custom-fields-pro'=> 'Advanced\s+Custom\s+Fields',
+        ];
+        if (!isset($parent_patterns[$norm])) {
+            return false;
+        }
+        $pattern = '/\b(?:for|add-?on\s+for|extension\s+for|plugin\s+for|integration\s+for|connector\s+for)\s+(?:' . $parent_patterns[$norm] . ')\b/i';
+        return (bool) preg_match($pattern, $text);
     }
 
     /**

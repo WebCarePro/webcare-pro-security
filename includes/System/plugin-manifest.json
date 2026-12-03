@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T02:52:51.022Z",
+  "generated_at": "2026-12-03T03:21:30.155Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -92,7 +92,7 @@
       "size": 27621
     },
     "build/index.asset.php": {
-      "sha256": "0768ada33ef5db25cbf508318689f828aec7ad1be43bf1249d5b700a599f1f2f",
+      "sha256": "3dbd6260e555cad65e25ff3d4fe334f40013385b4a6c8717f32669bfbcf73564",
       "size": 174
     },
     "build/index.css": {
@@ -100,8 +100,8 @@
       "size": 27616
     },
     "build/index.js": {
-      "sha256": "4fe22c87fd6794810e681a81f2e97ccd796813675ff8010578bbdab8b53c42d6",
-      "size": 3224338
+      "sha256": "cb2c3bafc47f3d186b51e71824cd297d758865f6868d9d05c14787524585cd59",
+      "size": 3224346
     },
     "build/modular-waf.asset.php": {
       "sha256": "9b05fdad0202b0bdf09663c8a2495f054e84a0f3a7cba5a75540d4fa71f3551c",
@@ -124,7 +124,7 @@
       "size": 27621
     },
     "build/scan.asset.php": {
-      "sha256": "f9ec6ac187dbe2e85539b039193325b8917c5c6e37bab281ad325fd8214fc0d8",
+      "sha256": "dfc98eed568ee74b0707ffe0f1f65098c7b3f9eb147cd8c05ee017a66e47d5a0",
       "size": 174
     },
     "build/scan.css": {
@@ -132,8 +132,8 @@
       "size": 27616
     },
     "build/scan.js": {
-      "sha256": "a0ebf9817669873991443492503ec1c3d95d2c2f88780f6a6cbb61a3cdc652b6",
-      "size": 3216065
+      "sha256": "3bdefa2fb4a771bbaa8b9ddec40672ef9297fbe807e11afc8d02d7a7094b4f68",
+      "size": 3216073
     },
     "build/settings.asset.php": {
       "sha256": "0ba4786985ac9f0b4153acd9abbd91fd618a9e39af699258cde38610c1e67a07",
@@ -156,7 +156,7 @@
       "size": 27621
     },
     "build/waf-logs.asset.php": {
-      "sha256": "02ed88a4a8292db3c76c6aec67ea94192c8524fdcda16fdcc400fd672e43f38f",
+      "sha256": "8e3469829e4257b1e6ce07b6d18554dcc7f796bea41966259c3b517068852c4b",
       "size": 174
     },
     "build/waf-logs.css": {
@@ -164,8 +164,8 @@
       "size": 27616
     },
     "build/waf-logs.js": {
-      "sha256": "a4b1d944643da3168d308a8b8d1045a4f317e1a25d1dba5326a7bbe1ac56b73f",
-      "size": 758489
+      "sha256": "1c4d12b45a49aa519149400e4370f51e7096cdf0e415fe840edcc77d41b52754",
+      "size": 758497
     },
     "build/wizard.asset.php": {
       "sha256": "10177358d357380445db74925de0b57b21e2e735f541e8fb37ec188932802aa4",
@@ -464,8 +464,8 @@
       "size": 18308
     },
     "includes/Database/SerializedDataScanner.php": {
-      "sha256": "16d3fee3c81c6ab4fa8030819c23409cdb423f72e15a119b9a52927122e8b708",
-      "size": 10632
+      "sha256": "4a028a6bea2451705f63ac5cfd8adfae63760074ffcea6d60eff309bf597e95c",
+      "size": 10717
     },
     "includes/Database/SnippetCodeAuditor.php": {
       "sha256": "f7ccfaffa2db99d092677dd7505ca500ca8fbcf95deabfdb37aa7a623493c109",
@@ -504,8 +504,8 @@
       "size": 2389
     },
     "includes/Filesystem/UploadsScanner.php": {
-      "sha256": "4c45ed9bcdbfdc19ba415638aa584590cbf7ae925db92c0537a1bacc9a77857e",
-      "size": 29707
+      "sha256": "54a4841f52a33ac6ad95502ef4974d8a1444ccf6fe0742f369576438820bdccc",
+      "size": 30006
     },
     "includes/Findings/ConfidenceQuorumEvaluator.php": {
       "sha256": "d28ebdba8fdaed8bd4725702462038cb71b251171139b6a828c439a6a7a43f6e",
@@ -776,8 +776,8 @@
       "size": 14138
     },
     "includes/Firewall/NistCveVaultSync.php": {
-      "sha256": "00cdc9850468781c275465254518e066f56321ae00a3eb6a7410a955811159dc",
-      "size": 121898
+      "sha256": "c6362295b00ead7532e1a72bd0c3c416485de981b9a277707bbf995fd4a9b836",
+      "size": 123769
     },
     "includes/Firewall/OfficialCrawlerRegistry.php": {
       "sha256": "10a253fc3a045ce0417d980910ed34abcc84498c30018388df22caeaae04021e",
@@ -1184,8 +1184,8 @@
       "size": 39419
     },
     "includes/WordPress/UpdateScanner.php": {
-      "sha256": "d54f0d82c72c39b9f5141f23d8d4db27d65639008b038169c9ac1191e364dca1",
-      "size": 61672
+      "sha256": "ba06cb75f598aa06a3db5412f2ecca561fa5f6a05752d353c2962461b3b65b1e",
+      "size": 62312
     },
     "includes/WordPress/UserRemediationManager.php": {
       "sha256": "c5891e39dd56c9fccc5e998fb2a08762b0b99ede3e5478979647f315ecec120f",

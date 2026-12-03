@@ -278,6 +278,20 @@ function calculateHealthScore(issues: ExportIssue[], explicitScore?: number): nu
   return computedHealth;
 }
 
+function resolveExportHealthScore(
+  issues: ExportIssue[],
+  meta: ExportMetadata = {},
+  summary?: ExportSummary
+): number {
+  const resolvedHealth =
+    typeof meta.healthScore === 'number'
+      ? meta.healthScore
+      : typeof summary?.score === 'number'
+      ? Math.max(0, Math.min(100, 100 - summary.score))
+      : undefined;
+  return calculateHealthScore(issues, resolvedHealth);
+}
+
 // ============================================================================
 // 1. JSON EXPORT
 // ============================================================================
@@ -287,7 +301,7 @@ export function exportScanAsJSON(
   summary?: ExportSummary
 ): void {
   const counts = summary?.counts || getSeverityCounts(issues);
-  const healthScore = calculateHealthScore(issues, meta.healthScore ?? summary?.score);
+  const healthScore = resolveExportHealthScore(issues, meta, summary);
   const dateStr = formatDateForFilename();
 
   const exportPayload = {
@@ -552,7 +566,7 @@ export function exportScanAsExcel(
 ): void {
   const dateStr = formatDateForFilename();
   const counts = summary?.counts || getSeverityCounts(issues);
-  const healthScore = calculateHealthScore(issues, meta.healthScore ?? summary?.score);
+  const healthScore = resolveExportHealthScore(issues, meta, summary);
   const siteUrl = meta.siteUrl || (window as any).webcareScannerSettings?.siteUrl || window.location.origin;
   const siteName = meta.siteName || (window as any).webcareScannerSettings?.siteName || 'WordPress Site';
   const scanDate = new Date().toLocaleString();
@@ -776,7 +790,7 @@ export function exportScanAsPDF(
   summary?: ExportSummary
 ): void {
   const counts = summary?.counts || getSeverityCounts(issues);
-  const healthScore = calculateHealthScore(issues, meta.healthScore ?? summary?.score);
+  const healthScore = resolveExportHealthScore(issues, meta, summary);
   const siteUrl = meta.siteUrl || (window as any).webcareScannerSettings?.siteUrl || window.location.origin;
   const siteName = meta.siteName || (window as any).webcareScannerSettings?.siteName || 'WordPress Production Site';
   const scanDate = new Date().toLocaleDateString('en-US', {

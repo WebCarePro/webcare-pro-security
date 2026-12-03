@@ -1,4 +1,9 @@
 ﻿v:0.0.2 - 2026-12-03
+- Live Scan False-Positive & Export Score Calibration (`SerializedDataScanner.php`, `UploadsScanner.php`, `NistCveVaultSync.php`, `UpdateScanner.php`, `exportUtils.ts`):
+  * **CronExpression Allowlist (`SerializedDataScanner.php`):** Added `CronExpression` and `Cron\` namespace to the allowed value-object list for `ActionScheduler_CronSchedule::$recurrence` while keeping `KNOWN_GADGET_PATTERNS` critical.
+  * **IIS `web.config` Hardening Exemption (`UploadsScanner.php`):** Expanded `$is_protective` to recognize benign IIS hardening directives (`<staticContent`, `<defaultDocument`, `<directoryBrowse`, `<requestFiltering`) when no execution/handler/rewrite overrides exist.
+  * **Third-Party Add-On CVE Exclusion (`NistCveVaultSync.php`, `UpdateScanner.php`):** Added `is_third_party_addon_cve_for_parent()` so add-on CVEs targeting parent plugins (e.g. `Styles & Layouts for Gravity Forms`) do not false-match core parent slugs (`gravityforms`, `woocommerce`, `elementor`, `contact-form-7`, `bbpress`, etc.).
+  * **Export Health Score Fix (`exportUtils.ts`):** Added `resolveExportHealthScore()` so backend risk scores (`summary.score`, where `0 = clean`) are inverted (`100 - summary.score`) when `meta.healthScore` is absent instead of depressing exported `health_score`.
 - WordPress Plugin Check (PCP) Compliance Fixes (`WhitelistManager.php`, `webcare-pro-security.php`):
   * Replaced `mkdir()`, `is_writable()`, and `unlink()` with native WordPress `wp_mkdir_p()`, `wp_is_writable()`, and `wp_delete_file()`, and documented `chmod(..., 0600)` / atomic `rename()` in `WhitelistManager` with `phpcs:ignore` justifications.
 - 3-Layer Checksum & Local SHA-256 Baseline Fast Path (`ChecksumProvider.php`, `WhitelistManager.php`, `FileScanner.php`, `WafCliCommand.php`):

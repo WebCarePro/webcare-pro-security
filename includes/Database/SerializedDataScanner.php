@@ -41,6 +41,7 @@ class SerializedDataScanner {
         'ActionScheduler_IntervalSchedule',
         'ActionScheduler_CronSchedule',
         'ActionScheduler_NullSchedule',
+        'CronExpression',
         'DateTime',
         'DateTimeImmutable',
         'DateTimeZone',
@@ -112,6 +113,7 @@ class SerializedDataScanner {
                 self::is_allowed_commerce_class($clean_class) ||
                 str_starts_with($clean_class, 'WC_') ||
                 str_starts_with($clean_class, 'ActionScheduler_') ||
+                str_starts_with($clean_class, 'Cron\\') ||
                 str_starts_with($clean_class, 'MailChimp_WooCommerce_') ||
                 str_starts_with($clean_class, 'WPSEO_') ||
                 str_starts_with($clean_class, 'PMXE_') ||

@@ -208,6 +208,10 @@ class UploadsScanner {
                         stripos($content, 'Options -Indexes') !== false ||
                         stripos($content, 'RemoveHandler') !== false ||
                         stripos($content, 'SetHandler default-handler') !== false ||
+                        stripos($content, '<staticContent') !== false ||
+                        stripos($content, '<defaultDocument') !== false ||
+                        stripos($content, '<directoryBrowse') !== false ||
+                        stripos($content, '<requestFiltering') !== false ||
                         (bool) preg_match('/<deny\s+users\s*=\s*["\']\*["\']/i', $content)
                     );
 
