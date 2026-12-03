@@ -2220,7 +2220,14 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                         return false;
                     }
                 } elseif (strcasecmp($mk, 'session_tokens') === 0) {
-                    if (!$is_core_origin) {
+                    $is_wc_reg_session_origin = (
+                        $is_wc_origin
+                        && str_contains($origin_file, '/woocommerce/includes/wc-user-functions.php')
+                        && !$target_is_privileged
+                        && $target_user instanceof \WP_User
+                        && self::is_within_registration_window($target_user, 120)
+                    );
+                    if (!$is_core_origin && !$is_wc_reg_session_origin) {
                         return false;
                     }
                     if ($verb === 'DELETE') {

@@ -152,6 +152,14 @@ final class AdaptiveFirewallAdvisor {
 					$namespaces[] = 'wc/v3';
 					$namespaces[] = 'wc/store';
 					$namespaces[] = 'wc-admin';
+					$namespaces[] = 'wc-analytics';
+					$namespaces[] = 'wc-bookings';
+					$namespaces[] = 'wc-subscriptions';
+					$namespaces[] = 'automatewoo';
+					$namespaces[] = 'mailchimp-for-woocommerce';
+					$namespaces[] = 'klaviyo';
+					$namespaces[] = 'wcpay';
+					$namespaces[] = 'ppcp';
 					$namespaces[] = 'wc-telemetry';
 					break;
 				case 'elementor':
@@ -707,14 +715,26 @@ final class AdaptiveFirewallAdvisor {
 				'name'             => 'WooCommerce REST API (Auto)',
 				'enabled'          => true,
 				'user_agents'      => [],
-				'endpoints'        => [ '/wp-json/wc/v3/*', '/wp-json/wc/v2/*', '/wp-json/wc-analytics/*' ],
+				'endpoints'        => [
+					'/wp-json/wc/store/*',
+					'/wp-json/wc/v3/*',
+					'/wp-json/wc/v2/*',
+					'/wp-json/wc-analytics/*',
+					'/wp-json/wc-bookings/*',
+					'/wp-json/wc-subscriptions/*',
+					'/wp-json/automatewoo/*',
+					'/wp-json/mailchimp-for-woocommerce/*',
+					'/wp-json/klaviyo/*',
+					'/wp-json/wcpay/*',
+					'/wp-json/ppcp/*',
+				],
 				'ip_addresses'     => [],
 				'hostnames'        => [],
 				'asns'             => [],
 				'required_headers' => [],
 				'methods'          => [ 'GET', 'POST', 'PUT', 'DELETE' ],
 				'log_payload'      => true,
-				'description'      => 'Auto-added by E-Commerce Hardened CAF profile. Allows WooCommerce REST API v2/v3 and analytics endpoints to function without WAF interference.',
+				'description'      => 'Auto-added by E-Commerce Hardened CAF profile. Allows active WooCommerce Store/REST API and official ecosystem endpoints to function without WAF interference.',
 			],
 			[
 				'id'               => 'webcare_auto_stripe_webhook',

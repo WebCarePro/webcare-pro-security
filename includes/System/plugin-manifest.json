@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T13:06:12.788Z",
+  "generated_at": "2026-12-03T13:26:52.052Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -544,8 +544,8 @@
       "size": 94993
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "91ce4fa56852f8e912a35327881ac7c0cc2f76dd99f06aa4ce59f27fe921f6b2",
-      "size": 35009
+      "sha256": "f33ea8aeb8001ddce1f1c3e170a85ccf03ded4ae9f0fc0f442491d64c1ec6a1f",
+      "size": 35583
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "ebee82044bfbb06014f412535a481e40abafa876329fc47f1a4274a5a2e9fc4e",
@@ -608,8 +608,8 @@
       "size": 43157
     },
     "includes/Firewall/Core/CommerceSessionGuard.php": {
-      "sha256": "399be7be3856a85e8386c1ea30acf9929c7f1061326c836c4453baf2c387838a",
-      "size": 53718
+      "sha256": "34bb4bfbe15232716992af9e36eed865aa593cc052b3336ee89b15cf72e77601",
+      "size": 87895
     },
     "includes/Firewall/Core/CommerceVelocityGuard.php": {
       "sha256": "599a10355693e6f35de57944a652144aa38de08d9605c79572e644d961804f7c",
@@ -708,8 +708,8 @@
       "size": 34742
     },
     "includes/Firewall/Evaluators/CommerceAndUploadEvaluator.php": {
-      "sha256": "24f22deea2811deb94c6a4cc006dc828182c53e8429871f24d6d5b9463998aa5",
-      "size": 11642
+      "sha256": "19e6513396e78fefebcc85eab80a3613b134e379299239d933ff37e482bd7023",
+      "size": 11829
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
       "sha256": "300348354b9629ec87a5cd56837ca0278612ea0fa403db7234998dc146373f5a",
@@ -768,8 +768,8 @@
       "size": 42686
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "231b2d230649e74c7894980f2d3447671926be85f693a7e27dc8d13fb28e0488",
-      "size": 179174
+      "sha256": "d347190b8cb2b6e426c9dce5cbfc0c19cfdf5db55c8b1146ecff8a8fdec7c98d",
+      "size": 179608
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "19a85d9cc61b40f10353df9a7243777d1879671c1f192292e55098c69f55abd0",

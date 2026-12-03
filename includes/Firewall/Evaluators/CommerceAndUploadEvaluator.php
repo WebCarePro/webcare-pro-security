@@ -182,8 +182,11 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
         $is_dedicated_webhook_uri = (
             str_contains($req_uri_lower, 'wc-api=')
             || str_contains($req_uri_lower, '/wc-api/')
+            || str_contains($req_uri_lower, '/wp-json/wcpay')
             || str_contains($req_uri_lower, '/wp-json/wc-stripe')
             || str_contains($req_uri_lower, '/wp-json/stripe')
+            || str_contains($req_uri_lower, '/wp-json/ppcp')
+            || str_contains($req_uri_lower, '/wp-json/wc-ppcp')
             || str_contains($req_uri_lower, '/wp-json/paypal')
             || str_contains($req_uri_lower, '/wp-json/woocommerce')
             || str_contains($req_uri_lower, 'webhook')

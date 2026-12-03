@@ -35,14 +35,44 @@ class CommerceSessionGuard {
         'wc_paypal',
         'wc_gateway_woopayments',
         'wc_woopayments',
+        'wcpay',
+        'woocommerce_payments',
+        'wc_gateway_klarna_payments',
+        'klarna_payments',
+        'kco',
+        'wc_gateway_kco',
+        'wc_gateway_afterpay',
+        'afterpay',
+        'wc_gateway_clearpay',
+        'clearpay',
+        'wc_gateway_sezzle',
+        'sezzle',
+        'wc_gateway_affirm',
+        'affirm',
         'wc_gateway_square',
         'wc_square',
         'wc_gateway_mollie',
         'mollie_return',
-        'wc_gateway_klarna_payments',
-        'wc_gateway_afterpay',
+        'mollie_wc_gateway_ideal',
+        'mollie_wc_gateway_creditcard',
+        'mollie_wc_gateway_applepay',
+        'mollie_wc_gateway_paypal',
+        'mollie_wc_gateway_klarna',
         'wc_gateway_authorize_net_cim',
+        'authorize_net_cim_credit_card',
+        'wc_authorize_net_cim',
         'wc_gateway_braintree_credit_card',
+        'wc_gateway_braintree_paypal',
+        'braintree_credit_card',
+        'wc_gateway_payoneer',
+        'payoneer_checkout',
+        'payoneer-hosted-payment',
+        'wc_gateway_razorpay',
+        'razorpay',
+        'rzp_wc_webhook',
+        'wc_gateway_sslcommerz',
+        'sslcommerz',
+        'wc_sslcommerz',
         'woocommerce_api',
     ];
 
@@ -52,6 +82,18 @@ class CommerceSessionGuard {
      * @var array<string, bool>
      */
     private static array $wc_session_cache = [];
+
+    /**
+     * Request-scoped cache for dynamically discovered WooCommerce page paths and endpoints.
+     *
+     * @var array{page_paths: list<string>, endpoint_vars: list<string>}|null
+     */
+    private static ?array $wc_dynamic_routes_cache = null;
+
+    /**
+     * Guard ensuring discovery invalidation hooks are registered once per PHP process.
+     */
+    private static bool $discovery_hooks_registered = false;
 
     /**
      * Official Stripe Webhook IP Addresses
@@ -464,17 +506,276 @@ class CommerceSessionGuard {
         }
 
         // Canonical gateway sub-plugins still verify that their corresponding extension is active unless core PayPal/API
-        if (in_array($gw_lc, ['wc_gateway_stripe', 'wc_stripe', 'wc_stripe_oauth'], true)) {
-            return defined('WC_STRIPE_VERSION') || class_exists('WC_Stripe', false) || self::has_active_plugin_matching(['stripe']);
-        }
-        if (in_array($gw_lc, ['wc_gateway_mollie', 'mollie_return'], true)) {
-            return self::has_active_plugin_matching(['mollie']);
-        }
-        if (in_array($gw_lc, ['wc_gateway_square', 'wc_square'], true)) {
-            return class_exists('WC_Square', false) || self::has_active_plugin_matching(['square']);
+        $gateway_plugin_needles = [
+            'stripe'       => ['wc_gateway_stripe', 'wc_stripe', 'wc_stripe_oauth'],
+            'wcpay'        => ['wc_gateway_woopayments', 'wc_woopayments', 'wcpay', 'woocommerce_payments'],
+            'klarna'       => ['wc_gateway_klarna_payments', 'klarna_payments', 'kco', 'wc_gateway_kco'],
+            'afterpay'     => ['wc_gateway_afterpay', 'afterpay', 'wc_gateway_clearpay', 'clearpay'],
+            'sezzle'       => ['wc_gateway_sezzle', 'sezzle'],
+            'affirm'       => ['wc_gateway_affirm', 'affirm'],
+            'square'       => ['wc_gateway_square', 'wc_square'],
+            'mollie'       => ['wc_gateway_mollie', 'mollie_return', 'mollie_wc_gateway_ideal', 'mollie_wc_gateway_creditcard', 'mollie_wc_gateway_applepay', 'mollie_wc_gateway_paypal', 'mollie_wc_gateway_klarna'],
+            'authorize'    => ['wc_gateway_authorize_net_cim', 'authorize_net_cim_credit_card', 'wc_authorize_net_cim'],
+            'braintree'    => ['wc_gateway_braintree_credit_card', 'wc_gateway_braintree_paypal', 'braintree_credit_card'],
+            'payoneer'     => ['wc_gateway_payoneer', 'payoneer_checkout', 'payoneer-hosted-payment'],
+            'razorpay'     => ['wc_gateway_razorpay', 'razorpay', 'rzp_wc_webhook'],
+            'sslcommerz'   => ['wc_gateway_sslcommerz', 'sslcommerz', 'wc_sslcommerz'],
+        ];
+
+        $gateway_detection_map = [
+            'stripe'     => ['needles' => ['stripe'], 'consts' => ['WC_STRIPE_VERSION'], 'classes' => ['WC_Stripe']],
+            'wcpay'      => ['needles' => ['woocommerce-payments', 'woopayments'], 'consts' => ['WCPAY_VERSION_NUMBER'], 'classes' => ['WC_Payments']],
+            'klarna'     => ['needles' => ['klarna'], 'consts' => ['WC_KLARNA_PAYMENTS_VERSION', 'KCO_WC_VERSION'], 'classes' => []],
+            'afterpay'   => ['needles' => ['afterpay', 'clearpay'], 'consts' => [], 'classes' => ['WC_Gateway_Afterpay', 'WC_Gateway_Clearpay']],
+            'sezzle'     => ['needles' => ['sezzle'], 'consts' => [], 'classes' => ['WC_Gateway_Sezzle']],
+            'affirm'     => ['needles' => ['affirm'], 'consts' => [], 'classes' => ['WC_Gateway_Affirm']],
+            'square'     => ['needles' => ['square'], 'consts' => [], 'classes' => ['WC_Square']],
+            'mollie'     => ['needles' => ['mollie'], 'consts' => [], 'classes' => []],
+            'authorize'  => ['needles' => ['authorize-net', 'authorizenet'], 'consts' => [], 'classes' => ['WC_Authorize_Net_CIM']],
+            'braintree'  => ['needles' => ['braintree'], 'consts' => [], 'classes' => ['WC_Braintree']],
+            'payoneer'   => ['needles' => ['payoneer'], 'consts' => [], 'classes' => []],
+            'razorpay'   => ['needles' => ['razorpay'], 'consts' => [], 'classes' => ['WC_Razorpay']],
+            'sslcommerz' => ['needles' => ['sslcommerz'], 'consts' => [], 'classes' => []],
+        ];
+
+        foreach ($gateway_plugin_needles as $family => $ids) {
+            if (in_array($gw_lc, $ids, true)) {
+                $det = $gateway_detection_map[$family];
+                foreach ($det['consts'] as $c) {
+                    if (defined($c)) {
+                        return true;
+                    }
+                }
+                foreach ($det['classes'] as $cl) {
+                    if (class_exists($cl, false)) {
+                        return true;
+                    }
+                }
+                return self::has_active_plugin_matching($det['needles']);
+            }
         }
 
         return true;
+    }
+
+    /**
+     * Collect lowercase active theme stylesheet and parent template identifiers.
+     *
+     * @return list<string>
+     */
+    private static function get_active_theme_identifiers(): array {
+        if (!function_exists('get_option')) {
+            return [];
+        }
+        $themes = [];
+        foreach (['stylesheet', 'template'] as $opt) {
+            $val = get_option($opt, '');
+            if (is_string($val) && $val !== '') {
+                $themes[] = strtolower(trim($val));
+            }
+        }
+        return array_values(array_unique($themes));
+    }
+
+    /**
+     * Verify whether at least one needle matches the active theme or parent theme slug.
+     *
+     * @param list<string> $needles
+     */
+    private static function has_active_theme_matching(array $needles): bool {
+        $themes = self::get_active_theme_identifiers();
+        foreach ($themes as $theme) {
+            foreach ($needles as $needle) {
+                if (str_contains($theme, $needle)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Reset cached dynamic WooCommerce page paths and endpoint query vars.
+     */
+    public static function reset_wc_discovery_cache(): void {
+        self::$wc_dynamic_routes_cache = null;
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+            FastLocalStore::delete('wc_discovery', 'routes');
+        }
+    }
+
+    /**
+     * Register WooCommerce page-option and page-save cache invalidation hooks once per process.
+     */
+    public static function register_wc_discovery_invalidation_hooks(): void {
+        if (self::$discovery_hooks_registered || !function_exists('add_action')) {
+            return;
+        }
+        self::$discovery_hooks_registered = true;
+        $invalidate = static function (): void {
+            self::reset_wc_discovery_cache();
+        };
+        foreach ([
+            'update_option_woocommerce_shop_page_id',
+            'update_option_woocommerce_cart_page_id',
+            'update_option_woocommerce_checkout_page_id',
+            'update_option_woocommerce_myaccount_page_id',
+            'update_option_woocommerce_terms_page_id',
+            'save_post_page',
+        ] as $hook_name) {
+            add_action($hook_name, $invalidate, 20, 0);
+        }
+    }
+
+    /**
+     * Dynamically resolve live WooCommerce page paths (including custom localized slugs and
+     * WPML/Polylang translations) plus registered WooCommerce query endpoints.
+     *
+     * @return array{page_paths: list<string>, endpoint_vars: list<string>}
+     */
+    public static function get_dynamic_wc_discovery_map(): array {
+        if (self::$wc_dynamic_routes_cache !== null) {
+            return self::$wc_dynamic_routes_cache;
+        }
+
+        self::register_wc_discovery_invalidation_hooks();
+
+        if (!self::is_woocommerce_active()) {
+            return ['page_paths' => [], 'endpoint_vars' => []];
+        }
+
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+            $cached = FastLocalStore::get('wc_discovery', 'routes', null);
+            if (is_array($cached) && isset($cached['page_paths'], $cached['endpoint_vars']) && is_array($cached['page_paths']) && is_array($cached['endpoint_vars'])) {
+                self::$wc_dynamic_routes_cache = $cached;
+                return $cached;
+            }
+        }
+
+        $page_paths = [];
+        $add_page_id_path = static function (int $pid) use (&$page_paths): void {
+            if ($pid <= 0) {
+                return;
+            }
+            $url = function_exists('get_permalink') ? get_permalink($pid) : '';
+            if (!is_string($url) || $url === '') {
+                $uri = function_exists('get_page_uri') ? get_page_uri($pid) : '';
+                if (is_string($uri) && $uri !== '') {
+                    $url = '/' . ltrim($uri, '/');
+                }
+            }
+            if (!is_string($url) || $url === '') {
+                return;
+            }
+            $raw_p = (string) (wp_parse_url($url, PHP_URL_PATH) ?? '');
+            $norm_p = strtolower('/' . trim($raw_p, '/'));
+            if ($norm_p !== '/' && $norm_p !== '') {
+                $page_paths[$norm_p] = true;
+            }
+        };
+
+        $resolved_any_page_api = false;
+        foreach (['shop', 'cart', 'checkout', 'myaccount', 'terms'] as $page_type) {
+            $pid = 0;
+            if (function_exists('wc_get_page_id')) {
+                $resolved_any_page_api = true;
+                $pid = (int) wc_get_page_id($page_type);
+            } elseif (function_exists('get_option')) {
+                $pid = (int) get_option("woocommerce_{$page_type}_page_id", 0);
+            }
+            if ($pid > 0) {
+                $add_page_id_path($pid);
+
+                // WPML active translations
+                if (function_exists('apply_filters') && function_exists('has_filter') && has_filter('wpml_object_id')) {
+                    $langs = apply_filters('wpml_active_languages', null);
+                    if (is_array($langs)) {
+                        foreach (array_keys($langs) as $lang_code) {
+                            $tr_id = (int) apply_filters('wpml_object_id', $pid, 'page', false, $lang_code);
+                            if ($tr_id > 0 && $tr_id !== $pid) {
+                                $add_page_id_path($tr_id);
+                            }
+                        }
+                    }
+                }
+
+                // Polylang active translations
+                if (function_exists('pll_get_post_translations')) {
+                    $pll_ids = pll_get_post_translations($pid);
+                    if (is_array($pll_ids)) {
+                        foreach ($pll_ids as $tr_id) {
+                            $tr_int = (int) $tr_id;
+                            if ($tr_int > 0 && $tr_int !== $pid) {
+                                $add_page_id_path($tr_int);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        $endpoint_vars = [
+            'order-pay',
+            'order-received',
+            'orders',
+            'view-order',
+            'downloads',
+            'edit-account',
+            'edit-address',
+            'payment-methods',
+            'add-payment-method',
+            'delete-payment-method',
+            'set-default-payment-method',
+            'lost-password',
+            'customer-logout',
+            'subscriptions',
+            'view-subscription',
+        ];
+        if (function_exists('WC') && is_object(WC()) && isset(WC()->query) && is_object(WC()->query) && method_exists(WC()->query, 'get_query_vars')) {
+            $qvars = WC()->query->get_query_vars();
+            if (is_array($qvars)) {
+                foreach ($qvars as $k => $v) {
+                    $slug = is_string($v) && $v !== '' ? strtolower(trim($v)) : (is_string($k) ? strtolower(trim($k)) : '');
+                    if ($slug !== '' && preg_match('/^[a-z0-9_-]{2,48}$/', $slug) === 1) {
+                        $endpoint_vars[] = $slug;
+                    }
+                }
+            }
+        } elseif (function_exists('get_option')) {
+            foreach ([
+                'woocommerce_checkout_pay_endpoint',
+                'woocommerce_checkout_order_received_endpoint',
+                'woocommerce_myaccount_orders_endpoint',
+                'woocommerce_myaccount_view_order_endpoint',
+                'woocommerce_myaccount_downloads_endpoint',
+                'woocommerce_myaccount_edit_account_endpoint',
+                'woocommerce_myaccount_edit_address_endpoint',
+                'woocommerce_myaccount_payment_methods_endpoint',
+                'woocommerce_myaccount_lost_password_endpoint',
+                'woocommerce_myaccount_customer_logout_endpoint',
+                'woocommerce_myaccount_add_payment_method_endpoint',
+            ] as $ep_opt) {
+                $ep_val = get_option($ep_opt, '');
+                if (is_string($ep_val) && $ep_val !== '' && preg_match('/^[a-z0-9_-]{2,48}$/i', $ep_val) === 1) {
+                    $endpoint_vars[] = strtolower(trim($ep_val));
+                }
+            }
+        }
+
+        $result = [
+            'page_paths'    => array_keys($page_paths),
+            'endpoint_vars' => array_values(array_unique($endpoint_vars)),
+        ];
+
+        // Persist in FastLocalStore only when page resolution functions existed or paths were found
+        if ($resolved_any_page_api || function_exists('get_permalink') || !empty($result['page_paths'])) {
+            if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+                FastLocalStore::set('wc_discovery', 'routes', $result, 600);
+            }
+            self::$wc_dynamic_routes_cache = $result;
+        }
+
+        return $result;
     }
 
     /**
@@ -566,21 +867,91 @@ class CommerceSessionGuard {
             return false;
         }
 
+        $is_shopper_or_admin = static fn(): bool => self::has_active_shopper_session()
+            || (function_exists('current_user_can') && (current_user_can('manage_woocommerce') || current_user_can('manage_options')));
+        $is_store_admin = static fn(): bool => function_exists('is_user_logged_in')
+            && is_user_logged_in()
+            && function_exists('current_user_can')
+            && (current_user_can('manage_woocommerce') || current_user_can('manage_options') || current_user_can('view_woocommerce_reports'));
+
         $integrations = [
             [
-                'namespace_prefixes' => ['wc/store', 'wc/v3', 'wc/v2'],
+                'namespace_prefixes' => ['wc/store'],
+                'active'             => static function () use ($parsed_path, $is_shopper_or_admin): bool {
+                    if (!self::is_woocommerce_active()) {
+                        return false;
+                    }
+                    if (preg_match('#^/wp-json/wc/store(?:/v\d+)?/batch/?$#', $parsed_path) === 1) {
+                        return $is_shopper_or_admin();
+                    }
+                    return true;
+                },
+                'pattern'            => '#^/wp-json/wc/store(?:/v\d+)?/(?:cart(?:/(?:items(?:/[a-z0-9_-]+)?|add-item|remove-item|update-item|coupons(?:/[a-z0-9_%-]+)?|apply-coupon|remove-coupon|select-shipping-rate|update-customer))?|checkout(?:/\d+)?|products(?:/(?:attributes(?:/\d+(?:/terms)?)?|categories(?:/\d+)?|collection-data|reviews|\d+))?|batch)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['wc/v3', 'wc/v2'],
                 'active'             => static fn(): bool => self::is_woocommerce_active(),
-                'pattern'            => '#^/wp-json/(?:wc/store(?:/v\d+)?/(?:cart(?:/(?:items(?:/[a-z0-9_-]+)?|add-item|remove-item|update-item|coupons(?:/[a-z0-9_%-]+)?|apply-coupon|remove-coupon|select-shipping-rate|update-customer))?|checkout(?:/\d+)?|products(?:/(?:attributes(?:/\d+(?:/terms)?)?|categories(?:/\d+)?|collection-data|reviews|\d+))?|batch)|wc/v[23]/(?:orders(?:/\d+(?:/(?:notes|refunds|actions/[a-z0-9_-]+))?)?|products(?:/(?:attributes|categories|tags|shipping_classes|\d+(?:/variations)?))?|customers(?:/\d+(?:/downloads)?)?|coupons(?:/\d+)?|payment_gateways(?:/[a-z0-9_-]+)?|webhooks(?:/\d+)?|batch|settings(?:/[a-z0-9_-]+(?:/[a-z0-9_-]+)?)?|shipping/zones(?:/\d+/(?:locations|methods))?|tax_classes|taxes(?:/\d+)?|reports(?:/[a-z0-9_-]+)?|system_status))/?$#',
+                'pattern'            => '#^/wp-json/wc/v[23]/(?:orders(?:/\d+(?:/(?:notes|refunds|actions/[a-z0-9_-]+))?)?|products(?:/(?:attributes|categories|tags|shipping_classes|\d+(?:/variations)?))?|customers(?:/\d+(?:/downloads)?)?|coupons(?:/\d+)?|payment_gateways(?:/[a-z0-9_-]+)?|webhooks(?:/\d+)?|batch|settings(?:/[a-z0-9_-]+(?:/[a-z0-9_-]+)?)?|shipping/zones(?:/\d+/(?:locations|methods))?|tax_classes|taxes(?:/\d+)?|reports(?:/[a-z0-9_-]+)?|system_status|subscriptions(?:/\d+)?|bookings(?:/\d+)?|payments(?:/[a-z0-9_-]+)*)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['wc-analytics', 'wc-admin'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && $is_store_admin(),
+                'pattern'            => '#^/wp-json/(?:wc-analytics|wc-admin)/(?:[a-z0-9_/-]+)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['wc-bookings'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && (class_exists('WC_Bookings', false) || self::has_active_plugin_matching(['woocommerce-bookings'])),
+                'pattern'            => '#^/wp-json/wc-bookings/(?:v\d+/)?(?:products|resources|slots|bookings)(?:/[a-z0-9_-]+)*/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['wc-subscriptions'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && (class_exists('WC_Subscriptions', false) || self::has_active_plugin_matching(['woocommerce-subscriptions'])),
+                'pattern'            => '#^/wp-json/wc-subscriptions/(?:v\d+/)?(?:subscriptions|statuses)(?:/[a-z0-9_-]+)*/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['automatewoo'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && (class_exists('AutomateWoo', false) || self::has_active_plugin_matching(['automatewoo'])),
+                'pattern'            => '#^/wp-json/automatewoo/(?:v\d+/)?(?:workflows|logs|guests|carts|customers|conversion)(?:/[a-z0-9_-]+)*/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['mailchimp-for-woocommerce'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && (class_exists('MailChimp_WooCommerce', false) || self::has_active_plugin_matching(['mailchimp-for-woocommerce'])),
+                'pattern'            => '#^/wp-json/mailchimp-for-woocommerce/(?:v\d+/)?(?:sync|member|cart|webhook)(?:/[a-z0-9_-]+)*/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['klaviyo'],
+                'active'             => static fn(): bool => self::is_woocommerce_active() && (class_exists('WooCommerceKlaviyo', false) || self::has_active_plugin_matching(['klaviyo'])),
+                'pattern'            => '#^/wp-json/klaviyo/(?:v\d+/)?(?:products|orders|carts|webhook|disable)(?:/[a-z0-9_-]+)*/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['wcpay'],
+                'active'             => static fn(): bool => defined('WCPAY_VERSION_NUMBER') || class_exists('WC_Payments', false) || self::has_active_plugin_matching(['woocommerce-payments', 'woopayments']),
+                'pattern'            => '#^/wp-json/wcpay/(?:v\d+/)?(?:woopay|platform-checkout|upe|intent|webhook|shipping|checkout)(?:/[a-z0-9_-]+)*/?$#',
             ],
             [
                 'namespace_prefixes' => ['stripe', 'wc-stripe'],
                 'active'             => static fn(): bool => defined('WC_STRIPE_VERSION') || class_exists('WC_Stripe', false) || defined('STRIPE_WEBHOOK_SECRET') || self::has_active_plugin_matching(['stripe']),
-                'pattern'            => '#^/wp-json/(?:wc-)?stripe/(?:v\d+/)?(?:webhook|webhooks|payment-intent|setup-intent|checkout|source)/?$#',
+                'pattern'            => '#^/wp-json/(?:wc-)?stripe/(?:v\d+/)?(?:webhook|webhooks|payment-intent|setup-intent|checkout|source|express-checkout)/?$#',
             ],
             [
-                'namespace_prefixes' => ['paypal'],
+                'namespace_prefixes' => ['paypal', 'ppcp', 'wc-ppcp'],
                 'active'             => static fn(): bool => defined('WC_PAYPAL_VERSION') || self::has_active_plugin_matching(['paypal', 'ppcp']),
-                'pattern'            => '#^/wp-json/paypal/(?:v\d+/)?(?:webhook|ipn|checkout|order|orders(?:/\d+)?)/?$#',
+                'pattern'            => '#^/wp-json/(?:paypal|ppcp|wc-ppcp)/(?:v\d+/)?(?:webhook|ipn|checkout|order|orders(?:/\d+)?|create-order|approve-order|simulate-cart)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['klarna', 'kco'],
+                'active'             => static fn(): bool => defined('WC_KLARNA_PAYMENTS_VERSION') || defined('KCO_WC_VERSION') || self::has_active_plugin_matching(['klarna']),
+                'pattern'            => '#^/wp-json/(?:klarna|kco)/(?:v\d+/)?(?:webhook|push|order|session|express)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['afterpay', 'clearpay'],
+                'active'             => static fn(): bool => class_exists('WC_Gateway_Afterpay', false) || class_exists('WC_Gateway_Clearpay', false) || self::has_active_plugin_matching(['afterpay', 'clearpay']),
+                'pattern'            => '#^/wp-json/(?:afterpay|clearpay)/(?:v\d+/)?(?:webhook|express|checkout|order)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['sezzle', 'affirm', 'braintree', 'payoneer', 'razorpay', 'sslcommerz'],
+                'active'             => static fn(): bool => self::has_active_plugin_matching(['sezzle', 'affirm', 'braintree', 'payoneer', 'razorpay', 'sslcommerz']),
+                'pattern'            => '#^/wp-json/(?:sezzle|affirm|braintree|payoneer|razorpay|sslcommerz)/(?:v\d+/)?(?:webhook|webhooks|callback|ipn|checkout|order|payment)(?:/[a-z0-9_-]+)?/?$#',
             ],
             [
                 'namespace_prefixes' => ['mollie'],
@@ -590,7 +961,37 @@ class CommerceSessionGuard {
             [
                 'namespace_prefixes' => ['square'],
                 'active'             => static fn(): bool => class_exists('WC_Square', false) || self::has_active_plugin_matching(['square']),
-                'pattern'            => '#^/wp-json/square/(?:v\d+/)?(?:webhook|payment|token)/?$#',
+                'pattern'            => '#^/wp-json/square/(?:v\d+/)?(?:webhook|payment|token|digital-wallet)/?$#',
+            ],
+            // Checkout Builders, Funnels & Cart Drawers (active-gated + live WP_REST_Server check)
+            [
+                'namespace_prefixes' => ['cartflows'],
+                'active'             => static fn(): bool => defined('CARTFLOWS_VER') || self::has_active_plugin_matching(['cartflows']),
+                'pattern'            => '#^/wp-json/cartflows/(?:v\d+/)?(?:[a-z0-9_/-]+)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['funnelkit', 'woofunnels', 'fkcart'],
+                'active'             => static fn(): bool => defined('WFFN_VERSION') || self::has_active_plugin_matching(['funnel-builder', 'woofunnels', 'cart-for-woocommerce']),
+                'pattern'            => '#^/wp-json/(?:funnelkit|woofunnels|fkcart)/(?:v\d+/)?(?:[a-z0-9_/-]+)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['checkout-wc', 'cfw'],
+                'active'             => static fn(): bool => defined('CFW_VERSION') || self::has_active_plugin_matching(['checkout-for-woocommerce', 'checkoutwc']),
+                'pattern'            => '#^/wp-json/(?:checkout-wc|cfw)/(?:v\d+/)?(?:[a-z0-9_/-]+)/?$#',
+            ],
+            [
+                'namespace_prefixes' => ['fluid-checkout', 'flux-checkout', 'peachpay'],
+                'active'             => static fn(): bool => self::has_active_plugin_matching(['fluid-checkout', 'flux-checkout', 'peachpay']),
+                'pattern'            => '#^/wp-json/(?:fluid-checkout|flux-checkout|peachpay)/(?:v\d+/)?(?:[a-z0-9_/-]+)/?$#',
+            ],
+            // Search, Faceted Filters, Wishlists & Reviews (active-gated + live WP_REST_Server check)
+            [
+                'namespace_prefixes' => ['facetwp', 'yith', 'ti-wishlist', 'fibosearch', 'dgwt-wcas', 'judge-me', 'reviewsio', 'yotpo', 'trustpulse'],
+                'active'             => static fn(): bool => self::has_active_plugin_matching([
+                    'facetwp', 'yith', 'ti-woocommerce-wishlist', 'ajax-search-for-woocommerce',
+                    'judgeme', 'judge-me', 'reviews-io', 'yotpo', 'trustpulse',
+                ]),
+                'pattern'            => '#^/wp-json/(?:facetwp|yith|ti-wishlist|fibosearch|dgwt-wcas|judge-me|reviewsio|yotpo|trustpulse)/(?:v\d+/)?(?:[a-z0-9_/-]+)/?$#',
             ],
             [
                 'namespace_prefixes' => ['edd'],
@@ -690,6 +1091,159 @@ class CommerceSessionGuard {
     }
 
     /**
+     * Validate an `admin-ajax.php` action strictly against active commerce extensions,
+     * checkout builders, search/filter/wishlist plugins, and active shop themes/builders,
+     * PLUS live `has_action('wp_ajax_*' | 'wp_ajax_nopriv_*')` hook registration.
+     */
+    private static function is_active_commerce_admin_ajax(string $raw_action): bool {
+        $action = strtolower(trim($raw_action));
+        if ($action === '' || preg_match('/^[a-z0-9_-]{2,80}$/', $action) !== 1) {
+            return false;
+        }
+
+        // Hook must be actively registered in runtime WordPress
+        if (!function_exists('has_action') || (has_action('wp_ajax_' . $action) === false && has_action('wp_ajax_nopriv_' . $action) === false)) {
+            return false;
+        }
+
+        $action_specs = [
+            // WooCommerce core AJAX actions
+            [
+                'prefixes' => ['woocommerce_'],
+                'active'   => static fn(): bool => self::is_woocommerce_active(),
+            ],
+            // Checkout Builders, Funnels & Cart Drawers
+            [
+                'prefixes' => ['wcf_'],
+                'active'   => static fn(): bool => defined('CARTFLOWS_VER') || self::has_active_plugin_matching(['cartflows']),
+            ],
+            [
+                'prefixes' => ['wfacp_', 'wfocu_', 'fkcart_', 'wffn_'],
+                'active'   => static fn(): bool => defined('WFFN_VERSION') || self::has_active_plugin_matching(['funnel-builder', 'woofunnels', 'cart-for-woocommerce']),
+            ],
+            [
+                'prefixes' => ['cfw_'],
+                'active'   => static fn(): bool => defined('CFW_VERSION') || self::has_active_plugin_matching(['checkout-for-woocommerce', 'checkoutwc']),
+            ],
+            [
+                'prefixes' => ['fc_'],
+                'active'   => static fn(): bool => defined('FLUID_CHECKOUT_VERSION') || self::has_active_plugin_matching(['fluid-checkout']),
+            ],
+            [
+                'prefixes' => ['flux_', 'iconic_ws_'],
+                'active'   => static fn(): bool => self::has_active_plugin_matching(['flux-checkout', 'iconic-woo-flux-checkout']),
+            ],
+            [
+                'prefixes' => ['peachpay_'],
+                'active'   => static fn(): bool => self::has_active_plugin_matching(['peachpay']),
+            ],
+            // Search, Faceted Filters, Wishlists & Reviews
+            [
+                'prefixes' => ['dgwt_wcas_'],
+                'active'   => static fn(): bool => defined('DGWT_WCAS_VERSION') || self::has_active_plugin_matching(['ajax-search-for-woocommerce']),
+            ],
+            [
+                'prefixes' => ['facetwp_'],
+                'active'   => static fn(): bool => defined('FACETWP_VERSION') || self::has_active_plugin_matching(['facetwp']),
+            ],
+            [
+                'prefixes' => ['wpc_', 'flrt_'],
+                'active'   => static fn(): bool => defined('FLRT_PLUGIN_FILE') || self::has_active_plugin_matching(['filter-everything']),
+            ],
+            [
+                'prefixes' => ['woof_'],
+                'active'   => static fn(): bool => defined('WOOF_VERSION') || self::has_active_plugin_matching(['woocommerce-products-filter', 'husky']),
+            ],
+            [
+                'prefixes' => ['yith_wcwl_', 'yith_wcan_', 'add_to_wishlist', 'remove_from_wishlist', 'load_mobile_fragments'],
+                'active'   => static fn(): bool => self::has_active_plugin_matching(['yith-woocommerce']),
+            ],
+            [
+                'prefixes' => ['tinvwl_'],
+                'active'   => static fn(): bool => defined('TINVWL_FVERSION') || self::has_active_plugin_matching(['ti-woocommerce-wishlist']),
+            ],
+            [
+                'prefixes' => ['reviewsio_', 'judgeme_', 'yotpo_', 'trustpulse_'],
+                'active'   => static fn(): bool => self::has_active_plugin_matching(['reviews-io', 'judgeme', 'judge-me', 'yotpo', 'trustpulse']),
+            ],
+            // Shop Themes & Visual Builders (active-theme or active-builder-plugin gated)
+            [
+                'prefixes' => ['flatsome_', 'ux_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['flatsome']),
+            ],
+            [
+                'prefixes' => ['woodmart_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['woodmart']) || self::has_active_plugin_matching(['woodmart-core']),
+            ],
+            [
+                'prefixes' => ['astra_', 'ast_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['astra']) || self::has_active_plugin_matching(['astra-addon', 'astra-sites']),
+            ],
+            [
+                'prefixes' => ['blocksy_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['blocksy']) || self::has_active_plugin_matching(['blocksy-companion']),
+            ],
+            [
+                'prefixes' => ['kadence_', 'kt_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['kadence']) || self::has_active_plugin_matching(['kadence-']),
+            ],
+            [
+                'prefixes' => ['oceanwp_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['oceanwp']) || self::has_active_plugin_matching(['ocean-extra']),
+            ],
+            [
+                'prefixes' => ['porto_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['porto']) || self::has_active_plugin_matching(['porto-functionality']),
+            ],
+            [
+                'prefixes' => ['storefront_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['storefront']),
+            ],
+            [
+                'prefixes' => ['shoptimizer_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['shoptimizer']),
+            ],
+            [
+                'prefixes' => ['et_pb_', 'divi_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['divi']) || self::has_active_plugin_matching(['divi-builder']),
+            ],
+            [
+                'prefixes' => ['elementor_pro_', 'elementor_ajax'],
+                'active'   => static fn(): bool => defined('ELEMENTOR_PRO_VERSION') || self::has_active_plugin_matching(['elementor-pro', 'elementor']),
+            ],
+            [
+                'prefixes' => ['bricks_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['bricks']),
+            ],
+            [
+                'prefixes' => ['generate_', 'gp_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['generatepress']) || self::has_active_plugin_matching(['gp-premium']),
+            ],
+            [
+                'prefixes' => ['edubin_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['edubin']) || self::has_active_plugin_matching(['edubin-core']),
+            ],
+            [
+                'prefixes' => ['greenshift_', 'gspb_'],
+                'active'   => static fn(): bool => self::has_active_theme_matching(['greenshift']) || self::has_active_plugin_matching(['greenshift']),
+            ],
+        ];
+
+        foreach ($action_specs as $spec) {
+            if (!$spec['active']()) {
+                continue;
+            }
+            foreach ($spec['prefixes'] as $pfx) {
+                if ($action === $pfx || str_starts_with($action, $pfx)) {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
+    /**
      * Detect if the incoming URI or request belongs to legitimate E-Commerce, Cart,
      * Checkout, Customer Account, or Payment Gateway Webhook channels.
      *
@@ -732,42 +1286,125 @@ class CommerceSessionGuard {
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $merged_query = array_merge($parsed_query, is_array($_GET) ? $_GET : []);
 
+        $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
+
+        // 0. Verified admin-ajax.php commerce/builder/theme callbacks (active-gated + registered hook)
+        if ($parsed_path === '/wp-admin/admin-ajax.php') {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+            $ajax_action = (string) ($merged_query['action'] ?? ($_POST['action'] ?? ''));
+            return self::is_active_commerce_admin_ajax($ajax_action);
+        }
+
+        // Apple Pay / Stripe / WooPayments merchant domain verification file
+        if (
+            ($req_method === 'GET' || $req_method === 'HEAD')
+            && $parsed_path === '/.well-known/apple-developer-merchantid-domain-association'
+            && (self::is_woocommerce_active() || self::has_active_plugin_matching(['stripe', 'woocommerce-payments', 'square']))
+        ) {
+            return true;
+        }
+
+        // Dynamic WooCommerce Page & Endpoint Discovery (handles custom/localized slugs & WPML/Polylang)
+        $wc_discovery = self::get_dynamic_wc_discovery_map();
+        $matches_dynamic_wc_page = false;
+        $norm_parsed_trim = '/' . trim($parsed_path, '/');
+        foreach ($wc_discovery['page_paths'] as $dyn_path) {
+            if ($norm_parsed_trim === $dyn_path || str_starts_with($norm_parsed_trim, $dyn_path . '/')) {
+                $matches_dynamic_wc_page = true;
+                break;
+            }
+        }
+
         $is_storefront_or_root_path = (
             $parsed_path === '/'
             || $parsed_path === '/index.php'
+            || $matches_dynamic_wc_page
             || (bool) preg_match('#^/(?:shop|product|product-category|cart|checkout|my-account|order-received|member-account|membership-account|membership-checkout|register-membership|user-profile|my-profile|client-portal|donations|donate|give)(?:/|$)#', $parsed_path)
         );
 
-        $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
-
-        // 1. Direct E-Commerce AJAX & API parameters (strictly bound to canonical storefront/root paths & known handlers)
+        // 1. Direct E-Commerce AJAX & API parameters (strictly bound to storefront/root paths & active integrations)
         if ($is_storefront_or_root_path) {
-            if (!empty($merged_query['wc-ajax']) && is_string($merged_query['wc-ajax']) && self::is_woocommerce_active()) {
-                $wc_ajax = strtolower(trim($merged_query['wc-ajax']));
-                $canonical_wc_ajax = [
-                    'get_refreshed_fragments',
-                    'add_to_cart',
-                    'remove_from_cart',
-                    'apply_coupon',
-                    'remove_coupon',
-                    'update_shipping_method',
-                    'update_order_review',
-                    'checkout',
-                    'get_variation',
-                    'get_customer_location',
-                    'feature_product',
-                    'ajax_endpoint',
-                ];
+            if (self::is_woocommerce_active()) {
+                if (!empty($merged_query['wc-ajax']) && is_string($merged_query['wc-ajax'])) {
+                    $wc_ajax = strtolower(trim($merged_query['wc-ajax']));
+                    $canonical_wc_ajax = [
+                        'get_refreshed_fragments',
+                        'add_to_cart',
+                        'remove_from_cart',
+                        'apply_coupon',
+                        'remove_coupon',
+                        'update_shipping_method',
+                        'update_order_review',
+                        'checkout',
+                        'get_variation',
+                        'get_customer_location',
+                        'feature_product',
+                        'ajax_endpoint',
+                    ];
+                    if (
+                        preg_match('/^[a-z0-9_-]{2,48}$/', $wc_ajax) === 1
+                        && (
+                            in_array($wc_ajax, $canonical_wc_ajax, true)
+                            || (function_exists('has_action') && has_action('wc_ajax_' . $wc_ajax) !== false)
+                        )
+                    ) {
+                        return true;
+                    }
+                }
+
+                // Storefront cart/account/verification query triggers
                 if (
-                    preg_match('/^[a-z0-9_-]{2,48}$/', $wc_ajax) === 1
-                    && (
-                        in_array($wc_ajax, $canonical_wc_ajax, true)
-                        || (function_exists('has_action') && has_action('wc_ajax_' . $wc_ajax) !== false)
-                    )
+                    (!empty($merged_query['add-to-cart']) && is_scalar($merged_query['add-to-cart']) && preg_match('/^[a-z0-9_-]{1,32}$/i', (string) $merged_query['add-to-cart']) === 1)
+                    || (!empty($merged_query['remove_item']) && is_string($merged_query['remove_item']) && preg_match('/^[a-f0-9]{16,64}$/i', $merged_query['remove_item']) === 1)
+                    || (!empty($merged_query['undo_item']) && is_string($merged_query['undo_item']) && preg_match('/^[a-f0-9]{16,64}$/i', $merged_query['undo_item']) === 1)
+                    || isset($merged_query['wc_verify_email_key'])
+                    || isset($merged_query['wc_send_verification'])
                 ) {
                     return true;
                 }
+
+                // Dynamic WooCommerce query endpoints (order-pay, order-received, edit-account, subscriptions, etc.)
+                foreach ($wc_discovery['endpoint_vars'] as $ep_var) {
+                    if (array_key_exists($ep_var, $merged_query)) {
+                        return true;
+                    }
+                }
             }
+
+            // Read-only faceted filter / search / marketing & cart-recovery GET parameters on storefront paths
+            if ($req_method === 'GET' || $req_method === 'HEAD') {
+                if (
+                    (isset($merged_query['dgwt_wcas']) && self::has_active_plugin_matching(['ajax-search-for-woocommerce']))
+                    || (isset($merged_query['swoof']) && self::has_active_plugin_matching(['woocommerce-products-filter', 'husky']))
+                ) {
+                    return true;
+                }
+                if (self::has_active_plugin_matching(['facetwp'])) {
+                    foreach (array_keys($merged_query) as $qk) {
+                        if (is_string($qk) && str_starts_with($qk, 'fwp_')) {
+                            return true;
+                        }
+                    }
+                }
+                if (
+                    isset($merged_query['wcf-key'])
+                    && (defined('CARTFLOWS_VER') || self::has_active_plugin_matching(['cartflows']))
+                ) {
+                    return true;
+                }
+                if (self::is_woocommerce_active() || self::has_active_plugin_matching(['klaviyo', 'automatewoo', 'mailchimp', 'cartflows', 'affiliate-wp'])) {
+                    $marketing_keys = ['_kx', 'mc_cid', 'mc_eid', 'wcf_ac_token', 'aw_cart', 'klaviyo_cart', 'fbclid', 'gclid'];
+                    foreach (array_keys($merged_query) as $qk) {
+                        if (!is_string($qk)) {
+                            continue;
+                        }
+                        if (in_array($qk, $marketing_keys, true) || str_starts_with($qk, 'utm_')) {
+                            return true;
+                        }
+                    }
+                }
+            }
+
             if (!empty($merged_query['surecart_action']) && is_string($merged_query['surecart_action'])) {
                 $sc_action = strtolower(trim($merged_query['surecart_action']));
                 $has_surecart = defined('SURECART_PLUGIN_FILE') || class_exists('SureCart', false) || self::has_active_plugin_matching(['surecart']) || (function_exists('has_action') && has_action('surecart/' . $sc_action) !== false);
@@ -802,7 +1439,10 @@ class CommerceSessionGuard {
             return true;
         }
 
-        // 3. Typical Store, Cart, Checkout, Profile, and Member Portal URI slugs (leading segment anchored)
+        // 3. Dynamic & Canonical Store, Cart, Checkout, Profile, and Member Portal URI slugs (leading segment anchored)
+        if ($matches_dynamic_wc_page) {
+            return true;
+        }
         $store_slug_patterns = [
             '#^/shop(?:/|$)#i',
             '#^/product(?:/|$)#i',
@@ -842,8 +1482,12 @@ class CommerceSessionGuard {
             || str_starts_with($parsed_path, '/wp-json/mollie/')
             || str_starts_with($parsed_path, '/wp-json/square/')
             || str_starts_with($parsed_path, '/wp-json/surecart/')
+            || str_starts_with($parsed_path, '/wp-json/wcpay/')
             || str_starts_with($parsed_path, '/wp-json/stripe/')
             || str_starts_with($parsed_path, '/wp-json/wc-stripe/')
+            || str_starts_with($parsed_path, '/wp-json/ppcp/')
+            || str_starts_with($parsed_path, '/wp-json/wc-ppcp/')
+            || str_starts_with($parsed_path, '/wp-json/paypal/')
             || str_starts_with($parsed_path, '/wp-json/wc/');
 
         if ($is_recognized_webhook_path && ($is_verified_stripe_ip || $is_verified_paypal_ip)) {
