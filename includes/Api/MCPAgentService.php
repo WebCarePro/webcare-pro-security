@@ -3368,11 +3368,16 @@ class MCPAgentService {
 
         switch ($method) {
             case 'initialize':
+                $requested_version = sanitize_text_field((string) ($params['protocolVersion'] ?? ''));
+                $supported_versions = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
+                $negotiated_version = in_array($requested_version, $supported_versions, true)
+                    ? $requested_version
+                    : '2025-03-26';
                 return [
                     'jsonrpc' => '2.0',
                     'id'      => $id,
                     'result'  => [
-                        'protocolVersion' => '2024-11-05',
+                        'protocolVersion' => $negotiated_version,
                         'capabilities'    => [
                             'tools' => ['listChanged' => false],
                         ],

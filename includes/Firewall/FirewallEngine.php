@@ -4697,12 +4697,26 @@ class FirewallEngine {
             }
         }
 
-        // 3. Cryptographically verified WebCare MCP Bearer token requests (only on /mcp/rpc and /mcp/execute)
-        if (
-            in_array($route, ['/webcare-pro-security/v1/mcp/rpc', '/webcare-pro-security/v1/mcp/execute'], true)
-            && self::is_verified_mcp_bearer_request($request, $client_ip)
-        ) {
-            return $result;
+        // 3. WebCare MCP Streamable HTTP & OAuth 2.1 Protocol Routes
+        if (!empty($settings['mcp_enabled'])) {
+            if (in_array($route, [
+                '/webcare-pro-security/v1/mcp/oauth/register',
+                '/webcare-pro-security/v1/mcp/oauth/token',
+                '/webcare-pro-security/v1/mcp/oauth/revoke',
+            ], true)) {
+                return $result;
+            }
+            if ($route === '/webcare-pro-security/v1/mcp/rpc') {
+                // Allow verified Bearer/OAuth requests, OR allow unauthenticated Streamable HTTP initialize probes
+                // to reach McpController so it emits 401 + WWW-Authenticate resource_metadata for OAuth 2.1 discovery.
+                $auth_hdr = trim((string) $request->get_header('Authorization'));
+                if ($auth_hdr === '' || self::is_verified_mcp_bearer_request($request, $client_ip)) {
+                    return $result;
+                }
+            }
+            if ($route === '/webcare-pro-security/v1/mcp/execute' && self::is_verified_mcp_bearer_request($request, $client_ip)) {
+                return $result;
+            }
         }
 
         $custom_rest_raw = $settings['waf_guest_rest_custom_allowlist'] ?? '';

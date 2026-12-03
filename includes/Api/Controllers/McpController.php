@@ -28,9 +28,10 @@ final class McpController extends AbstractApiController {
         $mcp_permission = static function (\WP_REST_Request $request) {
             $mcp_enabled = (bool) \WebCareProScanner\System\SettingsManager::get('mcp_enabled', false);
             if (!$mcp_enabled) {
-                return false;
+                return new \WP_Error('mcp_disabled', __('WebCare Pro MCP Server is currently disabled.', 'webcare-pro-security'), ['status' => 403]);
             }
-            if (current_user_can('manage_options')) {
+            $auth_header = (string) $request->get_header('Authorization');
+            if ($auth_header === '' && current_user_can('manage_options')) {
                 return true;
             }
             $client_ip    = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
@@ -40,14 +41,26 @@ final class McpController extends AbstractApiController {
             }
 
             if (($verification['reason'] ?? '') === 'expired') {
-                return new \WP_Error('mcp_token_expired', __('MCP Bearer token has expired. Rotate the token in WP Admin.', 'webcare-pro-security'), ['status' => 401]);
+                return new \WP_Error('mcp_token_expired', __('MCP Bearer token has expired. Rotate the token or re-authorize via OAuth.', 'webcare-pro-security'), ['status' => 401]);
             }
 
             if (in_array(($verification['reason'] ?? ''), ['cidr_denied', 'invalid_cidr_configuration'], true)) {
                 return new \WP_Error('mcp_ip_denied', __('Client IP is not permitted by the MCP allowed CIDR configuration.', 'webcare-pro-security'), ['status' => 403]);
             }
 
-            return false;
+            if ($auth_header !== '') {
+                return new \WP_Error(
+                    'mcp_invalid_token',
+                    __('The supplied MCP Bearer or OAuth 2.1 access token is invalid.', 'webcare-pro-security'),
+                    ['status' => 401]
+                );
+            }
+
+            return new \WP_Error(
+                'mcp_unauthorized',
+                __('Authentication required. Present a valid OAuth 2.1 Bearer access token or WebCare Pro static MCP Bearer token.', 'webcare-pro-security'),
+                ['status' => 401]
+            );
         };
 
         $mcp_admin_only = static function (\WP_REST_Request $request) use ($permission) {
@@ -83,9 +96,76 @@ final class McpController extends AbstractApiController {
         ]);
 
         register_rest_route($namespace, '/mcp/rpc', [
-            'methods'             => 'POST',
+            'methods'             => ['POST', 'GET', 'DELETE'],
             'callback'            => [self::class, 'handle_mcp_json_rpc'],
             'permission_callback' => $mcp_permission,
+        ]);
+
+        // OAuth 2.1 + RFC 9728 / RFC 8414 / RFC 7591 Discovery, DCR & Token Endpoints
+        register_rest_route($namespace, '/mcp/oauth/protected-resource', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_oauth_protected_resource'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/metadata', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_oauth_metadata'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/.well-known/oauth-authorization-server', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_oauth_metadata'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/.well-known/openid-configuration', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_oauth_metadata'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/register', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'register_oauth_client'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/token', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'issue_oauth_token'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/revoke', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'revoke_oauth_token'],
+            'permission_callback' => '__return_true',
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/credentials', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_oauth_credentials'],
+            'permission_callback' => $mcp_admin_only,
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/credentials/reveal', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'reveal_oauth_credentials'],
+            'permission_callback' => $mcp_admin_only,
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/credentials/rotate', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'rotate_oauth_credentials'],
+            'permission_callback' => $mcp_admin_only,
+        ]);
+
+        register_rest_route($namespace, '/mcp/oauth/tokens/revoke-all', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'revoke_all_oauth_tokens'],
+            'permission_callback' => $mcp_admin_only,
         ]);
 
         register_rest_route($namespace, '/mcp/tools', [
@@ -308,23 +388,135 @@ final class McpController extends AbstractApiController {
     }
 
     public static function handle_mcp_json_rpc(\WP_REST_Request $request) {
+        $http_method = strtoupper((string) $request->get_method());
+        if ($http_method === 'GET') {
+            $resp = new \WP_REST_Response([
+                'error'   => 'sse_not_supported_on_get',
+                'message' => __('Server-initiated SSE streams are disabled on GET. Send JSON-RPC POST requests to this Streamable HTTP endpoint.', 'webcare-pro-security'),
+            ], 405);
+            $resp->header('Allow', 'POST, DELETE, OPTIONS');
+            return $resp;
+        }
+        if ($http_method === 'DELETE') {
+            return new \WP_REST_Response(['terminated' => true], 200);
+        }
+
         $params = $request->get_json_params() ?: [];
+        if (array_is_list($params) && !empty($params)) {
+            $batch_out = [];
+            foreach ($params as $item) {
+                if (!is_array($item)) {
+                    continue;
+                }
+                $rpc_item = self::dispatch_single_json_rpc($item);
+                if (array_key_exists('id', $item) && $item['id'] !== null) {
+                    $batch_out[] = $rpc_item;
+                }
+            }
+            if (empty($batch_out)) {
+                return new \WP_REST_Response(null, 202);
+            }
+            return self::with_mcp_session_header(new \WP_REST_Response($batch_out, 200), $request);
+        }
+
+        $rpc = self::dispatch_single_json_rpc($params);
+        if (!array_key_exists('id', $params) || $params['id'] === null) {
+            // Streamable HTTP notification acknowledgment (e.g., notifications/initialized)
+            return self::with_mcp_session_header(new \WP_REST_Response(null, 202), $request);
+        }
+
+        return self::with_mcp_session_header(new \WP_REST_Response($rpc, 200), $request);
+    }
+
+    /**
+     * Dispatch a single JSON-RPC 2.0 payload cleanly through mutating safety gate + MCPAgentService.
+     *
+     * @param array<string, mixed> $params
+     * @return array<string, mixed>
+     */
+    private static function dispatch_single_json_rpc(array $params): array {
         if (($params['method'] ?? '') === 'tools/call') {
-            $tool = sanitize_text_field($params['params']['name'] ?? '');
+            $tool = sanitize_text_field((string) ($params['params']['name'] ?? ''));
             $catalog_map = \WebCareProScanner\Api\MCPAgentService::get_registered_tool_map();
             if (isset($catalog_map[$tool]) && !empty($catalog_map[$tool]['isMutating'])) {
-                return rest_ensure_response([
+                return [
                     'jsonrpc' => '2.0',
                     'id'      => $params['id'] ?? null,
                     'error'   => [
                         'code'    => -32001,
                         'message' => __('Mutating administrative actions cannot be executed remotely via MCP. Please execute this action directly from the local WordPress Admin dashboard.', 'webcare-pro-security'),
                     ],
-                ]);
+                ];
             }
         }
-        $rpc    = \WebCareProScanner\Api\MCPAgentService::handle_json_rpc($params);
-        return rest_ensure_response($rpc);
+        return \WebCareProScanner\Api\MCPAgentService::handle_json_rpc($params);
+    }
+
+    /**
+     * Attach standard Streamable HTTP Mcp-Session-Id response header when initializing or echoing session.
+     */
+    private static function with_mcp_session_header(\WP_REST_Response $response, \WP_REST_Request $request): \WP_REST_Response {
+        $incoming_sid = sanitize_text_field((string) $request->get_header('Mcp-Session-Id'));
+        $session_id   = $incoming_sid !== '' ? substr($incoming_sid, 0, 128) : bin2hex(random_bytes(16));
+        $response->header('Mcp-Session-Id', $session_id);
+        return $response;
+    }
+
+    public static function get_oauth_protected_resource(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        if (!\WebCareProScanner\System\SettingsManager::get('mcp_enabled', false)) {
+            return new \WP_REST_Response(['error' => 'server_disabled'], 404);
+        }
+        return new \WP_REST_Response(\WebCareProScanner\Api\McpOAuthServer::get_protected_resource_metadata(), 200);
+    }
+
+    public static function get_oauth_metadata(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        if (!\WebCareProScanner\System\SettingsManager::get('mcp_enabled', false)) {
+            return new \WP_REST_Response(['error' => 'server_disabled'], 404);
+        }
+        return new \WP_REST_Response(\WebCareProScanner\Api\McpOAuthServer::get_authorization_server_metadata(), 200);
+    }
+
+    public static function register_oauth_client(\WP_REST_Request $request): \WP_REST_Response {
+        return \WebCareProScanner\Api\McpOAuthServer::handle_dcr_register($request);
+    }
+
+    public static function issue_oauth_token(\WP_REST_Request $request): \WP_REST_Response {
+        return \WebCareProScanner\Api\McpOAuthServer::handle_token_request($request);
+    }
+
+    public static function revoke_oauth_token(\WP_REST_Request $request): \WP_REST_Response {
+        return \WebCareProScanner\Api\McpOAuthServer::handle_revoke_request($request);
+    }
+
+    public static function get_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        return rest_ensure_response(\WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(false));
+    }
+
+    public static function reveal_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        return rest_ensure_response(\WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(true));
+    }
+
+    public static function rotate_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        \WebCareProScanner\Api\McpOAuthServer::get_or_create_builtin_client(true);
+        $summary            = \WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(true);
+        $summary['message'] = __('OAuth 2.1 Client ID & Secret rotated cleanly.', 'webcare-pro-security');
+        return rest_ensure_response($summary);
+    }
+
+    public static function revoke_all_oauth_tokens(\WP_REST_Request $request): \WP_REST_Response {
+        unset($request);
+        $revoked = \WebCareProScanner\Api\McpOAuthServer::revoke_all_tokens();
+        return rest_ensure_response([
+            'success' => true,
+            'revoked' => $revoked,
+            /* translators: %d: count of revoked OAuth sessions */
+            'message' => sprintf(__('Revoked %d active MCP OAuth session(s).', 'webcare-pro-security'), $revoked),
+        ]);
     }
 
     public static function get_mcp_staged_actions(\WP_REST_Request $request) {

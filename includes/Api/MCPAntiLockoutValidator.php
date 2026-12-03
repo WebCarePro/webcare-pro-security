@@ -44,17 +44,32 @@ class MCPAntiLockoutValidator {
             return ['allowed' => false, 'reason' => 'invalid_bearer'];
         }
 
-        $expected_token = SettingsManager::get('mcp_token', '');
-        if (!is_string($expected_token) || $expected_token === '' || !hash_equals($expected_token, $matches[1])) {
-            return ['allowed' => false, 'reason' => 'invalid_token'];
-        }
+        $presented_token = $matches[1];
+        $auth_meta       = ['auth_type' => 'static'];
 
-        $lifetime = self::validate_mcp_token_lifetime(
-            SettingsManager::get('mcp_token_ttl_days', 0),
-            SettingsManager::get('mcp_token_created_at', 0)
-        );
-        if (empty($lifetime['valid'])) {
-            return ['allowed' => false, 'reason' => (string) ($lifetime['reason'] ?? 'invalid_ttl')];
+        if (str_starts_with($presented_token, 'wcp_oauth_at_') && class_exists(McpOAuthServer::class)) {
+            $oauth_check = McpOAuthServer::verify_access_token($presented_token);
+            if (empty($oauth_check['allowed'])) {
+                return ['allowed' => false, 'reason' => (string) ($oauth_check['reason'] ?? 'invalid_token')];
+            }
+            $auth_meta = [
+                'auth_type' => 'oauth',
+                'user_id'   => (int) ($oauth_check['user_id'] ?? 0),
+                'client_id' => (string) ($oauth_check['client_id'] ?? ''),
+            ];
+        } else {
+            $expected_token = SettingsManager::get('mcp_token', '');
+            if (!is_string($expected_token) || $expected_token === '' || !hash_equals($expected_token, $presented_token)) {
+                return ['allowed' => false, 'reason' => 'invalid_token'];
+            }
+
+            $lifetime = self::validate_mcp_token_lifetime(
+                SettingsManager::get('mcp_token_ttl_days', 0),
+                SettingsManager::get('mcp_token_created_at', 0)
+            );
+            if (empty($lifetime['valid'])) {
+                return ['allowed' => false, 'reason' => (string) ($lifetime['reason'] ?? 'invalid_ttl')];
+            }
         }
 
         $raw_cidrs = SettingsManager::get('mcp_allowed_cidrs', '');
@@ -87,7 +102,7 @@ class MCPAntiLockoutValidator {
             }
         }
 
-        return ['allowed' => true, 'reason' => ''];
+        return array_merge(['allowed' => true, 'reason' => ''], $auth_meta);
     }
 
     /**

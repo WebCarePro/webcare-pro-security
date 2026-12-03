@@ -63,7 +63,12 @@ export const MCPAgentServiceCard = ({
   const [copiedType, setCopiedType] = useState<string | null>(null);
   const [testing, setTesting] = useState<boolean>(false);
   const [testResult, setTestResult] = useState<any>(null);
-  const [activeClientTab, setActiveClientTab] = useState<'claude' | 'antigravity' | 'cursor' | 'curl'>('claude');
+  const [activeClientTab, setActiveClientTab] = useState<'gemini' | 'claude' | 'antigravity' | 'cursor' | 'curl'>('gemini');
+  const [oauthInfo, setOauthInfo] = useState<any>(null);
+  const [showOauthSecret, setShowOauthSecret] = useState<boolean>(false);
+  const [revealedOauthSecret, setRevealedOauthSecret] = useState<string>('');
+  const [rotatingOauth, setRotatingOauth] = useState<boolean>(false);
+  const [revokingOauth, setRevokingOauth] = useState<boolean>(false);
 
   // Persona Preset State
   const [activePersona, setActivePersona] = useState<string>(settings?.mcp_persona_preset || 'guided');
@@ -194,12 +199,27 @@ export const MCPAgentServiceCard = ({
     }
   };
 
+  const fetchOauthCredentials = async () => {
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/mcp/oauth/credentials',
+        method: 'GET',
+      });
+      if (res?.success) {
+        setOauthInfo(res);
+      }
+    } catch (err) {
+      console.error('Failed to fetch MCP OAuth credentials:', err);
+    }
+  };
+
   useEffect(() => {
     fetchToolsCatalog();
     fetchAuditLogs();
     fetchToolMatrix();
     fetchStagedActions();
     fetchSnapshots();
+    fetchOauthCredentials();
   }, []);
 
   const handleApplyPersona = async (preset: 'observer' | 'guided' | 'safe_operator') => {
@@ -284,6 +304,101 @@ export const MCPAgentServiceCard = ({
     }
     if (tok) {
       copyToClipboard(tok, 'c1-token');
+    }
+  };
+
+  const handleRevealOauthSecret = async () => {
+    if (showOauthSecret) {
+      setShowOauthSecret(false);
+      return;
+    }
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/mcp/oauth/credentials/reveal',
+        method: 'POST',
+      });
+      if (res?.success && res?.client_secret) {
+        setRevealedOauthSecret(res.client_secret);
+        setOauthInfo(res);
+        setShowOauthSecret(true);
+      }
+    } catch (err) {
+      console.error('Failed to reveal OAuth Client Secret:', err);
+    }
+  };
+
+  const handleCopyOauthSecret = async () => {
+    let sec = revealedOauthSecret;
+    if (!sec) {
+      try {
+        const res = await apiRequest({
+          path: '/webcare-pro-security/v1/mcp/oauth/credentials/reveal',
+          method: 'POST',
+        });
+        if (res?.success && res?.client_secret) {
+          sec = res.client_secret;
+          setRevealedOauthSecret(sec);
+          setOauthInfo(res);
+        }
+      } catch (err) {
+        console.error(err);
+      }
+    }
+    if (sec) {
+      copyToClipboard(sec, 'c1-oauth-secret');
+    }
+  };
+
+  const handleRotateOauthCredentials = async () => {
+    const confirmed = await showConfirm({
+      title: 'Rotate OAuth 2.1 Client Credentials',
+      message: 'Rotating the pre-registered OAuth Client ID and Secret will require updating any manually configured AI connectors.',
+      confirmLabel: 'Rotate OAuth Credentials',
+      variant: 'danger',
+    });
+    if (!confirmed) return;
+    setRotatingOauth(true);
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/mcp/oauth/credentials/rotate',
+        method: 'POST',
+      });
+      if (res?.success) {
+        setOauthInfo(res);
+        if (res.client_secret) {
+          setRevealedOauthSecret(res.client_secret);
+          setShowOauthSecret(true);
+        }
+      }
+    } catch (err) {
+      console.error('Failed to rotate OAuth credentials:', err);
+    } finally {
+      setRotatingOauth(false);
+    }
+  };
+
+  const handleRevokeAllOauthSessions = async () => {
+    const confirmed = await showConfirm({
+      title: 'Revoke All OAuth Sessions',
+      message: 'Immediately invalidate all active OAuth 2.1 access and refresh tokens issued to Gemini, Claude, or ChatGPT connectors?',
+      confirmLabel: 'Revoke Sessions',
+      variant: 'warning',
+    });
+    if (!confirmed) return;
+    setRevokingOauth(true);
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/mcp/oauth/tokens/revoke-all',
+        method: 'POST',
+      });
+      if (res?.success) {
+        fetchOauthCredentials();
+        fetchAuditLogs();
+      }
+    } catch (err) {
+      console.error('Failed to revoke OAuth sessions:', err);
+    } finally {
+      setRevokingOauth(false);
     }
   };
 
@@ -557,6 +672,22 @@ export const MCPAgentServiceCard = ({
     2
   );
 
+  const oauthClientId = String(oauthInfo?.client_id || 'Loading...');
+  const oauthClientSecretDisplay = showOauthSecret && revealedOauthSecret ? revealedOauthSecret : String(oauthInfo?.client_secret || 'wcp_oauth_sec_••••••••');
+
+  const geminiDevModeSnippet = `# Option A (Recommended): Gemini Apps Developer Mode (gemini.google.com/devmode)
+# 1. MCP Server URL (Streamable HTTP + OAuth 2.1 DCR):
+${mcpRpcUrl}
+#    Leave Client ID / Client Secret empty for automatic Dynamic Client Registration (PKCE S256).
+#    If prompted in Additional settings -> Show more, use the WebCare OAuth 2.1 credentials:
+#    Client ID:     ${oauthClientId}
+#    Client Secret: ${showOauthSecret && revealedOauthSecret ? revealedOauthSecret : '<CLICK_REVEAL_IN_OAUTH_PANEL>'}
+
+# Option B: Gemini CLI (Static Bearer Token)
+gemini mcp add webcare-pro-security "${mcpRpcUrl}" \\
+  --transport http \\
+  --header "Authorization: Bearer ${tokenForSnippet}"`;
+
   const curlTestSnippet = `curl -X POST "${mcpRpcUrl}" \\
   -H "Authorization: Bearer ${tokenForSnippet}" \\
   -H "Content-Type: application/json" \\
@@ -564,6 +695,8 @@ export const MCPAgentServiceCard = ({
 
   const getActiveClientCode = () => {
     switch (activeClientTab) {
+      case 'gemini':
+        return geminiDevModeSnippet;
       case 'claude':
         return claudeDesktopConfig;
       case 'antigravity':
@@ -972,22 +1105,22 @@ export const MCPAgentServiceCard = ({
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
                 <div>
                   <h4 style={{ fontSize: '14.5px', fontWeight: 700, margin: 0, color: 'var(--webcare-text-main, #0f172a)' }}>
-                    1-Click Native JSON-RPC 2.0 Client Config
+                    1-Click Native JSON-RPC 2.0 &amp; OAuth 2.1 Client Config
                   </h4>
                   <span style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                    Connect Claude, Antigravity, or Cursor directly to <code style={{ fontSize: '11px' }}>/mcp/rpc</code> (legacy <code style={{ fontSize: '11px' }}>/mcp/execute</code> also active).
+                    Connect Gemini Developer Mode (OAuth 2.1 PKCE + DCR), Claude, Antigravity, or Cursor to <code style={{ fontSize: '11px' }}>/mcp/rpc</code>.
                   </span>
                 </div>
 
                 <div className="webcare-c1-tab-group">
-                  {(['claude', 'antigravity', 'cursor', 'curl'] as const).map((tab) => (
+                  {(['gemini', 'claude', 'antigravity', 'cursor', 'curl'] as const).map((tab) => (
                     <button
                       key={tab}
                       type="button"
                       onClick={() => setActiveClientTab(tab)}
                       className={`webcare-c1-tab-btn ${activeClientTab === tab ? 'is-active' : ''}`}
                     >
-                      {tab === 'claude' ? 'Claude' : tab === 'antigravity' ? 'Antigravity' : tab === 'cursor' ? 'Cursor' : 'cURL'}
+                      {tab === 'gemini' ? 'Gemini Dev Mode' : tab === 'claude' ? 'Claude' : tab === 'antigravity' ? 'Antigravity' : tab === 'cursor' ? 'Cursor' : 'cURL'}
                     </button>
                   ))}
                 </div>
@@ -1019,6 +1152,84 @@ export const MCPAgentServiceCard = ({
                   <span>{copiedType === 'c1-snippet' ? 'Copied!' : 'Copy'}</span>
                 </button>
               </div>
+
+              {activeClientTab === 'gemini' && (
+                <div className="webcare-firewall-section-group" style={{ marginTop: '12px', padding: '12px', borderRadius: '8px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '8px' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                      <strong style={{ fontSize: '12.5px', color: 'var(--webcare-text-main, #0f172a)' }}>
+                        OAuth 2.1 (PKCE S256 + RFC 9728 + DCR) Credentials
+                      </strong>
+                      <span className="webcare-badge-pill webcare-badge-clean">
+                        {oauthInfo ? `${oauthInfo.dcr_clients_count ?? 0} DCR Clients • ${oauthInfo.active_sessions_count ?? 0} Active Sessions` : 'OAuth 2.1 Ready'}
+                      </span>
+                    </div>
+                    <div style={{ display: 'flex', gap: '6px', flexWrap: 'wrap' }}>
+                      <button
+                        type="button"
+                        onClick={handleRotateOauthCredentials}
+                        disabled={rotatingOauth}
+                        className="webcare-c1-action-btn"
+                      >
+                        {rotatingOauth ? 'Rotating...' : 'Rotate OAuth Keys'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRevokeAllOauthSessions}
+                        disabled={revokingOauth}
+                        className="webcare-c1-btn-danger"
+                      >
+                        {revokingOauth ? 'Revoking...' : 'Revoke All Sessions'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '10px' }}>
+                    <div>
+                      <label className="webcare-c1-card-label">Pre-Registered OAuth Client ID</label>
+                      <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                        <input
+                          type="text"
+                          readOnly
+                          value={oauthClientId}
+                          onFocus={(e) => e.target.select()}
+                          className="webcare-c1-input-field"
+                          style={{ fontFamily: 'monospace', fontSize: '11.5px' }}
+                        />
+                        <button type="button" onClick={() => copyToClipboard(oauthClientId, 'c1-oauth-id')} className="webcare-c1-action-btn">
+                          {copiedType === 'c1-oauth-id' ? 'Copied!' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="webcare-c1-card-label">Pre-Registered OAuth Client Secret</label>
+                      <div style={{ display: 'flex', gap: '6px', marginTop: '4px' }}>
+                        <input
+                          type={showOauthSecret ? 'text' : 'password'}
+                          readOnly
+                          value={oauthClientSecretDisplay}
+                          onFocus={(e) => e.target.select()}
+                          className="webcare-c1-input-field"
+                          style={{ fontFamily: 'monospace', fontSize: '11.5px' }}
+                        />
+                        <button
+                          type="button"
+                          onClick={handleRevealOauthSecret}
+                          className="webcare-c1-action-btn"
+                          style={{ padding: '6px 10px' }}
+                          title={showOauthSecret ? 'Hide OAuth Secret' : 'Reveal OAuth Secret'}
+                        >
+                          {showOauthSecret ? <EyeOff size={13} /> : <Eye size={13} />}
+                        </button>
+                        <button type="button" onClick={handleCopyOauthSecret} className="webcare-c1-action-btn">
+                          {copiedType === 'c1-oauth-secret' ? 'Copied!' : 'Copy'}
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Dynamic Exposed Tools Matrix */}

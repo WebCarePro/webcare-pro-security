@@ -409,9 +409,13 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         // General commerce and membership checkout/cart routes must NEVER inherit candidate exemption.
         $is_strict_webhook_route = self::is_strict_payment_webhook_route($request_uri);
 
+        $is_mcp_oauth_surface = !empty($settings['mcp_enabled'])
+            && class_exists(\WebCareProScanner\Api\McpOAuthServer::class)
+            && \WebCareProScanner\Api\McpOAuthServer::is_mcp_or_oauth_request_path($request_uri);
+
         $is_webhook_exempt = $is_verified_webhook || ($is_webhook_candidate && $is_strict_webhook_route);
 
-        if (!empty($settings['waf_block_empty_post_ua_referer']) && $is_post && !$is_options && !$is_webhook_exempt) {
+        if (!empty($settings['waf_block_empty_post_ua_referer']) && $is_post && !$is_options && !$is_webhook_exempt && !$is_mcp_oauth_surface) {
             $is_commerce_safe = self::is_commerce_empty_ua_exempt($ctx, $settings, $request_uri);
             $is_form_safe = !empty($settings['waf_forms_safe_mode']) && CommerceSessionGuard::is_form_submission_request($request_uri);
 
@@ -439,7 +443,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             $raw_ua = trim($ctx->userAgent);
             if ($raw_ua === '') {
                 // Never break CORS preflight OPTIONS requests
-                if (!$is_options && !$is_webhook_exempt) {
+                if (!$is_options && !$is_webhook_exempt && !$is_mcp_oauth_surface) {
                     $is_loopback = in_array($client_ip, ['127.0.0.1', '::1'], true)
                         || ($client_ip === ($ctx->server['SERVER_ADDR'] ?? ''))
                         || FirewallEngine::is_server_origin_or_loopback($client_ip);

@@ -111,12 +111,19 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        // 1c. Exemption: Standard read-only public crawl metadata files (/robots.txt, /.well-known/security.txt)
+        // 1c. Exemption: Standard read-only public crawl metadata & active WebCare MCP/OAuth 2.1 surfaces
         $req_path_early = strtolower((string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri));
         if (
             in_array($ctx->method, ['GET', 'HEAD'], true)
             && empty($ctx->queryParams)
             && in_array($req_path_early, ['/robots.txt', '/.well-known/security.txt'], true)
+        ) {
+            return null;
+        }
+        if (
+            !empty($settings['mcp_enabled'])
+            && class_exists(\WebCareProScanner\Api\McpOAuthServer::class)
+            && \WebCareProScanner\Api\McpOAuthServer::is_mcp_or_oauth_request_path($ctx->uri)
         ) {
             return null;
         }

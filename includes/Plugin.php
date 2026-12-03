@@ -210,7 +210,17 @@ class Plugin {
         // 2. Custom WP-Cron Schedules (Always active across all request contexts so wp_reschedule_event never fails with invalid_schedule)
         \WebCareProScanner\System\Cron\CronControlCenter::register_filters();
 
-        // 3. REST API Routes (Loaded lazily only when WP REST API initializes)
+        // 3. REST API Routes & Path-Scoped MCP OAuth 2.1 Discovery (Zero-Waste route gating)
+        if (
+            $route_class === \WebCareProScanner\Contracts\RouteClass::RestApi
+            || (class_exists(\WebCareProScanner\Api\McpOAuthServer::class)
+                && \WebCareProScanner\Api\McpOAuthServer::is_mcp_or_oauth_request_path($req_uri_val))
+        ) {
+            if (class_exists(\WebCareProScanner\Api\McpOAuthServer::class)) {
+                \WebCareProScanner\Api\McpOAuthServer::init();
+            }
+        }
+
         add_action('rest_api_init', static function (): void {
             if (class_exists(\WebCareProScanner\Api\RestRouter::class)) {
                 \WebCareProScanner\Api\RestRouter::register();
