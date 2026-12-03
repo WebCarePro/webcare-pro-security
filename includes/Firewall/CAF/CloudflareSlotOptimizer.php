@@ -123,13 +123,37 @@ class CloudflareSlotOptimizer {
      * @return int Number of available slots for WebCare (0 to 4)
      */
     public function calculate_webcare_slot_budget(array $existing_rules, ?array $managed_rule_ids = null): int {
+        $raw_managed_ids = $managed_rule_ids;
+        if ($raw_managed_ids === null) {
+            $stored = get_option(self::OPTION_MANAGED_RULE_IDS, []);
+            $raw_managed_ids = is_array($stored) ? $stored : [];
+        }
+        $stored_visual = get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
+        $raw_visual_ids = is_array($stored_visual) ? $stored_visual : [];
+
+        $live_ids = array_values(array_filter(array_map(static fn($r) => (string) ($r['id'] ?? ''), $existing_rules)));
+        $active_managed_ids = array_values(array_intersect($raw_managed_ids, $live_ids));
+        $active_visual_ids  = array_values(array_intersect($raw_visual_ids, $live_ids));
+        $allow_casual_desc  = empty($raw_managed_ids);
+
         $non_webcare_rules = [];
 
         foreach ($existing_rules as $rule) {
             $rule_id = (string) ($rule['id'] ?? '');
             $desc = (string) ($rule['description'] ?? '');
 
-            if (!$this->is_webcare_rule_entry($rule_id, $desc, $managed_rule_ids)) {
+            $is_owned_visual = $this->is_visual_custom_rule_entry($rule_id, $desc, $active_visual_ids);
+            $is_owned_webcare = $this->is_webcare_rule_entry(
+                $rule_id,
+                $desc,
+                $active_managed_ids,
+                $active_visual_ids,
+                $allow_casual_desc
+            );
+
+            // Visual custom rules still occupy phase slots (they count against the 4-slot budget);
+            // only pure WebCare compound rules ($is_owned_webcare && !$is_owned_visual) are replaced.
+            if ($is_owned_visual || !$is_owned_webcare) {
                 $dedup_key = !empty($rule_id) ? $rule_id : $desc;
                 $non_webcare_rules[$dedup_key] = true;
             }
@@ -179,13 +203,21 @@ class CloudflareSlotOptimizer {
     }
 
     /**
+     * Check if a rule description strictly matches a canonical WebCare Master Compound Rule (Rule 1..4).
+     */
+    public function is_canonical_master_rule(string $description): bool {
+        return preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+[1-4]:/i', trim($description)) === 1;
+    }
+
+    /**
      * Check if a rule description indicates a WebCare-managed rule.
      *
      * @param string $description
      * @return bool
      */
     public function is_webcare_rule(string $description): bool {
-        return str_starts_with($description, self::WEBCARE_RULE_PREFIX)
+        return $this->is_canonical_master_rule($description)
+            || str_starts_with($description, self::WEBCARE_RULE_PREFIX)
             || str_starts_with($description, '[WebCare Pro:')
             || str_starts_with($description, self::WEBCARE_RULE_TAG)
             || str_starts_with($description, self::WEBCARE_LEGACY_TAG)
@@ -196,15 +228,28 @@ class CloudflareSlotOptimizer {
 
     /**
      * Check if a rule entry is genuinely owned and managed by WebCare.
-     * Enforces strict ID-based ownership when managed rule IDs are tracked,
-     * ensuring customer rules containing description prefixes are never clobbered.
+     * Enforces strict ID-based ownership when live managed rule IDs exist,
+     * while always recognizing canonical `[WebCare Pro] Rule 1..4:` / `[WebCare Pro Security] Rule 1..4:`
+     * rules when stored IDs are stale so sync self-heals cleanly without overwriting user-defined rules.
      *
      * @param string $rule_id
      * @param string $description
      * @param array<string>|null $managed_rule_ids
+     * @param array<string>|null $visual_rule_ids
+     * @param bool $allow_casual_desc
      * @return bool
      */
-    public function is_webcare_rule_entry(string $rule_id, string $description, ?array $managed_rule_ids = null): bool {
+    public function is_webcare_rule_entry(
+        string $rule_id,
+        string $description,
+        ?array $managed_rule_ids = null,
+        ?array $visual_rule_ids = null,
+        bool $allow_casual_desc = true
+    ): bool {
+        if ($this->is_canonical_master_rule($description)) {
+            return true;
+        }
+
         if ($managed_rule_ids === null) {
             $stored = get_option(self::OPTION_MANAGED_RULE_IDS, []);
             $managed_rule_ids = is_array($stored) ? $stored : [];
@@ -216,11 +261,11 @@ class CloudflareSlotOptimizer {
         }
 
         // Visual rules authored in WebCare Visual Studio
-        if ($this->is_visual_custom_rule_entry($rule_id, $description)) {
+        if ($this->is_visual_custom_rule_entry($rule_id, $description, $visual_rule_ids)) {
             return true;
         }
 
-        return $this->is_webcare_rule($description);
+        return $allow_casual_desc && $this->is_webcare_rule($description);
     }
 
     /**
@@ -374,6 +419,13 @@ class CloudflareSlotOptimizer {
         $visual_ids     = get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
         $visual_ids     = is_array($visual_ids) ? $visual_ids : [];
 
+        // Intersect stored IDs against live Cloudflare rule IDs so stale IDs from
+        // earlier syncs, DB restores, or ruleset updates never lock out self-healing.
+        $live_ids           = array_values(array_filter(array_map(static fn($r) => (string) ($r['id'] ?? ''), $existing_rules)));
+        $active_managed_ids = array_values(array_intersect($managed_ids, $live_ids));
+        $active_visual_ids  = array_values(array_intersect($visual_ids, $live_ids));
+        $allow_casual_desc  = empty($managed_ids);
+
         $visual_rules   = [];
         $user_rules     = [];
         $stale_webcare  = [];
@@ -382,9 +434,9 @@ class CloudflareSlotOptimizer {
             $rule_id = (string) ($rule['id'] ?? '');
             $desc    = (string) ($rule['description'] ?? '');
 
-            if ($this->is_visual_custom_rule_entry($rule_id, $desc, $visual_ids)) {
+            if ($this->is_visual_custom_rule_entry($rule_id, $desc, $active_visual_ids)) {
                 $visual_rules[] = $rule;
-            } elseif ($this->is_webcare_rule_entry($rule_id, $desc, $managed_ids)) {
+            } elseif ($this->is_webcare_rule_entry($rule_id, $desc, $active_managed_ids, $active_visual_ids, $allow_casual_desc)) {
                 $stale_webcare[] = $rule;
             } else {
                 $user_rules[] = $rule;
@@ -408,6 +460,9 @@ class CloudflareSlotOptimizer {
                     ['rules' => $cleaned_rules]
                 );
                 delete_option(self::OPTION_MANAGED_RULE_IDS);
+                if (empty($visual_rules)) {
+                    delete_option(self::OPTION_VISUAL_MANAGED_RULE_IDS);
+                }
             }
 
             return [
@@ -443,6 +498,28 @@ class CloudflareSlotOptimizer {
             $slot_budget,
             $included_patch_ids
         );
+
+        // Preserve existing Cloudflare rule IDs when updating matched WebCare Rule 1..4 slots
+        if (!empty($stale_webcare)) {
+            $stale_ids_by_slot = [];
+            foreach ($stale_webcare as $existing_wc) {
+                $ex_id   = (string) ($existing_wc['id'] ?? '');
+                $ex_desc = (string) ($existing_wc['description'] ?? '');
+                if ($ex_id !== '' && preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+([1-4]):/i', trim($ex_desc), $sm)) {
+                    $stale_ids_by_slot[(int) $sm[1]] = $ex_id;
+                }
+            }
+            foreach ($webcare_rules as &$wc_rule) {
+                $wc_desc = (string) ($wc_rule['description'] ?? '');
+                if (preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+([1-4]):/i', trim($wc_desc), $sm)) {
+                    $slot_num = (int) $sm[1];
+                    if (isset($stale_ids_by_slot[$slot_num])) {
+                        $wc_rule['id'] = $stale_ids_by_slot[$slot_num];
+                    }
+                }
+            }
+            unset($wc_rule);
+        }
 
         // 6. Merge rules with strict Cloudflare `skip` semantics and owner precedence (Finding 1.2):
         // True Owner Rule Precedence:
@@ -506,9 +583,13 @@ class CloudflareSlotOptimizer {
             }
             if (!empty($new_managed_ids)) {
                 update_option(self::OPTION_MANAGED_RULE_IDS, $new_managed_ids, false);
+            } else {
+                delete_option(self::OPTION_MANAGED_RULE_IDS);
             }
             if (!empty($new_visual_ids)) {
                 update_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, $new_visual_ids, false);
+            } else {
+                delete_option(self::OPTION_VISUAL_MANAGED_RULE_IDS);
             }
 
             update_option('webcareproscan_caf_last_cf_slot_sync', [
