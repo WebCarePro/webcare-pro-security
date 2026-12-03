@@ -1,4 +1,7 @@
 ﻿v:0.0.1 - 2026-12-03
+- Setup Wizard "Privacy & Outbound Gate" Tab & 1-Click Enable All (`SetupWizard.tsx`, `PrivacyControlCard.tsx`):
+  * Added a dedicated **Privacy & Outbound Gate** tab (`&tab=privacy`) directly inside `SetupWizard` displaying the full `PrivacyControlCard` (Strict/Selective mode status, all 10 Outbound Network Channels, and the Outbound Privacy Audit Ledger) with all channels enabled by default in the wizard.
+  * Added a 1-click **Enable All** button in `PrivacyControlCard` that switches to Selective Outbound Mode, enables all 10 outbound network channels, and saves immediately via `/webcare-pro-security/v1/settings`.
 - Memory-Safe Scan History Detail & Per-Table Finding Caps (`ScanController.php`, `TableScanner.php`, `CommentScanner.php`):
   * Bounded `GET /scan/history/{id}` (`get_scan_log_detail`) with lightweight SQL `GROUP BY severity` counts and `LIMIT`/`OFFSET` pagination (hard-capped at 2,000 rows max, plus `LIMIT 10000` on `prune_duplicate_issues()`).
   * Moved `$seen_signatures` deduplication above heavy `FindingTranslator` / `filesystem_forensics` enrichment in `ScanController::enrich_issues()`, and added a `MemoryGuard::is_over_budget(0.65)` safety stop returning `truncated: true` instead of exhausting PHP memory.

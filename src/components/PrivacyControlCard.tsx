@@ -52,6 +52,8 @@ interface PrivacyControlCardProps {
   settings: Record<string, any>;
   onUpdateSetting: (key: string, value: boolean) => void;
   onSave?: () => Promise<void> | void;
+  onEnableAll?: (channelKeys: string[]) => Promise<void> | void;
+  showEnableAllButton?: boolean;
   saving?: boolean;
 }
 
@@ -124,6 +126,8 @@ export const PrivacyControlCard = ({
   settings,
   onUpdateSetting,
   onSave,
+  onEnableAll,
+  showEnableAllButton = true,
   saving = false,
 }: PrivacyControlCardProps) => {
   const [report, setReport] = useState<PrivacyAuditReport | null>(null);
@@ -220,6 +224,28 @@ export const PrivacyControlCard = ({
               onChange={(val) => onUpdateSetting('privacy_strict_local_mode', val)}
             />
           </div>
+          {showEnableAllButton && !isConstantLocked && (report?.channels?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              className="webcare-btn-micro"
+              onClick={async () => {
+                const keys = (report?.channels ?? []).map((c) => c.setting_key);
+                if (onEnableAll) {
+                  await onEnableAll(keys);
+                } else {
+                  onUpdateSetting('privacy_strict_local_mode', false);
+                  keys.forEach((k) => onUpdateSetting(k, true));
+                }
+                fetchAudit();
+              }}
+              disabled={saving || loading}
+              title="Switch to Selective Outbound Mode and enable all outbound network channels"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '5px' }}
+            >
+              <CheckCircle2 size={14} />
+              <span>Enable All</span>
+            </button>
+          )}
           {onSave && (
             <button
               type="button"

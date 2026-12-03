@@ -5,8 +5,11 @@ import {
   Sparkles,
   Loader2,
   CheckCircle2,
-  Download
+  Download,
+  ShieldCheck,
+  Globe
 } from 'lucide-react';
+import { PrivacyControlCard } from './PrivacyControlCard';
 import { apiRequest } from '../utils/api';
 import { applyWebCareTheme, getWebCareTheme } from '../utils/theme';
 import { WizardTopBar } from './wizard/WizardTopBar';
@@ -74,6 +77,102 @@ export const SetupWizard = () => {
   });
   const [isBlueprintModalOpen, setIsBlueprintModalOpen] = useState<boolean>(false);
   const [configuredSteps, setConfiguredSteps] = useState<Set<number>>(new Set([1]));
+
+  // Top-level Wizard Tab ('studio' | 'privacy') synced via &tab= per Section 14
+  const [wizardTab, setWizardTab] = useState<'studio' | 'privacy'>(() => {
+    try {
+      const t = new URLSearchParams(window.location.search).get('tab');
+      if (t === 'privacy') return 'privacy';
+    } catch {}
+    return 'studio';
+  });
+
+  const selectWizardTab = (nextTab: 'studio' | 'privacy') => {
+    setWizardTab(nextTab);
+    try {
+      const url = new URL(window.location.href);
+      url.searchParams.set('tab', nextTab);
+      window.history.pushState({ tab: nextTab }, '', url.toString());
+    } catch {}
+  };
+
+  useEffect(() => {
+    const onPop = () => {
+      try {
+        const t = new URLSearchParams(window.location.search).get('tab');
+        setWizardTab(t === 'privacy' ? 'privacy' : 'studio');
+      } catch {}
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, []);
+
+  // Privacy & Outbound Gate state (defaults to all 10 outbound channels enabled in Setup Wizard)
+  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({
+    privacy_strict_local_mode: false,
+  });
+  const [savingPrivacy, setSavingPrivacy] = useState<boolean>(false);
+  const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    let mounted = true;
+    apiRequest({ path: '/webcare-pro-security/v1/privacy/audit', method: 'GET' })
+      .then((res: any) => {
+        if (!mounted || !res || !Array.isArray(res.channels)) return;
+        const defaultsEnabled: Record<string, any> = {
+          privacy_strict_local_mode: false,
+        };
+        res.channels.forEach((ch: any) => {
+          if (ch?.setting_key) {
+            defaultsEnabled[ch.setting_key] = true;
+          }
+        });
+        setPrivacySettings((prev) => ({
+          ...defaultsEnabled,
+          ...prev,
+          privacy_strict_local_mode: false,
+        }));
+      })
+      .catch(() => {});
+    return () => { mounted = false; };
+  }, []);
+
+  const handleUpdatePrivacySetting = (key: string, value: boolean) => {
+    setPrivacySettings((prev) => ({
+      ...prev,
+      [key]: value,
+    }));
+  };
+
+  const handleSavePrivacy = async (overrideSettings?: Record<string, any>) => {
+    setSavingPrivacy(true);
+    setPrivacyNotice(null);
+    try {
+      const payload = overrideSettings || privacySettings;
+      await apiRequest({
+        path: '/webcare-pro-security/v1/settings',
+        method: 'POST',
+        data: payload,
+      });
+      setPrivacyNotice('Privacy & Outbound Gate settings saved successfully.');
+    } catch (err: any) {
+      setPrivacyNotice(err?.message || 'Failed to save Privacy & Outbound Gate settings.');
+    } finally {
+      setSavingPrivacy(false);
+    }
+  };
+
+  const handleEnableAllPrivacy = async (channelKeys: string[]) => {
+    const next: Record<string, any> = {
+      ...privacySettings,
+      privacy_strict_local_mode: false,
+    };
+    channelKeys.forEach((k) => {
+      next[k] = true;
+    });
+    setPrivacySettings(next);
+    await handleSavePrivacy(next);
+  };
 
   // Theme Mode
   const [themeMode, setThemeMode] = useState<'dark' | 'light'>(() => getWebCareTheme());
@@ -1622,7 +1721,68 @@ export const SetupWizard = () => {
           onOpenBlueprint={() => setIsBlueprintModalOpen(true)}
         />
 
-        {/* TWO-COLUMN STUDIO GRID */}
+        {/* WIZARD TAB BAR: Setup Studio | Privacy & Outbound Gate */}
+        <div
+          className="webcare-firewall-section-group"
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: '10px',
+            padding: '10px 20px',
+            borderLeft: '1px solid var(--webcare-border)',
+            borderRight: '1px solid var(--webcare-border)',
+            flexWrap: 'wrap',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+            <button
+              type="button"
+              className={`webcare-findings-subtab-btn ${wizardTab === 'studio' ? 'is-active' : ''}`}
+              onClick={() => selectWizardTab('studio')}
+            >
+              <Sparkles size={14} />
+              <span>Setup Studio</span>
+            </button>
+            <button
+              type="button"
+              className={`webcare-findings-subtab-btn ${wizardTab === 'privacy' ? 'is-active' : ''}`}
+              onClick={() => selectWizardTab('privacy')}
+            >
+              <Globe size={14} />
+              <span>Privacy &amp; Outbound Gate</span>
+            </button>
+          </div>
+          {wizardTab === 'privacy' && privacyNotice && (
+            <span className="webcare-badge-pill webcare-badge-success" style={{ fontSize: '12px' }}>
+              {privacyNotice}
+            </span>
+          )}
+        </div>
+
+        {/* PRIVACY & OUTBOUND GATE TAB */}
+        {wizardTab === 'privacy' ? (
+          <div
+            className="webcare-firewall-rule-card"
+            style={{
+              padding: '24px',
+              borderTop: 'none',
+              borderRadius: '0 0 18px 18px',
+              boxShadow: '0 8px 30px rgba(0, 0, 0, 0.05)',
+            }}
+          >
+            <PrivacyControlCard
+              apiRequest={apiRequest}
+              settings={privacySettings}
+              onUpdateSetting={handleUpdatePrivacySetting}
+              onSave={() => handleSavePrivacy()}
+              onEnableAll={handleEnableAllPrivacy}
+              showEnableAllButton={true}
+              saving={savingPrivacy}
+            />
+          </div>
+        ) : (
+        /* TWO-COLUMN STUDIO GRID */
         <div
           className="webcare-wizard-grid"
           style={{
@@ -1967,6 +2127,7 @@ export const SetupWizard = () => {
             </div>
           </main>
         </div>
+        )}
       </div>
 
       {/* 1-Click Agency Blueprint Modal */}
