@@ -205,7 +205,7 @@ class SessionSentinel {
             if (!is_string($encrypted) || $encrypted === '') {
                 return false;
             }
-            update_user_meta($user_id, 'webcareproscan_session_meta', $encrypted);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'webcareproscan_session_meta', $encrypted);
             wp_cache_delete($user_id, 'user_meta');
             return true;
         } catch (\Throwable $e) {
@@ -537,7 +537,7 @@ class SessionSentinel {
                     ];
                 }
 
-                update_user_meta($user->ID, 'session_tokens', $preserved);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, 'session_tokens', $preserved);
                 self::save_stored_session_meta($user->ID, $sessions_meta);
             }
         }
@@ -1214,9 +1214,9 @@ class SessionSentinel {
 
                 if ($modified) {
                     if (!empty($sessions)) {
-                        update_user_meta($user_id, 'session_tokens', $sessions);
+                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'session_tokens', $sessions);
                     } else {
-                        delete_user_meta($user_id, 'session_tokens');
+                        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, 'session_tokens');
                     }
                 }
             }
@@ -1328,7 +1328,7 @@ class SessionSentinel {
                         $manager = \WP_Session_Tokens::get_instance($target_user_id);
                         $manager->destroy_all();
                     } catch (\Throwable $e) {}
-                    delete_user_meta($target_user_id, 'session_tokens');
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($target_user_id, 'session_tokens');
 
                     $sessions_meta = self::get_stored_session_meta($target_user_id);
                     if (is_array($sessions_meta) && !empty($sessions_meta)) {
@@ -1387,7 +1387,7 @@ class SessionSentinel {
                         $manager = \WP_Session_Tokens::get_instance($uid);
                         $manager->destroy_all();
                     } catch (\Throwable $e) {}
-                    delete_user_meta($uid, 'session_tokens');
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($uid, 'session_tokens');
 
                     // Strictly preserve all device records and login history — only mark active records as logged_out.
                     $sessions_meta = self::get_stored_session_meta($uid);
@@ -1425,7 +1425,7 @@ class SessionSentinel {
             if (is_array($sessions) && !empty($current_verifier)) {
                 $preserved = isset($sessions[$current_verifier]) ? [$current_verifier => $sessions[$current_verifier]] : [];
                 if (!empty($preserved)) {
-                    update_user_meta($user_id, 'session_tokens', $preserved);
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'session_tokens', $preserved);
                 } else {
                     $manager = \WP_Session_Tokens::get_instance($user_id);
                     $manager->destroy_others($current_token);

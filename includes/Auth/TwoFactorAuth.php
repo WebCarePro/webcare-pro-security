@@ -137,7 +137,7 @@ class TwoFactorAuth {
         if ($grace_start <= 0) {
             $settings = SettingsManager::get_settings();
             $grace_start = !empty($settings['auth_2fa_enforce_since']) ? (int) $settings['auth_2fa_enforce_since'] : time();
-            update_user_meta($user_id, self::META_GRACE_START, $grace_start);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_GRACE_START, $grace_start);
         }
 
         $grace_expires = $grace_start + ($grace_days * DAY_IN_SECONDS);
@@ -551,7 +551,7 @@ class TwoFactorAuth {
             ];
         }
 
-        update_user_meta($user_id, 'webcareproscan_totp_last_step', $matched_step);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'webcareproscan_totp_last_step', $matched_step);
         set_transient($replay_hash_key, 1, 120);
 
         return ['valid' => true, 'error' => '', 'type' => 'totp'];
@@ -593,7 +593,7 @@ class TwoFactorAuth {
             if (wp_check_password($code, $hashed_code)) {
                 // Consume code
                 unset($stored[$index]);
-                update_user_meta($user_id, self::META_BACKUP_CODES, array_values($stored));
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_BACKUP_CODES, array_values($stored));
                 return true;
             }
         }
@@ -618,7 +618,7 @@ class TwoFactorAuth {
         }
 
         $bundle = self::generate_backup_codes($count);
-        update_user_meta($user_id, self::META_BACKUP_CODES, $bundle['hashed']);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_BACKUP_CODES, $bundle['hashed']);
 
         return [
             'backup_codes' => $bundle['plain'],
@@ -632,12 +632,12 @@ class TwoFactorAuth {
      */
     public static function enable_user(int $user_id, string $secret, array $hashed_backup_codes, string $algo = 'sha1', int $digits = 6): bool {
         $encrypted_secret = SecretVault::encrypt($secret);
-        update_user_meta($user_id, self::META_SECRET, $encrypted_secret);
-        update_user_meta($user_id, self::META_BACKUP_CODES, $hashed_backup_codes);
-        update_user_meta($user_id, self::META_ALGORITHM, in_array(strtolower($algo), ['sha1', 'sha256', 'sha512'], true) ? strtolower($algo) : 'sha1');
-        update_user_meta($user_id, self::META_DIGITS, ($digits === 8 || strtolower($algo) === 'sha512') ? 8 : 6);
-        update_user_meta($user_id, self::META_ENABLED, 1);
-        delete_user_meta($user_id, 'webcareproscan_force_2fa_setup');
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_SECRET, $encrypted_secret);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_BACKUP_CODES, $hashed_backup_codes);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_ALGORITHM, in_array(strtolower($algo), ['sha1', 'sha256', 'sha512'], true) ? strtolower($algo) : 'sha1');
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_DIGITS, ($digits === 8 || strtolower($algo) === 'sha512') ? 8 : 6);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_ENABLED, 1);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, 'webcareproscan_force_2fa_setup');
 
         if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
             $user = get_userdata($user_id);
@@ -663,13 +663,13 @@ class TwoFactorAuth {
      * Disable 2FA for a user
      */
     public static function disable_user(int $user_id): bool {
-        delete_user_meta($user_id, self::META_ENABLED);
-        delete_user_meta($user_id, self::META_SECRET);
-        delete_user_meta($user_id, self::META_BACKUP_CODES);
-        delete_user_meta($user_id, self::META_ALGORITHM);
-        delete_user_meta($user_id, self::META_DIGITS);
-        delete_user_meta($user_id, self::META_TRUSTED_DEVICES);
-        delete_user_meta($user_id, self::META_GRACE_START);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_ENABLED);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_SECRET);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_BACKUP_CODES);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_ALGORITHM);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_DIGITS);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_TRUSTED_DEVICES);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_GRACE_START);
         self::clear_trusted_device_cookie();
 
         if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
@@ -878,7 +878,7 @@ class TwoFactorAuth {
 
         // Persist cleaned up list if any expired were pruned or last_used was updated
         if (count($active_list) !== count($devices) || $found) {
-            update_user_meta($user_id, self::META_TRUSTED_DEVICES, $active_list);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_TRUSTED_DEVICES, $active_list);
         }
 
         return $found;
@@ -932,7 +932,7 @@ class TwoFactorAuth {
             'days'        => $days,
         ];
 
-        update_user_meta($user_id, self::META_TRUSTED_DEVICES, $active_list);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_TRUSTED_DEVICES, $active_list);
 
         // Set hardened cookie: HttpOnly, Secure, SameSite=Lax
         $cookie_value  = $user_id . ':' . $token;
@@ -976,7 +976,7 @@ class TwoFactorAuth {
      * Revoke all trusted devices for a user
      */
     public static function revoke_all_trusted_devices(int $user_id): bool {
-        delete_user_meta($user_id, self::META_TRUSTED_DEVICES);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_TRUSTED_DEVICES);
         self::clear_trusted_device_cookie();
         return true;
     }

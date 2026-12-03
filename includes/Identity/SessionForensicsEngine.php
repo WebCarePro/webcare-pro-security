@@ -207,7 +207,7 @@ class SessionForensicsEngine {
                 }
             }
 
-            update_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
         }
     }
 
@@ -294,7 +294,7 @@ class SessionForensicsEngine {
                     // Auto-terminate compromised session
                     wp_destroy_current_session();
                     unset($fingerprints[$token_key]);
-                    update_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
 
                     wp_die(
                         '<h1>Session Terminated for Security</h1><p>Your session signature changed unexpectedly. Please log in again to confirm your identity.</p>',
@@ -310,7 +310,7 @@ class SessionForensicsEngine {
         if ($fingerprints[$token_key]['ip'] !== $client_ip) {
             $fingerprints[$token_key]['ip'] = $client_ip;
         }
-        update_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user->ID, self::META_SESSION_FINGERPRINTS, $fingerprints);
     }
 
     /**
@@ -497,7 +497,7 @@ class SessionForensicsEngine {
         $fingerprints = get_user_meta($user_id, self::META_SESSION_FINGERPRINTS, true);
         if (is_array($fingerprints) && isset($fingerprints[$verifier])) {
             unset($fingerprints[$verifier]);
-            update_user_meta($user_id, self::META_SESSION_FINGERPRINTS, $fingerprints);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_SESSION_FINGERPRINTS, $fingerprints);
         }
 
         AuditLogger::log(
@@ -520,7 +520,7 @@ class SessionForensicsEngine {
     public static function revoke_all_sessions(int $user_id): array {
         $manager = \WP_Session_Tokens::get_instance($user_id);
         $manager->destroy_all();
-        delete_user_meta($user_id, self::META_SESSION_FINGERPRINTS);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, self::META_SESSION_FINGERPRINTS);
 
         AuditLogger::log(
             'all_sessions_revoked',

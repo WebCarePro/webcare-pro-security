@@ -557,9 +557,9 @@ final class AuthController extends AbstractApiController {
         // to prevent immediate lockout and cross-admin secret exposure
         if ($user_id !== $current_uid) {
             \WebCareProScanner\Auth\TwoFactorAuth::disable_user($user_id);
-            update_user_meta($user_id, 'webcareproscan_force_2fa_setup', 1);
-            delete_user_meta($user_id, \WebCareProScanner\Auth\TwoFactorAuth::META_SECRET);
-            delete_user_meta($user_id, \WebCareProScanner\Auth\TwoFactorAuth::META_BACKUP_CODES);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'webcareproscan_force_2fa_setup', 1);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, \WebCareProScanner\Auth\TwoFactorAuth::META_SECRET);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, \WebCareProScanner\Auth\TwoFactorAuth::META_BACKUP_CODES);
 
             if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
                 \WebCareProScanner\System\AuditLogger::log_event(

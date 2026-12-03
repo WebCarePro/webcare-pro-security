@@ -101,6 +101,35 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         );
     }
 
+    /**
+     * Execute WordPress `update_user_meta()` under the internal SQL RASP re-entrancy guard.
+     *
+     * @param int    $user_id
+     * @param string $meta_key
+     * @param mixed  $meta_value
+     * @param mixed  $prev_value
+     */
+    public static function update_internal_user_meta(int $user_id, string $meta_key, mixed $meta_value, mixed $prev_value = ''): int|bool {
+        return self::run_internal_query(
+            static fn(): int|bool => function_exists('update_user_meta')
+                ? update_user_meta($user_id, $meta_key, $meta_value, $prev_value)
+                : false
+        );
+    }
+
+    /**
+     * Execute WordPress `delete_user_meta()` under the internal SQL RASP re-entrancy guard.
+     *
+     * @param int    $user_id
+     * @param string $meta_key
+     * @param mixed  $meta_value
+     */
+    public static function delete_internal_user_meta(int $user_id, string $meta_key, mixed $meta_value = ''): bool {
+        return (bool) self::run_internal_query(
+            static fn(): bool => function_exists('delete_user_meta') && delete_user_meta($user_id, $meta_key, $meta_value)
+        );
+    }
+
     public static function get_verified_password_user(int $uid): ?array {
         return self::$verified_password_users[$uid] ?? null;
     }

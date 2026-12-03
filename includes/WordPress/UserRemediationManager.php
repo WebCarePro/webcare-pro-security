@@ -167,8 +167,8 @@ class UserRemediationManager {
         $user_obj->set_role($target_role);
 
         // Ensure capabilities metadata is strictly synchronized
-        update_user_meta($user_id, $cap_key, [$target_role => true]);
-        update_user_meta($user_id, $level_key, 0);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $cap_key, [$target_role => true]);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $level_key, 0);
 
         return [
             'success'     => true,
@@ -228,12 +228,12 @@ class UserRemediationManager {
 
         // Reset capabilities strictly to primary role definition
         $clean_caps = [$primary_role => true];
-        update_user_meta($user_id, $cap_key, $clean_caps);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $cap_key, $clean_caps);
 
         // Reset user_level appropriately
         $level_key = $wpdb->prefix . 'user_level';
         $new_level = ($primary_role === 'administrator') ? 10 : ($primary_role === 'editor' ? 7 : ($primary_role === 'author' ? 2 : 0));
-        update_user_meta($user_id, $level_key, $new_level);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $level_key, $new_level);
 
         return [
             'success'       => true,
@@ -406,8 +406,8 @@ class UserRemediationManager {
         $level_key = $wpdb->prefix . 'user_level';
         $current_caps = get_user_meta($user_id, $cap_key, true);
         if (empty($current_caps) || !is_array($current_caps)) {
-            update_user_meta($user_id, $cap_key, ['administrator' => true]);
-            update_user_meta($user_id, $level_key, 10);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $cap_key, ['administrator' => true]);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $level_key, 10);
         }
 
         // Also instantiate WP_User to force role registration in core

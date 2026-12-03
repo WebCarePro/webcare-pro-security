@@ -485,7 +485,7 @@ class Plugin {
             $sessions   = get_user_meta($admin_id, 'session_tokens', true);
             $sessions   = is_array($sessions) ? $sessions : [];
             $sessions[$verifier] = ['expiration' => $exp, 'ip' => '127.0.0.1', 'ua' => 'WebCareDoctor', 'login' => time()];
-            update_user_meta($admin_id, 'session_tokens', $sessions);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($admin_id, 'session_tokens', $sessions);
             try {
                 $signed_cookie = wp_generate_auth_cookie($admin_id, $exp, 'logged_in', $tmp_token);
                 $prev_p2       = $wpdb->set_prefix($orig_prefix . 'pc_');
@@ -497,7 +497,7 @@ class Plugin {
                 }
             } finally {
                 unset($sessions[$verifier]);
-                update_user_meta($admin_id, 'session_tokens', $sessions);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($admin_id, 'session_tokens', $sessions);
             }
         }
         $checks['pcp_orig_cookie_auth'] = $cookie_ok;

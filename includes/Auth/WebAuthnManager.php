@@ -464,7 +464,7 @@ class WebAuthnManager {
             'sign_count'    => 0,
         ];
 
-        update_user_meta($user_id, self::META_CREDENTIALS, $credentials);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_CREDENTIALS, $credentials);
         self::index_credential($credential_id, $user_id);
 
         $user = get_userdata($user_id);
@@ -761,7 +761,7 @@ class WebAuthnManager {
             if ($incoming_sign_count > 0) {
                 $user_creds[$matched_cred_idx]['sign_count'] = $incoming_sign_count;
             }
-            update_user_meta($matched_user_id, self::META_CREDENTIALS, $user_creds);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($matched_user_id, self::META_CREDENTIALS, $user_creds);
         }
 
         // Authenticate user into WordPress
@@ -838,7 +838,7 @@ class WebAuthnManager {
         }
 
         if ($found) {
-            update_user_meta($user_id, self::META_CREDENTIALS, $filtered);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_CREDENTIALS, $filtered);
             self::unindex_credential($credential_id);
             AuditLogger::log(
                 'webauthn_passkey_deleted',

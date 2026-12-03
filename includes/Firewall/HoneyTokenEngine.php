@@ -682,7 +682,7 @@ class HoneyTokenEngine {
                     $existing->set_role('');
                 }
                 if (!get_user_meta($existing->ID, self::CANARY_USER_META, true)) {
-                    update_user_meta($existing->ID, self::CANARY_USER_META, 1);
+                    \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($existing->ID, self::CANARY_USER_META, 1);
                 }
                 update_option('_webcareproscan_canary_admin_planted', time(), false);
                 return;
@@ -704,8 +704,8 @@ class HoneyTokenEngine {
             ]);
 
             if (!is_wp_error($user_id)) {
-                update_user_meta($user_id, self::CANARY_USER_META, 1);
-                update_user_meta($user_id, '_webcareproscan_canary_created', time());
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::CANARY_USER_META, 1);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, '_webcareproscan_canary_created', time());
                 update_option('_webcareproscan_canary_admin_planted', time(), false);
 
                 if (class_exists(AuditLogger::class)) {
