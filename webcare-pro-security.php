@@ -70,18 +70,86 @@ register_deactivation_hook(__FILE__, static function (): void {
     }
 
     // Clean up Micro-WAF preloads and server security rules on deactivation to prevent site breakage
+    if (PHP_VERSION_ID >= 80300) {
+        if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+            foreach ([
+                __DIR__ . '/includes/System/SettingsManager.php',
+                __DIR__ . '/includes/System/AuditLogger.php',
+                __DIR__ . '/includes/Security/SecretVault.php',
+                __DIR__ . '/includes/Firewall/MicroWafCompiler.php',
+            ] as $dep) {
+                if (is_file($dep)) {
+                    require_once $dep;
+                }
+            }
+        }
+        if (!class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine')) {
+            $server_engine_file = __DIR__ . '/includes/Firewall/ServerSecurityEngine.php';
+            if (is_file($server_engine_file)) {
+                require_once $server_engine_file;
+            }
+        }
+    }
+
+    $micro_cleaned = false;
     if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
         try {
             \WebCareProScanner\Firewall\MicroWafCompiler::uninstall_preload();
+            $micro_cleaned = true;
         } catch (\Throwable $e) {
-            // Fail safely
+            // Fall through to zero-dependency cleanup
         }
     }
+
+    $server_cleaned = false;
     if (class_exists('\\WebCareProScanner\\Firewall\\ServerSecurityEngine')) {
         try {
             \WebCareProScanner\Firewall\ServerSecurityEngine::remove_rules();
+            $server_cleaned = true;
         } catch (\Throwable $e) {
-            // Fail safely
+            // Fall through to zero-dependency cleanup
+        }
+    }
+
+    // Zero-dependency fallback cleanup (runs on downgraded PHP or if class loading failed)
+    if ((!$micro_cleaned || !$server_cleaned) && defined('ABSPATH')) {
+        $root_dir = rtrim(str_replace('\\', '/', ABSPATH), '/') . '/';
+        $htaccess = $root_dir . '.htaccess';
+        if (is_file($htaccess) && is_readable($htaccess)) {
+            $ht_content = (string) @file_get_contents($htaccess);
+            $ht_updated = $ht_content;
+            $ht_updated = (string) preg_replace('/#\s*BEGIN\s+WebCare\s+Pro\b.*?#\s*END\s+WebCare\s+Pro[^\r\n]*\s*/is', '', $ht_updated);
+            $ht_updated = (string) preg_replace('/#\s*BEGIN\s+WEBCARE_SECURITY_SERVER_RULES.*?#\s*END\s+WEBCARE_SECURITY_SERVER_RULES\s*/is', '', $ht_updated);
+            $ht_updated = (string) preg_replace('/###\s*BEGIN\s+WEBCARE_MICRO_WAF.*?###\s*END\s+WEBCARE_MICRO_WAF\s*/is', '', $ht_updated);
+            if ($ht_updated !== $ht_content) {
+                if (!is_writable($htaccess)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                    @chmod($htaccess, 0644);
+                }
+                if (is_writable($htaccess)) {
+                    // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                    @file_put_contents($htaccess, $ht_updated);
+                }
+            }
+        }
+
+        foreach ([$root_dir . '.user.ini', $root_dir . 'php.ini'] as $ini_file) {
+            if (!is_file($ini_file) || !is_readable($ini_file)) {
+                continue;
+            }
+            $ini_content = (string) @file_get_contents($ini_file);
+            $ini_updated = (string) preg_replace('/###\s*BEGIN\s+WEBCARE_MICRO_WAF.*?###\s*END\s+WEBCARE_MICRO_WAF\s*/is', '', $ini_content);
+            $ini_updated = (string) preg_replace('/^\s*(?:php_value\s+)?auto_prepend_file\s*[=\s][^\r\n]*webcare[^\r\n]*(?:\r?\n)?/mi', '', $ini_updated);
+            if ($ini_updated !== $ini_content) {
+                if (!is_writable($ini_file)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                    @chmod($ini_file, 0644);
+                }
+                if (is_writable($ini_file)) {
+                    // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                    @file_put_contents($ini_file, $ini_updated);
+                }
+            }
         }
     }
 });
