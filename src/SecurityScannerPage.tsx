@@ -139,6 +139,7 @@ export interface SecurityScannerPageProps {
   onOpenCveModal: (issue: IssueData) => void;
   dbRowCache: Record<number, { loading: boolean; row: Record<string, any> | null; error: string | null }>;
   loadDbRow: (issue: IssueData) => Promise<void>;
+  onOpenDbInspector?: (issue: IssueData) => Promise<void> | void;
 }
 
 export const formatElapsedTimer = (seconds: number): string => {
@@ -246,6 +247,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   onOpenCveModal,
   dbRowCache,
   loadDbRow,
+  onOpenDbInspector,
 }) => {
   const handleDeleteUser = async (issueId: number | string, userId: number, userLogin?: string | null) => {
     const label = userLogin ? `${userLogin} (ID: ${userId})` : `User #${userId}`;
@@ -2634,7 +2636,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   cursor: 'pointer',
                                   boxShadow: '0 2px 6px rgba(109, 40, 217, 0.25)'
                                 }}
-                                onClick={() => loadDbRow(issue)}
+                                onClick={() => (onOpenDbInspector || loadDbRow)(issue)}
                                 title="Inspect complete database row data and columns"
                               >
                                 <FileText size={13} />
@@ -3028,7 +3030,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             issue={issue}
                             onOpenFileViewer={onOpenFileViewer}
                             onOpenChangelog={onOpenChangelog}
-                            onOpenDbInspector={loadDbRow}
+                            onOpenDbInspector={onOpenDbInspector || loadDbRow}
                             onRemediateDbRow={handleRemediateDbRow}
                             onDeleteCronHook={handleDeleteCronHook}
                             onRemediateUser={handleRemediateUser}
@@ -3495,7 +3497,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                         gap: '4px',
                                         cursor: 'pointer'
                                       }}
-                                      onClick={() => loadDbRow(issue)}
+                                      onClick={() => (onOpenDbInspector || loadDbRow)(issue)}
                                       title="Inspect complete database row data and columns"
                                     >
                                       <FileText size={12} />
@@ -3853,7 +3855,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   issue={issue}
                                   onOpenFileViewer={onOpenFileViewer}
                                   onOpenChangelog={onOpenChangelog}
-                                  onOpenDbInspector={loadDbRow}
+                                  onOpenDbInspector={onOpenDbInspector || loadDbRow}
                                   onRemediateDbRow={handleRemediateDbRow}
                                   onDeleteCronHook={handleDeleteCronHook}
                                   onRemediateUser={handleRemediateUser}

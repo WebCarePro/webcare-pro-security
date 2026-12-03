@@ -5829,6 +5829,7 @@ Source Code,${escapeCsv(code)}
             onOpenCveModal={(issue) => setCveModal({ isOpen: true, issue })}
             dbRowCache={dbRowCache}
             loadDbRow={loadDbRow}
+            onOpenDbInspector={handleOpenDbInspector}
           />
         </SafeErrorBoundary>
       )}
