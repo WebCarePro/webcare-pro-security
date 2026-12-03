@@ -2003,17 +2003,40 @@ final class ScanController extends AbstractApiController {
             return new \WP_Error('scan_not_found', 'Scan log not found', ['status' => 404]);
         }
 
-        // Prune any duplicate issue rows for this historical log to heal database
+        // Prune any duplicate issue rows for this historical log to heal database (bounded for memory safety)
         self::prune_duplicate_issues($scan_id);
 
-        $scan_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC";
+        // 1. Lightweight severity aggregation (~1 KB RAM even with 1M+ rows)
+        $sev_sql = "SELECT severity, COUNT(*) AS cnt FROM `{$table_issues}` WHERE scan_id = %d GROUP BY severity";
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $sev_rows = $wpdb->get_results(
+            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+            $wpdb->prepare($sev_sql, $scan_id),
+            ARRAY_A
+        ) ?: [];
+        $severity_counts = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
+        $total_issues_count = 0;
+        foreach ($sev_rows as $sr) {
+            $sev_key = strtolower((string) ($sr['severity'] ?? 'info'));
+            $cnt     = (int) ($sr['cnt'] ?? 0);
+            $total_issues_count += $cnt;
+            if (isset($severity_counts[$sev_key])) {
+                $severity_counts[$sev_key] += $cnt;
+            }
+        }
+
+        // 2. Paginated / hard-capped issue fetch (max 2,000 rows per request)
+        $limit  = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
+        $offset = max(0, (int) ($request->get_param('offset') ?: 0));
+        $scan_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC LIMIT %d OFFSET %d";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $issues = $wpdb->get_results(
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($scan_iss_sql, $scan_id),
+            $wpdb->prepare($scan_iss_sql, $scan_id, $limit, $offset),
             ARRAY_A
-        );
-        $issues = self::enrich_issues($issues);
+        ) ?: [];
+        $enrichment_truncated = false;
+        $issues = self::enrich_issues($issues, $enrichment_truncated);
 
         $fc_sql = "SELECT COUNT(*) FROM `{$table_files}` WHERE scan_id = %d";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -2058,6 +2081,9 @@ final class ScanController extends AbstractApiController {
             'success'          => true,
             'scan'             => $scan,
             'summary'          => $summary,
+            'severity_counts'  => $severity_counts,
+            'total_issues'     => $total_issues_count,
+            'truncated'        => $enrichment_truncated || ($total_issues_count > count($issues)),
             'issues'           => $issues,
             'files_count'      => $files_count,
             'manifest_summary' => $manifest_summary,
@@ -3667,10 +3693,29 @@ final class ScanController extends AbstractApiController {
      * @param array $issues
      * @return array
      */
-    public static function enrich_issues(array $issues) {
+    public static function enrich_issues(array $issues, bool &$truncated = false) {
+        $truncated = false;
         if (empty($issues)) {
             return $issues;
         }
+
+        // Deduplicate BEFORE heavy forensics / translation allocation to prevent OOM on large issue sets
+        $deduped = [];
+        $seen_signatures = [];
+        foreach ($issues as $entry) {
+            $norm_path = self::normalize_finding_path($entry['file_path'] ?? ($entry['target'] ?? ''));
+            $type = strtolower(trim($entry['type'] ?? ''));
+            $line = (int) ($entry['line_number'] ?? 0);
+            $sig = $type . '|' . $norm_path . '|' . $line;
+            if (isset($seen_signatures[$sig])) {
+                continue;
+            }
+            $seen_signatures[$sig] = true;
+            $deduped[] = $entry;
+        }
+        unset($issues, $seen_signatures);
+        $issues = $deduped;
+        unset($deduped);
 
         $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
         $is_parent_wp_config_real = realpath(dirname(ABSPATH) . '/wp-config.php');
@@ -3680,7 +3725,12 @@ final class ScanController extends AbstractApiController {
         $prev_suspend_cache = function_exists('wp_suspend_cache_addition') ? wp_suspend_cache_addition(true) : null;
 
         try {
-        foreach ($issues as &$item) {
+        $enriched_result = [];
+        foreach ($issues as $idx => &$item) {
+            if ($idx > 0 && ($idx % 25 === 0) && class_exists('\\WebCareProScanner\\Core\\MemoryGuard') && \WebCareProScanner\Core\MemoryGuard::is_over_budget(0.65)) {
+                $truncated = true;
+                break;
+            }
             if (!empty($item['code_snippet']) && is_string($item['code_snippet']) && strlen($item['code_snippet']) > 2048) {
                 $item['code_snippet'] = substr($item['code_snippet'], 0, 2048) . "\n... [truncated]";
             }
@@ -4466,26 +4516,11 @@ final class ScanController extends AbstractApiController {
             if (class_exists('\\WebCareProScanner\\Findings\\FindingTranslator')) {
                 $item['plain_english'] = \WebCareProScanner\Findings\FindingTranslator::translate($item);
             }
+            $enriched_result[] = $item;
         }
-        unset($item);
+        unset($item, $issues);
 
-        // Deduplicate identical issues by normalized signature (type + normalized target path + line number)
-        $deduped = [];
-        $seen_signatures = [];
-        foreach ($issues as $entry) {
-            $norm_path = self::normalize_finding_path($entry['file_path'] ?? ($entry['target'] ?? ''));
-            $type = strtolower(trim($entry['type'] ?? ''));
-            $line = (int) ($entry['line_number'] ?? 0);
-            $sig = $type . '|' . $norm_path . '|' . $line;
-            if (isset($seen_signatures[$sig])) {
-                continue;
-            }
-            $seen_signatures[$sig] = true;
-            $deduped[] = $entry;
-        }
-        unset($issues, $seen_signatures);
-
-        return $deduped;
+        return $enriched_result;
         } finally {
             if ($prev_suspend_cache !== null && function_exists('wp_suspend_cache_addition')) {
                 wp_suspend_cache_addition($prev_suspend_cache);
@@ -4533,7 +4568,7 @@ final class ScanController extends AbstractApiController {
             return 0;
         }
 
-        $iss_query = "SELECT id, engine, type, file_path, line_number, confidence FROM `{$table_issues}` WHERE scan_id = %d ORDER BY id ASC";
+        $iss_query = "SELECT id, engine, type, file_path, line_number, confidence FROM `{$table_issues}` WHERE scan_id = %d ORDER BY id ASC LIMIT 10000";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $rows = $wpdb->get_results(
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared

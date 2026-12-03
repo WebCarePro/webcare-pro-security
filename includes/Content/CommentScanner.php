@@ -10,6 +10,8 @@ if (!defined('ABSPATH')) {
 
 class CommentScanner {
 
+    public const MAX_FINDINGS_PER_TYPE = 150;
+
     private $url_scanner;
     private $spam_detector;
 
@@ -32,6 +34,35 @@ class CommentScanner {
 
         $comments_table = $wpdb->prefix . 'comments';
         $last_id = 0;
+        $type_counts = [];
+        $truncated_types = [];
+
+        $record_finding = static function (array $data) use (&$findings, &$type_counts, &$truncated_types): void {
+            $type = (string) ($data['type'] ?? 'comment_anomaly');
+            $count = $type_counts[$type] ?? 0;
+            if ($count >= self::MAX_FINDINGS_PER_TYPE) {
+                if (!isset($truncated_types[$type])) {
+                    $truncated_types[$type] = true;
+                    $findings[] = new Finding([
+                        'engine'      => 'content-comments',
+                        'type'        => $type . '_truncated',
+                        'severity'    => (string) ($data['severity'] ?? 'medium'),
+                        'confidence'  => 90,
+                        'file_path'   => 'wp_comments [Summary Cap]',
+                        'description' => sprintf(
+                            /* translators: 1: finding type, 2: max rows cap */
+                            __('Additional matching "%1$s" comment rows truncated after %2$d findings for memory safety.', 'webcare-pro-security'),
+                            $type,
+                            self::MAX_FINDINGS_PER_TYPE
+                        ),
+                        'evidence'    => sprintf('Cap reached: %d findings for type %s', self::MAX_FINDINGS_PER_TYPE, $type),
+                    ]);
+                }
+                return;
+            }
+            $type_counts[$type] = $count + 1;
+            $findings[] = new Finding($data);
+        };
 
         while (true) {
             if ($monitor->is_nearing_limits()) {
@@ -52,7 +83,7 @@ class CommentScanner {
                 
                 // 1. Scan for XSS Payloads in comments
                 if (preg_match('/(<script\b|<iframe\b|<svg\b|<object\b|<embed\b|\bon(?:mouseover|load|error|click|focus|toggle|begin|animationstart)\s*=|javascript\s*:)/i', $comment_content)) {
-                    $findings[] = new Finding([
+                    $record_finding([
                         'engine'       => 'content-comments',
                         'type'         => 'xss_payload_in_comment',
                         'severity'     => 'high',
@@ -68,7 +99,7 @@ class CommentScanner {
                 if (class_exists('\\WebCareProScanner\\Security\\PromptInjectionGuard')) {
                     $pi_res = \WebCareProScanner\Security\PromptInjectionGuard::inspect_prompt($comment_content, 'comment');
                     if (!empty($pi_res['is_malicious']) && (int) ($pi_res['score'] ?? 0) >= 60) {
-                        $findings[] = new Finding([
+                        $record_finding([
                             'engine'       => 'content-comments',
                             'type'         => 'prompt_injection_in_comment',
                             'severity'     => 'critical',
@@ -88,7 +119,7 @@ class CommentScanner {
                 foreach ($url_hits as $hit) {
                     $hit_evidence = $hit['url'] ?? ($hit['evidence'] ?? '');
                     $hit_desc = $hit['desc'] ?? "Malicious or blacklisted URL found in comment: {$hit_evidence}";
-                    $findings[] = new Finding([
+                    $record_finding([
                         'engine'       => 'content-comments',
                         'type'         => $hit['type'],
                         'severity'     => $hit['severity'],
@@ -103,7 +134,7 @@ class CommentScanner {
                 // 3. Scan for SEO Spam (Pharma, Casino, etc.)
                 $spam_hits = $this->spam_detector->analyze($comment_content);
                 foreach ($spam_hits as $hit) {
-                    $findings[] = new Finding([
+                    $record_finding([
                         'engine'       => 'content-comments',
                         'type'         => $hit['type'],
                         'severity'     => $hit['severity'],

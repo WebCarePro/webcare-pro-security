@@ -576,6 +576,8 @@ class TableScanner {
         $incomplete = false;
         $tables_scanned = 0;
         $rows_scanned = 0;
+        $per_table_type_counts = [];
+        $truncated_table_types = [];
         $batch_size = max(1, $batch_size);
 
         $tables = $this->get_tables();
@@ -641,7 +643,35 @@ class TableScanner {
 
                 $rows_scanned += (int) ($batch_res['rows_scanned'] ?? 0);
                 if (!empty($batch_res['findings'])) {
-                    $findings = array_merge($findings, $batch_res['findings']);
+                    $max_per_table_type = 150;
+                    foreach ($batch_res['findings'] as $tf) {
+                        $tf_type = is_object($tf) ? (string) ($tf->type ?? 'db_anomaly') : (string) ($tf['type'] ?? 'db_anomaly');
+                        $cap_key = (string) $tbl . '|' . $tf_type;
+                        $cnt     = $per_table_type_counts[$cap_key] ?? 0;
+                        if ($cnt >= $max_per_table_type) {
+                            if (!isset($truncated_table_types[$cap_key])) {
+                                $truncated_table_types[$cap_key] = true;
+                                $findings[] = new Finding([
+                                    'engine'      => 'database-table',
+                                    'type'        => $tf_type . '_truncated',
+                                    'severity'    => is_object($tf) ? (string) ($tf->severity ?? 'medium') : (string) ($tf['severity'] ?? 'medium'),
+                                    'confidence'  => 90,
+                                    'file_path'   => sprintf('%s [Summary Cap]', (string) $tbl),
+                                    'description' => sprintf(
+                                        /* translators: 1: finding type, 2: table name, 3: cap */
+                                        __('Additional matching "%1$s" rows in %2$s truncated after %3$d findings for memory safety.', 'webcare-pro-security'),
+                                        $tf_type,
+                                        (string) $tbl,
+                                        $max_per_table_type
+                                    ),
+                                    'evidence'    => sprintf('Table cap reached: %d findings for %s', $max_per_table_type, $cap_key),
+                                ]);
+                            }
+                            continue;
+                        }
+                        $per_table_type_counts[$cap_key] = $cnt + 1;
+                        $findings[] = $tf;
+                    }
                 }
 
                 if ($this->last_error !== null) {

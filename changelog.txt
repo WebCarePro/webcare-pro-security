@@ -1,4 +1,8 @@
 ﻿v:0.0.1 - 2026-12-03
+- Memory-Safe Scan History Detail & Per-Table Finding Caps (`ScanController.php`, `TableScanner.php`, `CommentScanner.php`):
+  * Bounded `GET /scan/history/{id}` (`get_scan_log_detail`) with lightweight SQL `GROUP BY severity` counts and `LIMIT`/`OFFSET` pagination (hard-capped at 2,000 rows max, plus `LIMIT 10000` on `prune_duplicate_issues()`).
+  * Moved `$seen_signatures` deduplication above heavy `FindingTranslator` / `filesystem_forensics` enrichment in `ScanController::enrich_issues()`, and added a `MemoryGuard::is_over_budget(0.65)` safety stop returning `truncated: true` instead of exhausting PHP memory.
+  * Capped `CommentScanner` and `TableScanner::scan_all_custom_tables()` at 150 findings per `(table, type)` with an explicit summary finding when truncated so million-row tables cannot flood `webcareproscan_scan_issues`.
 - Cloudflare Managed Challenge Origin-Bypass & Fast Fallback for Scan Loopback (`ScanBackgroundWorker.php`):
   * When outbound loopback POSTs hit a Cloudflare 403 challenge (`cf-mitigated` or `Just a moment...`), attempt 2 now pins `CURLOPT_RESOLVE` via `http_api_curl` to `$_SERVER['SERVER_ADDR']` to connect directly to the origin server with real Host + TLS SNI, and caches a 15-minute `scan_cf_challenge_active` flag in `FastLocalStore` if origin-pinning also fails so subsequent handoffs switch directly to `fastcgi_finish_request` without `403` noise.
 - Server-Origin Hairpin Exemption & `doing_cron` Token Verification (`ClientIpResolver.php`, `AlwaysOnCoreGuard.php`):

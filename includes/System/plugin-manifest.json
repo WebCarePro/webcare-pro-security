@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-03T00:18:50.583Z",
+  "generated_at": "2026-12-03T00:22:22.538Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -248,8 +248,8 @@
       "size": 45513
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "172008afefbcfc94c299e9b814b712e7577eb1b95696f714eb46a598cd2d5f75",
-      "size": 368803
+      "sha256": "f4f6ac6f8b1e741827e2fa3a51b9a2608bfe8e13595fab29527ec15c82f24d1e",
+      "size": 370833
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "b89c3c41f11e1550823ff70b4dc0dd1e2c3aa5a8849ab27f7b8666f49d1cef04",
@@ -336,8 +336,8 @@
       "size": 23461
     },
     "includes/Content/CommentScanner.php": {
-      "sha256": "63b758e1139dbc4e38b0b9406be084bbef2d6100a2450d14f199ad67836bc216",
-      "size": 6017
+      "sha256": "65a40006fddda71656713bf24fe2368817b2d819916de9f1b60ddbfd7280d193",
+      "size": 7551
     },
     "includes/Content/ContentScanner.php": {
       "sha256": "3d27dc30528e6873ccc3720995d182db95379e412835d8014313c954ea6a2ca3",
@@ -472,8 +472,8 @@
       "size": 16755
     },
     "includes/Database/TableScanner.php": {
-      "sha256": "6c1c7164bc7ccabbbab68418ebb679850a7ff2e24fed3299c5dae620aea18a29",
-      "size": 33905
+      "sha256": "cb9d330389a89909bd99a871ae409e33162b732b044d14ea3aa54235bfc372c2",
+      "size": 35922
     },
     "includes/Filesystem/DirectoryWalker.php": {
       "sha256": "caa823d84f9169ca8cb93d81f7595d84667e4248113067ff475f5c4ffb4116e1",
