@@ -5494,26 +5494,12 @@ Source Code,${escapeCsv(code)}
             ) : (
               <button
                 type="button"
-                className="webcare-btn"
+                className="webcare-btn webcare-emergency-lock-btn"
                 onClick={() => handleNavTabChange('settings', 'containment')}
-                title="1-Click Emergency Incident Containment Protocol & Panic Lockdown"
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  padding: '6px 12px',
-                  borderRadius: '8px',
-                  fontSize: '12px',
-                  fontWeight: 700,
-                  background: 'rgba(239, 68, 68, 0.08)',
-                  color: '#dc2626',
-                  border: '1px solid rgba(239, 68, 68, 0.25)',
-                  cursor: 'pointer',
-                  transition: 'all 0.15s ease',
-                }}
+                title="1-Click Emergency Site Containment & Lock"
               >
-                <ShieldAlert size={13} color="#dc2626" />
-                <span className="webcare-panic-btn-text">Panic Button</span>
+                <ShieldAlert size={13} />
+                <span className="webcare-panic-btn-text">Emergency Lock</span>
               </button>
             )}
 

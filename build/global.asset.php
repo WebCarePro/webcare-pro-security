@@ -3,4 +3,4 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-return array('dependencies' => array(), 'version' => 'f0d5fe1007fdd540f7f4');
+return array('dependencies' => array(), 'version' => '907d77108a7b12697612');

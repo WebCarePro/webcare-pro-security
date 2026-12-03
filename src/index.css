@@ -37268,3 +37268,51 @@ a.webcare-doc-inline-link {
 [data-theme="dark"] a.webcare-doc-inline-link {
   color: #fbbf24 !important;
 }
+
+.webcare-emergency-lock-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--webcare-surface-subtle, transparent);
+  color: var(--webcare-text-secondary, #475569);
+  border: 1px solid var(--webcare-border, #e2e8f0);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.webcare-emergency-lock-btn:hover {
+  background: rgba(245, 158, 11, 0.1);
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.45);
+}
+
+.webcare-emergency-lock-btn.is-engaged {
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+  border-color: rgba(220, 38, 38, 0.35);
+}
+
+.webcare-theme-dark .webcare-emergency-lock-btn,
+[data-theme="dark"] .webcare-emergency-lock-btn {
+  background: var(--webcare-surface-subtle, rgba(255, 255, 255, 0.03));
+  color: var(--webcare-text-secondary, #cbd5e1);
+  border-color: var(--webcare-border, rgba(255, 255, 255, 0.12));
+}
+
+.webcare-theme-dark .webcare-emergency-lock-btn:hover,
+[data-theme="dark"] .webcare-emergency-lock-btn:hover {
+  background: rgba(245, 158, 11, 0.14);
+  color: #fbbf24;
+  border-color: rgba(251, 191, 36, 0.4);
+}
+
+.webcare-theme-dark .webcare-emergency-lock-btn.is-engaged,
+[data-theme="dark"] .webcare-emergency-lock-btn.is-engaged {
+  background: rgba(239, 68, 68, 0.16);
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.4);
+}

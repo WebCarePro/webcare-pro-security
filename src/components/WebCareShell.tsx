@@ -581,29 +581,15 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
               <span className="webcare-wizard-btn-text">Welcome Guide</span>
             </button>
 
-            {/* Panic Button */}
+            {/* Emergency Lock */}
             <button
               type="button"
-              className="webcare-btn"
+              className="webcare-btn webcare-emergency-lock-btn"
               onClick={() => navigateTo('settings', 'containment')}
-              title="1-Click Emergency Incident Containment Protocol & Panic Lockdown"
-              style={{
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: '6px',
-                padding: '6px 12px',
-                borderRadius: '8px',
-                fontSize: '12px',
-                fontWeight: 700,
-                background: 'rgba(239, 68, 68, 0.08)',
-                color: '#dc2626',
-                border: '1px solid rgba(239, 68, 68, 0.25)',
-                cursor: 'pointer',
-                transition: 'all 0.15s ease'
-              }}
+              title="1-Click Emergency Site Containment & Lock"
             >
-              <ShieldAlert size={13} color="#dc2626" />
-              <span className="webcare-panic-btn-text">Panic Button</span>
+              <ShieldAlert size={13} />
+              <span className="webcare-panic-btn-text">Emergency Lock</span>
             </button>
 
             {/* Theme Toggle Button */}
@@ -632,7 +618,7 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
         {/* TIER 2: PRIMARY NAVIGATION ROW (5-Tab Calm Mode vs Full 7-Pillar + All Modules in Developer Mode) */}
         <div className="webcare-header-tier-bottom">
           <nav className="nav-tabs" aria-label="Main Security Pillars">
-            {/* Overview / Peace of Mind */}
+            {/* Overview / Dashboard */}
             <button
               type="button"
               className={`nav-tab-btn ${currentPillarId === 'webcare-pro-security' ? 'active' : ''}`}
@@ -641,7 +627,7 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
               aria-current={currentPillarId === 'webcare-pro-security' ? 'page' : undefined}
             >
               <LayoutDashboard size={15} />
-              <span>{isDeveloperMode ? 'Dashboard' : 'Overview ("Peace of Mind")'}</span>
+              <span>{isDeveloperMode ? 'Dashboard' : 'Overview'}</span>
             </button>
 
             {/* Shield / Firewall */}

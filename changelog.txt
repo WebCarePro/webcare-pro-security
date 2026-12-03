@@ -1,4 +1,9 @@
 ﻿v:0.0.1 - 2026-12-03
+- Dashboard & Shell UX Copy, Score Thresholds, and Containment-First Malware Guidance (`WebCareShell.tsx`, `App.tsx`, `DashboardOverview.tsx`, `DashboardOverview.css`, `index.css`):
+  * Replaced `"Overview (\"Peace of Mind\")"`, `"Peace of Mind Overview"`, `"Site Wellness Score"`, `"Distractions Kept Out"`, `"Always-On Site Care"`, `"Quiet Activity Journal"`, and `"calm"` / `"quietly"` phrasing with clear, trustworthy owner-friendly labels (`Overview`, `Security Overview`, `Site Health`, `Threats Stopped`, `Active Protections`, `Recent Protection Activity`, `Runs locally on your server`).
+  * Renamed `Panic Button` to `Emergency Lock` with a neutral theme-adaptive outline style (`.webcare-emergency-lock-btn`) that shifts to warm amber on hover or red when engaged.
+  * Calibrated `DashboardOverview` score thresholds so scores `< 85` without active high/critical malware show warm amber (`#d97706`, `'Good — Tips Available'`) instead of alarming red (`< 50` with active high/critical threats shows `#dc2626`, `'Needs Attention'`), and made the review status pill count dynamic.
+  * Added a steady warm-amber containment-first hero banner when high/critical malware findings are open, including a 3-step reassurance strip and a `Review & Fix Safely ->` CTA with backup/undo caption.
 - Forensic Review Hardening & Privacy Hydration Fixes (`TaintAnalysisEngine.php`, `SetupWizard.tsx`, `URLScanner.php`, `CloudflareService.php`):
   * **Superglobal Guard Bypass Fix (`TaintAnalysisEngine.php`):** Hardened `is_allowlist_guarded_in_context()` so `isset($_POST['x'])` / `isset($_GET['f'])` and `array_key_exists('k', $_GET)` never count as allowlist guards for `SINK 1` or `SINK 4`.
   * **Setup Wizard Privacy Hydration (`SetupWizard.tsx`):** Hydrated `privacySettings` directly from `GET /webcare-pro-security/v1/privacy/audit` (`strict_local_mode` and per-channel `enabled` flags) without overriding server state on load.

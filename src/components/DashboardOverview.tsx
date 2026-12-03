@@ -436,17 +436,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     const score = Math.max(0, 100 - activeRiskScore);
 
     let label = 'Strong';
-    let color = '#10b981';
-    if (score < 60) {
+    let color = '#059669';
+    if (score < 50 && reviewItemsCount > 0) {
       label = 'Needs Attention';
-      color = '#ef4444';
+      color = '#dc2626';
     } else if (score < 85) {
-      label = 'Good';
-      color = '#f59e0b';
+      label = 'Good — Tips Available';
+      color = '#d97706';
     }
 
     return { healthScore: score, protectionStatusLabel: label, protectionStatusColor: color };
-  }, [openIssues]);
+  }, [openIssues, reviewItemsCount]);
 
   const threatsBlockedCount = firewallStatus?.total_blocks ?? 0;
   const vulnTotal = (vulnReport?.plugins_vulnerable || 0) + (vulnReport?.themes_vulnerable || 0);
@@ -681,7 +681,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     vulnTotal > 0
       ? `${vulnTotal} plugin or theme risk${vulnTotal === 1 ? '' : 's'} ready for review`
       : reviewItemsCount > 0
-      ? `${reviewItemsCount} item${reviewItemsCount === 1 ? '' : 's'} ready for your calm review`
+      ? `${reviewItemsCount} item${reviewItemsCount === 1 ? '' : 's'} ready to review`
       : '';
 
   return (
@@ -691,7 +691,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div className="wcp-dash-topbar-left">
           <span className="wcp-dash-topbar-brand">WebCare Pro Security &amp; Firewall</span>
           <span aria-hidden="true">&rsaquo;</span>
-          <span className="wcp-dash-topbar-crumb">Peace of Mind Overview</span>
+          <span className="wcp-dash-topbar-crumb">Security Overview</span>
         </div>
 
         <div className="wcp-dash-topbar-right">
@@ -759,17 +759,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               <span className="wcp-dash-status-pill">
                 <span className="wcp-dash-pill-dot" />
                 {heroState === 'scanning'
-                  ? 'Calm Background Checkup Running'
+                  ? 'Background Checkup Running'
                   : heroState === 'paused'
                   ? `Safe Mode Active • ${formatPauseTimer(pauseSecondsLeft)}`
                   : heroState === 'review'
-                  ? 'Shield Active • 1 Quick Suggestion'
+                  ? reviewItemsCount > 0
+                    ? 'Firewall Active • Safe Fix Ready'
+                    : vulnTotal === 1
+                    ? 'Shield Active • 1 Item to Review'
+                    : `Shield Active • ${vulnTotal} Items to Review`
                   : 'Everything is Protected'}
               </span>
 
               <span className="wcp-dash-privacy-pill">
                 <Lock size={12} />
-                Runs quietly on your server
+                Runs locally on your server
               </span>
 
               {lastScanText && (
@@ -793,12 +797,14 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
 
             <h1 className="wcp-dash-hero-title">
               {heroState === 'scanning'
-                ? 'Checking your website files gently in the background…'
+                ? 'Checking your website files in the background…'
                 : heroState === 'paused'
                 ? 'Safe Mode is active — strict firewall checks are paused temporarily.'
                 : heroState === 'review'
-                ? `Your site is guarded — ${totalAlertsText}.`
-                : 'Rest easy — your website is safe and running smoothly.'}
+                ? reviewItemsCount > 0
+                  ? `We found ${reviewItemsCount} suspicious item${reviewItemsCount === 1 ? '' : 's'} — and a safe fix is ready.`
+                  : `Your site is protected — ${totalAlertsText}.`
+                : 'Your website is protected and running smoothly.'}
             </h1>
 
             <p className="wcp-dash-hero-desc">
@@ -807,15 +813,33 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 : heroState === 'paused'
                 ? 'Work freely while editing layouts or updating plugins. Core exploit defenses automatically turn back on when the timer ends.'
                 : heroState === 'review'
-                ? 'Autonomous defenses are actively filtering malicious traffic. Follow the guided links below whenever you have a minute.'
-                : `WebCare Pro has quietly filtered ${threatsBlockedCount.toLocaleString()} suspicious request${
+                ? reviewItemsCount > 0
+                  ? 'Your firewall is actively blocking attacks and visitors are unaffected. Nothing has been changed yet, and every cleanup creates an automatic backup first.'
+                  : 'Your firewall is actively filtering traffic. Review the guided items below whenever you have a minute.'
+                : `WebCare Pro has filtered ${threatsBlockedCount.toLocaleString()} suspicious request${
                     threatsBlockedCount === 1 ? '' : 's'
                   } without slowing down genuine visitors. No action is needed right now.`}
             </p>
+
+            {heroState === 'review' && reviewItemsCount > 0 && (
+              <div className="wcp-dash-reassurance-strip" aria-label="Safe cleanup process">
+                <span className="wcp-dash-reassurance-step">1. Review what was found</span>
+                <span className="wcp-dash-reassurance-step">2. Preview the safe fix</span>
+                <span className="wcp-dash-reassurance-step">3. Automatic backup &amp; health check</span>
+              </div>
+            )}
           </div>
 
           {/* #1 Target Scan Dropdown Menu + Safe Mode Button */}
           <div className="wcp-dash-hero-actions">
+            {heroState === 'review' && reviewItemsCount > 0 && (
+              <div className="wcp-dash-cta-wrap">
+                <a href="admin.php?page=webcare-pro-scanner" className="wcp-dash-cta-primary">
+                  <span>Review &amp; Fix Safely &rarr;</span>
+                </a>
+                <span className="wcp-dash-cta-caption">Creates a backup first &middot; 1-click undo</span>
+              </div>
+            )}
             <div className="wcp-dash-split-wrap" ref={scanMenuContainerRef}>
               <button
                 type="button"
@@ -917,10 +941,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           2. 4 Calm Reassurance KPI Cards (Safety Net Snapshot replaced cleanly)
          ========================================================================= */}
       <section className="wcp-dash-kpi-grid">
-        {/* KPI 1: Site Wellness Score */}
+        {/* KPI 1: Site Health */}
         <div className="wcp-dash-kpi-card">
           <div className="wcp-dash-kpi-top">
-            <span className="wcp-dash-kpi-label">Site Wellness Score</span>
+            <span className="wcp-dash-kpi-label">Site Health</span>
             <div className="wcp-dash-progress-ring-wrap">
               <svg className="wcp-dash-progress-ring-svg" viewBox="0 0 44 44" aria-hidden="true">
                 <circle
@@ -970,10 +994,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </div>
         </div>
 
-        {/* KPI 2: Distractions Kept Out */}
+        {/* KPI 2: Threats Stopped */}
         <div className="wcp-dash-kpi-card">
           <div className="wcp-dash-kpi-top">
-            <span className="wcp-dash-kpi-label">Distractions Kept Out</span>
+            <span className="wcp-dash-kpi-label">Threats Stopped</span>
             <div className="wcp-dash-kpi-icon-badge is-indigo">
               <Shield size={17} />
             </div>
@@ -1193,7 +1217,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="wcp-dash-card-header">
             <div className="wcp-dash-card-title-group">
               <Layers size={18} color="#10b981" />
-              <h3 className="wcp-dash-card-title">Always-On Site Care</h3>
+              <h3 className="wcp-dash-card-title">Active Protections</h3>
             </div>
             <span className="wcp-dash-layer-badge is-active">
               <Check size={11} style={{ marginRight: '4px', verticalAlign: 'middle' }} />
@@ -1201,7 +1225,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </span>
           </div>
           <p className="wcp-dash-card-subtitle">
-            Click any guard below to read in plain English what it quietly takes care of for you.
+            Click any guard below to see in plain English how it protects your site.
           </p>
 
           <div className="wcp-dash-layers-grid">
@@ -1244,7 +1268,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           <div className="wcp-dash-card-header">
             <div className="wcp-dash-card-title-group">
               <Activity size={18} color="#6366f1" />
-              <h3 className="wcp-dash-card-title">Quiet Activity Journal</h3>
+              <h3 className="wcp-dash-card-title">Recent Protection Activity</h3>
             </div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
               <a href={urlAdminActivity} className="wcp-dash-kpi-link">
@@ -1256,7 +1280,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
             </div>
           </div>
           <p className="wcp-dash-card-subtitle">
-            Recent automated protections handled calmly without interrupting your visitors.
+            Automated protections handled in the background without interrupting your visitors.
           </p>
 
           <div className="wcp-dash-pulse-timeline">
