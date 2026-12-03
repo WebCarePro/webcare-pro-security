@@ -1,4 +1,8 @@
 ﻿v:0.0.2 - 2026-12-03
+- Live WAF False-Positive & Root REST Route Fixes (`LearningModeEngine.php`, `RuntimeSqlRaspEngine.php`):
+  * **Root REST Route TypeError (`LearningModeEngine.php`):** Cast `strtok((string) $rest_path, '?')` to `string` before `trim()` so `GET /wp-json/` and `GET /?rest_route=/` cleanly return `'rest:root'` without throwing `TypeError`.
+  * **WooCommerce Checkout Profile Update (`RuntimeSqlRaspEngine.php`):** Allowed multi-column `WC_Customer_Data_Store::update()` mutations with unchanged empty `user_pass = ''` for logged-in non-privileged customers updating their own record, while keeping standalone `SET user_pass` and non-empty password changes strictly guarded.
+  * **bbPress Default Role Capabilities (`RuntimeSqlRaspEngine.php`):** Allowed `bbpress/includes/users/capabilities.php` for logged-in non-privileged users updating their own non-elevated capabilities (`bbp_participant`, `bbp_spectator`, `subscriber`, `customer`), while continuing to block elevated capabilities (`administrator`, `manage_options`).
 - WordPress Core Query & Freemius SDK Object Allowlist (`SerializedDataScanner.php`):
   * Added `WP_User_Query`, `WP_Term_Query`, `WP_Comment_Query`, `WP_Meta_Query`, `WP_Tax_Query`, and `WP_Date_Query` to `ALLOWED_COMMERCE_CLASSES` and replaced individual `FS_*` entries with `str_starts_with($clean_class, 'FS_')` in `$is_allowed_namespace`.
 - Post-Update Cron & oEmbed Iframe False-Positive Fixes (`TableScanner.php`, `CronPersistenceScanner.php`):

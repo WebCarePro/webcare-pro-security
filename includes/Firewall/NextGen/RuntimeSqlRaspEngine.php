@@ -2190,8 +2190,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             'ultimate-member',
             'user-registration',
         ]);
+        $is_bbpress_origin = self::is_verified_plugin_descendant($origin_raw, ['bbpress'])
+            && str_contains($origin_file, '/bbpress/includes/users/capabilities.php');
 
-        if (!$is_core_origin && !$is_wc_origin && !$is_verified_reg_origin) {
+        if (!$is_core_origin && !$is_wc_origin && !$is_verified_reg_origin && !$is_bbpress_origin) {
             return false;
         }
 
@@ -2205,6 +2207,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         // Category B: Session & auth metadata
         if ($needs_auth_check) {
+            if ($is_bbpress_origin) {
+                return false;
+            }
             foreach ($meta_keys as $mk) {
                 if (preg_match('/^(?:_?application_passwords|webcareproscan_.+)$/i', $mk)) {
                     // Application passwords and WebCare internal security keys are never writable unauthenticated, cross-user, or onto privileged targets
@@ -2240,6 +2245,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         // Category A: Privilege-bearing metadata (`*_capabilities`, `*_user_level`)
         if ($needs_privesc_check) {
             if ($verb === 'DELETE' || $target_is_privileged) {
+                return false;
+            }
+            if ($is_bbpress_origin && (!$is_logged_in || $target_uid <= 0 || $target_uid !== $current_uid)) {
                 return false;
             }
             if (!$is_logged_in) {
@@ -3282,7 +3290,19 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     if (in_array('user_pass', $mutated_cols, true)) {
                         $written_pass  = self::extract_set_column_string_literal($set_clause_raw, 'user_pass');
                         $existing_pass = isset($target_user->user_pass) ? (string) $target_user->user_pass : '';
-                        if ($written_pass === null || $existing_pass === '' || !hash_equals($existing_pass, $written_pass)) {
+                        $is_wc_empty_pass_noop = (
+                            $written_pass === ''
+                            && $is_logged_in
+                            && $target_uid === $current_uid
+                            && $is_wc_origin
+                            && !(
+                                (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
+                                || $target_user->has_cap('manage_options')
+                                || $target_user->has_cap('administrator')
+                                || $target_user->has_cap('edit_users')
+                            )
+                        );
+                        if (!$is_wc_empty_pass_noop && ($written_pass === null || $existing_pass === '' || !hash_equals($existing_pass, $written_pass))) {
                             $alters_credential_cols = true;
                         }
                     }

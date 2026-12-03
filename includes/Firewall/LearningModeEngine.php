@@ -125,7 +125,7 @@ class LearningModeEngine {
             } elseif (!empty($raw_rest_route)) {
                 $rest_path = ltrim($raw_rest_route, '/');
             }
-            $rest_path = strtok($rest_path, '?');
+            $rest_path = (string) strtok((string) $rest_path, '?');
             $parts = explode('/', trim($rest_path, '/'));
             $prefix = implode('/', array_slice($parts, 0, 2));
             // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
