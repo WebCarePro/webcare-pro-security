@@ -608,7 +608,10 @@ class CommerceSessionGuard {
      * Register WooCommerce page-option and page-save cache invalidation hooks once per process.
      */
     public static function register_wc_discovery_invalidation_hooks(): void {
-        if (self::$discovery_hooks_registered || !function_exists('add_action')) {
+        if (
+            !function_exists('add_action')
+            || (self::$discovery_hooks_registered && (!function_exists('has_action') || has_action('update_option_woocommerce_cart_page_id') !== false))
+        ) {
             return;
         }
         self::$discovery_hooks_registered = true;
@@ -634,150 +637,190 @@ class CommerceSessionGuard {
      * @return array{page_paths: list<string>, endpoint_vars: list<string>}
      */
     public static function get_dynamic_wc_discovery_map(): array {
-        if (self::$wc_dynamic_routes_cache !== null) {
-            return self::$wc_dynamic_routes_cache;
-        }
+        try {
+            if (self::$wc_dynamic_routes_cache !== null) {
+                return self::$wc_dynamic_routes_cache;
+            }
 
-        self::register_wc_discovery_invalidation_hooks();
+            self::register_wc_discovery_invalidation_hooks();
 
-        if (!self::is_woocommerce_active()) {
+            if (!self::is_woocommerce_active()) {
+                return ['page_paths' => [], 'endpoint_vars' => []];
+            }
+
+            if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+                $cached = FastLocalStore::get('wc_discovery', 'routes', null);
+                if (is_array($cached) && isset($cached['page_paths'], $cached['endpoint_vars']) && is_array($cached['page_paths']) && is_array($cached['endpoint_vars'])) {
+                    self::$wc_dynamic_routes_cache = $cached;
+                    return $cached;
+                }
+            }
+
+            $page_paths  = [];
+            $has_rewrite = !empty($GLOBALS['wp_rewrite']) && ($GLOBALS['wp_rewrite'] instanceof \WP_Rewrite);
+            $record_url  = static function (string $candidate) use (&$page_paths): void {
+                if ($candidate === '') {
+                    return;
+                }
+                $raw_p  = (string) (wp_parse_url($candidate, PHP_URL_PATH) ?? '');
+                $norm_p = strtolower('/' . trim($raw_p, '/'));
+                if ($norm_p !== '/' && $norm_p !== '') {
+                    $page_paths[$norm_p] = true;
+                }
+            };
+
+            $add_page_id_path = static function (int $pid) use ($has_rewrite, $record_url): void {
+                if ($pid <= 0) {
+                    return;
+                }
+
+                // 1. Prefer $wp_rewrite-free resolution first so plugins_loaded WAF boot never invokes link-template with null $wp_rewrite.
+                $resolved_free = false;
+                if (function_exists('get_page_uri')) {
+                    $uri = get_page_uri($pid);
+                    if (is_string($uri) && $uri !== '') {
+                        $record_url('/' . ltrim($uri, '/'));
+                        $resolved_free = true;
+                    }
+                }
+
+                if (!$resolved_free && function_exists('get_post')) {
+                    $segments = [];
+                    $cursor   = $pid;
+                    $visited  = [];
+                    while ($cursor > 0 && !isset($visited[$cursor]) && count($visited) < 12) {
+                        $visited[$cursor] = true;
+                        $post_obj         = get_post($cursor);
+                        if (!is_object($post_obj)) {
+                            break;
+                        }
+                        $slug = isset($post_obj->post_name) ? (string) $post_obj->post_name : '';
+                        if ($slug !== '') {
+                            array_unshift($segments, $slug);
+                        }
+                        $cursor = isset($post_obj->post_parent) ? (int) $post_obj->post_parent : 0;
+                    }
+                    if (!empty($segments)) {
+                        $record_url('/' . implode('/', $segments));
+                    }
+                }
+
+                // 2. Only invoke get_permalink() as an optional enhancement once $wp_rewrite is safely initialized.
+                if ($has_rewrite && function_exists('get_permalink')) {
+                    $permalink = get_permalink($pid);
+                    if (is_string($permalink) && $permalink !== '') {
+                        $record_url($permalink);
+                    }
+                }
+            };
+
+            $resolved_any_page_api = false;
+            foreach (['shop', 'cart', 'checkout', 'myaccount', 'terms'] as $page_type) {
+                $pid = 0;
+                if (function_exists('wc_get_page_id')) {
+                    $resolved_any_page_api = true;
+                    $pid = (int) wc_get_page_id($page_type);
+                } elseif (function_exists('get_option')) {
+                    $pid = (int) get_option("woocommerce_{$page_type}_page_id", 0);
+                }
+                if ($pid > 0) {
+                    $add_page_id_path($pid);
+
+                    // WPML active translations
+                    if (function_exists('apply_filters') && function_exists('has_filter') && has_filter('wpml_object_id')) {
+                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
+                        $langs = apply_filters('wpml_active_languages', null);
+                        if (is_array($langs)) {
+                            foreach (array_keys($langs) as $lang_code) {
+                                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
+                                $tr_id = (int) apply_filters('wpml_object_id', $pid, 'page', false, $lang_code);
+                                if ($tr_id > 0 && $tr_id !== $pid) {
+                                    $add_page_id_path($tr_id);
+                                }
+                            }
+                        }
+                    }
+
+                    // Polylang active translations
+                    if (function_exists('pll_get_post_translations')) {
+                        $pll_ids = pll_get_post_translations($pid);
+                        if (is_array($pll_ids)) {
+                            foreach ($pll_ids as $tr_id) {
+                                $tr_int = (int) $tr_id;
+                                if ($tr_int > 0 && $tr_int !== $pid) {
+                                    $add_page_id_path($tr_int);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            $endpoint_vars = [
+                'order-pay',
+                'order-received',
+                'orders',
+                'view-order',
+                'downloads',
+                'edit-account',
+                'edit-address',
+                'payment-methods',
+                'add-payment-method',
+                'delete-payment-method',
+                'set-default-payment-method',
+                'lost-password',
+                'customer-logout',
+                'subscriptions',
+                'view-subscription',
+            ];
+            if (function_exists('WC') && is_object(WC()) && isset(WC()->query) && is_object(WC()->query) && method_exists(WC()->query, 'get_query_vars')) {
+                $qvars = WC()->query->get_query_vars();
+                if (is_array($qvars)) {
+                    foreach ($qvars as $k => $v) {
+                        $slug = is_string($v) && $v !== '' ? strtolower(trim($v)) : (is_string($k) ? strtolower(trim($k)) : '');
+                        if ($slug !== '' && preg_match('/^[a-z0-9_-]{2,48}$/', $slug) === 1) {
+                            $endpoint_vars[] = $slug;
+                        }
+                    }
+                }
+            } elseif (function_exists('get_option')) {
+                foreach ([
+                    'woocommerce_checkout_pay_endpoint',
+                    'woocommerce_checkout_order_received_endpoint',
+                    'woocommerce_myaccount_orders_endpoint',
+                    'woocommerce_myaccount_view_order_endpoint',
+                    'woocommerce_myaccount_downloads_endpoint',
+                    'woocommerce_myaccount_edit_account_endpoint',
+                    'woocommerce_myaccount_edit_address_endpoint',
+                    'woocommerce_myaccount_payment_methods_endpoint',
+                    'woocommerce_myaccount_lost_password_endpoint',
+                    'woocommerce_myaccount_customer_logout_endpoint',
+                    'woocommerce_myaccount_add_payment_method_endpoint',
+                ] as $ep_opt) {
+                    $ep_val = get_option($ep_opt, '');
+                    if (is_string($ep_val) && $ep_val !== '' && preg_match('/^[a-z0-9_-]{2,48}$/i', $ep_val) === 1) {
+                        $endpoint_vars[] = strtolower(trim($ep_val));
+                    }
+                }
+            }
+
+            $result = [
+                'page_paths'    => array_keys($page_paths),
+                'endpoint_vars' => array_values(array_unique($endpoint_vars)),
+            ];
+
+            // Persist in FastLocalStore only when page resolution succeeded or rewrite/uri APIs were ready
+            if (!empty($result['page_paths']) || ($has_rewrite && ($resolved_any_page_api || function_exists('get_permalink')))) {
+                if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+                    FastLocalStore::set('wc_discovery', 'routes', $result, 600);
+                }
+                self::$wc_dynamic_routes_cache = $result;
+            }
+
+            return $result;
+        } catch (\Throwable) {
             return ['page_paths' => [], 'endpoint_vars' => []];
         }
-
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
-            $cached = FastLocalStore::get('wc_discovery', 'routes', null);
-            if (is_array($cached) && isset($cached['page_paths'], $cached['endpoint_vars']) && is_array($cached['page_paths']) && is_array($cached['endpoint_vars'])) {
-                self::$wc_dynamic_routes_cache = $cached;
-                return $cached;
-            }
-        }
-
-        $page_paths = [];
-        $add_page_id_path = static function (int $pid) use (&$page_paths): void {
-            if ($pid <= 0) {
-                return;
-            }
-            $url = function_exists('get_permalink') ? get_permalink($pid) : '';
-            if (!is_string($url) || $url === '') {
-                $uri = function_exists('get_page_uri') ? get_page_uri($pid) : '';
-                if (is_string($uri) && $uri !== '') {
-                    $url = '/' . ltrim($uri, '/');
-                }
-            }
-            if (!is_string($url) || $url === '') {
-                return;
-            }
-            $raw_p = (string) (wp_parse_url($url, PHP_URL_PATH) ?? '');
-            $norm_p = strtolower('/' . trim($raw_p, '/'));
-            if ($norm_p !== '/' && $norm_p !== '') {
-                $page_paths[$norm_p] = true;
-            }
-        };
-
-        $resolved_any_page_api = false;
-        foreach (['shop', 'cart', 'checkout', 'myaccount', 'terms'] as $page_type) {
-            $pid = 0;
-            if (function_exists('wc_get_page_id')) {
-                $resolved_any_page_api = true;
-                $pid = (int) wc_get_page_id($page_type);
-            } elseif (function_exists('get_option')) {
-                $pid = (int) get_option("woocommerce_{$page_type}_page_id", 0);
-            }
-            if ($pid > 0) {
-                $add_page_id_path($pid);
-
-                // WPML active translations
-                if (function_exists('apply_filters') && function_exists('has_filter') && has_filter('wpml_object_id')) {
-                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
-                    $langs = apply_filters('wpml_active_languages', null);
-                    if (is_array($langs)) {
-                        foreach (array_keys($langs) as $lang_code) {
-                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Official WPML public filter API.
-                            $tr_id = (int) apply_filters('wpml_object_id', $pid, 'page', false, $lang_code);
-                            if ($tr_id > 0 && $tr_id !== $pid) {
-                                $add_page_id_path($tr_id);
-                            }
-                        }
-                    }
-                }
-
-                // Polylang active translations
-                if (function_exists('pll_get_post_translations')) {
-                    $pll_ids = pll_get_post_translations($pid);
-                    if (is_array($pll_ids)) {
-                        foreach ($pll_ids as $tr_id) {
-                            $tr_int = (int) $tr_id;
-                            if ($tr_int > 0 && $tr_int !== $pid) {
-                                $add_page_id_path($tr_int);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        $endpoint_vars = [
-            'order-pay',
-            'order-received',
-            'orders',
-            'view-order',
-            'downloads',
-            'edit-account',
-            'edit-address',
-            'payment-methods',
-            'add-payment-method',
-            'delete-payment-method',
-            'set-default-payment-method',
-            'lost-password',
-            'customer-logout',
-            'subscriptions',
-            'view-subscription',
-        ];
-        if (function_exists('WC') && is_object(WC()) && isset(WC()->query) && is_object(WC()->query) && method_exists(WC()->query, 'get_query_vars')) {
-            $qvars = WC()->query->get_query_vars();
-            if (is_array($qvars)) {
-                foreach ($qvars as $k => $v) {
-                    $slug = is_string($v) && $v !== '' ? strtolower(trim($v)) : (is_string($k) ? strtolower(trim($k)) : '');
-                    if ($slug !== '' && preg_match('/^[a-z0-9_-]{2,48}$/', $slug) === 1) {
-                        $endpoint_vars[] = $slug;
-                    }
-                }
-            }
-        } elseif (function_exists('get_option')) {
-            foreach ([
-                'woocommerce_checkout_pay_endpoint',
-                'woocommerce_checkout_order_received_endpoint',
-                'woocommerce_myaccount_orders_endpoint',
-                'woocommerce_myaccount_view_order_endpoint',
-                'woocommerce_myaccount_downloads_endpoint',
-                'woocommerce_myaccount_edit_account_endpoint',
-                'woocommerce_myaccount_edit_address_endpoint',
-                'woocommerce_myaccount_payment_methods_endpoint',
-                'woocommerce_myaccount_lost_password_endpoint',
-                'woocommerce_myaccount_customer_logout_endpoint',
-                'woocommerce_myaccount_add_payment_method_endpoint',
-            ] as $ep_opt) {
-                $ep_val = get_option($ep_opt, '');
-                if (is_string($ep_val) && $ep_val !== '' && preg_match('/^[a-z0-9_-]{2,48}$/i', $ep_val) === 1) {
-                    $endpoint_vars[] = strtolower(trim($ep_val));
-                }
-            }
-        }
-
-        $result = [
-            'page_paths'    => array_keys($page_paths),
-            'endpoint_vars' => array_values(array_unique($endpoint_vars)),
-        ];
-
-        // Persist in FastLocalStore only when page resolution functions existed or paths were found
-        if ($resolved_any_page_api || function_exists('get_permalink') || !empty($result['page_paths'])) {
-            if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
-                FastLocalStore::set('wc_discovery', 'routes', $result, 600);
-            }
-            self::$wc_dynamic_routes_cache = $result;
-        }
-
-        return $result;
     }
 
     /**

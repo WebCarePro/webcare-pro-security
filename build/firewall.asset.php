@@ -3,4 +3,4 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-return array('dependencies' => array('react', 'wp-api-fetch', 'wp-element'), 'version' => '87d13f72bb90258c215f');
+return array('dependencies' => array('react', 'wp-api-fetch', 'wp-element'), 'version' => '13669b79c9dbeffbb3c5');

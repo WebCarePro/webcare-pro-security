@@ -214,6 +214,30 @@ class PolicyRegistry {
                 'security_benefit'    => __('Renders polyglot web shells, Phar deserialization triggers, and traversal filenames inert.', 'webcare-pro-security'),
                 'compatibility_risk'  => 'low',
             ],
+            'waf_block_ai_prompt_injection' => [
+                'type'                => self::TYPE_PROTECTION,
+                'trigger_capability'  => [], // Universal (covers WP 7.0 Abilities & MCP/AI inputs)
+                'target_value'        => true,
+                'action_mode'         => self::ACTION_ENFORCE,
+                'stale_when_absent'   => false,
+                'requires_ip_trust'   => false,
+                'title'               => __('AI Prompt Injection & Agent Poisoning Defense', 'webcare-pro-security'),
+                'description'         => __('Normalizes obfuscated Unicode directives and blocks indirect prompt injection / MCP tool poisoning attempts.', 'webcare-pro-security'),
+                'security_benefit'    => __('Protects WordPress 7.0 Abilities, AI assistants, and comment workflows from agent hijacking and secret leakage.', 'webcare-pro-security'),
+                'compatibility_risk'  => 'low',
+            ],
+            'form_spam_protection_enabled' => [
+                'type'                => self::TYPE_PROTECTION,
+                'trigger_capability'  => ['forms'],
+                'target_value'        => true,
+                'action_mode'         => self::ACTION_ENFORCE,
+                'stale_when_absent'   => false,
+                'requires_ip_trust'   => false,
+                'title'               => __('Shadow-Drop Form Spam Protection', 'webcare-pro-security'),
+                'description'         => __('Silently drops automated bot spam submissions across detected WordPress form plugins.', 'webcare-pro-security'),
+                'security_benefit'    => __('Eliminates automated contact form spam and AI scraper abuse without intrusive CAPTCHA friction.', 'webcare-pro-security'),
+                'compatibility_risk'  => 'low',
+            ],
 
             // ==========================================
             // 4. OBSERVATION FIRST / SENSITIVE POLICIES

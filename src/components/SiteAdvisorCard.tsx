@@ -29,6 +29,46 @@ interface SiteAdvisorCardProps {
   onSettingsUpdated?: () => void;
 }
 
+const extractSurfaceRecKeys = (gRec: any): string[] => {
+  const keys: string[] = [];
+  if (Array.isArray(gRec?.setting_keys)) {
+    gRec.setting_keys.forEach((k: any) => {
+      if (typeof k === 'string' && k.trim() !== '') keys.push(k.trim());
+    });
+  }
+  if (typeof gRec?.setting_key === 'string' && gRec.setting_key.trim() !== '') {
+    keys.push(gRec.setting_key.trim());
+  }
+  if (typeof gRec?.target_setting === 'string' && gRec.target_setting.trim() !== '') {
+    keys.push(gRec.target_setting.trim());
+  }
+  return Array.from(new Set(keys));
+};
+
+const getSurfaceRecId = (gRec: any, idx: number): string =>
+  String(gRec?.id !== undefined && gRec?.id !== null && gRec.id !== '' ? gRec.id : `sg-${idx}`);
+
+const isSurfaceKeyAlreadyActive = (
+  settingKey: string,
+  recommendations: Record<string, any> | undefined,
+  gRec?: any
+): boolean => {
+  if (gRec?.already_enabled === true || gRec?.enabled === true) {
+    return true;
+  }
+  const rec = recommendations?.[settingKey];
+  if (rec) {
+    if (rec.state === 'already_protected' || rec.state === 'active_exemption') {
+      return true;
+    }
+    if (rec.current_value === true && (rec.proposed_value === null || rec.proposed_value === undefined)) {
+      return true;
+    }
+    return false;
+  }
+  return gRec?.current_value === true;
+};
+
 export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, onSettingsUpdated }) => {
   const [data, setData] = useState<any>(null);
   const [loading, setLoading] = useState<boolean>(true);
@@ -36,6 +76,7 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
   const [rollingBack, setRollingBack] = useState<boolean>(false);
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [selectedKeys, setSelectedKeys] = useState<{ [key: string]: boolean }>({});
+  const [surfaceSelectedIds, setSurfaceSelectedIds] = useState<{ [key: string]: boolean }>({});
   const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; message: string } | null>(null);
   const [surfaceOpen, setSurfaceOpen] = useState<boolean>(false);
   const [surfaceLoading, setSurfaceLoading] = useState<boolean>(false);
@@ -89,17 +130,29 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
     loadAdvisorData();
   }, []);
 
-  const handleApply = async () => {
+  useEffect(() => {
+    const recsMap = data?.recommendations || {};
+    const surfaceRecs = Array.isArray(surfaceGraph?.recommendations)
+      ? surfaceGraph.recommendations
+      : [];
+    const nextSelections: { [key: string]: boolean } = {};
+    surfaceRecs.forEach((gRec: any, idx: number) => {
+      const keys = extractSurfaceRecKeys(gRec);
+      const actionable = keys.filter((k) => !isSurfaceKeyAlreadyActive(k, recsMap, gRec));
+      if (actionable.length > 0) {
+        nextSelections[getSurfaceRecId(gRec, idx)] = true;
+      }
+    });
+    setSurfaceSelectedIds(nextSelections);
+  }, [surfaceGraph, data]);
+
+  const applyApprovedPayload = async (
+    approvedPayload: { [key: string]: any },
+    closeModalOnSuccess = false
+  ) => {
     try {
       setApplying(true);
       setNotice(null);
-
-      const approvedPayload: { [key: string]: any } = {};
-      Object.entries(selectedKeys).forEach(([key, isSelected]) => {
-        if (isSelected && data?.recommendations[key]?.proposed_value !== undefined) {
-          approvedPayload[key] = data.recommendations[key].proposed_value;
-        }
-      });
 
       const res = await apiRequest({
         path: '/site-advisor/apply',
@@ -109,17 +162,62 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
 
       if (res && res.success) {
         setNotice({ type: 'success', message: res.message });
-        setModalOpen(false);
+        if (closeModalOnSuccess) {
+          setModalOpen(false);
+        }
         loadAdvisorData();
         if (onSettingsUpdated) onSettingsUpdated();
       } else {
         setNotice({ type: 'error', message: res?.message || 'Failed to apply recommendations.' });
+        loadAdvisorData();
       }
     } catch (err: any) {
       setNotice({ type: 'error', message: err?.message || 'Network error applying recommendations.' });
     } finally {
       setApplying(false);
     }
+  };
+
+  const handleApply = async () => {
+    const approvedPayload: { [key: string]: any } = {};
+    Object.entries(selectedKeys).forEach(([key, isSelected]) => {
+      if (isSelected && data?.recommendations[key]?.proposed_value !== undefined) {
+        approvedPayload[key] = data.recommendations[key].proposed_value;
+      }
+    });
+    await applyApprovedPayload(approvedPayload, true);
+  };
+
+  const handleApplySurfaceRecommendations = async () => {
+    const recsMap = data?.recommendations || {};
+    const surfaceRecs = Array.isArray(surfaceGraph?.recommendations)
+      ? surfaceGraph.recommendations
+      : [];
+    const approvedPayload: { [key: string]: any } = {};
+
+    surfaceRecs.forEach((gRec: any, idx: number) => {
+      const recId = getSurfaceRecId(gRec, idx);
+      if (!surfaceSelectedIds[recId]) {
+        return;
+      }
+      const keys = extractSurfaceRecKeys(gRec);
+      keys.forEach((k) => {
+        if (isSurfaceKeyAlreadyActive(k, recsMap, gRec)) {
+          return;
+        }
+        const polRec = recsMap[k];
+        approvedPayload[k] =
+          polRec?.proposed_value !== undefined && polRec?.proposed_value !== null
+            ? polRec.proposed_value
+            : (gRec?.proposed_value ?? gRec?.target_value ?? true);
+      });
+    });
+
+    if (Object.keys(approvedPayload).length === 0) {
+      return;
+    }
+
+    await applyApprovedPayload(approvedPayload, false);
   };
 
   const handleRollback = async () => {
@@ -541,11 +639,30 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
                             risk: ab.readonly ? 'low' : 'moderate',
                           }));
                         } else if (surfaceTab === 'mu') {
-                          rows = (surfaceGraph.mu_and_dropins || []).map((m: any) => ({
-                            name: `${m.name || m.file} (${m.type || 'mu-plugin'})`,
-                            source: m.file || 'wp-content',
-                            risk: 'moderate',
-                          }));
+                          const muRaw = surfaceGraph.mu_and_dropins;
+                          if (Array.isArray(muRaw)) {
+                            rows = muRaw.map((m: any) => ({
+                              name: `${m.name || m.file} (${m.type || 'mu-plugin'})`,
+                              source: m.file || 'wp-content',
+                              risk: 'moderate',
+                            }));
+                          } else if (muRaw && typeof muRaw === 'object') {
+                            const muList = Array.isArray(muRaw.mu_plugins)
+                              ? muRaw.mu_plugins.map((f: string) => ({
+                                  name: `${f} (mu-plugin)`,
+                                  source: `wp-content/mu-plugins/${f}`,
+                                  risk: 'moderate',
+                                }))
+                              : [];
+                            const dropinList = Array.isArray(muRaw.dropins)
+                              ? muRaw.dropins.map((f: string) => ({
+                                  name: `${f} (drop-in)`,
+                                  source: `wp-content/${f}`,
+                                  risk: 'moderate',
+                                }))
+                              : [];
+                            rows = [...muList, ...dropinList];
+                          }
                         } else if (surfaceTab === 'cron') {
                           rows = (surfaceGraph.cron_hooks || []).map((c: any) => ({
                             name: `${c.hook} (${c.schedule || 'single'})`,
@@ -580,46 +697,122 @@ export const SiteAdvisorCard: React.FC<SiteAdvisorCardProps> = ({ apiRequest, on
                 </div>
 
                 {/* Graph Recommendations + Pulse Auto-Rollback Action Bar */}
-                {Array.isArray(surfaceGraph.recommendations) && surfaceGraph.recommendations.length > 0 && (
-                  <div className="webcare-firewall-rule-card" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
-                      <strong style={{ fontSize: '13px', color: 'var(--webcare-text-main)' }}>
-                        Surface Graph Hardening Recommendations ({surfaceGraph.recommendations.length})
-                      </strong>
-                      <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                        <button
-                          type="button"
-                          className="webcare-firewall-rule-save-btn"
-                          onClick={handleApply}
-                          disabled={applying || Object.values(selectedKeys).filter(Boolean).length === 0}
-                        >
-                          {applying ? 'Applying...' : 'Apply Selected Safely (Pulse Auto-Rollback)'}
-                        </button>
-                        {snapshot && (
-                          <button
-                            type="button"
-                            className="webcare-btn-micro"
-                            onClick={handleRollback}
-                            disabled={rollingBack}
-                          >
-                            {rollingBack ? 'Rolling Back...' : 'Undo / Rollback Last Apply'}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                    {surfaceGraph.recommendations.map((gRec: any, idx: number) => (
-                      <div key={gRec.id || idx} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12.5px' }}>
-                        <span className={`webcare-badge-pill ${gRec.severity === 'high' ? 'webcare-badge-warning' : 'webcare-badge-info'}`}>
-                          {gRec.severity || 'info'}
-                        </span>
-                        <div>
-                          <div style={{ fontWeight: 700, color: 'var(--webcare-text-main)' }}>{gRec.title}</div>
-                          <div style={{ color: 'var(--webcare-text-muted)' }}>{gRec.description}</div>
+                {Array.isArray(surfaceGraph.recommendations) && surfaceGraph.recommendations.length > 0 && (() => {
+                  const surfaceRecs = surfaceGraph.recommendations as any[];
+                  const enrichedRecs = surfaceRecs.map((gRec: any, idx: number) => {
+                    const recId = getSurfaceRecId(gRec, idx);
+                    const keys = extractSurfaceRecKeys(gRec);
+                    const actionableKeys = keys.filter((k) => !isSurfaceKeyAlreadyActive(k, recommendations, gRec));
+                    return {
+                      gRec,
+                      idx,
+                      recId,
+                      keys,
+                      actionableKeys,
+                      isActionable: actionableKeys.length > 0,
+                      isAlreadyActive: keys.length > 0 && actionableKeys.length === 0,
+                      isInformational: keys.length === 0,
+                    };
+                  });
+                  const actionableSurfaceRecs = enrichedRecs.filter((item) => item.isActionable);
+                  const selectedSurfaceCount = actionableSurfaceRecs.filter((item) => !!surfaceSelectedIds[item.recId]).length;
+
+                  return (
+                    <div className="webcare-firewall-rule-card" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '10px' }}>
+                        <strong style={{ fontSize: '13px', color: 'var(--webcare-text-main)' }}>
+                          Surface Graph Hardening Recommendations ({surfaceRecs.length})
+                        </strong>
+                        <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {actionableSurfaceRecs.length > 0 ? (
+                            <button
+                              type="button"
+                              className="webcare-firewall-rule-save-btn"
+                              onClick={handleApplySurfaceRecommendations}
+                              disabled={applying || selectedSurfaceCount === 0}
+                            >
+                              {applying ? 'Applying...' : 'Apply Selected Safely (Pulse Auto-Rollback)'}
+                            </button>
+                          ) : (
+                            <span className="webcare-badge-pill webcare-badge-clean">
+                              <CheckCircle2 size={13} />
+                              All recommended policies active
+                            </span>
+                          )}
+                          {snapshot && (
+                            <button
+                              type="button"
+                              className="webcare-btn-micro"
+                              onClick={handleRollback}
+                              disabled={rollingBack}
+                            >
+                              {rollingBack ? 'Rolling Back...' : 'Undo / Rollback Last Apply'}
+                            </button>
+                          )}
                         </div>
                       </div>
-                    ))}
-                  </div>
-                )}
+                      {enrichedRecs.map(({ gRec, idx, recId, isActionable, isAlreadyActive, isInformational }) => {
+                        const sev = String(gRec.severity || gRec.priority || 'info').toLowerCase();
+                        const sevClass =
+                          sev === 'critical'
+                            ? 'webcare-badge-critical'
+                            : sev === 'high'
+                              ? 'webcare-badge-warning'
+                              : 'webcare-badge-info';
+                        const checkboxId = `sg-rec-${recId}-${idx}`;
+
+                        return (
+                          <div key={recId} style={{ display: 'flex', alignItems: 'flex-start', gap: '8px', fontSize: '12.5px' }}>
+                            {isActionable && (
+                              <input
+                                type="checkbox"
+                                id={checkboxId}
+                                checked={!!surfaceSelectedIds[recId]}
+                                onChange={(e) =>
+                                  setSurfaceSelectedIds((prev) => ({
+                                    ...prev,
+                                    [recId]: e.target.checked,
+                                  }))
+                                }
+                                style={{ marginTop: '3px', cursor: 'pointer', accentColor: '#4f46e5' }}
+                              />
+                            )}
+                            <span className={`webcare-badge-pill ${sevClass}`}>
+                              {sev}
+                            </span>
+                            <div style={{ flex: 1 }}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: '6px', flexWrap: 'wrap' }}>
+                                {isActionable ? (
+                                  <label
+                                    htmlFor={checkboxId}
+                                    style={{ fontWeight: 700, color: 'var(--webcare-text-main)', cursor: 'pointer' }}
+                                  >
+                                    {gRec.title}
+                                  </label>
+                                ) : (
+                                  <span style={{ fontWeight: 700, color: 'var(--webcare-text-main)' }}>{gRec.title}</span>
+                                )}
+                                {isAlreadyActive && (
+                                  <span className="webcare-badge-pill webcare-badge-clean">
+                                    Active
+                                  </span>
+                                )}
+                                {isInformational && (
+                                  <span className="webcare-badge-pill webcare-badge-neutral">
+                                    Advisory
+                                  </span>
+                                )}
+                              </div>
+                              <div style={{ color: 'var(--webcare-text-muted)', marginTop: '2px' }}>
+                                {gRec.description || gRec.reason}
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </>
             ) : null}
           </div>
