@@ -18,11 +18,7 @@ uploads.ini
 AGENTS.md
 
 # Test scripts and temporary developer tools
-tests/*
-!tests/bootstrap.php
-!tests/Unit/
-!tests/Unit/*.php
-!tests/test_review_followup_regressions.php
+tests/
 test_*.php
 test_*.js
 *.test.js
