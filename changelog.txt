@@ -1,4 +1,6 @@
 ﻿v:0.0.2 - 2026-12-03
+- WordPress Plugin Check (PCP) Compliance Fixes (`WhitelistManager.php`, `webcare-pro-security.php`):
+  * Replaced `mkdir()`, `is_writable()`, and `unlink()` with native WordPress `wp_mkdir_p()`, `wp_is_writable()`, and `wp_delete_file()`, and documented `chmod(..., 0600)` / atomic `rename()` in `WhitelistManager` with `phpcs:ignore` justifications.
 - 3-Layer Checksum & Local SHA-256 Baseline Fast Path (`ChecksumProvider.php`, `WhitelistManager.php`, `FileScanner.php`, `WafCliCommand.php`):
   * **Layer 1 SHA-256 Preference & Memoized Check (`ChecksumProvider.php`):** Updated `get_plugin_checksums()` to prefer `sha256` over `md5` when available, and added `is_verified_authentic_file()` (512-entry bounded per-request cache + `reset_verified_cache()`) checking WordPress.org core/plugin/theme checksums and local `WhitelistManager::is_trusted_file_hash()`.
   * **Layer 2 Site-Wide Local SHA-256 Baseline (`WhitelistManager.php`):** Added `trust_file_hash()`, `is_trusted_file_hash()`, `snapshot_extension_baseline()`, `remove_trusted_file_hash()`, and `reset_trusted_hashes_cache()` backed by atomic `0600` JSON storage in `WafVaultManager::resolve_isolated_subdir('verified-hashes')/trusted-file-hashes.json` (zero DB queries during scans, symlink/config-file protection, and automatic hash-locking on `file_hash` plugin/theme whitelists).

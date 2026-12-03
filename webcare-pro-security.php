@@ -128,7 +128,7 @@ register_deactivation_hook(__FILE__, static function (): void {
 
         // Neutralize compiled preload file on disk before removing directives
         foreach (array_unique($candidate_preload_paths) as $preload_path) {
-            if (is_file($preload_path) && is_writable($preload_path)) {
+            if (is_file($preload_path) && wp_is_writable($preload_path)) {
                 // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
                 @file_put_contents($preload_path, "<?php // WebCare Pro Micro-WAF deactivated.\n");
             }
@@ -141,11 +141,11 @@ register_deactivation_hook(__FILE__, static function (): void {
             $ht_updated = (string) preg_replace('/#\s*BEGIN\s+WEBCARE_SECURITY_SERVER_RULES.*?#\s*END\s+WEBCARE_SECURITY_SERVER_RULES\s*/is', '', $ht_updated);
             $ht_updated = (string) preg_replace('/###\s*BEGIN\s+WEBCARE_MICRO_WAF.*?###\s*END\s+WEBCARE_MICRO_WAF\s*/is', '', $ht_updated);
             if ($ht_updated !== $ht_content) {
-                if (!is_writable($htaccess)) {
+                if (!wp_is_writable($htaccess)) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
                     @chmod($htaccess, 0644);
                 }
-                if (is_writable($htaccess)) {
+                if (wp_is_writable($htaccess)) {
                     // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
                     @file_put_contents($htaccess, $ht_updated);
                 }
@@ -164,7 +164,7 @@ register_deactivation_hook(__FILE__, static function (): void {
                     if (
                         (str_ends_with($matched_norm, 'webcare-micro-waf-preload.php') || str_ends_with($matched_norm, 'micro-waf-compiled.php'))
                         && is_file($matched_norm)
-                        && is_writable($matched_norm)
+                        && wp_is_writable($matched_norm)
                     ) {
                         // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
                         @file_put_contents($matched_norm, "<?php // WebCare Pro Micro-WAF deactivated.\n");
@@ -177,11 +177,11 @@ register_deactivation_hook(__FILE__, static function (): void {
                 $ini_updated = trim($ini_updated) . "\nauto_prepend_file = '{$chained_file}'\n";
             }
             if ($ini_updated !== $ini_content) {
-                if (!is_writable($ini_file)) {
+                if (!wp_is_writable($ini_file)) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
                     @chmod($ini_file, 0644);
                 }
-                if (is_writable($ini_file)) {
+                if (wp_is_writable($ini_file)) {
                     // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
                     @file_put_contents($ini_file, $ini_updated);
                 }

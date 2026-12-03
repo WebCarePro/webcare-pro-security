@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T02:44:36.515Z",
+  "generated_at": "2026-12-03T02:52:51.022Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -532,8 +532,8 @@
       "size": 4801
     },
     "includes/Findings/WhitelistManager.php": {
-      "sha256": "4167a8aabad375db43c4d5710566c2397277a168d5fcdd6a82affdcfc54e6343",
-      "size": 37649
+      "sha256": "8a6b5617d1d8a3f2af8a60b6f556cc1f70e0adee2a00b9935c48d8d9fee30ad5",
+      "size": 37992
     },
     "includes/Firewall/AdaptiveRateLimiter.php": {
       "sha256": "e99715ca2ea4109d61c99122f79881a310257dba5d3d9f35442a4bec26411809",
@@ -1212,8 +1212,8 @@
       "size": 22848
     },
     "webcare-pro-security.php": {
-      "sha256": "8e8e0aec32a3bd14111a02b95f07aa92c893950c51fe3133067f9e844f992439",
-      "size": 17092
+      "sha256": "f6d50dc19ba69779cc0ba5b9e570a1a79bd3966b280d61d2d846ad73c0350f24",
+      "size": 17110
     }
   }
 }

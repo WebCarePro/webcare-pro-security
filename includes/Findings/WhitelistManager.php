@@ -288,13 +288,9 @@ class WhitelistManager {
         }
         $dir = dirname($path);
         if (!is_dir($dir)) {
-            if (function_exists('wp_mkdir_p')) {
-                @wp_mkdir_p($dir);
-            } else {
-                @mkdir($dir, 0750, true);
-            }
+            @wp_mkdir_p($dir);
         }
-        if (!is_dir($dir) || !is_writable($dir)) {
+        if (!is_dir($dir) || !wp_is_writable($dir)) {
             return false;
         }
 
@@ -306,11 +302,14 @@ class WhitelistManager {
         if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
             return false;
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Enforces strict 0600 permissions on local security vault registry.
         @chmod($tmp, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic temp-file replacement prevents torn reads during concurrent scans.
         if (!@rename($tmp, $path)) {
-            @unlink($tmp);
+            wp_delete_file($tmp);
             return false;
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Enforces strict 0600 permissions on local security vault registry.
         @chmod($path, 0600);
         self::$trusted_hashes_memory = $registry;
 
