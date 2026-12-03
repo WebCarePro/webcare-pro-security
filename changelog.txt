@@ -1,4 +1,9 @@
 ﻿v:0.0.1 - 2026-12-03
+- Forensic Review Hardening & Privacy Hydration Fixes (`TaintAnalysisEngine.php`, `SetupWizard.tsx`, `URLScanner.php`, `CloudflareService.php`):
+  * **Superglobal Guard Bypass Fix (`TaintAnalysisEngine.php`):** Hardened `is_allowlist_guarded_in_context()` so `isset($_POST['x'])` / `isset($_GET['f'])` and `array_key_exists('k', $_GET)` never count as allowlist guards for `SINK 1` or `SINK 4`.
+  * **Setup Wizard Privacy Hydration (`SetupWizard.tsx`):** Hydrated `privacySettings` directly from `GET /webcare-pro-security/v1/privacy/audit` (`strict_local_mode` and per-channel `enabled` flags) without overriding server state on load.
+  * **Cross-Post Staging IP Memory (`URLScanner.php`):** Promoted `$detected_staging_ips` to an instance property so staging IPs detected via `/wp-content/...` in earlier posts remain `low` severity across subsequent `scan_urls()` calls in the same scan.
+  * **Domain Scrubbing (`CloudflareService.php`):** Replaced example domain comment with RFC 2606 placeholders (`shop.example.com -> example.com`).
 - Fixed "Inspect Row" Modal Not Opening in Security Scanner (`App.tsx`, `SecurityScannerPage.tsx`):
   * Passed `onOpenDbInspector={handleOpenDbInspector}` from `App.tsx` to `SecurityScannerPage` and wired the "Inspect Row", "Inspect Database Row", and `FindingForensicsDrawer` inspector buttons to `onOpenDbInspector` instead of `loadDbRow` (which only preloaded `dbRowCache` silently without opening the modal).
 - Production False-Positive Calibration & TableScanner Evidence Fix (`SerializedDataScanner.php`, `TableScanner.php`, `TaintAnalysisEngine.php`, `FileScanner.php`, `UpdateScanner.php`, `URLScanner.php`):

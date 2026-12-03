@@ -9,6 +9,9 @@ class URLScanner {
 
     private $site_host;
 
+    /** @var array<string, bool> */
+    private array $detected_staging_ips = [];
+
     public function __construct() {
         $home = get_option('home');
         $this->site_host = $home ? wp_parse_url($home, PHP_URL_HOST) : null;
@@ -37,7 +40,6 @@ class URLScanner {
         // Pass 1: Identify public IPv4 hosts that serve local WordPress content paths
         // (e.g. /wp-content/uploads/, /wp-content/plugins/, /wp-content/themes/, /wp-includes/).
         // These indicate an unmigrated staging/migration IP rather than an external C2 host.
-        $detected_staging_ips = [];
         foreach ($urls as $url) {
             $parsed = wp_parse_url($url);
             if (!isset($parsed['host'])) {
@@ -52,7 +54,7 @@ class URLScanner {
             }
             $url_path = $parsed['path'] ?? '';
             if (preg_match('#^/(?:wp-content/(?:uploads|plugins|themes)|wp-includes)/#i', $url_path)) {
-                $detected_staging_ips[$host] = true;
+                $this->detected_staging_ips[$host] = true;
             }
         }
 
@@ -83,7 +85,7 @@ class URLScanner {
                 $is_executable_path = (bool) preg_match('/\.(?:php|phtml|sh|exe)(?:$|\?)/i', $url_path);
                 $is_script_src = (bool) preg_match('/<script\b[^>]*\bsrc\s*=\s*["\']?' . preg_quote($url, '/') . '/i', $content);
 
-                if (($is_local_wp_path || isset($detected_staging_ips[$host])) && !$is_executable_path && !$is_script_src) {
+                if (($is_local_wp_path || isset($this->detected_staging_ips[$host])) && !$is_executable_path && !$is_script_src) {
                     $findings[] = [
                         'url'        => $url,
                         'type'       => 'ip_based_external_url',

@@ -107,10 +107,8 @@ export const SetupWizard = () => {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  // Privacy & Outbound Gate state (defaults to all 10 outbound channels enabled in Setup Wizard)
-  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({
-    privacy_strict_local_mode: false,
-  });
+  // Privacy & Outbound Gate state hydrated from server audit state
+  const [privacySettings, setPrivacySettings] = useState<Record<string, any>>({});
   const [savingPrivacy, setSavingPrivacy] = useState<boolean>(false);
   const [privacyNotice, setPrivacyNotice] = useState<string | null>(null);
 
@@ -119,18 +117,17 @@ export const SetupWizard = () => {
     apiRequest({ path: '/webcare-pro-security/v1/privacy/audit', method: 'GET' })
       .then((res: any) => {
         if (!mounted || !res || !Array.isArray(res.channels)) return;
-        const defaultsEnabled: Record<string, any> = {
-          privacy_strict_local_mode: false,
+        const hydrated: Record<string, any> = {
+          privacy_strict_local_mode: Boolean(res.strict_local_mode),
         };
         res.channels.forEach((ch: any) => {
           if (ch?.setting_key) {
-            defaultsEnabled[ch.setting_key] = true;
+            hydrated[ch.setting_key] = Boolean(ch.enabled);
           }
         });
         setPrivacySettings((prev) => ({
-          ...defaultsEnabled,
           ...prev,
-          privacy_strict_local_mode: false,
+          ...hydrated,
         }));
       })
       .catch(() => {});

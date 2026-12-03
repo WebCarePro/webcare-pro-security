@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-03T01:09:41.223Z",
+  "generated_at": "2026-12-03T01:24:50.320Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -168,12 +168,12 @@
       "size": 758787
     },
     "build/wizard.asset.php": {
-      "sha256": "c11cb29cb8b30c01a9324ba0d9e6dfeb81bc95330c068b1005621b227bcde734",
+      "sha256": "10177358d357380445db74925de0b57b21e2e735f541e8fb37ec188932802aa4",
       "size": 163
     },
     "build/wizard.js": {
-      "sha256": "bf7c469ead82a58fbef2cdac82678a200e035f6bb82ab2f60fb2b591acded4af",
-      "size": 355005
+      "sha256": "a202d5c52ad1049c5af3eb254374b6ca4468995ac85a035b04b44ad2890e9be6",
+      "size": 354990
     },
     "includes/Admin/AdminMenu.php": {
       "sha256": "69e7e3d37600f06f0edfacfa2e9a2d2e3d8e38c49c5d24bd51bacf9bd681b6db",
@@ -328,8 +328,8 @@
       "size": 25857
     },
     "includes/Cloudflare/CloudflareService.php": {
-      "sha256": "afdfe97b2512b3865e3f1e142ebff26acd5aec3e0f61ef7a52b314b1f09063fd",
-      "size": 100578
+      "sha256": "5facec8e0074b24391445bf28988db71602ef726a44a6ab9fddb30d032d8176e",
+      "size": 100574
     },
     "includes/Content/BlockDirectiveSanitizer.php": {
       "sha256": "1ad065ded5d977f09adc0e1cbd769701b3611599db4f14a0134d719508ad36b4",
@@ -360,8 +360,8 @@
       "size": 3631
     },
     "includes/Content/URLScanner.php": {
-      "sha256": "766f889a65301037fc3cffac13f5bb1b8e5c105c0a338b6213614672ed407a4f",
-      "size": 5273
+      "sha256": "3a97cba331d4cf6abadf00acd51344447eca06ff04349d03cf226673ffbbc637",
+      "size": 5332
     },
     "includes/Contracts/EvaluatorFailurePolicy.php": {
       "sha256": "992d8bfa70f071be46af6475085cf4f3fe0326f3a09873bba49b6bc9b3155bd8",
@@ -916,8 +916,8 @@
       "size": 10105
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "ce406fad0430037187c22c7fd8418a4d0b971cef0984f47ff427e598a7d70511",
-      "size": 137295
+      "sha256": "08a99a0c14d301096332834b8e1f1d970b9936d9b3bb65d921e3a70ab4ffef66",
+      "size": 137914
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "c7553607977b85bc1ca61cd97811af139bdc82b688ff338d3bb0101abaa65a73",

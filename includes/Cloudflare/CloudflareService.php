@@ -124,7 +124,7 @@ class CloudflareService {
 
     /**
      * Extract root/apex domain from a hostname or URL
-     * (e.g. dev2.miralamin.win -> miralamin.win, sub.example.co.uk -> example.co.uk)
+     * (e.g. shop.example.com -> example.com, sub.example.co.uk -> example.co.uk)
      *
      * @param string $host
      * @return string
