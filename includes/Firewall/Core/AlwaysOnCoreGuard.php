@@ -178,7 +178,7 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                         $is_manual_admin_ban = ($ban_source === 'manual_admin') || (!empty($block_meta['admin_user']));
                         $ban_rule_id = strtoupper((string) ($block_meta['rule_id'] ?? ''));
                         // Strictly operational/rate-limiting/crawler bans (Never includes exploits like XSS, AI killchains, or prompt injections)
-                        $is_non_exploit_operational_ban = !$is_manual_admin_ban && (
+                        $is_non_exploit_operational_ban = !$is_manual_admin_ban && empty($block_meta['is_confirmed_exploit']) && (
                             str_contains($ban_rule_id, '404')
                             || str_contains($ban_rule_id, 'RATE-LIMIT')
                             || str_contains($ban_rule_id, 'SCRAPING')

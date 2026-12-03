@@ -583,7 +583,6 @@ final class ViolationResponder {
 
         // Allow-list Condition B: Dedicated soft rate-limit, bot-recon, or empty-UA rule IDs
         if (str_starts_with($rule_id_upper, 'RATE-LIMIT-')
-            || str_starts_with($rule_id_upper, 'WAF-RATE-LIMIT-')
             || str_starts_with($rule_id_upper, 'BOT-')
             || $rule_id_upper === 'WAF-EMPTY-USER-AGENT'
         ) {
@@ -595,7 +594,6 @@ final class ViolationResponder {
             '404 Scanner Rate Limit',
             'Rate Limiting',
             'Traffic Velocity',
-            'Velocity Defense',
         ];
         if (in_array($category, $soft_warning_categories, true)) {
             return true;

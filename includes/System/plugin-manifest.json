@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T15:58:25.659Z",
+  "generated_at": "2026-12-03T16:01:28.568Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -596,8 +596,8 @@
       "size": 42606
     },
     "includes/Firewall/Core/AlwaysOnCoreGuard.php": {
-      "sha256": "32c6e4a8896bb28a3730e86ade247e61e7d4654782692899771fc54fb1056f20",
-      "size": 45426
+      "sha256": "a5556e648bfd405c6aac184687a085ea71577e3a75a4ff2cd7a417e610f14e94",
+      "size": 45472
     },
     "includes/Firewall/Core/BehavioralCampaignEngine.php": {
       "sha256": "5389015d3310b4d41915bc35e0dcd22ccc31b67cee96ca888b1b35c28c191166",
@@ -640,8 +640,8 @@
       "size": 8792
     },
     "includes/Firewall/Core/RequestPipeline.php": {
-      "sha256": "53023465a6c03ace9c30a98f3acdbfe7ceacc3173b256556057def42b15e8c3a",
-      "size": 41996
+      "sha256": "3be09b054cccfbb7a12655375cad12b3d6e0f21a06b4daf73595b3c8df8fe8b0",
+      "size": 42021
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
       "sha256": "da19d1198bf92d8903a22c1210f81c1f5d1b209ffdd9c19cba090c585bbe6ed9",
@@ -652,8 +652,8 @@
       "size": 10180
     },
     "includes/Firewall/Core/ViolationResponder.php": {
-      "sha256": "e86e872e002997094a0463a25e7b51db4510248583f38cbd52863b3325177355",
-      "size": 63974
+      "sha256": "7023492bbd759e4ff75dcc91dc4739381589438a3c7a338b0d132c02939fbd9b",
+      "size": 63876
     },
     "includes/Firewall/Core/WafVaultManager.php": {
       "sha256": "639f92997acdc391b66c43bca5b8034671bf27b357469166ab0ea0bcc0072b91",
