@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Cloudflare Managed Challenge Origin-Bypass & Fast Fallback for Scan Loopback (`ScanBackgroundWorker.php`):
+  * When outbound loopback POSTs hit a Cloudflare 403 challenge (`cf-mitigated` or `Just a moment...`), attempt 2 now pins `CURLOPT_RESOLVE` via `http_api_curl` to `$_SERVER['SERVER_ADDR']` to connect directly to the origin server with real Host + TLS SNI, and caches a 15-minute `scan_cf_challenge_active` flag in `FastLocalStore` if origin-pinning also fails so subsequent handoffs switch directly to `fastcgi_finish_request` without `403` noise.
 - Server-Origin Hairpin Exemption & `doing_cron` Token Verification (`ClientIpResolver.php`, `AlwaysOnCoreGuard.php`):
   * Updated `ClientIpResolver::is_server_origin_or_loopback()` so when a request traverses a verified `trusted_cf` or `trusted_proxy` peer and resolves to the host server's own public OS interface IPv4/IPv6 (non-private, non-loopback), it is recognized as a legitimate server-origin call (preventing `WAF-EXTERNAL-CRON-BLOCK` 403 blocks on `wp-cron.php` hairpin requests while still failing closed on untrusted proxies and spoofed `127.0.0.1`/`::1`).
   * Added timing-safe `hash_equals()` verification of WordPress's active `doing_cron` transient token in `AlwaysOnCoreGuard` (`WAF-EXTERNAL-CRON-BLOCK`) before rejecting `wp-cron.php` triggers behind NAT/Cloudflare.

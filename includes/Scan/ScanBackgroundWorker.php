@@ -168,7 +168,7 @@ final class ScanBackgroundWorker {
      * @param float                $timeout_seconds Request timeout in seconds.
      * @return array<string, mixed>|\WP_Error
      */
-    public static function send_self_loopback_post(array $body, float $timeout_seconds = 6.0): array|\WP_Error {
+    public static function send_self_loopback_post(array $body, float $timeout_seconds = 6.0, bool $force_origin_resolve = false): array|\WP_Error {
         if (!function_exists('wp_safe_remote_post')) {
             return new \WP_Error('http_unavailable', 'WordPress HTTP API is unavailable.');
         }
@@ -193,10 +193,26 @@ final class ScanBackgroundWorker {
             return $ports;
         };
 
+        $pin_origin_resolve = null;
+        $server_addr = isset($_SERVER['SERVER_ADDR']) ? trim((string) sanitize_text_field(wp_unslash($_SERVER['SERVER_ADDR']))) : '';
+        if ($force_origin_resolve && $target_host !== '' && $server_addr !== '' && filter_var($server_addr, FILTER_VALIDATE_IP) !== false) {
+            $effective_port = $target_port > 0 ? $target_port : (str_starts_with(strtolower($ajax_url), 'https://') ? 443 : 80);
+            $pin_origin_resolve = static function ($handle) use ($target_host, $effective_port, $server_addr): void {
+                if (defined('CURLOPT_RESOLVE')) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.curl_curl_setopt -- Pin origin IP via CURLOPT_RESOLVE on self-loopback when Cloudflare Managed Challenge blocks edge loopback
+                    @curl_setopt($handle, CURLOPT_RESOLVE, ["{$target_host}:{$effective_port}:{$server_addr}"]);
+                }
+            };
+        }
+
         if (function_exists('add_filter')) {
             add_filter('http_request_host_is_external', $allow_self_host, 99, 3);
             if ($target_port > 0) {
                 add_filter('http_allowed_safe_ports', $allow_self_port, 99, 3);
+            }
+            if ($pin_origin_resolve !== null) {
+                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core cURL hook for origin-pinned loopback bypass
+                add_action('http_api_curl', $pin_origin_resolve, 99, 1);
             }
         }
         try {
@@ -259,6 +275,9 @@ final class ScanBackgroundWorker {
                 if ($target_port > 0) {
                     remove_filter('http_allowed_safe_ports', $allow_self_port, 99);
                 }
+                if ($pin_origin_resolve !== null && function_exists('remove_action')) {
+                    remove_action('http_api_curl', $pin_origin_resolve, 99);
+                }
             }
         }
     }
@@ -281,6 +300,10 @@ final class ScanBackgroundWorker {
         // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
         $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
         if (!$is_testing && class_exists(FastLocalStore::class)) {
+            $cf_cached = FastLocalStore::get('scan_cf_challenge_active', 'loopback');
+            if (is_array($cf_cached) && !empty($cf_cached['active'])) {
+                return false;
+            }
             $debounce = FastLocalStore::increment('scan_loopback_debounce', (string) $scan_id, 3);
             if (((int) ($debounce['count'] ?? 0)) > 1) {
                 return true;
@@ -288,6 +311,8 @@ final class ScanBackgroundWorker {
         }
         $max_attempts = $is_testing ? 1 : 2;
         $dispatched_ok = false;
+        $use_origin_resolve = false;
+        $saw_cf_challenge = false;
 
         for ($attempt = 1; $attempt <= $max_attempts; $attempt++) {
             $token = self::build_loopback_token($scan_id, $bypass_idle_check);
@@ -298,7 +323,7 @@ final class ScanBackgroundWorker {
             $resp = self::send_self_loopback_post([
                 'action' => self::AJAX_ACTION,
                 'token'  => $token,
-            ], 6.0);
+            ], 6.0, $use_origin_resolve);
 
             if ($is_testing) {
                 return true;
@@ -314,8 +339,19 @@ final class ScanBackgroundWorker {
             } else {
                 $http_code = (int) wp_remote_retrieve_response_code($resp);
                 if ($http_code >= 400 || $http_code === 0) {
+                    $raw_body     = (string) wp_remote_retrieve_body($resp);
+                    $cf_mitigated = strtolower((string) wp_remote_retrieve_header($resp, 'cf-mitigated'));
+                    $is_cf_challenge = ($http_code === 403) && (
+                        str_contains($cf_mitigated, 'challenge')
+                        || stripos($raw_body, 'Just a moment') !== false
+                        || stripos($raw_body, 'Enable JavaScript and cookies') !== false
+                    );
+                    if ($is_cf_challenge) {
+                        $saw_cf_challenge   = true;
+                        $use_origin_resolve = true;
+                    }
                     if (class_exists(ScanExecutionTrace::class)) {
-                        $snippet = wp_strip_all_tags((string) wp_remote_retrieve_body($resp));
+                        $snippet = wp_strip_all_tags($raw_body);
                         ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback HTTP %d response from admin-ajax.php (attempt %d)', $http_code, $attempt), [
                             'attempt'     => $attempt,
                             'http_status' => $http_code,
@@ -338,6 +374,10 @@ final class ScanBackgroundWorker {
             if ($attempt < $max_attempts) {
                 usleep(500000);
             }
+        }
+
+        if (!$dispatched_ok && $saw_cf_challenge && !$is_testing && class_exists(FastLocalStore::class)) {
+            FastLocalStore::set('scan_cf_challenge_active', 'loopback', ['active' => true], 900);
         }
 
         return $dispatched_ok;

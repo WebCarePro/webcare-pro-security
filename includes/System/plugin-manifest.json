@@ -1,6 +1,6 @@
 {
   "version": "0.0.1",
-  "generated_at": "2026-12-02T23:46:59.015Z",
+  "generated_at": "2026-12-03T00:18:50.583Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -972,8 +972,8 @@
       "size": 11696
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "f93094329bc7a7c8756398a2d24a170d9e876c270e5714b86923cad7b7800ed7",
-      "size": 39589
+      "sha256": "cfcf4fc91d33a510710217ce40959dd5674fd51dd965a48860afed7cbdaaf96e",
+      "size": 42227
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "5eb0b04b29091b1afad3e65754fdae50a0ebe5229dfdeeae535a980df732c55f",
