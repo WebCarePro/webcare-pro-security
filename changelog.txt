@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Plain-English PrivacyGate Hero Copy (`PrivacyControlCard.tsx`):
+  * Rewrote the PrivacyGate hero explanation in `PrivacyControlCard` into clear, non-technical plain English explaining Strict Local Mode vs. Selective Outbound Mode, zero phone-home behavior, and the live outbound connection log.
 - PrivacyGate Hero Details & Documentation Link (`PrivacyControlCard.tsx`):
   * Added architectural details (zero-telemetry guarantee, vault-only audit ledger, and `WEBCAREPROSCAN_STRICT_LOCAL_ONLY` wp-config air-gap lock) plus a direct link to the PrivacyGate documentation (`https://webcarepro.dev/blog/docs/security/strict-local-privacy-and-selective-outbound-mode`) in `PrivacyControlCard`.
 - Embedded Privacy & Outbound Gate into Wizard Step 7 (`SetupWizard.tsx`, `WizardNavigationRail.tsx`):
