@@ -1,4 +1,6 @@
 ﻿v:0.0.2 - 2026-12-03
+- WordPress Core Query & Freemius SDK Object Allowlist (`SerializedDataScanner.php`):
+  * Added `WP_User_Query`, `WP_Term_Query`, `WP_Comment_Query`, `WP_Meta_Query`, `WP_Tax_Query`, and `WP_Date_Query` to `ALLOWED_COMMERCE_CLASSES` and replaced individual `FS_*` entries with `str_starts_with($clean_class, 'FS_')` in `$is_allowed_namespace`.
 - Post-Update Cron & oEmbed Iframe False-Positive Fixes (`TableScanner.php`, `CronPersistenceScanner.php`):
   * Exempted WordPress core oEmbed iframe markup (`wp-embedded-content` + `security="restricted"`, `_oembed_*` postmeta) and trusted embed domains (`read.amazon.com`, `open.spotify.com`, `youtube.com`, `player.vimeo.com`, `maps.google.com`, etc.) in `TableScanner` unless dangerous script/JS/data/hidden-payload patterns are present.
   * Added regression coverage for `wp_delete_temp_updater_backups` (already in `CronPersistenceScanner::CORE_CRON_HOOKS`) and oEmbed vs. malicious hidden iframes.

@@ -27,15 +27,15 @@ class SerializedDataScanner {
         'WP_Role',
         'WP_Theme',
         'WP_Query',
+        'WP_User_Query',
+        'WP_Term_Query',
+        'WP_Comment_Query',
+        'WP_Meta_Query',
+        'WP_Tax_Query',
+        'WP_Date_Query',
         'WP_Dependencies',
         '_WP_Dependency',
         'Requests_Cookie',
-        'FS_Plugin',
-        'FS_Site',
-        'FS_User',
-        'FS_Plugin_License',
-        'FS_Plugin_Plan',
-        'FS_Subscription',
         'Yoast_Notification',
         'ActionScheduler_SimpleSchedule',
         'ActionScheduler_IntervalSchedule',
@@ -112,6 +112,7 @@ class SerializedDataScanner {
             $is_allowed_namespace = (
                 self::is_allowed_commerce_class($clean_class) ||
                 str_starts_with($clean_class, 'WC_') ||
+                str_starts_with($clean_class, 'FS_') ||
                 str_starts_with($clean_class, 'ActionScheduler_') ||
                 str_starts_with($clean_class, 'CronExpression') ||
                 str_starts_with($clean_class, 'Cron\\') ||
