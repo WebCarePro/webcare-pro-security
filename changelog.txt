@@ -1,4 +1,6 @@
 ﻿v:0.0.1 - 2026-12-03
+- Embedded Privacy & Outbound Gate into Wizard Step 7 (`SetupWizard.tsx`, `WizardNavigationRail.tsx`):
+  * Renamed Step 7 in `WizardNavigationRail` from `Outbound Egress & SMTP` to `Privacy Gate, Egress & SMTP` and embedded `<PrivacyControlCard />` (with all 10 channels enabled by default and 1-click **Enable All**) directly inside Step 7 (Developer) and Express Egress steps.
 - Setup Wizard "Privacy & Outbound Gate" Tab & 1-Click Enable All (`SetupWizard.tsx`, `PrivacyControlCard.tsx`):
   * Added a dedicated **Privacy & Outbound Gate** tab (`&tab=privacy`) directly inside `SetupWizard` displaying the full `PrivacyControlCard` (Strict/Selective mode status, all 10 Outbound Network Channels, and the Outbound Privacy Audit Ledger) with all channels enabled by default in the wizard.
   * Added a 1-click **Enable All** button in `PrivacyControlCard` that switches to Selective Outbound Mode, enables all 10 outbound network channels, and saves immediately via `/webcare-pro-security/v1/settings`.

@@ -1217,15 +1217,26 @@ export const SetupWizard = () => {
         );
       case 7:
         return (
-          <Step06EgressSmtpShield
-            status={status}
-            egressMode={egressMode}
-            setEgressMode={setEgressMode}
-            egressAllowedDomains={egressAllowedDomains}
-            setEgressAllowedDomains={setEgressAllowedDomains}
-            egressBlockUnverifiedSsl={egressBlockUnverifiedSsl}
-            setEgressBlockUnverifiedSsl={setEgressBlockUnverifiedSsl}
-          />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '20px', width: '100%', minWidth: 0, boxSizing: 'border-box' }}>
+            <PrivacyControlCard
+              apiRequest={apiRequest}
+              settings={privacySettings}
+              onUpdateSetting={handleUpdatePrivacySetting}
+              onSave={() => handleSavePrivacy()}
+              onEnableAll={handleEnableAllPrivacy}
+              showEnableAllButton={true}
+              saving={savingPrivacy}
+            />
+            <Step06EgressSmtpShield
+              status={status}
+              egressMode={egressMode}
+              setEgressMode={setEgressMode}
+              egressAllowedDomains={egressAllowedDomains}
+              setEgressAllowedDomains={setEgressAllowedDomains}
+              egressBlockUnverifiedSsl={egressBlockUnverifiedSsl}
+              setEgressBlockUnverifiedSsl={setEgressBlockUnverifiedSsl}
+            />
+          </div>
         );
       case 8:
         return (
@@ -1598,6 +1609,15 @@ export const SetupWizard = () => {
               setWafAdvanced={setWafAdvanced}
               cafProfile={cafProfile}
               setCafProfile={setCafProfile}
+            />
+            <PrivacyControlCard
+              apiRequest={apiRequest}
+              settings={privacySettings}
+              onUpdateSetting={handleUpdatePrivacySetting}
+              onSave={() => handleSavePrivacy()}
+              onEnableAll={handleEnableAllPrivacy}
+              showEnableAllButton={true}
+              saving={savingPrivacy}
             />
             <Step06EgressSmtpShield
               status={status}
