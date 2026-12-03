@@ -465,8 +465,18 @@ class AdaptiveRateLimiter {
      */
     public static function resolve_rate_limit_identity_key(string $bucket, RequestContext $ctx): string {
         if ($bucket === self::BUCKET_AUTH) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Missing
-            $raw_log = $ctx->formParams['log'] ?? ($ctx->formParams['username'] ?? ($_POST['log'] ?? ($_POST['username'] ?? '')));
+            $raw_log = $ctx->formParams['log'] ?? $ctx->formParams['username'] ?? null;
+            if ($raw_log === null) {
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive authentication velocity bucketing
+                if (isset($_POST['log']) && is_scalar($_POST['log'])) {
+                    // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive authentication velocity bucketing
+                    $raw_log = sanitize_user(wp_unslash((string) $_POST['log']));
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive authentication velocity bucketing
+                } elseif (isset($_POST['username']) && is_scalar($_POST['username'])) {
+                    // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive authentication velocity bucketing
+                    $raw_log = sanitize_user(wp_unslash((string) $_POST['username']));
+                }
+            }
             $submitted_user = is_string($raw_log) ? $raw_log : (is_scalar($raw_log) ? (string) $raw_log : '');
             if ($submitted_user !== '') {
                 return 'u:' . strtolower(trim(sanitize_user(wp_unslash($submitted_user))));
@@ -541,12 +551,24 @@ class AdaptiveRateLimiter {
 
         $raw_uri = $ctx->uri !== '' ? $ctx->uri : '/';
         $method = $ctx->method !== '' ? strtoupper($ctx->method) : 'GET';
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Passive packet classification
-        $raw_action = $ctx->formParams['action'] ?? ($_POST['action'] ?? '');
-        $post_action = is_scalar($raw_action) ? sanitize_text_field(wp_unslash((string) $raw_action)) : '';
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $raw_search = $ctx->queryParams['s'] ?? ($_GET['s'] ?? '');
-        $search_query = is_scalar($raw_search) ? sanitize_text_field(wp_unslash((string) $raw_search)) : '';
+
+        $post_action = '';
+        if (isset($ctx->formParams['action']) && is_scalar($ctx->formParams['action'])) {
+            $post_action = sanitize_text_field(wp_unslash((string) $ctx->formParams['action']));
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive packet classification
+        } elseif (isset($_POST['action']) && is_scalar($_POST['action'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Passive packet classification
+            $post_action = sanitize_text_field(wp_unslash((string) $_POST['action']));
+        }
+
+        $search_query = '';
+        if (isset($ctx->queryParams['s']) && is_scalar($ctx->queryParams['s'])) {
+            $search_query = sanitize_text_field(wp_unslash((string) $ctx->queryParams['s']));
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Passive packet classification
+        } elseif (isset($_GET['s']) && is_scalar($_GET['s'])) {
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Passive packet classification
+            $search_query = sanitize_text_field(wp_unslash((string) $_GET['s']));
+        }
 
         $bucket = self::classify_bucket(
             $raw_uri,
