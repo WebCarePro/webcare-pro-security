@@ -105,10 +105,16 @@ PHP;
     {
         $pluginFile = str_replace('\\', '/', dirname(__DIR__, 2) . '/webcare-pro-security.php');
         $tmpRoot = sys_get_temp_dir() . '/wcp-deact-' . bin2hex(random_bytes(4));
-        mkdir($tmpRoot, 0777, true);
+        $wafDir = $tmpRoot . '/wp-content/webcare-waf';
+        mkdir($wafDir, 0777, true);
 
         $htaccessPath = $tmpRoot . '/.htaccess';
         $userIniPath = $tmpRoot . '/.user.ini';
+        $preloadPath = $wafDir . '/micro-waf-compiled.php';
+        $chainedPath = $tmpRoot . '/wordfence-waf.php';
+
+        file_put_contents($preloadPath, "<?php\n// active micro-waf\n");
+        file_put_contents($chainedPath, "<?php\n// external waf\n");
         file_put_contents(
             $htaccessPath,
             "# BEGIN WordPress\nRewriteEngine On\n# END WordPress\n\n"
@@ -117,15 +123,17 @@ PHP;
         file_put_contents(
             $userIniPath,
             "memory_limit = 256M\n"
-            . "### BEGIN WEBCARE_MICRO_WAF\nauto_prepend_file = '/var/www/html/wp-content/webcare-waf/preload.php'\n### END WEBCARE_MICRO_WAF\n"
+            . "### BEGIN WEBCARE_MICRO_WAF\nauto_prepend_file = '{$preloadPath}'\n### END WEBCARE_MICRO_WAF\n"
         );
 
         $script = <<<'PHP'
 <?php
 define('ABSPATH', __ROOT_DIR__ . '/');
 define('WP_CONTENT_DIR', __ROOT_DIR__ . '/wp-content');
+define('WEBCARE_WAF_STORAGE_DIR', __ROOT_DIR__ . '/wp-content/webcare-waf');
 $GLOBALS['wp_version'] = '7.0';
 $GLOBALS['__test_deact_cb'] = null;
+$GLOBALS['__test_chained_file'] = __CHAINED_FILE__;
 
 function is_multisite(): bool { return true; }
 function did_action(string $hook): int { return 1; }
@@ -134,8 +142,15 @@ function esc_html(string $text): string { return $text; }
 function __(string $text, string $domain = 'default'): string { return $text; }
 function plugin_basename(string $file): string { return 'webcare-pro-security/webcare-pro-security.php'; }
 function trailingslashit(string $value): string { return rtrim($value, '/\\') . '/'; }
+function wp_normalize_path(string $path): string { return str_replace('\\', '/', $path); }
 function wp_is_writable(string $path): bool { return is_writable($path); }
-function get_option(string $opt, $default = false) { return $default; }
+function get_option(string $opt, $default = false) {
+    if ($opt === 'webcareproscan_micro_waf_chained_file') {
+        return $GLOBALS['__test_chained_file'];
+    }
+    return $default;
+}
+function update_option(string $opt, $val, $autoload = null): bool { return true; }
 function delete_option(string $opt): bool { return true; }
 function wp_next_scheduled(string $hook) { return false; }
 function wp_clear_scheduled_hook(string $hook): void {}
@@ -156,8 +171,12 @@ if (is_callable($GLOBALS['__test_deact_cb'])) {
 }
 PHP;
         $script = str_replace(
-            ['__PLUGIN_FILE__', '__ROOT_DIR__'],
-            [var_export($pluginFile, true), var_export(str_replace('\\', '/', $tmpRoot), true)],
+            ['__PLUGIN_FILE__', '__ROOT_DIR__', '__CHAINED_FILE__'],
+            [
+                var_export($pluginFile, true),
+                var_export(str_replace('\\', '/', $tmpRoot), true),
+                var_export(str_replace('\\', '/', $chainedPath), true),
+            ],
             $script
         );
         $tmpScript = $tmpRoot . '/run.php';
@@ -167,16 +186,24 @@ PHP;
             shell_exec('php ' . escapeshellarg($tmpScript));
             $htAfter = (string) file_get_contents($htaccessPath);
             $iniAfter = (string) file_get_contents($userIniPath);
+            $preloadAfter = (string) file_get_contents($preloadPath);
 
             $this->assertStringContainsString('# BEGIN WordPress', $htAfter);
             $this->assertStringNotContainsString('WEBCARE_SECURITY_SERVER_RULES', $htAfter);
             $this->assertStringContainsString('memory_limit = 256M', $iniAfter);
             $this->assertStringNotContainsString('WEBCARE_MICRO_WAF', $iniAfter);
-            $this->assertStringNotContainsString('auto_prepend_file', $iniAfter);
+            $this->assertStringNotContainsString('micro-waf-compiled.php', $iniAfter);
+            $this->assertStringContainsString("auto_prepend_file = '" . str_replace('\\', '/', $chainedPath) . "'", $iniAfter);
+            $this->assertStringContainsString('WebCare Pro Micro-WAF', $preloadAfter);
+            $this->assertStringNotContainsString('active micro-waf', $preloadAfter);
         } finally {
             @unlink($tmpScript);
             @unlink($htaccessPath);
             @unlink($userIniPath);
+            @unlink($preloadPath);
+            @unlink($chainedPath);
+            @rmdir($wafDir);
+            @rmdir($tmpRoot . '/wp-content');
             @rmdir($tmpRoot);
         }
     }

@@ -1,4 +1,7 @@
 ﻿v:0.0.2 - 2026-12-03
+- Polished Early-Safe Deactivation Fallback & Multisite Test Harness (`webcare-pro-security.php`, `SingleSiteMultisiteGateTest.php`):
+  * Narrowed the zero-dependency deactivation fallback to match exact WebCare Micro-WAF preload filenames (`webcare-micro-waf-preload.php` / `micro-waf-compiled.php`), neutralize the compiled preload file with a pass-through stub before removing directives, and restore any valid `webcareproscan_micro_waf_chained_file` in `.user.ini`.
+  * Added `wp_normalize_path()` stub and assertions in `SingleSiteMultisiteGateTest` verifying the early-loaded `MicroWafCompiler::uninstall_preload()` path neutralizes the preload stub and restores the chained `auto_prepend_file`.
 - Enforced Single-Site WordPress Only Policy (`webcare-pro-security.php`, `readme.txt`, `README.md`, `AGENTS.md`):
   * Added an activation guard in `register_activation_hook` (`$network_wide = false`) that deactivates the plugin and calls `wp_die()` on WordPress Multisite or network-wide activation.
   * Added a fail-closed runtime gate right after the PHP 8.3+ / WordPress 7.0+ compatibility check (before autoloading, REST routes, WAF hooks, or crons) that registers capability-gated `admin_notices` and `network_admin_notices` errors and returns immediately on Multisite.

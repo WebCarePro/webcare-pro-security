@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T02:10:52.916Z",
+  "generated_at": "2026-12-03T02:27:29.245Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -1212,8 +1212,8 @@
       "size": 22848
     },
     "webcare-pro-security.php": {
-      "sha256": "a783d7469047bdce4ca776e090a6a43d9c221b0141b05d798ed1e801ff7eba84",
-      "size": 14715
+      "sha256": "8e8e0aec32a3bd14111a02b95f07aa92c893950c51fe3133067f9e844f992439",
+      "size": 17092
     }
   }
 }
