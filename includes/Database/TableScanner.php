@@ -467,12 +467,24 @@ class TableScanner {
                         if (preg_match($rule['regex'], $str, $matches)) {
                             $snippet = substr($matches[0], 0, 150);
 
-                            // Whitelist check: Legitimate media embeds (YouTube, Vimeo, Google Maps, WordPress.org), including backslash-escaped JSON/postmeta attributes
+                            // Whitelist check: WordPress oEmbed cache & legitimate media embeds (YouTube, Vimeo, Amazon Kindle, Google Maps, Spotify, WordPress.org)
                             if ($rule_key === 'iframe_injection') {
                                 $normalized_iframe = str_replace(['\\"', "\\'"], ['"', "'"], $matches[0]);
-                                $is_trusted_embed = preg_match('/\bsrc\s*=\s*["\']https?:\/\/(www\.)?(youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|wordpress\.org|maps\.google\.com|google\.com\/maps|spotify\.com|soundcloud\.com)\//i', $normalized_iframe);
-                                if ($is_trusted_embed && !preg_match('/(display\s*:\s*none|visibility\s*:\s*hidden|width\s*:\s*0|height\s*:\s*0)/i', $normalized_iframe)) {
-                                    continue;
+                                $has_dangerous_iframe_payload = (bool) preg_match('/(?:javascript:|data:|eval\s*\(|atob\s*\(|String\.fromCharCode|base64_decode|document\.write|<script\b)/i', $normalized_iframe);
+                                if (!$has_dangerous_iframe_payload) {
+                                    $is_oembed_meta = isset($row['meta_key']) && str_starts_with((string) $row['meta_key'], '_oembed_');
+                                    $is_wp_oembed_markup = (bool) (
+                                        preg_match('/\bclass\s*=\s*["\'][^"\']*\bwp-embedded-content\b/i', $normalized_iframe)
+                                        && preg_match('/\bsecurity\s*=\s*["\']restricted["\']/i', $normalized_iframe)
+                                    );
+                                    $is_trusted_embed = (bool) preg_match('/\bsrc\s*=\s*["\']https?:\/\/(?:www\.)?(?:youtube\.com|youtube-nocookie\.com|youtu\.be|vimeo\.com|player\.vimeo\.com|wordpress\.org|read\.amazon\.com|maps\.google\.com|google\.com\/maps|open\.spotify\.com|spotify\.com|soundcloud\.com)\//i', $normalized_iframe);
+
+                                    if ($is_oembed_meta || $is_wp_oembed_markup) {
+                                        continue;
+                                    }
+                                    if ($is_trusted_embed && !preg_match('/(display\s*:\s*none|visibility\s*:\s*hidden|width\s*:\s*0|height\s*:\s*0|\bwidth\s*=\s*["\']?0\b|\bheight\s*=\s*["\']?0\b)/i', $normalized_iframe)) {
+                                        continue;
+                                    }
                                 }
                             }
 

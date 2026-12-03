@@ -1,4 +1,7 @@
 ﻿v:0.0.2 - 2026-12-03
+- Post-Update Cron & oEmbed Iframe False-Positive Fixes (`TableScanner.php`, `CronPersistenceScanner.php`):
+  * Exempted WordPress core oEmbed iframe markup (`wp-embedded-content` + `security="restricted"`, `_oembed_*` postmeta) and trusted embed domains (`read.amazon.com`, `open.spotify.com`, `youtube.com`, `player.vimeo.com`, `maps.google.com`, etc.) in `TableScanner` unless dangerous script/JS/data/hidden-payload patterns are present.
+  * Added regression coverage for `wp_delete_temp_updater_backups` (already in `CronPersistenceScanner::CORE_CRON_HOOKS`) and oEmbed vs. malicious hidden iframes.
 - Re-Scan Follow-Up Polish (`SerializedDataScanner.php`, `UpdateScanner.php`, `ExportResultsDropdown.tsx`):
   * Expanded `SerializedDataScanner` to allow all `CronExpression*` child classes (`CronExpression_FieldFactory`, etc.).
   * Filtered cached and merged CVE arrays in `UpdateScanner::get_plugin_cves()` via `NistCveVaultSync::is_third_party_addon_cve_for_parent()`.
