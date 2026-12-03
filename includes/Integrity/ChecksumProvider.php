@@ -26,6 +26,13 @@ class ChecksumProvider {
     private static $theme_checksums_memory = [];
 
     /**
+     * Bounded per-request memoization cache for unified file authenticity checks (max 512 entries).
+     *
+     * @var array<string, bool>
+     */
+    private static array $verified_authentic_cache = [];
+
+    /**
      * In-memory cache for installed plugin versions.
      * @var array|null
      */
@@ -143,10 +150,10 @@ class ChecksumProvider {
                 if (is_string($info)) {
                     $checksums[$file] = $info;
                 } elseif (is_array($info)) {
-                    if (isset($info['md5'])) {
-                        $checksums[$file] = $info['md5']; // Can be string or array of MD5 hashes
-                    } elseif (isset($info['sha256'])) {
+                    if (!empty($info['sha256'])) {
                         $checksums[$file] = ['algo' => 'sha256', 'hash' => $info['sha256']];
+                    } elseif (isset($info['md5'])) {
+                        $checksums[$file] = $info['md5']; // Can be string or array of MD5 hashes
                     }
                 }
             }
@@ -376,6 +383,21 @@ class ChecksumProvider {
             return false;
         }
 
+        if (is_array($expected) && isset($expected['algo']) && $expected['algo'] === 'sha256') {
+            $actual_sha256 = hash_file('sha256', $file_path);
+            if (!is_string($actual_sha256) || $actual_sha256 === '') {
+                return false;
+            }
+            $expected_hash = $expected['hash'] ?? '';
+            if (is_string($expected_hash) && $expected_hash !== '') {
+                return hash_equals($expected_hash, $actual_sha256);
+            }
+            if (is_array($expected_hash)) {
+                return in_array($actual_sha256, $expected_hash, true);
+            }
+            return false;
+        }
+
         $actual_md5 = md5_file($file_path);
 
         if (is_string($expected) && $actual_md5 === $expected) {
@@ -383,9 +405,6 @@ class ChecksumProvider {
         }
 
         if (is_array($expected)) {
-            if (isset($expected['algo']) && $expected['algo'] === 'sha256') {
-                return hash_file('sha256', $file_path) === $expected['hash'];
-            }
             if (in_array($actual_md5, $expected, true)) {
                 return true;
             }
@@ -487,6 +506,37 @@ class ChecksumProvider {
                 'package' => 'bootstrapper.min.js (ds-bootstrap v1.0.0.33139 LF)',
             ],
         ];
+    }
+
+    /**
+     * Unified memoized authenticity check across Layer 1 (WordPress.org core/plugin/theme checksums)
+     * and Layer 2 (local SHA-256 baseline registry in WhitelistManager).
+     * Bounded at 512 entries per request to keep memory flat on large scans.
+     */
+    public static function is_verified_authentic_file(string $file_path): bool {
+        $key = str_replace('\\', '/', $file_path);
+        if (isset(self::$verified_authentic_cache[$key])) {
+            return self::$verified_authentic_cache[$key];
+        }
+
+        $result = self::is_authentic_core_file($file_path)
+            || self::is_authentic_plugin_file($file_path)
+            || self::is_authentic_theme_file($file_path)
+            || (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::is_trusted_file_hash($file_path));
+
+        if (count(self::$verified_authentic_cache) >= 512) {
+            self::$verified_authentic_cache = array_slice(self::$verified_authentic_cache, 256, null, true);
+        }
+        self::$verified_authentic_cache[$key] = $result;
+
+        return $result;
+    }
+
+    /**
+     * Reset the per-request verified authenticity memo cache (used in tests and after baseline updates).
+     */
+    public static function reset_verified_cache(): void {
+        self::$verified_authentic_cache = [];
     }
 
     /**

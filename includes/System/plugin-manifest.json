@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-03T02:27:29.245Z",
+  "generated_at": "2026-12-03T02:44:36.515Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -324,8 +324,8 @@
       "size": 55401
     },
     "includes/Cli/WafCliCommand.php": {
-      "sha256": "1f9b94f59835c1d752867dd29fd6a0afcb9c625b824f689b604aa6e4a21e16cd",
-      "size": 25857
+      "sha256": "5797279fd51bd394b0a9e80159fc633f9a69df7e387b7931f539b7922650ff59",
+      "size": 27183
     },
     "includes/Cloudflare/CloudflareService.php": {
       "sha256": "5facec8e0074b24391445bf28988db71602ef726a44a6ab9fddb30d032d8176e",
@@ -488,8 +488,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "ef2e605146b851bbe9fa686ee631a68188495f446f623c270fc6fa164664ae1a",
-      "size": 26493
+      "sha256": "df09743476328e9582613c1dec534816630267843b1e61a787ee566bfee8bec8",
+      "size": 26258
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "10eec591e0d9f16019927d5befd6905d364014726d2914b0a0c616aeb24aab01",
@@ -532,8 +532,8 @@
       "size": 4801
     },
     "includes/Findings/WhitelistManager.php": {
-      "sha256": "688181b3af6cabf89ca4cffed05134f8b9fa3fd714ba16e69f44cd6afc6d4bea",
-      "size": 25418
+      "sha256": "4167a8aabad375db43c4d5710566c2397277a168d5fcdd6a82affdcfc54e6343",
+      "size": 37649
     },
     "includes/Firewall/AdaptiveRateLimiter.php": {
       "sha256": "e99715ca2ea4109d61c99122f79881a310257dba5d3d9f35442a4bec26411809",
@@ -844,8 +844,8 @@
       "size": 20682
     },
     "includes/Integrity/ChecksumProvider.php": {
-      "sha256": "56590f67a763149617924b609e45867616a842b6cba848d64047d82d967ffb5e",
-      "size": 38637
+      "sha256": "ed809f8ee85efb11c3d168d56745c4a6db76c59f188d491e2a69da15fd59c08a",
+      "size": 40700
     },
     "includes/Integrity/CoreIntegrity.php": {
       "sha256": "7d3e377d8ab13739bd946a7f1842dc78be74bfc8f1dbd94c6a1d0f45aaf5f121",

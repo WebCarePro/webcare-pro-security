@@ -199,8 +199,12 @@ class FileScanner {
             }
         }
 
+        // Single O(1) memoized Layer 1 (WordPress.org checksums) + Layer 2 (local SHA-256 baseline) check.
+        // Runs AFTER Step 3c (.htaccess/.user.ini/php.ini) so config hijacks are never bypassed.
+        $is_verified_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path);
+
         // 4. PHP Heuristic Malware Scan
-        if ($this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
+        if (!$is_verified_authentic && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
             try {
                 $malware_findings = $this->heuristic_engine->scan_file($file_path, $scan_id, $custom_options);
                 if (!empty($malware_findings)) {
@@ -212,20 +216,17 @@ class FileScanner {
         }
 
         // 5. Client-Side JavaScript & Inline Script Threat Scan (ClickFix, EtherHiding, Magecart, Skimmers)
-        if ($do_backdoors || $do_urls) {
+        if (!$is_verified_authentic && ($do_backdoors || $do_urls)) {
             if ($this->js_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true)) {
                 $js_findings = $this->js_scanner->scan_file($file_path, $scan_id);
                 if (!empty($js_findings)) {
                     $findings = array_merge($findings, $js_findings);
                 }
             } elseif (in_array($ext, ['html', 'htm', 'shtml', 'php', 'phtml'], true) && is_readable($file_path) && filesize($file_path) <= 2 * 1024 * 1024) {
-                // Skip verified official Core/Plugin/Theme files for inline JS & URL extraction
-                $is_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_core_file($file_path)
-                    || \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_plugin_file($file_path)
-                    || \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_theme_file($file_path)
-                    || \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path);
+                // Skip known vendor library bundles for inline JS & URL extraction
+                $is_authentic_lib = \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path);
 
-                if (!$is_authentic) {
+                if (!$is_authentic_lib) {
                     if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
                         \WebCareProScanner\Core\MemoryGuard::gc_sweep();
                     }
@@ -273,12 +274,8 @@ class FileScanner {
         }
 
         // 5b. Dedicated URL Threat Intel on standalone JS files when scan_malicious_urls is active
-        if ($do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
-            if (!\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_core_file($file_path)
-                && !\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_plugin_file($file_path)
-                && !\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_theme_file($file_path)
-                && !\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)
-            ) {
+        if (!$is_verified_authentic && $do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
+            if (!\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)) {
                 $seen_js_urls = [];
                 \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(
                     $file_path,

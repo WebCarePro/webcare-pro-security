@@ -44,6 +44,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare policy export', [self::class, 'cmd_policy_export']);
         \WP_CLI::add_command('webcare policy import', [self::class, 'cmd_policy_import']);
         \WP_CLI::add_command('webcare scan', [self::class, 'cmd_scan']);
+        \WP_CLI::add_command('webcare baseline create', [self::class, 'cmd_baseline_create']);
     }
 
     /**
@@ -590,6 +591,40 @@ final class WafCliCommand {
             \WP_CLI::success(sprintf('Scan started (ID: %s, target: %s).', (string) ($data['scan_id'] ?? 'n/a'), $normalized_target));
         } else {
             \WP_CLI::error((string) ($data['message'] ?? 'Unable to start scan.'));
+        }
+    }
+
+    /**
+     * Snapshot a local SHA-256 baseline for an installed plugin or theme.
+     *
+     * ## OPTIONS
+     *
+     * <slug>
+     * : Plugin or theme directory slug.
+     *
+     * [--type=<type>]
+     * : Extension type: plugin or theme. Default: plugin.
+     *
+     * ## EXAMPLES
+     *
+     *     wp webcare baseline create woocommerce
+     *     wp webcare baseline create my-theme --type=theme
+     */
+    public static function cmd_baseline_create(array $args, array $assoc_args): void {
+        $slug = sanitize_key((string) ($args[0] ?? ''));
+        $type = strtolower((string) ($assoc_args['type'] ?? 'plugin'));
+        if ($type !== 'theme') {
+            $type = 'plugin';
+        }
+        if ($slug === '') {
+            \WP_CLI::error('Please provide a valid plugin or theme slug.');
+            return;
+        }
+        $res = \WebCareProScanner\Findings\WhitelistManager::snapshot_extension_baseline($slug, $type, 'wp-cli');
+        if (!empty($res['success'])) {
+            \WP_CLI::success(sprintf('Baselined %d files for %s "%s".', (int) ($res['files_hashed'] ?? 0), $type, $slug));
+        } else {
+            \WP_CLI::error((string) ($res['message'] ?? 'Failed to create baseline.'));
         }
     }
 

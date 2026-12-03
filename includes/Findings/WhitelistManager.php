@@ -27,6 +27,24 @@ class WhitelistManager {
     private static $uploads_hashes_memory = null;
 
     /**
+     * In-memory cache for site-wide local trusted file SHA-256 baselines (zero DB queries during scans).
+     *
+     * @var array<string, array<string, mixed>>|null
+     */
+    private static ?array $trusted_hashes_memory = null;
+
+    /**
+     * Protected config files that must never be trusted via local hash baseline.
+     */
+    private const PROTECTED_BASELINE_BASENAMES = [
+        'wp-config.php',
+        '.htaccess',
+        '.user.ini',
+        'php.ini',
+        '.env',
+    ];
+
+    /**
      * Absolute filesystem path to the verified file hash JSON registry.
      * Stored under /wp-content/uploads/webcare-pro-security/verified-file-hash/uploads-whitelisted-hashes.json
      *
@@ -222,6 +240,291 @@ class WhitelistManager {
     }
 
     /**
+     * Resolve the isolated filesystem path for the site-wide local SHA-256 baseline registry.
+     */
+    public static function get_trusted_hashes_registry_path(): string {
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
+            $info = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('verified-hashes');
+            $dir  = rtrim(str_replace('\\', '/', (string) ($info['dir'] ?? '')), '/');
+            if ($dir !== '') {
+                return $dir . '/trusted-file-hashes.json';
+            }
+        }
+        if (defined('WP_CONTENT_DIR')) {
+            return rtrim(str_replace('\\', '/', (string) WP_CONTENT_DIR), '/') . '/webcare-waf/verified-hashes/trusted-file-hashes.json';
+        }
+        return '';
+    }
+
+    /**
+     * Load the local trusted-file SHA-256 baseline registry once per request.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private static function load_trusted_hashes_registry(): array {
+        if (self::$trusted_hashes_memory !== null) {
+            return self::$trusted_hashes_memory;
+        }
+        $path = self::get_trusted_hashes_registry_path();
+        if ($path === '' || !is_file($path) || !is_readable($path)) {
+            self::$trusted_hashes_memory = [];
+            return self::$trusted_hashes_memory;
+        }
+        $raw = (string) @file_get_contents($path);
+        $decoded = json_decode($raw, true);
+        self::$trusted_hashes_memory = is_array($decoded) ? $decoded : [];
+        return self::$trusted_hashes_memory;
+    }
+
+    /**
+     * Atomically persist the local trusted-file SHA-256 baseline registry with 0600 permissions.
+     *
+     * @param array<string, array<string, mixed>> $registry
+     */
+    private static function save_trusted_hashes_registry(array $registry): bool {
+        $path = self::get_trusted_hashes_registry_path();
+        if ($path === '') {
+            return false;
+        }
+        $dir = dirname($path);
+        if (!is_dir($dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                @wp_mkdir_p($dir);
+            } else {
+                @mkdir($dir, 0750, true);
+            }
+        }
+        if (!is_dir($dir) || !is_writable($dir)) {
+            return false;
+        }
+
+        $json = function_exists('wp_json_encode')
+            ? (string) wp_json_encode($registry, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES)
+            : (string) json_encode($registry, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+
+        $tmp = $dir . '/trusted-file-hashes.' . bin2hex(random_bytes(6)) . '.tmp';
+        if (@file_put_contents($tmp, $json, LOCK_EX) === false) {
+            return false;
+        }
+        @chmod($tmp, 0600);
+        if (!@rename($tmp, $path)) {
+            @unlink($tmp);
+            return false;
+        }
+        @chmod($path, 0600);
+        self::$trusted_hashes_memory = $registry;
+
+        if (class_exists('\\WebCareProScanner\\Integrity\\ChecksumProvider')) {
+            \WebCareProScanner\Integrity\ChecksumProvider::reset_verified_cache();
+        }
+        return true;
+    }
+
+    /**
+     * Normalize a file path to an ABSPATH-relative path if inside ABSPATH (rejecting symlinks & traversal).
+     */
+    private static function normalize_baseline_rel_path(string $file_path): string {
+        if ($file_path === '' || is_link($file_path)) {
+            return '';
+        }
+        $real_file = realpath($file_path);
+        $real_root = defined('ABSPATH') ? realpath((string) ABSPATH) : false;
+        if ($real_file === false || $real_root === false) {
+            return '';
+        }
+        $norm_file = str_replace('\\', '/', $real_file);
+        $norm_root = rtrim(str_replace('\\', '/', $real_root), '/') . '/';
+        if (!str_starts_with($norm_file, $norm_root)) {
+            return '';
+        }
+        $rel = substr($norm_file, strlen($norm_root));
+        if ($rel === '' || str_contains($rel, '..')) {
+            return '';
+        }
+        $base = strtolower(basename($norm_file));
+        if (in_array($base, self::PROTECTED_BASELINE_BASENAMES, true)) {
+            return '';
+        }
+        return $rel;
+    }
+
+    /**
+     * Hash-lock a specific file inside ABSPATH into the isolated local SHA-256 baseline registry.
+     *
+     * @return array<string, mixed>
+     */
+    public static function trust_file_hash(string $file_path, string $reason = '', string $author = ''): array {
+        $abs = self::resolve_file_path($file_path);
+        if (!$abs || !is_file($abs) || is_link($abs) || !is_readable($abs)) {
+            return ['success' => false, 'message' => 'Physical file not found or symlink rejected.'];
+        }
+        $rel = self::normalize_baseline_rel_path($abs);
+        if ($rel === '') {
+            return ['success' => false, 'message' => 'File must reside inside ABSPATH and cannot be a protected config file or symlink.'];
+        }
+
+        $sha256 = hash_file('sha256', $abs);
+        $size   = filesize($abs);
+        if (!is_string($sha256) || $sha256 === '' || $size === false) {
+            return ['success' => false, 'message' => 'Unable to compute SHA-256 hash.'];
+        }
+
+        if ($author === '' && function_exists('wp_get_current_user')) {
+            $u = wp_get_current_user();
+            $author = ($u && isset($u->user_login) && $u->user_login !== '') ? (string) $u->user_login : 'admin';
+        }
+
+        $registry = self::load_trusted_hashes_registry();
+        $registry[$rel] = [
+            'sha256'     => $sha256,
+            'filesize'   => (int) $size,
+            'created_at' => gmdate('c'),
+            'created_by' => $author !== '' ? $author : 'admin',
+            'reason'     => $reason !== '' ? $reason : 'Verified local baseline',
+        ];
+
+        if (!self::save_trusted_hashes_registry($registry)) {
+            return ['success' => false, 'message' => 'Failed to persist trusted-file-hashes.json.'];
+        }
+
+        return ['success' => true, 'rel_path' => $rel, 'sha256' => $sha256, 'filesize' => (int) $size];
+    }
+
+    /**
+     * Verify a file against the local SHA-256 baseline registry (zero DB queries).
+     */
+    public static function is_trusted_file_hash(string $file_path, ?string $current_sha256 = null): bool {
+        if ($file_path === '' || is_link($file_path) || !is_file($file_path) || !is_readable($file_path)) {
+            return false;
+        }
+        if (in_array(strtolower(basename($file_path)), self::PROTECTED_BASELINE_BASENAMES, true)) {
+            return false;
+        }
+
+        $rel = self::normalize_baseline_rel_path($file_path);
+        if ($rel !== '') {
+            $registry = self::load_trusted_hashes_registry();
+            if (isset($registry[$rel]) && is_array($registry[$rel])) {
+                $entry = $registry[$rel];
+                $stored_sha = (string) ($entry['sha256'] ?? '');
+                $stored_size = isset($entry['filesize']) ? (int) $entry['filesize'] : -1;
+                $actual_size = filesize($file_path);
+                if ($stored_sha !== '' && $actual_size !== false && ($stored_size < 0 || $actual_size === $stored_size)) {
+                    $actual_sha = $current_sha256 ?: hash_file('sha256', $file_path);
+                    if (is_string($actual_sha) && $actual_sha !== '' && hash_equals($stored_sha, $actual_sha)) {
+                        return true;
+                    }
+                }
+            }
+        }
+
+        return self::is_uploads_hash_whitelisted($file_path, $current_sha256);
+    }
+
+    /**
+     * Snapshot all code files in a plugin or theme directory into the local SHA-256 baseline.
+     *
+     * @return array<string, mixed>
+     */
+    public static function snapshot_extension_baseline(string $slug, string $type = 'plugin', string $author = ''): array {
+        $clean_slug = preg_replace('/[^a-zA-Z0-9_\-]/', '', $slug) ?? '';
+        if ($clean_slug === '') {
+            return ['success' => false, 'message' => 'Invalid extension slug.'];
+        }
+
+        $base_dir = '';
+        if ($type === 'theme') {
+            $theme_root = function_exists('get_theme_root') ? (string) get_theme_root() : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/themes' : '');
+            $base_dir = rtrim(str_replace('\\', '/', $theme_root), '/') . '/' . $clean_slug;
+        } else {
+            $plugin_root = defined('WP_PLUGIN_DIR') ? (string) WP_PLUGIN_DIR : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/plugins' : '');
+            $base_dir = rtrim(str_replace('\\', '/', $plugin_root), '/') . '/' . $clean_slug;
+        }
+
+        if ($base_dir === '' || !is_dir($base_dir)) {
+            return ['success' => false, 'message' => "Extension directory not found: {$clean_slug}"];
+        }
+
+        $registry = self::load_trusted_hashes_registry();
+        $allowed_exts = ['php', 'js', 'mjs', 'cjs', 'html'];
+        $max_files = 5000;
+        $max_bytes = 5 * 1024 * 1024;
+        $hashed_count = 0;
+
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($base_dir, \FilesystemIterator::SKIP_DOTS)
+        );
+
+        foreach ($it as $file_info) {
+            if ($hashed_count >= $max_files) {
+                break;
+            }
+            if (!$file_info->isFile() || $file_info->isLink()) {
+                continue;
+            }
+            $ext = strtolower($file_info->getExtension());
+            if (!in_array($ext, $allowed_exts, true)) {
+                continue;
+            }
+            if ($file_info->getSize() > $max_bytes) {
+                continue;
+            }
+            $abs = $file_info->getPathname();
+            $rel = self::normalize_baseline_rel_path($abs);
+            if ($rel === '') {
+                continue;
+            }
+            $sha256 = hash_file('sha256', $abs);
+            if (!is_string($sha256) || $sha256 === '') {
+                continue;
+            }
+            $registry[$rel] = [
+                'sha256'     => $sha256,
+                'filesize'   => (int) $file_info->getSize(),
+                'created_at' => gmdate('c'),
+                'created_by' => $author !== '' ? $author : 'baseline-snapshot',
+                'reason'     => "Local {$type} baseline ({$clean_slug})",
+            ];
+            $hashed_count++;
+        }
+
+        if (!self::save_trusted_hashes_registry($registry)) {
+            return ['success' => false, 'message' => 'Failed to save baseline registry.'];
+        }
+
+        return [
+            'success'       => true,
+            'slug'          => $clean_slug,
+            'type'          => $type,
+            'files_hashed'  => $hashed_count,
+            'registry_path' => self::get_trusted_hashes_registry_path(),
+        ];
+    }
+
+    /**
+     * Remove a file from the local SHA-256 baseline registry.
+     */
+    public static function remove_trusted_file_hash(string $file_path): bool {
+        $rel = self::normalize_baseline_rel_path($file_path);
+        if ($rel === '') {
+            return false;
+        }
+        $registry = self::load_trusted_hashes_registry();
+        if (!isset($registry[$rel])) {
+            return false;
+        }
+        unset($registry[$rel]);
+        return self::save_trusted_hashes_registry($registry);
+    }
+
+    /**
+     * Reset the in-memory trusted-file-hashes cache (used in tests).
+     */
+    public static function reset_trusted_hashes_cache(): void {
+        self::$trusted_hashes_memory = null;
+    }
+
+    /**
      * Retrieve all whitelist rules.
      *
      * @param bool $active_only
@@ -313,6 +616,10 @@ class WhitelistManager {
             $abs = self::resolve_file_path($target_path);
             if ($abs && file_exists($abs) && is_file($abs)) {
                 $target_hash = hash_file('sha256', $abs);
+                $norm_abs = str_replace('\\', '/', $abs);
+                if ($rule_type === 'file_hash' && (str_contains($norm_abs, '/wp-content/plugins/') || str_contains($norm_abs, '/wp-content/themes/'))) {
+                    self::trust_file_hash($abs, $reason);
+                }
             }
         }
 
