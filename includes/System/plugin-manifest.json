@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-04T03:45:07.507Z",
+  "generated_at": "2026-12-04T09:52:33.753Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -596,8 +596,8 @@
       "size": 42606
     },
     "includes/Firewall/Core/AlwaysOnCoreGuard.php": {
-      "sha256": "a5556e648bfd405c6aac184687a085ea71577e3a75a4ff2cd7a417e610f14e94",
-      "size": 45472
+      "sha256": "64fed560212dec88a4bbef46bfd8c98a94e0e1aa07c254c9eb4fcfd6b0bd07f1",
+      "size": 45944
     },
     "includes/Firewall/Core/BehavioralCampaignEngine.php": {
       "sha256": "5389015d3310b4d41915bc35e0dcd22ccc31b67cee96ca888b1b35c28c191166",

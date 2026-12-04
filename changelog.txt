@@ -1,4 +1,6 @@
 ﻿v:0.0.2 - 2026-12-03
+- Upgrade-Window RCE Guard Refinement (`AlwaysOnCoreGuard.php`):
+  * Refined Rule 23b (`WAF-UPGRADE-WINDOW-RCE-LOCK`) to allow unauthenticated plain `GET`/`HEAD` visits to `wp-admin/update-core.php` (e.g. expired admin tabs) to reach WordPress `auth_redirect()`, while continuing to block `wp-admin/upgrade.php`, `wp-admin/setup-config.php`, and non-`GET`/`HEAD` or `?action=` requests to `wp-admin/update-core.php`.
 - AffiliateWP Batch Registry Provenance Hardening (`TaintAnalysisEngine.php`):
   * Extended `parse_static_batch_register_call()` and `bundled_affwp_file_has_unexpected_batch_calls()` to resolve static `__DIR__ . '/...'` paths and strictly static `$dir = AFFILIATEWP_PLUGIN_DIR . '...';` local directory variables in bundled AffiliateWP modules (such as `recurring-referrals/admin/upgrades.php` and `lifetime-commissions/class-upgrades.php`), eliminating `polymorphic_taint_webshell` false positives on `tools.php` and `class-batch-import-referrals.php` while preserving fail-closed path-traversal and `AFFWP_CORE_BATCH_ALLOWLIST` checks.
 - Large-Site Background Scan Resilience (`ScanController.php`, `ScanBackgroundWorker.php`, `App.tsx`):

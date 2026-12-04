@@ -671,14 +671,17 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // Rule 23b (Phase 4): Always-On Upgrade-Window RCE & Race-Condition Shield (CVE-2026-119977 class)
-        // Blocks unauthenticated access to upgrade.php / update-core.php / setup-config.php even during
-        // transient core upgrade windows when is_blog_installed() or DB schema state may be mid-flight.
-        $decoded_upgrade_path = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri)));
-        if (
-            str_contains($decoded_upgrade_path, 'wp-admin/upgrade.php')
-            || str_contains($decoded_upgrade_path, 'wp-admin/update-core.php')
-            || str_contains($decoded_upgrade_path, 'wp-admin/setup-config.php')
-        ) {
+        // Always blocks unauthenticated access to upgrade.php and setup-config.php (which bypass auth_redirect()
+        // during install/upgrade windows). For update-core.php, block unauthenticated non-GET/HEAD requests or
+        // action-bearing requests, while letting plain GET/HEAD visits from expired admin tabs reach WP's auth_redirect().
+        $decoded_upgrade_path  = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri)));
+        $decoded_upgrade_query = strtolower(rawurldecode((string) (wp_parse_url($request_uri, PHP_URL_QUERY) ?: '')));
+        $is_upgrade_setup_path = str_contains($decoded_upgrade_path, 'wp-admin/upgrade.php')
+            || str_contains($decoded_upgrade_path, 'wp-admin/setup-config.php');
+        $is_mutating_update_core = str_contains($decoded_upgrade_path, 'wp-admin/update-core.php')
+            && (!in_array($raw_method, ['GET', 'HEAD'], true) || preg_match('/(?:^|&)action=/', $decoded_upgrade_query) === 1);
+
+        if ($is_upgrade_setup_path || $is_mutating_update_core) {
             if (!FirewallEngine::is_authenticated_administrator()) {
                 return WafVerdict::block(
                     'WAF-UPGRADE-WINDOW-RCE-LOCK',
