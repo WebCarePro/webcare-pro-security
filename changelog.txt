@@ -1,4 +1,8 @@
 ﻿v:0.0.2 - 2026-12-03
+- Affiliate Portal, Crawler Form Token & 429 Telemetry Hardening (`AffiliateSecurityEngine.php`, `BotReconDefense.php`, `RequestPipeline.php`, `ViolationResponder.php`):
+  * Excluded read-only (`GET`/`HEAD`) affiliate dashboard/portal routes (`/affiliates`, `/affiliate-area`, `/affiliate-portal`, and affiliate REST namespaces such as `/wp-json/affwp/`) from `AffiliateSecurityEngine::detect_self_referral_context()` while preserving checkout/order self-referral detection, and logged `throttled` affiliate suppression events with `status_code: 200`.
+  * Allowed `GET` alongside `POST` in `BotReconDefense::is_public_form_token_issuance_request()` for `/wp-admin/admin-ajax.php?action=webcare_form_token` so verified crawlers do not trigger `BOT-CRAWLER-MUTATION-BLOCKED`.
+  * Preserved `$verdict->statusCode` in `RequestPipeline` and `$rule['status_code'] = $status_code` in `ViolationResponder::handle_rule_violation()` so 429 rate-limit verdicts record `http_status_code: 429` in WAF logs.
 - Upgrade-Window RCE Guard Refinement (`AlwaysOnCoreGuard.php`):
   * Refined Rule 23b (`WAF-UPGRADE-WINDOW-RCE-LOCK`) to allow unauthenticated plain `GET`/`HEAD` visits to `wp-admin/update-core.php` (e.g. expired admin tabs) to reach WordPress `auth_redirect()`, while continuing to block `wp-admin/upgrade.php`, `wp-admin/setup-config.php`, and non-`GET`/`HEAD` or `?action=` requests to `wp-admin/update-core.php`.
 - AffiliateWP Batch Registry Provenance Hardening (`TaintAnalysisEngine.php`):

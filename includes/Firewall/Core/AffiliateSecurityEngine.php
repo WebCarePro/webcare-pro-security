@@ -711,6 +711,7 @@ class AffiliateSecurityEngine {
             'match_type'  => $match_type,
             'match_value' => $match_value,
             'payload'     => $payload,
+            'status_code' => ($action === 'throttled') ? 200 : 403,
         ], $action);
     }
 
@@ -1196,6 +1197,22 @@ class AffiliateSecurityEngine {
      * @param array<string, mixed> $found_params
      */
     public static function detect_self_referral_context(RequestContext $ctx, array $found_params): bool {
+        // Read-only (GET/HEAD) affiliate dashboard/portal & affiliate REST namespace requests
+        // (e.g. /affiliates/, /affiliate-area/, /wp-json/affwp/v1/portal/coupons?affiliate_id=...)
+        // are normal affiliate portal browsing, not self-referral checkout/commission abuse.
+        $req_method = strtoupper($ctx->effectiveMethod !== '' ? $ctx->effectiveMethod : $ctx->method);
+        if (in_array($req_method, ['GET', 'HEAD'], true)) {
+            $req_path = strtolower(rawurldecode((string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri)));
+            if (preg_match('#(?:^|/)(?:affiliates|affiliate-area|affiliate-portal)(?:/|$)#i', $req_path) === 1) {
+                return false;
+            }
+            foreach (['/wp-json/affwp/', '/wp-json/slicewp/', '/wp-json/solid-affiliate/', '/wp-json/yith-wcaf/', '/wp-json/easy-affiliate/', '/wp-json/uap/'] as $aff_rest_ns) {
+                if (str_contains($req_path, $aff_rest_ns)) {
+                    return false;
+                }
+            }
+        }
+
         $candidate_refs = [];
         foreach ($found_params as $val) {
             if (is_scalar($val) && trim((string) $val) !== '') {

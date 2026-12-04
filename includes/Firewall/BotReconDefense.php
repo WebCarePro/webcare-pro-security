@@ -606,9 +606,9 @@ class BotReconDefense {
             }
         }
 
-        // 3. Fallback Admin-AJAX endpoint: POST /wp-admin/admin-ajax.php?action=webcare_form_token
-        // Must be POST and have both query and POST `action` (if present) strictly equal to `webcare_form_token`.
-        if ($req_method === 'POST' && ($trim_path === '/wp-admin/admin-ajax.php' || str_ends_with($trim_path, '/wp-admin/admin-ajax.php'))) {
+        // 3. Fallback Admin-AJAX endpoint: GET or POST /wp-admin/admin-ajax.php?action=webcare_form_token
+        // Must have both query and POST `action` (if present) strictly equal to `webcare_form_token`.
+        if (in_array($req_method, ['GET', 'POST'], true) && ($trim_path === '/wp-admin/admin-ajax.php' || str_ends_with($trim_path, '/wp-admin/admin-ajax.php'))) {
             $q_action = '';
             if ($query_raw !== '') {
                 parse_str($query_raw, $q_params);

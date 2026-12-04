@@ -1,6 +1,6 @@
 {
   "version": "0.0.2",
-  "generated_at": "2026-12-04T09:52:33.753Z",
+  "generated_at": "2026-12-04T18:09:20.566Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -544,8 +544,8 @@
       "size": 94932
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "29a44484878f259d71f2e1107b73d47ed0f4027baea27eb328b2a13cca601092",
-      "size": 96803
+      "sha256": "b77030055ac013123b6f73cb3d8a12ff6687b8e9af939e253d6694c8069797cc",
+      "size": 96820
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "f33ea8aeb8001ddce1f1c3e170a85ccf03ded4ae9f0fc0f442491d64c1ec6a1f",
@@ -588,8 +588,8 @@
       "size": 26291
     },
     "includes/Firewall/Core/AffiliateSecurityEngine.php": {
-      "sha256": "646bf241c1b3118a81df3248de24f0d94819a94d4c5d22ab22de757c28c30ad4",
-      "size": 119515
+      "sha256": "2e822e6550c0e6edcaad0b03b3cdc1c724b14572f914ca67438ec0dd00463d0b",
+      "size": 120622
     },
     "includes/Firewall/Core/AllowlistManager.php": {
       "sha256": "635434f119469ef39f8f3bc3805dce2f9bd0cc29ef628ee1feb2bd2d20ef491a",
@@ -640,8 +640,8 @@
       "size": 8792
     },
     "includes/Firewall/Core/RequestPipeline.php": {
-      "sha256": "3be09b054cccfbb7a12655375cad12b3d6e0f21a06b4daf73595b3c8df8fe8b0",
-      "size": 42021
+      "sha256": "3e01b58ff2f9659605c168b771ed040236e8794c7cb58578923f822c4240d9cc",
+      "size": 42092
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
       "sha256": "da19d1198bf92d8903a22c1210f81c1f5d1b209ffdd9c19cba090c585bbe6ed9",
@@ -652,8 +652,8 @@
       "size": 10180
     },
     "includes/Firewall/Core/ViolationResponder.php": {
-      "sha256": "d283d3086a573cd0af260006bee034fff24b0290c496b8cb072f239c2350669c",
-      "size": 63880
+      "sha256": "52604777e000be6ef060f9a4d521ebfaf24589464291f799644af28143873fdd",
+      "size": 63925
     },
     "includes/Firewall/Core/WafVaultManager.php": {
       "sha256": "639f92997acdc391b66c43bca5b8034671bf27b357469166ab0ea0bcc0072b91",

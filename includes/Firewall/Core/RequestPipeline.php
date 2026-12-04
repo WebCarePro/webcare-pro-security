@@ -181,6 +181,7 @@ final class RequestPipeline {
                             'payload'         => $nested_rule['payload'] ?? "Client IP: {$ctx->ip} URI: {$ctx->uri}",
                             'sync_cloudflare' => $verdict->syncCloudflare,
                             'ban_ttl'         => $action_val === 'block_and_ban' ? max(60, $verdict->banTtl) : $verdict->banTtl,
+                            'status_code'     => $verdict->statusCode,
                         ]);
                         foreach (['is_hard_block', 'cf_sync_state', 'cf_operation_id', 'ban_reason', 'ban_source', 'matching_entry', 'param_key', 'target_param', 'retry_after', 'bucket'] as $m_key) {
                             if (array_key_exists($m_key, $meta) && $meta[$m_key] !== null) {

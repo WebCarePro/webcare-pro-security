@@ -1028,6 +1028,7 @@ final class ViolationResponder {
             }
         }
 
+        $rule['status_code'] = $status_code;
         self::log_incident($rule, $is_warning ? 'warned' : 'blocked', $incident_id);
 
         // Record blocked probe for 60-second rolling velocity counter (OS-01)
