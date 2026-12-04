@@ -317,6 +317,20 @@ final class ScanController extends AbstractApiController {
     public static function start_scan(\WP_REST_Request $request) {
         global $wpdb;
 
+        if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+            if (function_exists('ignore_user_abort')) {
+                // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+                @ignore_user_abort(true);
+            }
+            if (function_exists('set_time_limit')) {
+                // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+                @set_time_limit(180);
+            }
+            if (function_exists('wp_raise_memory_limit')) {
+                @wp_raise_memory_limit('admin');
+            }
+        }
+
         // Check for concurrent active scan lock
         $locked_id = ScanLock::get_locked_scan_id();
         if ($locked_id) {
@@ -499,7 +513,11 @@ final class ScanController extends AbstractApiController {
         set_transient("webcareproscan_scan_live_telemetry_{$scan_id}", $init_telemetry, DAY_IN_SECONDS);
 
         // Schedule background continuation worker so the scan continues autonomously if the user navigates away
+        // or if a reverse-proxy/CDN times out the /scan/start HTTP response on large (100k+ file) sites.
         $strategy = (string) \WebCareProScanner\System\SettingsManager::get('scan_execution_strategy', 'ajax_client');
+        if ($strategy === 'ajax_client') {
+            set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
+        }
         if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
             \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'scan_started', sprintf('Queued %d files (%s, strategy=%s).', $total_files, $target, $strategy), [
                 'target'      => $target,
@@ -511,9 +529,7 @@ final class ScanController extends AbstractApiController {
         }
         if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
             \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(5);
-            if ($strategy !== 'ajax_client') {
-                \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
-            }
+            \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
         }
 
         return rest_ensure_response([
@@ -2671,10 +2687,11 @@ final class ScanController extends AbstractApiController {
             ]);
         }
 
-        // Actively self-heal stalled background continuation ticks ONLY on passive/non-batch monitors;
+        // Actively self-heal stalled background continuation ticks on passive monitors or background_worker strategy;
         // do not write last_browser_touch on GET /scan/active so 409 sync polling never starves background workers.
         $trigger_type = !empty($running_scan['trigger_type']) ? $running_scan['trigger_type'] : 'manual';
-        if (empty($request->get_param('from_browser')) && class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+        $active_strategy = (string) \WebCareProScanner\System\SettingsManager::get('scan_execution_strategy', 'ajax_client');
+        if ((empty($request->get_param('from_browser')) || $active_strategy !== 'ajax_client') && class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
             \WebCareProScanner\Scan\ScanBackgroundWorker::maybe_advance_stalled_scan((int) $locked_id);
         }
 

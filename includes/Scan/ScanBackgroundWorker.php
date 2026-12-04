@@ -224,6 +224,7 @@ final class ScanBackgroundWorker {
                 'sslverify'   => apply_filters('https_local_ssl_verify', false),
                 'headers'     => [
                     'X-WebCare-Loopback' => '1',
+                    'User-Agent'         => 'WordPress/' . ($GLOBALS['wp_version'] ?? '7.0') . '; ' . (function_exists('home_url') ? home_url('/') : 'localhost'),
                 ],
                 'body'        => $body,
             ]);
@@ -330,6 +331,7 @@ final class ScanBackgroundWorker {
             }
 
             if (is_wp_error($resp)) {
+                $use_origin_resolve = true;
                 if (class_exists(ScanExecutionTrace::class)) {
                     ScanExecutionTrace::log($scan_id, 'loopback_http_error', sprintf('Loopback POST attempt %d failed: %s', $attempt, $resp->get_error_message()), [
                         'attempt'    => $attempt,
@@ -339,6 +341,7 @@ final class ScanBackgroundWorker {
             } else {
                 $http_code = (int) wp_remote_retrieve_response_code($resp);
                 if ($http_code >= 400 || $http_code === 0) {
+                    $use_origin_resolve = true;
                     $raw_body     = (string) wp_remote_retrieve_body($resp);
                     $cf_mitigated = strtolower((string) wp_remote_retrieve_header($resp, 'cf-mitigated'));
                     $is_cf_challenge = ($http_code === 403) && (
@@ -347,8 +350,7 @@ final class ScanBackgroundWorker {
                         || stripos($raw_body, 'Enable JavaScript and cookies') !== false
                     );
                     if ($is_cf_challenge) {
-                        $saw_cf_challenge   = true;
-                        $use_origin_resolve = true;
+                        $saw_cf_challenge = true;
                     }
                     if (class_exists(ScanExecutionTrace::class)) {
                         $snippet = wp_strip_all_tags($raw_body);
@@ -377,7 +379,7 @@ final class ScanBackgroundWorker {
         }
 
         if (!$dispatched_ok && $saw_cf_challenge && !$is_testing && class_exists(FastLocalStore::class)) {
-            FastLocalStore::set('scan_cf_challenge_active', 'loopback', ['active' => true], 900);
+            FastLocalStore::set('scan_cf_challenge_active', 'loopback', ['active' => true], 120);
         }
 
         return $dispatched_ok;
@@ -493,6 +495,9 @@ final class ScanBackgroundWorker {
 
         if (!$next_ts) {
             wp_schedule_single_event(time() + max(2, $delay_seconds), self::CRON_HOOK);
+        }
+        if ($delay_seconds <= 5 && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
+            @spawn_cron();
         }
     }
 

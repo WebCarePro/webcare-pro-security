@@ -1,4 +1,8 @@
 ﻿v:0.0.2 - 2026-12-03
+- Large-Site Background Scan Resilience (`ScanController.php`, `ScanBackgroundWorker.php`, `App.tsx`):
+  * Added `ignore_user_abort(true)`, `set_time_limit(180)`, and `wp_raise_memory_limit('admin')` to `ScanController::start_scan()` so 100k+ file queue initialization completes even if a reverse proxy or browser disconnects early.
+  * Seeded `last_browser_touch` on `ajax_client` start and always armed `ScanBackgroundWorker::dispatch_deferred_tick($scan_id)` in `start_scan()`, ensuring background workers take over automatically after the 8s grace window if `/scan/start` times out or the tab closes before batch #1.
+  * Enabled `maybe_advance_stalled_scan()` during `background_worker` UI polling in `get_active_scan()`, added `spawn_cron()` fallback for `delay <= 5` in `schedule_continuation()`, broadened origin `CURLOPT_RESOLVE` retry on attempt 2 for loopback WAF/edge blocks, and added `/scan/active` re-attachment in `App.tsx` when `/scan/start` hits a gateway timeout.
 - Runtime SQL RASP, Privilege Guard, Gadget & Search Bot Hardening (`RuntimeSqlRaspEngine.php`, `RaspPrivilegeGuard.php`, `ExploitSignatureEngine.php`, `BotReconDefense.php`, `ViolationResponder.php`):
   * Single-pass MySQL escape unquoting in `RuntimeSqlRaspEngine::unquote_sql_literal()` so WordPress `mysqli_real_escape_string()` serialized capability payloads decode cleanly before AST/role inspection.
   * Added verified bbPress non-privileged self-role sync (`WP_User::add_role` / `set_role` from `bbpress/includes/users/capabilities.php` with zero untrusted role params) to `RaspPrivilegeGuard`, and refined `WAF-RASP-META-INJECTION` log attribution and behavioral scoring for authenticated non-privileged self-mutations.
