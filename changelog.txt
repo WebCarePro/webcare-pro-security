@@ -1,4 +1,7 @@
 ﻿v:0.0.2 - 2026-12-03
+- WAF Logs Table UI Formatting (`WafLogsPage.tsx`):
+  * Fixed HTTP status badge labels so `429` renders `RATE LIMITED` / `CHALLENGED` with amber warning styling, `401` renders `UNAUTHORIZED`, `400` renders `BAD REQUEST`, `200` renders `OK`, and unknown codes omit `"OK"`.
+  * Mapped `sanitize_key()` rule category slugs (e.g. `protocolanomalydefense`, `customipblocklist`, `velocitydefense`, `canarybottrap`, `404scannerratelimit`, `targeted_allowlist`) to readable labels with clean title-case fallback.
 - Affiliate Portal, Crawler Form Token & 429 Telemetry Hardening (`AffiliateSecurityEngine.php`, `BotReconDefense.php`, `RequestPipeline.php`, `ViolationResponder.php`):
   * Excluded read-only (`GET`/`HEAD`) affiliate dashboard/portal routes (`/affiliates`, `/affiliate-area`, `/affiliate-portal`, and affiliate REST namespaces such as `/wp-json/affwp/`) from `AffiliateSecurityEngine::detect_self_referral_context()` while preserving checkout/order self-referral detection, and logged `throttled` affiliate suppression events with `status_code: 200`.
   * Allowed `GET` alongside `POST` in `BotReconDefense::is_public_form_token_issuance_request()` for `/wp-admin/admin-ajax.php?action=webcare_form_token` so verified crawlers do not trigger `BOT-CRAWLER-MUTATION-BLOCKED`.

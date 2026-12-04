@@ -2946,9 +2946,32 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                         )}
 
                         {/* HTTP Status Code */}
-                        {visibleColumns.status_code && (
+                        {visibleColumns.status_code && (() => {
+                          const statusLabel = statusCode === 429
+                            ? (log.action_taken === 'challenged' ? 'CHALLENGED' : 'RATE LIMITED')
+                            : statusCode === 403
+                            ? 'FORBIDDEN'
+                            : statusCode === 404
+                            ? 'NOT FOUND'
+                            : statusCode === 405
+                            ? 'METHOD BLOCKED'
+                            : statusCode === 401
+                            ? 'UNAUTHORIZED'
+                            : statusCode === 400
+                            ? 'BAD REQUEST'
+                            : statusCode === 200
+                            ? 'OK'
+                            : '';
+                          const statusBadgeClass = statusCode === 403
+                            ? 'webcare-badge-danger'
+                            : (statusCode === 404 || statusCode === 429)
+                            ? 'webcare-badge-warn'
+                            : statusCode === 405
+                            ? 'webcare-badge-purple'
+                            : 'webcare-badge-info';
+                          return (
                           <td style={{ padding: '10px 12px' }}>
-                            <span className={`webcare-badge-pill ${statusCode === 403 ? 'webcare-badge-danger' : (statusCode === 404 ? 'webcare-badge-warn' : (statusCode === 405 ? 'webcare-badge-purple' : 'webcare-badge-info'))}`} style={{
+                            <span className={`webcare-badge-pill ${statusBadgeClass}`} style={{
                               display: 'inline-flex',
                               alignItems: 'center',
                               gap: '4px',
@@ -2959,12 +2982,15 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                               fontFamily: 'monospace'
                             }}>
                               <span>{statusCode}</span>
-                              <span style={{ fontSize: '9px', fontWeight: 600, opacity: 0.85 }}>
-                                {statusCode === 403 ? 'FORBIDDEN' : (statusCode === 404 ? 'NOT FOUND' : (statusCode === 405 ? 'METHOD BLOCKED' : 'OK'))}
-                              </span>
+                              {statusLabel && (
+                                <span style={{ fontSize: '9px', fontWeight: 600, opacity: 0.85 }}>
+                                  {statusLabel}
+                                </span>
+                              )}
                             </span>
                           </td>
-                        )}
+                          );
+                        })()}
 
                         {/* Client IP */}
                         {visibleColumns.ip && (
@@ -3079,7 +3105,22 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
                         {/* Category */}
                         {visibleColumns.category && (() => {
-                          const cat = log.rule_category.toLowerCase();
+                          const cat = (log.rule_category || '').toLowerCase();
+                          const CATEGORY_LABELS: Record<string, string> = {
+                            protocolanomalydefense: 'Protocol Anomaly Defense',
+                            customipblocklist: 'Custom IP Blocklist',
+                            velocitydefense: 'Velocity / Rate Limit',
+                            hardeningdefense: 'Hardening Defense',
+                            affiliatedefense: 'Affiliate Defense',
+                            canarybottrap: 'Canary Bot Trap',
+                            dosresourceshield: 'DoS & Resource Shield',
+                            upgradewindowrcedefense: 'Upgrade-Window RCE Defense',
+                            aithreatdefense: 'AI Threat Defense',
+                            behavioralthreatdefense: 'Behavioral Threat Defense',
+                            '404scannerratelimit': '404 Scanner Rate Limit',
+                            targeted_allowlist: 'Targeted Allowlist',
+                            generaldefense: 'General Defense',
+                          };
                           const isVPatch = cat.includes('patch') || cat.includes('cve');
                           const isSQL = cat.includes('sql');
                           const isXSS = cat.includes('xss');
@@ -3090,7 +3131,8 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                           const isAuth = cat.includes('auth');
 
                           let label = log.rule_category;
-                          if (isVPatch) label = 'Virtual Patch (CVE Shield)';
+                          if (CATEGORY_LABELS[cat]) label = CATEGORY_LABELS[cat];
+                          else if (isVPatch) label = 'Virtual Patch (CVE Shield)';
                           else if (isSQL) label = 'SQL Injection';
                           else if (isXSS) label = 'Cross-Site Scripting (XSS)';
                           else if (isTraversal) label = 'Path Traversal';
@@ -3099,6 +3141,10 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                           else if (isIdentity) label = 'Identity & Honeypot Trap';
                           else if (isAuth) {
                             label = log.action_taken === 'allowed' ? 'User Login (Success)' : 'Auth Attempt (Failed)';
+                          } else if (log.rule_category) {
+                            label = log.rule_category
+                              .replace(/[_-]+/g, ' ')
+                              .replace(/\b\w/g, (ch) => ch.toUpperCase());
                           }
 
                           const badgeClass = isVPatch
