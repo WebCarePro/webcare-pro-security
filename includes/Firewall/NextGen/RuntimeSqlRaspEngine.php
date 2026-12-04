@@ -1444,7 +1444,25 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return $quoted_literal;
         }
         $inner = substr($quoted_literal, 1, -1);
-        $inner = str_replace([$quote . $quote, '\\' . $quote, '\\\\'], [$quote, $quote, '\\'], $inner);
+        // First collapse doubled quote escapes ('' or "")
+        $inner = str_replace($quote . $quote, $quote, $inner);
+        // Single-pass MySQL backslash unescape so \\, \', \", \n, \r, \t, \0 decode accurately
+        $inner = preg_replace_callback(
+            '/\\\\([\\\\\'\"nrt0])/',
+            static function (array $m): string {
+                return match ($m[1]) {
+                    '\\' => '\\',
+                    '\'' => '\'',
+                    '"'  => '"',
+                    'n'  => "\n",
+                    'r'  => "\r",
+                    't'  => "\t",
+                    '0'  => "\0",
+                    default => $m[1],
+                };
+            },
+            $inner
+        ) ?? $inner;
         return $inner;
     }
 

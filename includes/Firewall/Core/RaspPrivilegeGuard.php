@@ -707,6 +707,49 @@ class RaspPrivilegeGuard {
                     return $check;
                 }
             }
+
+            // Case C: Authenticated non-privileged user syncing their own non-privileged forum role (e.g. bbPress bbp_participant)
+            // via verified plugin caller frames with zero untrusted HTTP role-injection parameters
+            if (
+                function_exists('is_user_logged_in')
+                && is_user_logged_in()
+                && function_exists('get_current_user_id')
+                && (int) get_current_user_id() === (int) $object_id
+                && in_array($meta_key, $cap_keys, true)
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+                && empty($_POST['role'])
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+                && empty($_GET['role'])
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+                && empty($_POST['new_role'])
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+                && empty($_POST['wp_capabilities'])
+                // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+                && empty($_REQUEST['bbp-forums-role'])
+                && function_exists('debug_backtrace')
+                && defined('WP_PLUGIN_DIR')
+            ) {
+                $plugin_root = wp_normalize_path(realpath((string) WP_PLUGIN_DIR) ?: (string) WP_PLUGIN_DIR);
+                $bbp_cap_file = rtrim($plugin_root, '/') . '/bbpress/includes/users/capabilities.php';
+                // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance check for verified non-privileged self-user forum role sync
+                $frames = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 40);
+                $saw_bbp_caller = false;
+                $saw_wp_user_role_method = false;
+                foreach ($frames as $fr) {
+                    $fr_file = isset($fr['file']) ? wp_normalize_path(realpath((string) $fr['file']) ?: (string) $fr['file']) : '';
+                    $fr_cls  = (string) ($fr['class'] ?? '');
+                    $fr_fn   = (string) ($fr['function'] ?? '');
+                    if ($fr_file !== '' && $fr_file === $bbp_cap_file) {
+                        $saw_bbp_caller = true;
+                    }
+                    if ($fr_cls === 'WP_User' && in_array($fr_fn, ['add_role', 'set_role'], true)) {
+                        $saw_wp_user_role_method = true;
+                    }
+                    if ($saw_bbp_caller && $saw_wp_user_role_method) {
+                        return $check;
+                    }
+                }
+            }
         }
 
         if (in_array($meta_key, $cap_keys, true) || in_array($meta_key, $lvl_keys, true)) {
@@ -859,24 +902,42 @@ class RaspPrivilegeGuard {
         }
 
         $client_ip = ClientIpResolver::get_client_ip();
-        $incident_id = 'WEBCARE-' . strtoupper(substr(md5($client_ip . $meta_key . $object_id . microtime(true)), 0, 8));
-        FirewallEngine::log_incident([
-            'id'          => 'WAF-RASP-META-INJECTION',
-            'name'        => 'Runtime Privilege Escalation Guard (Rule #44)',
-            'category'    => 'Runtime RASP Hook Defense',
-            'description' => sprintf(
+        $is_auth_user = function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('get_current_user_id') && (int) get_current_user_id() > 0;
+        $auth_uid = $is_auth_user ? (int) get_current_user_id() : 0;
+        $log_desc = $is_auth_user
+            ? sprintf(
+                /* translators: 1: Authenticated user ID, 2: Client IP, 3: Meta key, 4: Target user ID */
+                __('Authenticated user #%1$d from %2$s attempted unauthorized runtime usermeta injection into "%3$s" for user #%4$d.', 'webcare-pro-security'),
+                $auth_uid,
+                $client_ip,
+                $meta_key,
+                $object_id
+            )
+            : sprintf(
                 /* translators: 1: Meta key, 2: User ID, 3: Client IP */
                 __('Unauthenticated request from %3$s attempted unauthorized runtime usermeta injection into "%1$s" for user #%2$d.', 'webcare-pro-security'),
                 $meta_key,
                 $object_id,
                 $client_ip
-            ),
+            );
+
+        $incident_id = 'WEBCARE-' . strtoupper(substr(md5($client_ip . $meta_key . $object_id . microtime(true)), 0, 8));
+        FirewallEngine::log_incident([
+            'id'          => 'WAF-RASP-META-INJECTION',
+            'name'        => 'Runtime Privilege Escalation Guard (Rule #44)',
+            'category'    => 'Runtime RASP Hook Defense',
+            'description' => $log_desc,
             'match_type'  => 'Unauthorized Usermeta Mutation',
             'match_value' => $meta_key,
             'payload'     => "User: {$object_id} Meta: {$meta_key}",
         ], 'blocked', $incident_id);
 
-        if (!FirewallEngine::is_authenticated_administrator() && !ClientIpResolver::is_server_origin_or_loopback($client_ip)) {
+        $is_non_priv_self_attempt = $is_auth_user
+            && $auth_uid === (int) $object_id
+            && !$target_is_privileged
+            && $payload_is_unprivileged;
+
+        if (!$is_non_priv_self_attempt && !FirewallEngine::is_authenticated_administrator() && !ClientIpResolver::is_server_origin_or_loopback($client_ip)) {
             self::record_rasp_behavioral_signal($client_ip);
         }
 

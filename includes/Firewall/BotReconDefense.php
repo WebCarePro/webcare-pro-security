@@ -516,14 +516,26 @@ class BotReconDefense {
 
         // Store pages (/cart, /checkout, /my-account) are permitted for verified search crawlers only when:
         // A) Request method is GET or HEAD (read-only)
-        // B) Request has no query string ($query === '')
-        // This allows SEO suites (Ahrefs, Semrush, Screaming Frog) to verify 'noindex' and canonical headers
-        // while strictly preventing automated cart manipulation, coupon enumeration, or parameter fuzzing.
-        $store_paths = ['/my-account', '/checkout', '/cart'];
-        foreach ($store_paths as $s_path) {
-            if ($trimmed_path === $s_path || str_starts_with($normalized_path, $s_path . '/')) {
-                if ($query !== '') {
-                    return false; // Any query params on cart/checkout are forbidden for crawlers
+        // B) Request has no query string ($query === ''), EXCEPT read-only /checkout/order-received/ URLs
+        //    carrying strictly benign receipt/analytics parameters (e.g. Google-Read-Aloud fetching ?key=wc_order_...)
+        $is_order_received = ($trimmed_path === '/checkout/order-received' || str_starts_with($normalized_path, '/checkout/order-received/'));
+        if ($is_order_received && $query !== '') {
+            $order_q = [];
+            parse_str($query, $order_q);
+            $benign_exact = ['key', 'fbclid', 'gclid', 'msclkid', 'mc_cid', 'mc_eid', '_ga', '_gl', 'utm_nooverride'];
+            foreach (array_keys($order_q) as $q_key) {
+                $k_lower = strtolower((string) $q_key);
+                if ($k_lower === '' || (!in_array($k_lower, $benign_exact, true) && !str_starts_with($k_lower, 'utm_'))) {
+                    return false;
+                }
+            }
+        } else {
+            $store_paths = ['/my-account', '/checkout', '/cart'];
+            foreach ($store_paths as $s_path) {
+                if ($trimmed_path === $s_path || str_starts_with($normalized_path, $s_path . '/')) {
+                    if ($query !== '') {
+                        return false; // Any query params on cart/checkout/my-account are forbidden for crawlers
+                    }
                 }
             }
         }
@@ -1072,13 +1084,17 @@ class BotReconDefense {
      * @param string|null $method Optional HTTP method to evaluate.
      * @return bool True if genuine search/preview crawler, false otherwise.
      */
-    public static function is_genuine_search_engine(
+    /**
+     * Verify official search-engine / SEO-crawler IP ownership independent of request URI/method.
+     * Used by ViolationResponder so verified Google/Bing/Applebot IPs are never auto-banned or pushed to Cloudflare Edge.
+     */
+    public static function is_verified_search_engine_ip(
         string $ip,
         string $user_agent,
         ?string $request_uri = null,
         ?string $method = null
     ): bool {
-        if (empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
+        if (empty($user_agent)) {
             return false;
         }
 
@@ -1105,6 +1121,30 @@ class BotReconDefense {
         }
 
         return false;
+    }
+
+    /**
+     * Check whether an incoming request belongs to a genuine verified search crawler
+     * (Googlebot, Bingbot, Applebot, DuckDuckBot, Yahoo Slurp, Yandex, Baiduspider)
+     * strictly on read-only public crawl endpoints.
+     *
+     * @param string      $ip Client IP address.
+     * @param string      $user_agent Client User-Agent string.
+     * @param string|null $request_uri Optional URI to evaluate.
+     * @param string|null $method Optional HTTP method to evaluate.
+     * @return bool
+     */
+    public static function is_genuine_search_engine(
+        string $ip,
+        string $user_agent,
+        ?string $request_uri = null,
+        ?string $method = null
+    ): bool {
+        if (empty($user_agent) || !self::is_read_only_public_crawl($request_uri, $method)) {
+            return false;
+        }
+
+        return self::is_verified_search_engine_ip($ip, $user_agent, $request_uri, $method);
     }
 
     /**

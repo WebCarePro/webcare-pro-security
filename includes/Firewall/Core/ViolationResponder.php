@@ -922,7 +922,7 @@ final class ViolationResponder {
         $is_verified_crawler = false;
         if (class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
             $raw_ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
-            $is_verified_crawler = \WebCareProScanner\Firewall\BotReconDefense::is_genuine_search_engine($client_ip, $raw_ua);
+            $is_verified_crawler = \WebCareProScanner\Firewall\BotReconDefense::is_verified_search_engine_ip($client_ip, $raw_ua);
         }
 
         $has_shopper_session = class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard')
