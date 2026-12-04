@@ -1,4 +1,6 @@
 ﻿v:0.0.2 - 2026-12-03
+- AffiliateWP Batch Registry Provenance Hardening (`TaintAnalysisEngine.php`):
+  * Extended `parse_static_batch_register_call()` and `bundled_affwp_file_has_unexpected_batch_calls()` to resolve static `__DIR__ . '/...'` paths and strictly static `$dir = AFFILIATEWP_PLUGIN_DIR . '...';` local directory variables in bundled AffiliateWP modules (such as `recurring-referrals/admin/upgrades.php` and `lifetime-commissions/class-upgrades.php`), eliminating `polymorphic_taint_webshell` false positives on `tools.php` and `class-batch-import-referrals.php` while preserving fail-closed path-traversal and `AFFWP_CORE_BATCH_ALLOWLIST` checks.
 - Large-Site Background Scan Resilience (`ScanController.php`, `ScanBackgroundWorker.php`, `App.tsx`):
   * Added `ignore_user_abort(true)`, `set_time_limit(180)`, and `wp_raise_memory_limit('admin')` to `ScanController::start_scan()` so 100k+ file queue initialization completes even if a reverse proxy or browser disconnects early.
   * Seeded `last_browser_touch` on `ajax_client` start and always armed `ScanBackgroundWorker::dispatch_deferred_tick($scan_id)` in `start_scan()`, ensuring background workers take over automatically after the 8s grace window if `/scan/start` times out or the tab closes before batch #1.
