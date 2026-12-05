@@ -1,6 +1,6 @@
 {
   "version": "0.0.5",
-  "generated_at": "2026-12-05T09:56:08.774Z",
+  "generated_at": "2026-12-05T20:01:37.517Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -204,8 +204,8 @@
       "size": 20213
     },
     "includes/Advisor/SiteSurfaceGraphBuilder.php": {
-      "sha256": "92a839670987d286d524ff415caae84e2dac4f6eb8d46080218eebac94c5ffe6",
-      "size": 21840
+      "sha256": "3ec58a56d586ac51826347e1293a2bd51246782c1767fe35541fb9feb7d1561a",
+      "size": 22178
     },
     "includes/Advisor/SmartRuleCatalog.php": {
       "sha256": "8fb00c1e9dc6aaa762fca77f1ae9e1d13f0277023b92cc5071cba72317ed1884",
@@ -408,8 +408,8 @@
       "size": 7786
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "3ae17639d509a4b4bbdc1815e13f2c5974253eb45694307ddda73e467d6f2fb6",
-      "size": 37952
+      "sha256": "72c4af8889d40d8ee22648a1a36404f4311b59a5849dd4ef90bbd0dead5fb45d",
+      "size": 38284
     },
     "includes/Core/MemoryGuard.php": {
       "sha256": "8d27e8dffc66d0b05d2783199106f9513bbcbafa5361d489cdefcd8bcf713209",

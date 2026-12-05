@@ -84,8 +84,15 @@ final class CompiledStackManifest {
         $result = self::compile_internal();
         if (!empty($result['success'])) {
             RuntimeSqlRaspEngine::delete_internal_option(self::OPTION_MANIFEST_DEGRADED);
-            if (class_exists(\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::class)) {
-                \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true);
+            if (
+                class_exists(\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::class)
+                && !(function_exists('doing_action') && doing_action('upgrader_process_complete'))
+            ) {
+                try {
+                    \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true);
+                } catch (\Throwable $e) {
+                    // Never allow a third-party rest_api_init/hook error to abort manifest compilation or upgrades.
+                }
             }
         } else {
             self::record_degraded((string) ($result['message'] ?? 'Stack manifest compilation failed.'), true);

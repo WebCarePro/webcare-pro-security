@@ -231,12 +231,22 @@ final readonly class SiteSurfaceGraphBuilder {
             return [];
         }
 
-        $server = rest_get_server();
-        if (!is_object($server) || !method_exists($server, 'get_routes')) {
+        // Never trigger rest_api_init mid-upgrade while third-party plugin files are being replaced on disk.
+        if (function_exists('doing_action') && doing_action('upgrader_process_complete')) {
             return [];
         }
 
-        $raw_routes = $server->get_routes();
+        try {
+            $server = rest_get_server();
+            if (!is_object($server) || !method_exists($server, 'get_routes')) {
+                return [];
+            }
+
+            $raw_routes = $server->get_routes();
+        } catch (\Throwable $e) {
+            return [];
+        }
+
         if (!is_array($raw_routes)) {
             return [];
         }

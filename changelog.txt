@@ -6,6 +6,7 @@ v:0.0.5 - 2026-12-05
 - Enforce administrator 2FA by effective capabilities. Keep pending MCP registrations separate from approved clients and serialize token changes.
 - Use more precise WAF patterns for customer prose and localized filenames. Recognize safe raster SVG embeds, align preload request inspection with runtime, and cap guest text inspection at 256 KB.
 - Resume database and uploads audits across browser and background requests. Report resource-limited coverage, stream large executable files, and extend checks for embedded PHP, stored scripts, and privileged persistence.
+- Skip synchronous REST route introspection (`rest_get_server()`) during `upgrader_process_complete` and wrap `SiteSurfaceGraphBuilder` in `try/catch (\Throwable)` so third-party plugins mid-upgrade never crash bulk updates.
 
 ﻿v:0.0.2 - 2026-12-03
 - WAF Logs Table UI Formatting (`WafLogsPage.tsx`):
