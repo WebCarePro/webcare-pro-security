@@ -492,8 +492,16 @@ final class ScanController extends AbstractApiController {
 
         // Initialize high-performance streaming session queue on disk
         $total_files = 0;
-        if (!empty($paths)) {
-            $total_files = \WebCareProScanner\Scan\ScanQueueManager::init_queue($scan_id, $paths, $file_limit);
+        try {
+            \WebCareProScanner\Scan\ScanVaultManager::get_vault_dir();
+            if (!empty($paths)) {
+                $total_files = \WebCareProScanner\Scan\ScanQueueManager::init_queue($scan_id, $paths, $file_limit);
+            }
+        } catch (\RuntimeException $e) {
+            \WebCareProScanner\Scan\ScanLock::release($scan_id, $lease_token);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->delete($table_scans, ['id' => $scan_id]);
+            return new \WP_Error('scan_storage_unavailable', __('Private storage is unavailable. The scan could not start.', 'webcare-pro-security'), ['status' => 503]);
         }
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching

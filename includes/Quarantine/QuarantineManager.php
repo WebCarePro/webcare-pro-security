@@ -11,35 +11,10 @@ class QuarantineManager {
 
     public function __construct() {
         $this->quarantine_dir = self::get_quarantine_dir();
-        $this->ensure_quarantine_directory();
     }
 
     public static function get_quarantine_dir(): string {
-        $uploads = wp_upload_dir();
-        $base = untrailingslashit($uploads['basedir']);
-        return $base . '/webcare-pro-security/.vault';
-    }
-
-    /**
-     * Ensure the quarantine directory exists and is heavily locked down against public web execution.
-     */
-    private function ensure_quarantine_directory() {
-        if (!is_dir($this->quarantine_dir)) {
-            wp_mkdir_p($this->quarantine_dir);
-        }
-
-        // Lock with .htaccess (Apache / LiteSpeed defense)
-        $htaccess = $this->quarantine_dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            $rules = "# Block all public web access to quarantine vault\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n    <IfModule !mod_authz_core.c>\n        Order deny,allow\n        Deny from all\n    </IfModule>\n</FilesMatch>\n";
-            @file_put_contents($htaccess, $rules);
-        }
-
-        // Lock with index.php
-        $index = $this->quarantine_dir . '/index.php';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
-        }
+        return \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('quarantine')['dir'];
     }
 
     /**
@@ -52,6 +27,10 @@ class QuarantineManager {
      */
     public function quarantine_file($file_path, $scan_id = null, $issue_id = null) {
         global $wpdb;
+
+        if (\WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('quarantine') === null) {
+            return ['success' => false, 'message' => __('Private quarantine storage is unavailable.', 'webcare-pro-security')];
+        }
 
         // If a scan_id is provided, verify active lease ownership and ensure scan is not aborted
         if ($scan_id !== null && (int) $scan_id > 0) {

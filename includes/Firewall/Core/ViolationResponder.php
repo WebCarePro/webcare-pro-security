@@ -186,7 +186,7 @@ final class ViolationResponder {
             'rule_name'     => $rule['name'] ?? ($rule['category'] ?? 'Security Shield'),
             'rule_category' => $rule['category'] ?? 'Security Shield',
             'description'   => $rule['description'] ?? 'Automated defense rule triggered.',
-            'request_uri'   => substr(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '/')), 0, 255),
+            'request_uri'   => \WebCareProScanner\Security\EvidenceRedactor::request_path(sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'] ?? '/'))),
             'timestamp'     => time(),
             'formatted_time'=> gmdate('Y-m-d H:i:s \U\T\C'),
         ];

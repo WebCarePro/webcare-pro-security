@@ -724,13 +724,36 @@ final class WafVaultManager {
         return true;
     }
 
+    public static function require_private_subdir(string $purpose): ?string {
+        static $verified = [];
+
+        $location = self::resolve_isolated_subdir($purpose);
+        $dir = $location['dir'];
+        if (isset($verified[$dir]) && is_dir($dir) && !is_link($dir)) {
+            return $dir;
+        }
+        if (is_link($dir) || !self::ensure_subdir_secured($dir)) {
+            return null;
+        }
+        if (!self::is_path_outside_docroot($dir)) {
+            foreach (['txt', 'json', 'php'] as $extension) {
+                $isolation = self::verify_directory_web_isolation($dir, $extension);
+                if (!in_array($isolation['http_status'], [401, 403, 404], true)) {
+                    return null;
+                }
+            }
+        }
+        $verified[$dir] = true;
+        return $dir;
+    }
+
     /**
      * Verify whether a sensitive storage directory is isolated from public HTTP downloads.
      * Fails closed if files inside webroot return HTTP 200 or run on unverified Nginx/Caddy without deny rules.
      *
      * @return array{protected: bool, outside_docroot: bool, http_status: ?int, reason: string}
      */
-    public static function verify_directory_web_isolation(string $dir): array {
+    public static function verify_directory_web_isolation(string $dir, string $extension = 'sql'): array {
         if (self::is_path_outside_docroot($dir)) {
             return [
                 'protected'       => true,
@@ -767,7 +790,7 @@ final class WafVaultManager {
             && (PHP_SAPI !== 'cli' || (function_exists('has_filter') && has_filter('pre_http_request')) || !empty($GLOBALS['wp_mock_http_callback']));
 
         if ($can_http_probe) {
-            $probe_name = '.wcp-isolation-probe-' . bin2hex(random_bytes(6)) . '.sql';
+            $probe_name = 'wcp-isolation-probe-' . bin2hex(random_bytes(6)) . '.' . sanitize_key($extension);
             $probe_file = rtrim($real_dir, '/') . '/' . $probe_name;
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($probe_file, "-- WebCare Isolation Check\n");

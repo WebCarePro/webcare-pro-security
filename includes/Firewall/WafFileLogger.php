@@ -269,13 +269,13 @@ class WafFileLogger {
         }
 
         $raw_uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
-        $uri        = substr($raw_uri, 0, 500);
+        $uri        = \WebCareProScanner\Security\EvidenceRedactor::request_path($raw_uri);
         $raw_method = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD']))) : 'GET';
         $method     = substr($raw_method, 0, 10);
         $raw_ua     = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
         $user_agent = substr($raw_ua, 0, 300);
         $raw_ref    = isset($_SERVER['HTTP_REFERER']) ? esc_url_raw(wp_unslash($_SERVER['HTTP_REFERER'])) : '';
-        $referer    = substr($raw_ref, 0, 500);
+        $referer    = \WebCareProScanner\Security\EvidenceRedactor::request_path($raw_ref);
 
         // Rich User Identity Detection
         $user_id          = 0;
@@ -299,10 +299,7 @@ class WafFileLogger {
             }
         }
 
-        $payload = substr((string) ($rule['payload'] ?? $rule['match_value'] ?? ''), 0, 255);
-
-        // Sanitize sensitive credentials and tokens from payload
-        $payload = (string) preg_replace('/(pwd|password|pass|user_pass|new_pass|secret|token|access_token|refresh_token|auth|authorization|nonce|_wpnonce|cookie|api_key|apikey|app_password)(["\'\s:=]+)([^&"\'\s,;]+)/i', '$1$2********', $payload);
+        $payload = substr(\WebCareProScanner\Security\EvidenceRedactor::text(substr((string) ($rule['payload'] ?? ''), 0, 4096)), 0, 255);
 
         $incident_record = [
             'id'               => 'webcare_' . substr(md5(uniqid((string) wp_rand(), true)), 0, 12),
@@ -332,10 +329,10 @@ class WafFileLogger {
             'is_authenticated' => $is_authenticated,
             'hostname'         => isset($_SERVER['HTTP_HOST']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])) : '',
             'session_hash'     => substr(hash('sha256', $ip . '|' . $user_agent . '|' . (string) (wp_salt('auth'))), 0, 16),
-            'route_class'      => class_exists('\\WebCareProScanner\\Core\\RouteClassifier') ? \WebCareProScanner\Core\RouteClassifier::classify(['REQUEST_URI' => $uri, 'REQUEST_METHOD' => $method])->value : 'public_get',
+            'route_class'      => class_exists('\\WebCareProScanner\\Core\\RouteClassifier') ? \WebCareProScanner\Core\RouteClassifier::classify(['REQUEST_URI' => $raw_uri, 'REQUEST_METHOD' => $method])->value : 'public_get',
             'matched_param'    => !empty($rule['target_param']) ? sanitize_text_field($rule['target_param']) : (!empty($rule['param_key']) ? sanitize_text_field($rule['param_key']) : null),
             'matched_param_key'=> !empty($rule['target_param']) ? sanitize_text_field($rule['target_param']) : (!empty($rule['param_key']) ? sanitize_text_field($rule['param_key']) : null),
-            'matched_value'    => !empty($rule['match_value']) ? sanitize_text_field($rule['match_value']) : null,
+            'matched_value'    => null,
             'strike_count'     => ($action === 'warned' || !empty($rule['is_warning']))
                 ? (isset($rule['strike_info']['strike']) ? ($rule['strike_info']['strike'] . '/4') : (\WebCareProScanner\Firewall\Core\TransientRateLimiter::get_warning_strike($ip, 4)['strike'] . '/4'))
                 : null,
@@ -761,6 +758,10 @@ class WafFileLogger {
         $cf_connected         = !empty($cf_settings['cloudflare_enabled']) && (!empty($cf_settings['has_cloudflare_key']) || !empty($cf_settings['cloudflare_api_token']));
 
         foreach ($sliced_logs as &$log) {
+            $log['request_uri'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['request_uri'] ?? ''));
+            $log['http_referer'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['http_referer'] ?? '')) ?: null;
+            $log['matched_value'] = null;
+            $log['payload_sample'] = \WebCareProScanner\Security\EvidenceRedactor::text((string) ($log['payload_sample'] ?? ''));
             $ip        = (string) ($log['ip_address'] ?? '');
             $is_banned = false;
             $cf_synced = false;

@@ -107,7 +107,7 @@ class TwoFactorAuth {
         }
 
         $user = get_user_by('id', $user_id);
-        if (!$user || !in_array('administrator', (array) $user->roles, true)) {
+        if (!$user || !self::is_privileged_user($user_id)) {
             return [
                 'status'         => 'not_enforced',
                 'label'          => __('Non-Admin (Exempt)', 'webcare-pro-security'),
@@ -194,8 +194,20 @@ class TwoFactorAuth {
      * Determine whether an authenticated administrator must complete 2FA onboarding before
      * accessing dashboard screens, admin-ajax actions, or administrative REST API routes.
      */
+    private static function is_privileged_user(int $user_id): bool {
+        if ($user_id <= 0) {
+            return false;
+        }
+        foreach (['administrator', 'manage_options', 'promote_users', 'edit_users', 'install_plugins', 'activate_plugins', 'edit_plugins', 'edit_themes'] as $capability) {
+            if (user_can($user_id, $capability)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static function needs_forced_2fa_onboarding(int $user_id): bool {
-        if ($user_id <= 0 || !user_can($user_id, 'administrator')) {
+        if (!self::is_privileged_user($user_id)) {
             return false;
         }
         if (self::is_user_enabled($user_id)) {
@@ -285,7 +297,7 @@ class TwoFactorAuth {
      */
     public static function render_enforcement_grace_notice() {
         $user_id = get_current_user_id();
-        if (!$user_id || !current_user_can('administrator')) {
+        if (!self::is_privileged_user($user_id)) {
             return;
         }
 

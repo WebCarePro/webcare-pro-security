@@ -25,25 +25,7 @@ class ScanQueueManager {
      * @return string|false Absolute path to base sessions dir, or false if not writable
      */
     public static function get_base_sessions_dir() {
-        $upload_dir = wp_upload_dir();
-        if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
-            return false;
-        }
-
-        $base = wp_normalize_path(untrailingslashit($upload_dir['basedir']) . '/' . self::SESSIONS_DIR_NAME);
-        if (!is_dir($base)) {
-            if (!wp_mkdir_p($base)) {
-                return false;
-            }
-        }
-
-        if (!wp_is_writable($base)) {
-            return false;
-        }
-
-        self::protect_directory($base);
-
-        return $base;
+        return \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('scan-sessions') ?? false;
     }
 
     /**
@@ -70,10 +52,12 @@ class ScanQueueManager {
             if (!wp_mkdir_p($dir)) {
                 return false;
             }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict session metadata and queue access.
+            @chmod($dir, 0750);
             self::protect_directory($dir);
         }
 
-        return is_dir($dir) ? $dir : ($create ? false : false);
+        return is_dir($dir) && !is_link($dir) ? $dir : false;
     }
 
     /**
@@ -121,6 +105,8 @@ class ScanQueueManager {
             $fp = @fopen($queue_file, 'wb');
 
             if ($fp) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private queue containing server paths.
+                @chmod($queue_file, 0600);
                 // Stream files directly into file with zero RAM accumulation
                 foreach ($unique_paths as $path) {
                     if (!is_dir($path)) {
@@ -150,37 +136,18 @@ class ScanQueueManager {
                     'created_at'      => time(),
                 ];
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                @file_put_contents($session_dir . '/' . self::META_FILE_NAME, wp_json_encode($meta));
+                $meta_file = $session_dir . '/' . self::META_FILE_NAME;
+                if (@file_put_contents($meta_file, (string) wp_json_encode($meta), LOCK_EX) === false) {
+                    throw new \RuntimeException('Unable to write scan queue metadata.');
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict private scan metadata.
+                @chmod($meta_file, 0600);
 
                 return $total_files;
             }
         }
 
-        // Fallback: transient queue
-        $all_files = [];
-        foreach ($unique_paths as $path) {
-            if (!is_dir($path)) {
-                continue;
-            }
-            $remaining_limit = $file_limit > 0 ? max(0, $file_limit - count($all_files)) : 0;
-            if ($file_limit > 0 && $remaining_limit <= 0) {
-                break;
-            }
-            $all_files = array_merge($all_files, \WebCareProScanner\Scanner\Engine::get_scannable_files($path, $remaining_limit));
-        }
-
-        $total_files = count($all_files);
-        $ttl = 12 * HOUR_IN_SECONDS;
-        set_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id, $all_files, $ttl);
-        set_transient(self::TRANSIENT_META_PREFIX . $scan_id, [
-            'scan_id'         => (int) $scan_id,
-            'storage_mode'    => 'transient',
-            'total_files'     => $total_files,
-            'processed_count' => 0,
-            'created_at'      => time(),
-        ], $ttl);
-
-        return $total_files;
+        throw new \RuntimeException('Private scan queue storage is unavailable.');
     }
 
     /**

@@ -28,6 +28,8 @@ if (!defined('ABSPATH')) {
 final class McpOAuthServer {
 
     public const string OPTION_CLIENTS       = 'webcareproscan_mcp_oauth_clients';
+    private const string OPTION_PENDING_CLIENTS = 'webcareproscan_mcp_oauth_pending_clients';
+    private const int PENDING_CLIENT_TTL = 3600;
     public const string OPTION_BUILTIN       = 'webcareproscan_mcp_oauth_builtin_client';
     public const string OPTION_TOKENS        = 'webcareproscan_mcp_oauth_tokens';
     public const string TRANSIENT_CODE_PREFIX = 'webcare_mcp_oauth_code_';
@@ -335,24 +337,22 @@ final class McpOAuthServer {
         $secret_digest     = $issued_secret !== '' ? self::hash_secret($issued_secret) : '';
         $now               = time();
 
-        $clients = get_option(self::OPTION_CLIENTS, []);
-        if (!is_array($clients)) {
-            $clients = [];
+        $stored = self::with_state_lock(static function () use ($client_id, $client_name, $validated_uris, $auth_method, $secret_digest, $now): bool {
+            $clients = self::get_pending_clients();
+            $clients[$client_id] = [
+                'client_id'                  => $client_id,
+                'client_name'                => $client_name,
+                'redirect_uris'              => $validated_uris,
+                'token_endpoint_auth_method' => $auth_method,
+                'secret_digest'              => $secret_digest,
+                'created_at'                 => $now,
+                'type'                       => 'dcr',
+            ];
+            return update_option(self::OPTION_PENDING_CLIENTS, array_slice($clients, -self::MAX_DCR_CLIENTS, null, true), false);
+        });
+        if ($stored !== true) {
+            return self::oauth_error_response('temporarily_unavailable', 'Client registration is temporarily unavailable.', 503);
         }
-        $clients[$client_id] = [
-            'client_id'                  => $client_id,
-            'client_name'                => $client_name,
-            'redirect_uris'              => $validated_uris,
-            'token_endpoint_auth_method' => $auth_method,
-            'secret_digest'              => $secret_digest,
-            'created_at'                 => $now,
-            'type'                       => 'dcr',
-        ];
-        if (count($clients) > self::MAX_DCR_CLIENTS) {
-            uasort($clients, static fn(array $a, array $b): int => ((int) ($a['created_at'] ?? 0)) <=> ((int) ($b['created_at'] ?? 0)));
-            $clients = array_slice($clients, -self::MAX_DCR_CLIENTS, null, true);
-        }
-        update_option(self::OPTION_CLIENTS, $clients, false);
 
         if (class_exists(AuditLogger::class)) {
             AuditLogger::log('MCP_OAUTH_DCR_REGISTERED', sprintf('Registered MCP OAuth client %1$s (%2$s)', $client_id, $client_name));
@@ -451,6 +451,10 @@ final class McpOAuthServer {
      * Revoke every active OAuth 2.1 access and refresh token immediately.
      */
     public static function revoke_all_tokens(): int {
+        return self::with_state_lock(static fn (): int => self::clear_token_state()) ?? 0;
+    }
+
+    private static function clear_token_state(): int {
         $tokens = get_option(self::OPTION_TOKENS, []);
         $count  = is_array($tokens) ? count($tokens) : 0;
         delete_option(self::OPTION_TOKENS);
@@ -596,6 +600,15 @@ final class McpOAuthServer {
                 ];
             }
 
+            if (($client['type'] ?? '') === 'dcr' && !self::approve_client($client_id)) {
+                return [
+                    'action' => 'error',
+                    'status' => 503,
+                    'error' => 'temporarily_unavailable',
+                    'description' => __('The client could not be approved. Refresh the authorization page and try again.', 'webcare-pro-security'),
+                ];
+            }
+
             $code = 'wcp_code_' . bin2hex(random_bytes(24));
             $code_record = [
                 'client_id'      => $client_id,
@@ -648,11 +661,11 @@ final class McpOAuthServer {
         [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
 
         $grant_type = sanitize_key((string) ($params['grant_type'] ?? ''));
-        if ($grant_type === 'authorization_code') {
-            return self::exchange_authorization_code($params, $client_id, $client_secret);
-        }
-        if ($grant_type === 'refresh_token') {
-            return self::exchange_refresh_token($params, $client_id, $client_secret);
+        if (in_array($grant_type, ['authorization_code', 'refresh_token'], true)) {
+            $response = self::with_state_lock(static fn (): \WP_REST_Response => $grant_type === 'authorization_code'
+                ? self::exchange_authorization_code($params, $client_id, $client_secret)
+                : self::exchange_refresh_token($params, $client_id, $client_secret));
+            return $response ?? self::oauth_error_response('temporarily_unavailable', 'Token state is temporarily unavailable.', 503);
         }
 
         return self::oauth_error_response('unsupported_grant_type', 'Supported grant_type values: authorization_code, refresh_token.', 400);
@@ -662,6 +675,11 @@ final class McpOAuthServer {
      * Handle POST /mcp/oauth/revoke (RFC 7009 token revocation).
      */
     public static function handle_revoke_request(\WP_REST_Request $request): \WP_REST_Response {
+        return self::with_state_lock(static fn (): \WP_REST_Response => self::revoke_token_request($request))
+            ?? self::oauth_error_response('temporarily_unavailable', 'Token state is temporarily unavailable.', 503);
+    }
+
+    private static function revoke_token_request(\WP_REST_Request $request): \WP_REST_Response {
         $params = self::extract_token_request_params($request);
         $token  = trim((string) ($params['token'] ?? ''));
 
@@ -756,7 +774,6 @@ final class McpOAuthServer {
 
         $tkey   = self::TRANSIENT_CODE_PREFIX . hash('sha256', $code);
         $record = get_transient($tkey);
-        delete_transient($tkey); // Consume single-use authorization code immediately
 
         if (!is_array($record) || (int) ($record['expires_at'] ?? 0) <= time()) {
             return self::oauth_error_response('invalid_grant', 'Authorization code is invalid or has expired.', 400);
@@ -790,6 +807,9 @@ final class McpOAuthServer {
             return self::oauth_error_response('access_denied', 'Authorizing administrator account no longer holds manage_options capability.', 403);
         }
 
+        if (!delete_transient($tkey)) {
+            return self::oauth_error_response('invalid_grant', 'Authorization code is no longer available.', 400);
+        }
         return self::issue_token_pair($client_id, $uid, (string) ($record['scope'] ?? 'mcp'));
     }
 
@@ -838,22 +858,19 @@ final class McpOAuthServer {
             return self::oauth_error_response('access_denied', 'User privileges revoked.', 403);
         }
 
-        // Consume old refresh token immediately (single-use rotation)
         unset($tokens[$matched_idx]);
-        update_option(self::OPTION_TOKENS, array_values($tokens), false);
-
-        return self::issue_token_pair($client_id, $uid, (string) ($matched_rec['scope'] ?? 'mcp'));
+        return self::issue_token_pair($client_id, $uid, (string) ($matched_rec['scope'] ?? 'mcp'), array_values($tokens));
     }
 
     /**
      * Mint a new CSPRNG access token + refresh token and persist digests in non-autoloaded option storage.
      */
-    private static function issue_token_pair(string $client_id, int $user_id, string $scope): \WP_REST_Response {
+    private static function issue_token_pair(string $client_id, int $user_id, string $scope, ?array $tokens = null): \WP_REST_Response {
         $access_token  = 'wcp_oauth_at_' . bin2hex(random_bytes(32));
         $refresh_token = 'wcp_oauth_rt_' . bin2hex(random_bytes(32));
         $now           = time();
 
-        $tokens = self::prune_expired_tokens(get_option(self::OPTION_TOKENS, []));
+        $tokens ??= self::prune_expired_tokens(get_option(self::OPTION_TOKENS, []));
         $tokens[] = [
             'client_id'          => $client_id,
             'user_id'            => $user_id,
@@ -869,7 +886,9 @@ final class McpOAuthServer {
             $tokens = array_slice($tokens, -self::MAX_ACTIVE_TOKENS);
         }
 
-        update_option(self::OPTION_TOKENS, array_values($tokens), false);
+        if (!update_option(self::OPTION_TOKENS, array_values($tokens), false)) {
+            return self::oauth_error_response('temporarily_unavailable', 'Token state could not be saved.', 503);
+        }
 
         return new \WP_REST_Response([
             'access_token'  => $access_token,
@@ -952,7 +971,62 @@ final class McpOAuthServer {
             return $clients[$client_id];
         }
 
-        return null;
+        $pending = self::get_pending_clients();
+        return $pending[$client_id] ?? null;
+    }
+
+    private static function get_pending_clients(): array {
+        $pending = (array) get_option(self::OPTION_PENDING_CLIENTS, []);
+        $cutoff = time() - self::PENDING_CLIENT_TTL;
+        return array_filter($pending, static fn (mixed $client): bool => is_array($client) && (int) ($client['created_at'] ?? 0) > $cutoff);
+    }
+
+    private static function approve_client(string $client_id): bool {
+        return self::with_state_lock(static function () use ($client_id): bool {
+            $approved = (array) get_option(self::OPTION_CLIENTS, []);
+            if (isset($approved[$client_id])) {
+                return true;
+            }
+            $pending = self::get_pending_clients();
+            if (!isset($pending[$client_id]) || count($approved) >= self::MAX_DCR_CLIENTS) {
+                return false;
+            }
+            $approved[$client_id] = $pending[$client_id];
+            if (!update_option(self::OPTION_CLIENTS, $approved, false)) {
+                return false;
+            }
+            unset($pending[$client_id]);
+            update_option(self::OPTION_PENDING_CLIENTS, $pending, false);
+            return true;
+        }) === true;
+    }
+
+    private static function with_state_lock(callable $work): mixed {
+        $dir = \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('oauth-state');
+        if ($dir === null) {
+            return null;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- flock requires a local stream resource.
+        $file = @fopen($dir . '/state.lock', 'c+b');
+        if (!is_resource($file)) {
+            return null;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict OAuth state lock ownership.
+        @chmod($dir . '/state.lock', 0600);
+        try {
+            if (!flock($file, LOCK_EX | LOCK_NB)) {
+                return null;
+            }
+            // Reload after locking in case this request was already holding an option cache entry.
+            foreach ([self::OPTION_CLIENTS, self::OPTION_PENDING_CLIENTS, self::OPTION_TOKENS] as $option) {
+                wp_cache_delete($option, 'options');
+            }
+            wp_cache_delete('notoptions', 'options');
+            return $work();
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing the stream releases its exclusive lock.
+            fclose($file);
+        }
     }
 
     /**

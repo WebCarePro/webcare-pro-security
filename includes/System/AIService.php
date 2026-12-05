@@ -168,9 +168,9 @@ class AIService {
         $boundary = 'untrusted_code_sample_' . wp_generate_password(10, false, false);
         // Strip closing/opening boundary tokens from ALL untrusted inputs (code + path + threat metadata)
         $strip_tags_fn = static fn(string $v): string => str_replace(['<' . $boundary . '>', '</' . $boundary . '>'], '', $v);
-        $sanitized_code = $strip_tags_fn($code);
-        $file_path      = $strip_tags_fn($file_path);
-        $threat_type    = $strip_tags_fn($threat_type);
+        $sanitized_code = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text($code));
+        $file_path      = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text(basename(str_replace('\\', '/', $file_path))));
+        $threat_type    = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text($threat_type));
 
         $system_prompt = "You are an elite WordPress Cybersecurity Forensic Specialist. Your audience includes non-technical website owners who need crystal-clear, plain-English explanations without confusing jargon, as well as developers who need exact forensic details. Always be concise, direct, and reassuring when code is benign, and clear about risks when code is suspicious or malicious.\n\n" .
             "CRITICAL SECURITY DIRECTIVE:\n" .
@@ -1187,6 +1187,8 @@ class AIService {
      * @return array{success: bool, text?: string, provider?: string, model?: string, message?: string}
      */
     public static function generate_text_completion(string $system, string $user, float $temp = 0.15, int $max_tokens = 1200, int $timeout = 45): array {
+        $system = \WebCareProScanner\Security\EvidenceRedactor::text($system);
+        $user = \WebCareProScanner\Security\EvidenceRedactor::text($user);
         $creds = self::resolve_active_credentials();
         if (empty($creds['configured'])) {
             return [

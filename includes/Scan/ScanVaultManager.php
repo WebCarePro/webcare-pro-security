@@ -50,24 +50,11 @@ class ScanVaultManager {
      * @throws \RuntimeException
      */
     public static function get_vault_dir(): string {
-        $upload_dir = wp_upload_dir();
-        if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
-            $err = !empty($upload_dir['error']) ? $upload_dir['error'] : 'Uploads directory unavailable.';
-            throw new \RuntimeException(esc_html("Scan Vault requires a functional WordPress uploads directory: {$err}"));
+        $vault = \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('scan-vault');
+        if ($vault === null) {
+            throw new \RuntimeException('Private scan manifest storage is unavailable.');
         }
-
-        $base = $upload_dir['basedir'];
-        $vault_dir = wp_normalize_path(rtrim($base, '/\\') . '/' . self::VAULT_FOLDER);
-
-        if (!is_dir($vault_dir)) {
-            if (!wp_mkdir_p($vault_dir)) {
-                throw new \RuntimeException(esc_html("Failed to initialize Scan Vault directory at: {$vault_dir}"));
-            }
-        }
-
-        self::lockdown_vault_directory($vault_dir);
-
-        return $vault_dir;
+        return $vault;
     }
 
     /**
@@ -511,6 +498,8 @@ class ScanVaultManager {
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             $res = @file_put_contents($temp_file, $lines, FILE_APPEND | LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private manifest contains filesystem inventory.
+            @chmod($temp_file, 0600);
             return ($res !== false);
         } catch (\Throwable $e) {
             return false;
@@ -540,6 +529,10 @@ class ScanVaultManager {
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
             $out_fp = @fopen($tmp_final, 'w');
+            if (is_resource($out_fp)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Preserve restricted mode after atomic rename.
+                @chmod($tmp_final, 0600);
+            }
             if (!$out_fp) {
                 return '';
             }
