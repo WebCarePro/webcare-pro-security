@@ -561,11 +561,11 @@ class MicroWafCompiler {
         // 2. High-confidence zero-false-positive attack signatures for early drop
         $compiled_signatures = [
             'SQLI-CORE' => [
-                'pattern' => '/(?:(?:^|[^a-z_]|[\d.eE])union\s+(?:all\s+)?select\b|\bselect\b.{1,40}\bfrom\b.{1,40}\b[a-z0-9_]+_users\b|\b(?:benchmark|sleep|pg_sleep|get_lock)\s*\(|\binformation_schema\b|;\s*(?:(?:drop|alter|truncate)\s+(?:table|database|procedure|function|trigger|view)|delete\s+from|insert\s+into|update\s+[a-z0-9_]+\s+set)\b)/i',
+                'pattern' => '/(?:(?:^|[^a-z_]|[\d.eE])union\s+(?:all\s+)?select\b|\bselect\b.{1,40}\bfrom\b.{1,40}\b[a-z0-9_]+_users\b|' . \WebCareProScanner\Firewall\Core\IngressSignaturePatterns::SQL_DELAY . '|\binformation_schema\b|;\s*(?:(?:drop|alter|truncate)\s+(?:table|database|procedure|function|trigger|view)|delete\s+from|insert\s+into|update\s+[a-z0-9_]+\s+set)\b)/i',
                 'desc'    => 'High-Confidence SQL Injection Probe',
             ],
             'RCE-EXEC' => [
-                'pattern' => '/(?:\b(?:passthru|shell_exec|exec|proc_open|popen)\s*\(|\bsystem\s*\(\s*[\'"]?[a-z0-9_\-\.\/\\\$\)]|(?:eval|assert)\s*\(\s*(?:\$|_GET|_POST|_COOKIE|_REQUEST))/i',
+                'pattern' => '/(?:\b(?:passthru|shell_exec|exec|proc_open|popen)\s*\(|' . \WebCareProScanner\Firewall\Core\IngressSignaturePatterns::PHP_SYSTEM . '|(?:eval|assert)\s*\(\s*(?:\$|_GET|_POST|_COOKIE|_REQUEST))/i',
                 'desc'    => 'Remote Code Execution / Webshell Ingress',
             ],
             'LFI-PATH' => [
@@ -780,7 +780,7 @@ class MicroWafCompiler {
         $htaccess_escaped = addslashes($htaccess_path);
         $vault_escaped    = addslashes($emergency_vault);
         if ($auth_salt === '') {
-            $auth_salt = function_exists('wp_salt') ? wp_salt('auth') : 'webcare-preload-auth-salt';
+            $auth_salt = self::get_preload_auth_key();
         }
         $auth_salt_escaped = addslashes($auth_salt);
 
@@ -1154,9 +1154,9 @@ class MicroWafCompiler {
         $out .= "        if (!\$auth_bypass_body && (in_array(\$mod_raw_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true) || in_array(\$mod_req_method, ['POST', 'PUT', 'PATCH', 'DELETE'], true))) {\n";
         $out .= "            \$post_fields_seen = 0;\n";
         $out .= "            \$collect_preload_post = static function (\$value, int \$depth = 0) use (&\$collect_preload_post, &\$preload_body_text, &\$preload_body_budget, &\$post_fields_seen, &\$preload_body_truncated): void {\n";
-        $out .= "                if (\$post_fields_seen >= 256 || \$depth > 8) { return; }\n";
-        $out .= "                if (is_array(\$value)) { foreach (\$value as \$key => \$child) { if (\$post_fields_seen >= 256) { break; } if (\$preload_body_budget <= 0) { \$preload_body_truncated = true; break; } \$key_text = substr((string) \$key, 0, max(0, \$preload_body_budget - 1)); \$key_piece = ' ' . \$key_text; \$preload_body_text .= \$key_piece; \$preload_body_budget -= strlen(\$key_piece); \$post_fields_seen++; \$collect_preload_post(\$child, \$depth + 1); } return; }\n";
-        $out .= "                if (is_scalar(\$value)) { if (\$preload_body_budget <= 0) { \$preload_body_truncated = true; return; } \$value_text = substr((string) \$value, 0, max(0, \$preload_body_budget - 1)); \$value_piece = ' ' . \$value_text; \$preload_body_text .= \$value_piece; \$preload_body_budget -= strlen(\$value_piece); \$post_fields_seen++; }\n";
+        $out .= "                if (\$post_fields_seen >= 256 || \$depth > 8) { \$preload_body_truncated = true; return; }\n";
+        $out .= "                if (is_array(\$value)) { foreach (\$value as \$key => \$child) { if (\$post_fields_seen >= 256) { \$preload_body_truncated = true; break; } if (\$preload_body_budget <= 0) { \$preload_body_truncated = true; break; } \$key_text = substr((string) \$key, 0, max(0, \$preload_body_budget - 1)); \$key_piece = ' ' . \$key_text; \$preload_body_text .= \$key_piece; \$preload_body_budget -= strlen(\$key_piece); \$post_fields_seen++; \$collect_preload_post(\$child, \$depth + 1); } return; }\n";
+        $out .= "                if (is_scalar(\$value)) { if (\$preload_body_budget <= 0) { \$preload_body_truncated = true; return; } if (strlen((string) \$value) >= \$preload_body_budget) { \$preload_body_truncated = true; } \$value_text = substr((string) \$value, 0, max(0, \$preload_body_budget - 1)); \$value_piece = ' ' . \$value_text; \$preload_body_text .= \$value_piece; \$preload_body_budget -= strlen(\$value_piece); \$post_fields_seen++; }\n";
         $out .= "            };\n";
         $out .= "            if (isset(\$_POST) && is_array(\$_POST)) { \$collect_preload_post(\$_POST); }\n";
         $out .= "            \$preload_content_type = strtolower((string) (\$_SERVER['CONTENT_TYPE'] ?? ''));\n";
@@ -1169,13 +1169,17 @@ class MicroWafCompiler {
         $out .= "                        \$preload_body_truncated = true;\n";
         $out .= "                        \$raw_stream = substr(\$raw_stream, 0, \$preload_body_budget);\n";
         $out .= "                    }\n";
-        $out .= "                    if (\$preload_body_budget > 0) {\n";
+        $out .= "                    if (\$raw_stream !== '' && \$preload_body_budget > 0 && str_contains(\$preload_content_type, 'json') && !\$preload_body_truncated) {\n";
+        $out .= "                        \$structured = json_decode(\$raw_stream, true, 10);\n";
+        $out .= "                        if (json_last_error() === JSON_ERROR_NONE) { \$collect_preload_post(\$structured); } else { \$preload_body_truncated = true; }\n";
+        $out .= "                    } elseif (\$preload_body_budget > 0) {\n";
         $out .= "                        \$stream_piece = substr(\$raw_stream, 0, \$preload_body_budget);\n";
         $out .= "                        \$preload_body_text .= ' ' . \$stream_piece;\n";
         $out .= "                        \$preload_body_budget -= strlen(\$stream_piece);\n";
         $out .= "                    }\n";
         $out .= "                }\n";
         $out .= "            }\n";
+        $out .= "            if (\$preload_body_truncated && !defined('WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE')) { define('WEBCAREPROSCAN_PRELOAD_BODY_INCOMPLETE', true); }\n";
         $out .= "            if (\$preload_body_truncated && \$is_direct_script_target && !\$mod_is_admin_user) {\n";
         $out .= "                webcare_micro_waf_block(\$ip, 'PRELOAD-BODY-TRUNCATED', 'Unauthenticated payload exceeding preload inspection budget on direct script target', \$fail2ban_log);\n";
         $out .= "            }\n";
@@ -1439,32 +1443,7 @@ class MicroWafCompiler {
         $out .= "                        }\n";
         $out .= "                    }\n\n";
 
-        $out .= "                    // 2. Unregistered / Uninstalled REST API namespace probe drop (supports /wp-json/ and ?rest_route=)\n";
-        $out .= "                    \$rest_path = '';\n";
-        $out .= "                    if (strpos(\$uri, '/wp-json/') !== false) {\n";
-        $out .= "                        \$rest_path = substr(\$uri, strpos(\$uri, '/wp-json/') + 9);\n";
-        $out .= "                    } elseif (!empty(\$_REQUEST['rest_route']) && is_string(\$_REQUEST['rest_route'])) {\n";
-        $out .= "                        \$rest_path = (string) \$_REQUEST['rest_route'];\n";
-        $out .= "                    }\n";
-        $out .= "                    if (\$rest_path !== '') {\n";
-        $out .= "                        \$active_namespaces = !empty(\$caf_rules['active_rest_namespaces']) && is_array(\$caf_rules['active_rest_namespaces']) ? \$caf_rules['active_rest_namespaces'] : [];\n";
-        $out .= "                        \$rest_path_clean = strtok(rawurldecode(\$rest_path), '?');\n";
-        $out .= "                        \$rest_route = trim((string) \$rest_path_clean, '/');\n";
-        $out .= "                        if (\$rest_route !== '' && !empty(\$active_namespaces)) {\n";
-        $out .= "                            \$namespace_matched = false;\n";
-        $out .= "                            foreach (\$active_namespaces as \$ns) {\n";
-        $out .= "                                \$ns_clean = trim((string) \$ns, '/');\n";
-        $out .= "                                if (\$ns_clean !== '' && (\$rest_route === \$ns_clean || strpos(\$rest_route, \$ns_clean . '/') === 0 || strpos(\$ns_clean, \$rest_route . '/') === 0)) {\n";
-        $out .= "                                    \$namespace_matched = true;\n";
-        $out .= "                                    break;\n";
-        $out .= "                                }\n";
-        $out .= "                            }\n";
-        $out .= "                            if (!\$namespace_matched && !str_starts_with(\$rest_route, 'wp/') && \$rest_route !== 'wp') {\n";
-        $out .= "                                \$single_candidate = explode('/', \$rest_route)[0] ?? \$rest_route;\n";
-        $out .= "                                webcare_micro_waf_block(\$ip, 'WAF-CAF-DORMANT-REST-NAMESPACE', 'Request probes dormant or uninstalled REST namespace (' . htmlspecialchars(\$single_candidate, ENT_QUOTES, 'UTF-8') . ')', \$fail2ban_log);\n";
-        $out .= "                            }\n";
-        $out .= "                        }\n";
-        $out .= "                    }\n\n";
+        $out .= "                    // REST handlers may be registered dynamically. WordPress resolves namespace availability.\n";
 
         $out .= "                    // 3. admin-ajax.php probe lockdown against dormant plugin actions (applies to all requests)\n";
         $out .= "                    if (strpos(\$uri, 'admin-ajax.php') !== false) {\n";
@@ -1638,6 +1617,9 @@ class MicroWafCompiler {
         $out .= "                    }\n";
         $out .= "                    \$svg_decoded = html_entity_decode(\$raw_svg, ENT_QUOTES | ENT_HTML5, 'UTF-8');\n";
         $out .= "                    \$svg_buf = (\$svg_decoded !== \$raw_svg) ? (\$raw_svg . \"\\n\" . \$svg_decoded) : \$raw_svg;\n";
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Embed the same static SVG data-URI rule in preload.
+        $non_raster_pattern = var_export('~' . \WebCareProScanner\Firewall\Core\IngressSignaturePatterns::SVG_NON_RASTER_DATA . '~i', true);
+        $out .= "                    if (preg_match({$non_raster_pattern}, \$svg_buf)) { webcare_micro_waf_block(\$ip, 'WAF-SVG-UNSUPPORTED-EMBED', 'Unsupported SVG data image', \$fail2ban_log); }\n";
         $out .= "                    if (stripos(\$svg_buf, '__HALT_COMPILER()') !== false || preg_match('/(<\\\\?php|<\\\\?=\\\\s*|<script\\\\b|javascript\\\\s*:|vbscript\\\\s*:|\\\\bon[a-z][a-z0-9_-]*\\\\s*=|<(?:handler|foreignObject|iframe|embed|object|animate|animateTransform|set)\\\\b|<use\\\\b[^>]*\\\\b(?:href|xlink:href)\\\\s*=\\\\s*[\\x27\\x22]?\\\\s*(?:data:|javascript:|vbscript:))/i', \$svg_buf)) {\n";
         $out .= "                        webcare_micro_waf_block(\$ip, 'WAF-POLYGLOT-UPLOAD-TRAP', 'Malicious SVG/SVGZ XSS or PHP/Phar polyglot upload intercepted', \$fail2ban_log);\n";
         $out .= "                    }\n";

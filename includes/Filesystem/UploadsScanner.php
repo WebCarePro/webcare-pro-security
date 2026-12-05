@@ -231,7 +231,8 @@ class UploadsScanner {
                 }
 
                 // 3. Double extension check (e.g. image.php.jpg, photo.jpg.php, document.pdf.sh)
-                if (preg_match('/\.(php[0-9]?|phtml|pht|phar|suspected|sh|bash|cgi|pl|py|exe)\.([a-z0-9]+)$/i', $lower_name, $m)) {
+                if (preg_match('/\.(php[0-9]?|phtml|pht|phar|suspected|sh|bash|cgi|pl|py|exe)\.([a-z0-9]+)$/i', $lower_name, $m)
+                    && !\WebCareProScanner\Firewall\Core\IngressSignaturePatterns::is_localized_raster($lower_name, $real_path)) {
                     $snippet = $this->extract_preview_snippet($real_path);
                     $findings[] = new Finding([
                         'engine'       => 'uploads-scanner',

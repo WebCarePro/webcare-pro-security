@@ -533,61 +533,10 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             \WebCareProScanner\System\AuditLogger::log_operational($event, [
                 'uri'            => substr($uri, 0, 180),
                 'bytes_seen'     => $total_bytes,
-                'scan_cap_bytes' => self::MAX_TOTAL_SCAN_BYTES,
+                'scan_cap_bytes' => self::MAX_INSPECT_BYTES,
                 'policy'         => $policy,
             ]);
         }
-    }
-
-    /**
-     * Fast constant-time literal prefilter covering all credential/secret families redacted
-     * by inspect_and_redact() when streaming beyond the 1 MB deep-scan prefix budget.
-     */
-    private static function has_high_confidence_leak_anchor(string $chunk): bool {
-        foreach ([
-            '-----BEGIN ',
-            'PRIVATE KEY-----',
-            'AKIA',
-            'AIza',
-            'cfut_',
-            'cfat_',
-            'webcare_gcm:',
-            'webcare_cbc:',
-            'sk-',
-            'root:x:0:0:',
-            'root:*:0:0:',
-        ] as $cs_needle) {
-            if (str_contains($chunk, $cs_needle)) {
-                return true;
-            }
-        }
-
-        foreach ([
-            'DB_PASSWORD',
-            'DB_USER',
-            'AUTH_KEY',
-            'SECURE_AUTH_KEY',
-            'LOGGED_IN_KEY',
-            'NONCE_KEY',
-            'AUTH_SALT',
-            'SECURE_AUTH_SALT',
-            'LOGGED_IN_SALT',
-            'NONCE_SALT',
-            'webcareproscan_mcp_',
-            'hooks.slack.com/services',
-            'discord.com/api/webhooks',
-            'discordapp.com/api/webhooks',
-            'hooks.zapier.com/hooks/catch',
-            '.make.com/',
-            'access denied for user',
-            'sqlstate[hy000]',
-        ] as $ci_needle) {
-            if (stripos($chunk, $ci_needle) !== false) {
-                return true;
-            }
-        }
-
-        return false;
     }
 
     /**
@@ -692,7 +641,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     /**
      * Bounded streaming output buffer callback inspecting HTML/text guest responses in 64 KB chunks
      * with a 16-byte fragmented binary probe, stateful multi-chunk PEM suppression, 4 KB overlap,
-     * complete >1 MB anchor prefiltering, and explicit truncation policies.
+     * a 256 KB inspection boundary, and explicit truncation policies.
      */
     public static function filter_guest_output_buffer(string $buffer, int $phase = PHP_OUTPUT_HANDLER_FINAL): string {
         $is_start = ($phase & PHP_OUTPUT_HANDLER_START) !== 0;
@@ -756,8 +705,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         $prev_bytes              = self::$stream_bytes_seen;
         self::$stream_bytes_seen += strlen($working_chunk);
 
-        // Past the 1 MB deep-scan boundary under strict truncation: withhold uninspected tail immediately
-        if ((self::$stream_prefix_truncated || $prev_bytes >= self::MAX_TOTAL_SCAN_BYTES)
+        // Past the 256 KB deep-scan boundary under strict truncation: withhold uninspected tail immediately
+        if ((self::$stream_prefix_truncated || $prev_bytes >= self::MAX_INSPECT_BYTES)
             && self::resolve_truncation_policy() === self::TRUNCATION_POLICY_TRUNCATE
         ) {
             self::$stream_prefix_truncated = true;
@@ -771,13 +720,18 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             self::$last_inspection_state  = self::STATE_LIMIT_EXCEEDED_POLICY;
             if (!self::$stream_tail_withheld_emitted) {
                 self::$stream_tail_withheld_emitted = true;
-                $emit .= "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 1 MB inspection ceiling; uninspected tail withheld] -->";
+                $emit .= "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 256 KB inspection ceiling; uninspected tail withheld] -->";
             }
             if ($is_final) {
                 self::reset_stream_state();
             }
             return $emit;
         }
+
+        $remaining = max(0, self::MAX_INSPECT_BYTES - $prev_bytes);
+        $uninspected_tail = strlen($working_chunk) > $remaining ? substr($working_chunk, $remaining) : '';
+        $working_chunk = substr($working_chunk, 0, $remaining);
+        $final_bounded_chunk = $is_final && $uninspected_tail === '';
 
         // Stateful multi-chunk PEM private-key processing BEFORE bounded chunk regex scanning
         $pem_leaked = false;
@@ -786,7 +740,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             self::$stream_overlap_tail    = '';
             $raw_pem_input                = self::$stream_pem_marker_tail . $working_chunk;
             self::$stream_pem_marker_tail = '';
-            $pem_remainder                = self::redact_streaming_pem_stateful($raw_pem_input, $is_final, $pem_leaked);
+            $pem_remainder                = self::redact_streaming_pem_stateful($raw_pem_input, $final_bounded_chunk, $pem_leaked);
             if ($pem_leaked) {
                 self::handle_dlp_breach('PRIVATE_CRYPTO_PEM_KEY');
             }
@@ -795,31 +749,24 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         } else {
             $raw_window = self::$stream_overlap_tail . $working_chunk;
             self::$stream_overlap_tail = '';
-            $window = self::redact_streaming_pem_stateful($raw_window, $is_final, $pem_leaked);
+            $window = self::redact_streaming_pem_stateful($raw_window, $final_bounded_chunk, $pem_leaked);
             if ($pem_leaked) {
                 self::handle_dlp_breach('PRIVATE_CRYPTO_PEM_KEY');
             }
         }
 
-        // Past the 1 MB deep-scan boundary in audit_and_stream mode: record truncation and run full O(n) anchor prefilter
-        if (self::$stream_prefix_truncated || $prev_bytes >= self::MAX_TOTAL_SCAN_BYTES) {
+        if ($prev_bytes >= self::MAX_INSPECT_BYTES) {
             self::$stream_prefix_truncated = true;
-            $policy = self::resolve_truncation_policy();
-            self::record_truncation_notice(self::$stream_bytes_seen, $policy);
-
-            if ($window !== '' && self::has_high_confidence_leak_anchor($window)) {
-                $result = self::inspect_and_redact($window, true);
-                if (!empty($result['leaked'])) {
-                    self::handle_dlp_breach($result['pattern']);
-                    $window = $result['safe_body'];
-                }
-            }
+            self::record_truncation_notice(self::$stream_bytes_seen, self::TRUNCATION_POLICY_AUDIT);
             self::$last_inspection_state = self::STATE_INSPECTED_PREFIX_TRUNCATED;
-
-            return self::split_or_flush_overlap($window, $is_final);
+            $suffix = self::$stream_inside_pem || self::$stream_pem_discard_until_end ? '' : $uninspected_tail;
+            if ($is_final) {
+                self::reset_stream_state();
+            }
+            return $window . $suffix;
         }
 
-        if ($window === '') {
+        if ($window === '' && $uninspected_tail === '') {
             self::$last_inspection_state = self::STATE_INSPECTED_FULL;
             if ($is_final) {
                 self::reset_stream_state();
@@ -833,7 +780,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             self::handle_dlp_breach($result['pattern']);
         }
 
-        $crossed_cap = (self::$stream_bytes_seen > self::MAX_TOTAL_SCAN_BYTES)
+        $crossed_cap = (self::$stream_bytes_seen > self::MAX_INSPECT_BYTES)
             || ($result['inspection_state'] === self::STATE_INSPECTED_PREFIX_TRUNCATED);
 
         if ($crossed_cap) {
@@ -848,8 +795,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 self::$stream_pem_discard_until_end = false;
                 self::$stream_pem_label             = '';
                 self::$stream_pem_marker_tail       = '';
-                $bounded_prefix = substr($safe_body, 0, min(strlen($safe_body), self::MAX_TOTAL_SCAN_BYTES));
-                $marker         = "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 1 MB inspection ceiling; uninspected tail withheld] -->";
+                $bounded_prefix = substr($safe_body, 0, min(strlen($safe_body), self::MAX_INSPECT_BYTES));
+                $marker         = "\n<!-- [WebCare Pro WAF DLP: Response exceeded bounded 256 KB inspection ceiling; uninspected tail withheld] -->";
                 if ($is_final) {
                     self::reset_stream_state();
                 }
@@ -857,6 +804,11 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             }
 
             self::$last_inspection_state = self::STATE_INSPECTED_PREFIX_TRUNCATED;
+            $suffix = self::$stream_inside_pem || self::$stream_pem_discard_until_end ? '' : $uninspected_tail;
+            if ($is_final) {
+                self::reset_stream_state();
+            }
+            return $safe_body . $suffix;
         } else {
             self::$last_inspection_state = $result['inspection_state'];
         }
