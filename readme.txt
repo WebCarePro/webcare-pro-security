@@ -4,7 +4,7 @@ Tags: security, malware, ai-security, firewall, 2fa
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.3
-Stable tag: 1.5.0
+Stable tag: 0.0.5
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -245,6 +245,11 @@ To compile the React admin application from source:
 4. Run `npm run package` to compile and package the release zip.
 
 == Changelog ==
+
+= 0.0.5 =
+* Reduce WAF challenges and use progressive enforcement on shopping and membership requests.
+* Protect scan storage and WAF evidence, and strengthen administrator authentication.
+* Resume deep audits and improve malware scan coverage.
 
 = 0.0.2 =
 * Version 0.0.2 release baseline.

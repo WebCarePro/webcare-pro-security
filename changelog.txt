@@ -1,4 +1,4 @@
-v:1.5.0 - 2026-12-05
+v:0.0.5 - 2026-12-05
 - Separate blocked requests from automatic IP bans. Require distinct confirmed incidents and preserve access for customers and members on shared networks.
 - Keep read-only customer pages accessible when optional browser headers are absent. Require independent evidence before challenging missing Fetch Metadata.
 - Scope login cooldowns, keep native registration and payment verification in charge, and remove the obsolete instant honeypot ban control.

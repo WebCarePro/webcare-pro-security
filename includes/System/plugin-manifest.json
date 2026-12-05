@@ -1,6 +1,6 @@
 {
-  "version": "1.5.0",
-  "generated_at": "2026-12-05T01:45:01.090Z",
+  "version": "0.0.5",
+  "generated_at": "2026-12-05T09:56:08.774Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -1224,15 +1224,15 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "06e9ba8cddab04bfe0f1d704dbecd02667ce74c015a2da116b6e334e32f972c5",
-      "size": 17578
+      "sha256": "1bae00226a0ddf771bd159c53fef3230434dae77d27cb5e5930f0851112d209b",
+      "size": 17824
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",
       "size": 22848
     },
     "webcare-pro-security.php": {
-      "sha256": "4d7a6b909191cd24f2e3bb2a246efb22cefee084b668510dacb59ca58938fdba",
+      "sha256": "e4d0a9ab201ceaaa29af2a2f27533d21665698276af95d2497b1ffc4fff18799",
       "size": 17172
     }
   }
