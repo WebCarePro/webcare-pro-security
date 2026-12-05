@@ -1,3 +1,6 @@
+v:0.0.3 - 2026-12-06
+- Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.
+
 v:0.0.5 - 2026-12-05
 - Separate blocked requests from automatic IP bans. Require distinct confirmed incidents and preserve access for customers and members on shared networks.
 - Keep read-only customer pages accessible when optional browser headers are absent. Require independent evidence before challenging missing Fetch Metadata.

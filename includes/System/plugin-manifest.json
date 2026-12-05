@@ -1,6 +1,6 @@
 {
-  "version": "0.0.5",
-  "generated_at": "2026-12-05T20:01:37.517Z",
+  "version": "0.0.3",
+  "generated_at": "2026-12-05T21:08:37.681Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -712,8 +712,8 @@
       "size": 2377
     },
     "includes/Firewall/Evaluators/AiAgentBehaviorEvaluator.php": {
-      "sha256": "faa0adffcf6b61d13c8652b626ed3474e15cbe39e3783b07f5fdf7dc6d3daeeb",
-      "size": 34106
+      "sha256": "f1847911ffc803b5133b14924c1823dae8642d0a5c6492ec87e4ca552aa64b6d",
+      "size": 34442
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
       "sha256": "40febdf96fe29efb420eb3e2d577a9edcf24f637cf19df5b6ef549df65d49866",
@@ -1224,15 +1224,15 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "1bae00226a0ddf771bd159c53fef3230434dae77d27cb5e5930f0851112d209b",
-      "size": 17824
+      "sha256": "7b67c9c6ea86a462a4bda3197dbecd5dfc4e00c89069f045e343f654ec28d758",
+      "size": 17945
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",
       "size": 22848
     },
     "webcare-pro-security.php": {
-      "sha256": "e4d0a9ab201ceaaa29af2a2f27533d21665698276af95d2497b1ffc4fff18799",
+      "sha256": "71177a15cf0a0ac2cbbe494ef522c7e83d993562d7d90a3cff285966e8f82bcd",
       "size": 17172
     }
   }

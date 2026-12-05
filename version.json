@@ -1,18 +1,18 @@
 {
   "name": "WebCare Pro Security & Firewall",
   "slug": "webcare-pro-security",
-  "version": "0.0.5",
+  "version": "0.0.3",
   "requires_wp": "7.0",
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-05",
+  "released_at": "2026-12-06",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.5 - 2026-12-05\n- Separate blocked requests from automatic IP bans. Require distinct confirmed incidents and preserve access for customers and members on shared networks.\n- Keep read-only customer pages accessible when optional browser headers are absent. Require independent evidence before challenging missing Fetch Metadata.\n- Scope login cooldowns, keep native registration and payment verification in charge, and remove the obsolete instant honeypot ban control.\n- Require private storage for scan queues, manifests, and quarantine. Redact credentials and query strings before recording WAF evidence or sending optional AI diagnostics.\n- Enforce administrator 2FA by effective capabilities. Keep pending MCP registrations separate from approved clients and serialize token changes.\n- Use more precise WAF patterns for customer prose and localized filenames. Recognize safe raster SVG embeds, align preload request inspection with runtime, and cap guest text inspection at 256 KB.\n- Resume database and uploads audits across browser and background requests. Report resource-limited coverage, stream large executable files, and extend checks for embedded PHP, stored scripts, and privileged persistence."
+    "changelog": "v:0.0.3 - 2026-12-06\n- Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active."
   },
   "previous_versions": []
 }

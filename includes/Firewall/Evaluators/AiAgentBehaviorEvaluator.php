@@ -492,6 +492,13 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                 );
             }
 
+            // Favicon requests can target an icon in a subdirectory.
+            if ($ctx->method === 'GET' && $ctx->effectiveMethod === 'GET' && $ctx->restRoute === ''
+                && (str_ends_with($req_path, '/favicon.ico') || str_ends_with($req_path, '/favicon.png'))
+            ) {
+                return null;
+            }
+
             return WafVerdict::challenge(
                 'WAF-AI-AGENT-STEPUP',
                 sprintf(
