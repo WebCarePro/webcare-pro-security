@@ -612,7 +612,9 @@ class AdaptiveRateLimiter {
         }
 
         $is_unverified_cf_peer = class_exists(ClientIpResolver::class) && ClientIpResolver::is_unverified_cloudflare_peer($client_ip);
-        if ($is_unverified_cf_peer && $identity_key === '') {
+        $is_customer_bucket = \WebCareProScanner\Firewall\Core\AutomaticBanPolicy::is_customer_site()
+            && in_array($bucket, [self::BUCKET_AUTH, self::BUCKET_CHECKOUT, self::BUCKET_CART_AJAX], true);
+        if (($is_unverified_cf_peer || $is_customer_bucket) && $identity_key === '') {
             return ['allowed' => true, 'bucket' => $bucket, 'limit' => $limit, 'window' => $window, 'current' => 0, 'retry_after' => 0, 'identity_key' => '', 'exempt' => true];
         }
 
@@ -622,7 +624,7 @@ class AdaptiveRateLimiter {
         }
 
         $result = self::check_bucket_velocity($bucket, $client_ip, $limit, $window, $identity_key);
-        if ($result['allowed'] && $identity_key !== '' && !$is_unverified_cf_peer) {
+        if ($result['allowed'] && $identity_key !== '' && !$is_unverified_cf_peer && !$is_customer_bucket) {
             $ip_multiplier = ($bucket === self::BUCKET_AUTH) ? 4 : 5;
             $ip_ceiling    = $limit * $ip_multiplier;
             $ip_result     = self::check_bucket_velocity($bucket, $client_ip, $ip_ceiling, $window, '');
@@ -633,7 +635,7 @@ class AdaptiveRateLimiter {
         }
 
         // Dual-Axis IPv6 Aggregate Protection (/128 individual + /64 prefix budget against SLAAC rotation)
-        if (!$is_unverified_cf_peer && $result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
+        if (!$is_unverified_cf_peer && !$is_customer_bucket && $result['allowed'] && str_contains($client_ip, ':') && class_exists(ClientIpResolver::class)) {
             $v6_bucket = ClientIpResolver::get_bucket_ip($client_ip);
             if ($v6_bucket !== '' && $v6_bucket !== $client_ip) {
                 $v6_subnet_limit  = max($limit * 4, 24);

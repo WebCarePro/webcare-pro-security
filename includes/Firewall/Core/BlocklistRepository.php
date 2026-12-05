@@ -23,6 +23,15 @@ if (!defined('ABSPATH')) {
  * Author: Mir Alamin (WebCare Pro)
  */
 final class BlocklistRepository {
+    private const string AUTOMATIC_BANS = 'automatic_ip_bans';
+
+    public static function get_automatic_block(string $ip): ?array {
+        if (AutomaticBanPolicy::uses_scoped_enforcement()) {
+            return null;
+        }
+        $record = FastLocalStore::get(self::AUTOMATIC_BANS, $ip);
+        return is_array($record) ? $record : null;
+    }
 
     /**
      * Check if an IP is in the user-defined blocklist
@@ -36,7 +45,7 @@ final class BlocklistRepository {
             $settings = SettingsManager::get_settings();
             $blocklist_str = (string) ($settings['waf_blocked_ips'] ?? '');
         }
-        return self::get_matching_blocked_entry($ip, $blocklist_str) !== null;
+        return self::get_matching_blocked_entry($ip, $blocklist_str) !== null || self::get_automatic_block($ip) !== null;
     }
 
     /**
@@ -86,7 +95,7 @@ final class BlocklistRepository {
      * @param string|null $incident_id Incident tracking ID (e.g. 'WEBCARE-80458BF3')
      * @param string|null $admin_user Username of administrator who added manual block
      * @param bool        $sync_cloudflare Whether to enqueue Cloudflare Edge sync
-     * @param bool        $is_confirmed_exploit Whether block originates from a confirmed exploit signature (bypasses shopper-session immunity while keeping short origin TTL)
+     * @param bool        $is_confirmed_exploit Whether an automatic candidate came from confirmed exploit evidence.
      * @return bool
      */
     public static function add_blocked_ip(
@@ -101,6 +110,7 @@ final class BlocklistRepository {
         bool $sync_cloudflare = true,
         bool $is_confirmed_exploit = false
     ): bool {
+        self::$last_ban_cf_result = ['cf_sync_state' => 'disabled', 'operation_id' => null];
         $ip = trim($ip);
         if (!filter_var($ip, FILTER_VALIDATE_IP) && strpos($ip, '/') === false) {
             return false;
@@ -145,22 +155,11 @@ final class BlocklistRepository {
             }
         }
 
-        // Safety Guard 4: Automated Ban Immunity for Whitelisted IPs & Operational Active Shoppers.
-        // Refuse automated bans (empty $admin_user) if IP is explicitly whitelisted, or belongs to an active shopper on non-exploit rules.
-        // Confirmed exploits with an active shopper session still receive a short 15-min local origin ban (no sitewide Cloudflare Edge ban).
-        $has_shopper = class_exists('\\WebCareProScanner\\Firewall\\Core\\CommerceSessionGuard')
-            && \WebCareProScanner\Firewall\Core\CommerceSessionGuard::has_active_shopper_session();
         if (empty($admin_user)) {
-            if (AllowlistManager::is_ip_whitelisted($ip)) {
+            if (AllowlistManager::is_ip_whitelisted($ip) || !AutomaticBanPolicy::admit($ip, $current_client_ip, $is_confirmed_exploit)) {
                 return false;
             }
-            if (!$is_confirmed_exploit && $has_shopper) {
-                return false;
-            }
-        }
-        if ($is_confirmed_exploit && $has_shopper) {
-            $duration_seconds = min(max(60, $duration_seconds > 0 ? $duration_seconds : 900), 900);
-            $sync_cloudflare  = false;
+            $duration_seconds = min(max(60, $duration_seconds), AutomaticBanPolicy::MAX_BAN_SECONDS);
         }
 
         $persist_and_sync = static function () use (
@@ -174,12 +173,12 @@ final class BlocklistRepository {
             $admin_user,
             $sync_cloudflare,
             $is_confirmed_exploit
-        ): array {
+        ): ?array {
             $settings = SettingsManager::get_settings();
             $current = trim($settings['waf_blocked_ips'] ?? '');
             $lines = array_filter(array_map('trim', explode("\n", str_replace("\r", "", $current))));
 
-            if (!in_array($ip, $lines, true)) {
+            if (!empty($admin_user) && !in_array($ip, $lines, true)) {
                 $lines[] = $ip;
                 $settings['waf_blocked_ips'] = implode("\n", $lines);
                 SettingsManager::$suppress_firewall_ruleset_log = true;
@@ -187,13 +186,12 @@ final class BlocklistRepository {
                 SettingsManager::$suppress_firewall_ruleset_log = false;
             }
 
-            // Persist structured metadata (enforce non-zero 24h default TTL on rule auto-bans)
             $now = time();
-            $source = !empty($admin_user) ? 'manual_admin' : (!empty($rule_id) ? 'rule_auto_ban' : 'custom_blocklist');
-            $effective_duration = ($source === 'rule_auto_ban' && $duration_seconds <= 0) ? 86400 : $duration_seconds;
+            $source = !empty($admin_user) ? 'manual_admin' : 'rule_auto_ban';
+            $effective_duration = $duration_seconds;
             $expires_at = $effective_duration > 0 ? ($now + $effective_duration) : 0;
 
-            FirewallEngine::set_ip_block_meta($ip, [
+            $record = [
                 'ip'                   => $ip,
                 'source'               => $source,
                 'reason'               => !empty($reason) ? $reason : 'Blocked by security firewall policy',
@@ -206,7 +204,14 @@ final class BlocklistRepository {
                 'incident_id'          => $incident_id,
                 'admin_user'           => $admin_user,
                 'is_confirmed_exploit' => $is_confirmed_exploit,
-            ]);
+            ];
+            if (empty($admin_user)) {
+                if (self::get_matching_blocked_entry($ip, $current) !== null
+                    || !FastLocalStore::set(self::AUTOMATIC_BANS, $ip, $record, $effective_duration)) {
+                    return null;
+                }
+            }
+            FirewallEngine::set_ip_block_meta($ip, $record);
 
             // Context-Adaptive Firewall (CAF Phase 2): Queue IP ban for Cloudflare Edge synchronization
             $cf_res = ['cf_sync_state' => 'disabled', 'operation_id' => null];
@@ -232,6 +237,9 @@ final class BlocklistRepository {
         $cf_res = class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')
             ? \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query($persist_and_sync)
             : $persist_and_sync();
+        if ($cf_res === null) {
+            return false;
+        }
 
         self::$last_ban_cf_result = is_array($cf_res) ? $cf_res : ['cf_sync_state' => 'disabled', 'operation_id' => null];
         return true;
@@ -269,6 +277,7 @@ final class BlocklistRepository {
         if (empty($ip)) {
             return false;
         }
+        FastLocalStore::delete(self::AUTOMATIC_BANS, $ip);
 
         // 1. Remove from settings waf_blocked_ips
         $settings = SettingsManager::get_settings();
@@ -343,16 +352,22 @@ final class BlocklistRepository {
     public static function clear_expired_blocked_ips(): int {
         $settings = SettingsManager::get_settings();
         $blocked_raw = trim($settings['waf_blocked_ips'] ?? '');
-        if (empty($blocked_raw)) {
-            return 0;
-        }
-
         $all_meta = self::get_all_block_meta();
         $now = time();
         $lines = array_filter(array_map('trim', explode("\n", str_replace("\r", "", $blocked_raw))));
         $new_lines = [];
         $cleared_count = 0;
         $cleared_ips = [];
+        foreach ($all_meta as $ip => $block) {
+            $expiry = (int) ($block['expires_at'] ?? 0);
+            if (($block['source'] ?? '') === 'rule_auto_ban' && $expiry > 0 && $expiry <= $now
+                && self::get_matching_blocked_entry((string) $ip, $blocked_raw) === null) {
+                FastLocalStore::delete(self::AUTOMATIC_BANS, (string) $ip);
+                FirewallEngine::delete_ip_block_meta((string) $ip);
+                $cleared_ips[] = (string) $ip;
+                $cleared_count++;
+            }
+        }
 
         foreach ($lines as $line) {
             $entry_ip = trim(preg_split('/[\s#]+/', $line)[0] ?? '');
@@ -459,6 +474,7 @@ final class BlocklistRepository {
 
         // 5. Clear per-IP lockout transients and atomic velocity state
         foreach ($unique_cleared_ips as $cip) {
+            FastLocalStore::delete(self::AUTOMATIC_BANS, (string) $cip);
             self::clear_ip_velocity_state($cip);
             delete_transient('webcareproscan_bot_ban_' . md5($cip));
             delete_transient('webcareproscan_lockout_ip_' . md5($cip));
@@ -536,6 +552,12 @@ final class BlocklistRepository {
 
         // 1. Custom WAF Blocklisted IPs
         $blocked_raw = trim($settings['waf_blocked_ips'] ?? '');
+        foreach ($all_meta as $ip => $block) {
+            if (($block['source'] ?? '') === 'rule_auto_ban' && self::get_automatic_block((string) $ip) !== null
+                && self::get_matching_blocked_entry((string) $ip, $blocked_raw) === null) {
+                $blocked_raw .= "\n" . $ip;
+            }
+        }
         $seen_ips = [];
 
         if (!empty($blocked_raw)) {

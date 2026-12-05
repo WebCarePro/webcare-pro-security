@@ -543,13 +543,7 @@ class MicroWafCompiler {
                     $include_in_preload = true;
                     if (is_array($meta)) {
                         $source = (string) ($meta['source'] ?? '');
-                        $rule_id_meta = (string) ($meta['rule_id'] ?? '');
-                        $is_confirmed = !empty($meta['is_confirmed_exploit']) || (
-                            $rule_id_meta !== ''
-                            && class_exists(FirewallEngine::class)
-                            && FirewallEngine::is_registered_confirmed_exploit_rule($rule_id_meta)
-                        );
-                        $include_in_preload = ($source === 'manual_admin') || $is_confirmed;
+                        $include_in_preload = ($source === 'manual_admin' && empty($meta['expires_at']));
                     }
                     if ($include_in_preload) {
                         $blocked_ips[] = $ip;
@@ -1410,14 +1404,6 @@ class MicroWafCompiler {
         $out .= "                        continue;\n";
         $out .= "                    }\n";
         $out .= "                    \$v_reason = 'Blocked on first match by Custom Firewall Rule (' . \$v_id . ')';\n";
-        $out .= "                    if (!empty(\$v_rule['sync_cloudflare']) || !empty(\$v_rule['ban_ttl'])) {\n";
-        $out .= "                        \$ban_q_file = __DIR__ . '/.preload_ban_queue.json';\n";
-        $out .= "                        \$ban_q = file_exists(\$ban_q_file) ? (json_decode((string) @file_get_contents(\$ban_q_file), true) ?: []) : [];\n";
-        $out .= "                        if (is_array(\$ban_q) && count(\$ban_q) < 200) {\n";
-        $out .= "                            \$ban_q[\$ip . '|' . \$v_id] = ['ip' => \$ip, 'rule_id' => \$v_id, 'reason' => \$v_reason, 'ban_ttl' => (int) (\$v_rule['ban_ttl'] ?? 86400), 'sync_cloudflare' => !empty(\$v_rule['sync_cloudflare']), 'ts' => time()];\n";
-        $out .= "                            @file_put_contents(\$ban_q_file, json_encode(\$ban_q), LOCK_EX);\n";
-        $out .= "                        }\n";
-        $out .= "                    }\n";
         $out .= "                    webcare_micro_waf_block(\$ip, \$v_id, \$v_reason, \$fail2ban_log);\n";
         $out .= "                }\n";
         $out .= "            }\n";
@@ -1560,17 +1546,6 @@ class MicroWafCompiler {
         $out .= "                            \$c_hit_reason = 'Suspicious payload blocked by Custom Modular Rule (' . \$c_id . ')';\n";
         $out .= "                        }\n";
         $out .= "                        if (\$c_hit_reason !== '') {\n";
-        $out .= "                            if (!empty(\$c_rule['ban_ttl']) && (int) \$c_rule['ban_ttl'] > 0) {\n";
-        $out .= "                                \$ban_q_file = __DIR__ . '/.preload_ban_queue.json';\n";
-        $out .= "                                \$ban_q = file_exists(\$ban_q_file) ? (json_decode((string) @file_get_contents(\$ban_q_file), true) ?: []) : [];\n";
-        $out .= "                                if (is_array(\$ban_q) && count(\$ban_q) < 200) {\n";
-        $out .= "                                    \$ban_q[\$ip . '|' . \$c_id] = [\n";
-        $out .= "                                        'ip' => \$ip, 'rule_id' => \$c_id, 'reason' => \$c_hit_reason,\n";
-        $out .= "                                        'ban_ttl' => (int) (\$c_rule['ban_ttl'] ?? 86400), 'sync_cloudflare' => !empty(\$c_rule['sync_cloudflare']), 'ts' => time(),\n";
-        $out .= "                                    ];\n";
-        $out .= "                                    @file_put_contents(\$ban_q_file, json_encode(\$ban_q), LOCK_EX);\n";
-        $out .= "                                }\n";
-        $out .= "                            }\n";
         $out .= "                            webcare_micro_waf_block(\$ip, \$c_id, \$c_hit_reason, \$fail2ban_log);\n";
         $out .= "                        }\n";
         $out .= "                    }\n";

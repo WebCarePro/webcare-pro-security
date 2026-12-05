@@ -564,6 +564,7 @@ class FormSpamProtectionEngine {
 
         $client_ip = self::get_client_ip();
         $has_pow_clearance = self::has_pow_clearance($client_ip);
+        $is_customer_registration = $form_source === 'WooCommerce Registration';
 
         // Tier 0: Authenticated Administrators are immune from anti-spam friction
         if (function_exists('current_user_can') && current_user_can('manage_options')) {
@@ -581,8 +582,12 @@ class FormSpamProtectionEngine {
         // Tier 1: Dynamic Polymorphic Honeypot Verification (today + yesterday UTC for midnight cache safety)
         if (!empty($settings['form_honeypot_enabled'])) {
             foreach (self::get_honeypot_field_names() as $hp_name) {
-                if (isset($request_data[$hp_name]) && trim((string) $request_data[$hp_name]) !== '') {
-                    $payload_sample = sanitize_text_field(substr(trim((string) $request_data[$hp_name]), 0, 100));
+                $decoy_value = $request_data[$hp_name] ?? '';
+                if (is_scalar($decoy_value) && trim((string) $decoy_value) !== '') {
+                    if ($is_customer_registration) {
+                        // A single filled decoy may come from browser autofill.
+                        break;
+                    }
 
                     if ($is_whitelisted) {
                         self::record_spam_drop('honeypot_tripped_bypassed', $form_source, $client_ip);
@@ -595,7 +600,7 @@ class FormSpamProtectionEngine {
                                 'description' => sprintf('Whitelisted IP submitted value into hidden honeypot decoy on %s form [Bypassed via IP Whitelist].', esc_html($form_source)),
                                 'match_type'  => 'Honeypot Decoy',
                                 'match_value' => $hp_name,
-                                'payload'     => "Field: {$hp_name} Value: {$payload_sample} Engine: {$form_source} IP: {$client_ip}",
+                                'payload'     => "Decoy field filled on {$form_source}",
                             ], 'bypassed');
                         }
                     } else {
@@ -609,7 +614,7 @@ class FormSpamProtectionEngine {
                                 'description' => sprintf('Automated submission rejected. Hidden honeypot decoy filled on %s form.', esc_html($form_source)),
                                 'match_type'  => 'Honeypot Decoy',
                                 'match_value' => $hp_name,
-                                'payload'     => "Field: {$hp_name} Value: {$payload_sample} Engine: {$form_source} IP: {$client_ip}",
+                                'payload'     => "Decoy field filled on {$form_source}",
                             ], 'blocked');
                         }
 
@@ -622,7 +627,7 @@ class FormSpamProtectionEngine {
 
         // Tier 2: Headless Browser & Automated Tool Fingerprinting
         $decoded_telemetry = null;
-        if (isset($request_data['webcare_human_telemetry'])) {
+        if (isset($request_data['webcare_human_telemetry']) && is_string($request_data['webcare_human_telemetry']) && strlen($request_data['webcare_human_telemetry']) <= 2048) {
             $raw_telemetry = sanitize_text_field(wp_unslash($request_data['webcare_human_telemetry']));
             if ($raw_telemetry !== '') {
                 $maybe_decoded = base64_decode($raw_telemetry, true);
@@ -660,7 +665,7 @@ class FormSpamProtectionEngine {
         $pow_scope        = $has_pow_clearance ? self::get_pow_clearance_scope($client_ip) : '';
 
         $token_elapsed = null;
-        if (!empty($settings['form_speed_gate_enabled'])) {
+        if (!empty($settings['form_speed_gate_enabled']) && !$is_customer_registration) {
             $raw_token = isset($request_data['webcare_time_gate'])
                 ? trim(sanitize_text_field(wp_unslash((string) $request_data['webcare_time_gate'])))
                 : '';
@@ -783,7 +788,7 @@ class FormSpamProtectionEngine {
         }
 
         // Tier 4: Atomic High-Velocity Form Flooding Limiter (with isolated CF shopper/PoW scope and IPv6 /64 ceiling)
-        if (!empty($settings['form_flood_limit_enabled'])) {
+        if (!empty($settings['form_flood_limit_enabled']) && !$is_customer_registration) {
             $max_submits = max(2, (int) $settings['form_max_submits_per_window']);
             $window_secs = max(60, (int) $settings['form_flood_window_minutes'] * 60);
             $flood_identity = $is_unverified_cf
@@ -1144,6 +1149,13 @@ class FormSpamProtectionEngine {
      * @return \WP_Error
      */
     public static function validate_wp_registration($errors, string $sanitized_user_login = '', string $user_email = '') {
+        $uri = isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+        $path = (string) (wp_parse_url($uri, PHP_URL_PATH) ?? '');
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Match the native form that renders this anti-spam token.
+        $action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+        if (($action !== 'register' || !str_ends_with($path, '/wp-login.php')) || (is_wp_error($errors) && $errors->get_error_codes() !== [])) {
+            return $errors;
+        }
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $data = !empty($_POST) ? wp_unslash($_POST) : [];
         $check = self::evaluate_submission($data, 'WordPress Registration');
@@ -1168,6 +1180,9 @@ class FormSpamProtectionEngine {
      * @return \WP_Error
      */
     public static function validate_woo_registration($errors, $username, $password, $email) {
+        if (is_wp_error($errors) && $errors->get_error_codes() !== []) {
+            return $errors;
+        }
         // Exempt customer account creation during an active WooCommerce Checkout order submission
         // (Checkout is already protected by payment gateway validation, Rule #38 Carding Shield, and Rule #40 Disposable Email/Velocity Shield)
         $req_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';

@@ -303,7 +303,10 @@ final class ViolationResponder {
         // Transparent WebCrypto PoW challenge before displaying amber warning screen on browser GET requests
         if ($is_warning) {
             $req_method = strtoupper(isset($_SERVER['REQUEST_METHOD']) ? sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD'])) : 'GET');
-            if ($req_method === 'GET' && !wp_doing_ajax() && class_exists(BotReconDefense::class)) {
+            if ($req_method === 'GET' && !wp_doing_ajax() && class_exists(BotReconDefense::class)
+                && !\WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator::is_interactive_challenge_excluded(
+                    \WebCareProScanner\Contracts\RequestContext::from_globals()
+                )) {
                 $raw_ua = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
                 if (!BotReconDefense::has_valid_clearance_cookie($client_ip, $raw_ua)) {
                     // Challenge legitimate browser with invisible WebCrypto PoW (<150ms solve time)
@@ -983,7 +986,7 @@ final class ViolationResponder {
             if ($is_admin_identity) {
                 $eligible_for_ip_ban = false;
             } elseif ($has_shopper_session) {
-                $effective_ban_ttl = min($effective_ban_ttl, 900);
+                $eligible_for_ip_ban = false;
             }
         }
 

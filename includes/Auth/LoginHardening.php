@@ -34,9 +34,8 @@ class LoginHardening {
      * Initialize login hardening hooks
      */
     public static function init() {
-        // Enforce lockout check BEFORE WordPress Core verifies passwords at priority 20
-        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 5, 3);
-        add_filter('authenticate', [__CLASS__, 'check_distributed_spray_pow'], 6, 3);
+        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 40, 3);
+        add_filter('authenticate', [__CLASS__, 'check_distributed_spray_pow'], 41, 3);
 
         // Record failed attempt with failure context ($error)
         add_action('wp_login_failed', [__CLASS__, 'record_failed_attempt'], 10, 2);
@@ -58,7 +57,7 @@ class LoginHardening {
      */
     public static function check_ip_lockout($user, $username, $password) {
         $settings = SettingsManager::get_settings();
-        if (empty($settings['login_hardening_enabled'])) {
+        if (empty($settings['login_hardening_enabled']) || $user instanceof \WP_User || !is_string($username) || trim($username) === '') {
             return $user;
         }
 
@@ -76,12 +75,8 @@ class LoginHardening {
 
         // Check per-IP atomic transient first (avoids option-row race/bloat under brute-force floods)
         $now      = time();
-        $lock_key = self::TRANSIENT_LOCKOUT_PREFIX . md5($ip);
+        $lock_key = self::TRANSIENT_LOCKOUT_PREFIX . md5(self::lockout_scope($ip, $username));
         $lockout  = get_transient($lock_key);
-        if (!is_array($lockout)) {
-            $lockouts = self::get_locked_ips();
-            $lockout  = isset($lockouts[$ip]) && is_array($lockouts[$ip]) ? $lockouts[$ip] : null;
-        }
 
         if (is_array($lockout) && !empty($lockout['expires_at'])) {
             if ((int) $lockout['expires_at'] > $now) {
@@ -98,11 +93,15 @@ class LoginHardening {
                 );
             } else {
                 // Lockout expired, clean up
-                self::unlock_ip($ip);
+                delete_transient($lock_key);
             }
         }
 
         return $user;
+    }
+
+    private static function lockout_scope(string $ip, string $username): string {
+        return $ip . '|' . strtolower(trim($username));
     }
 
     /**
@@ -154,6 +153,9 @@ class LoginHardening {
         if (self::is_non_credential_validation_error($error)) {
             return;
         }
+        if (trim($username) === '' || ($error instanceof \WP_Error && $error->get_error_code() === 'webcareproscan_ip_locked')) {
+            return;
+        }
 
         $settings = SettingsManager::get_settings();
         if (empty($settings['login_hardening_enabled'])) {
@@ -192,15 +194,14 @@ class LoginHardening {
             return;
         }
 
-        $max_retries      = (int) ($settings['login_max_retries'] ?? 5);
+        $max_retries      = max(2, (int) ($settings['login_max_retries'] ?? 5));
         $lockout_duration = (int) ($settings['login_lockout_duration'] ?? 15); // in minutes
         $lockout_seconds  = max(60, $lockout_duration * 60);
 
-        $fail_key = self::TRANSIENT_FAIL_PREFIX . md5($ip);
-        $attempts = AdaptiveRateLimiter::increment_counter_atomic('login_fail', $ip, 3600, 1);
+        $scope = self::lockout_scope($ip, $username);
+        $attempts = AdaptiveRateLimiter::increment_counter_atomic('login_fail', $scope, 3600, 1);
         if ($attempts === null) {
-            // Fail closed on lock/storage unavailability so concurrent brute-force workers cannot slip past limits.
-            $attempts = $max_retries;
+            return;
         }
 
         // Determine specific failure diagnosis (wrong password vs non-existent account)
@@ -287,17 +288,16 @@ class LoginHardening {
                 'user_agent'  => isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '',
             ];
 
-            set_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($ip), $lock_entry, $lockout_seconds);
+            set_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($scope), $lock_entry, $lockout_seconds);
 
-            $lockouts = self::get_locked_ips();
-            $lockouts[$ip] = $lock_entry;
+            $lockouts = (array) get_option(self::OPTION_LOCKOUTS, []);
+            $lockouts[$scope] = $lock_entry;
             if (count($lockouts) > 500) {
                 $lockouts = array_slice($lockouts, -500, 500, true);
             }
 
             \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $lockouts, false);
-            delete_transient($fail_key);
-            AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
+            AdaptiveRateLimiter::delete_counter_atomic('login_fail', $scope);
 
             // Log security incident to WAF Forensic incident log
             if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
@@ -390,9 +390,9 @@ class LoginHardening {
      */
     public static function record_successful_login(string $user_login, $user) {
         $ip = FirewallEngine::get_client_ip();
-        $fail_key = self::TRANSIENT_FAIL_PREFIX . md5($ip);
-        delete_transient($fail_key);
-        AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
+        $scope = self::lockout_scope($ip, $user_login);
+        delete_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($scope));
+        AdaptiveRateLimiter::delete_counter_atomic('login_fail', $scope);
 
         // Stream successful login to WAF Forensic Incident Log
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
@@ -468,7 +468,14 @@ class LoginHardening {
             \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $cleaned, false);
         }
 
-        return $cleaned;
+        $by_ip = [];
+        foreach ($cleaned as $key => $entry) {
+            $ip = (string) ($entry['ip'] ?? $key);
+            if (($by_ip[$ip]['expires_at'] ?? 0) < $entry['expires_at']) {
+                $by_ip[$ip] = $entry;
+            }
+        }
+        return $by_ip;
     }
 
     /**
@@ -480,8 +487,14 @@ class LoginHardening {
         delete_transient(self::TRANSIENT_FAIL_PREFIX . md5($ip));
         AdaptiveRateLimiter::delete_counter_atomic('login_fail', $ip);
         $lockouts = get_option(self::OPTION_LOCKOUTS, []);
-        if (is_array($lockouts) && isset($lockouts[$ip])) {
-            unset($lockouts[$ip]);
+        if (is_array($lockouts)) {
+            foreach ($lockouts as $scope => $entry) {
+                if (($entry['ip'] ?? $scope) === $ip) {
+                    delete_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5($scope));
+                    AdaptiveRateLimiter::delete_counter_atomic('login_fail', $scope);
+                    unset($lockouts[$scope]);
+                }
+            }
             \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_LOCKOUTS, $lockouts, false);
             return true;
         }
@@ -492,6 +505,9 @@ class LoginHardening {
      * Unlock all locked IPs
      */
     public static function clear_all_lockouts(): bool {
+        foreach (array_keys((array) get_option(self::OPTION_LOCKOUTS, [])) as $scope) {
+            delete_transient(self::TRANSIENT_LOCKOUT_PREFIX . md5((string) $scope));
+        }
         update_option(self::OPTION_LOCKOUTS, [], false);
         return true;
     }

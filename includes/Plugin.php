@@ -110,7 +110,7 @@ class Plugin {
 
         // Route-Gated Micro-Kernel Booting for zero-waste loading
         $route_class = \WebCareProScanner\Core\RouteClassifier::classify($_SERVER);
-        $manifest = \WebCareProScanner\Core\CompiledStackManifest::load();
+        $manifest = \WebCareProScanner\Core\CompiledStackManifest::load_for_request();
 
         $has_auth_cookie = !empty($_COOKIE) && (bool) array_filter(
             array_keys($_COOKIE),

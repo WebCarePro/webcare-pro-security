@@ -149,8 +149,10 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
         }
 
         // Fast-path: Check custom user IP blocklist
-        if (!empty($settings['waf_blocked_ips'])) {
-            $matching_entry = BlocklistRepository::get_matching_blocked_entry($client_ip, $settings['waf_blocked_ips']);
+        $automatic_block = BlocklistRepository::get_automatic_block($client_ip);
+        if (!empty($settings['waf_blocked_ips']) || $automatic_block !== null) {
+            $matching_entry = BlocklistRepository::get_matching_blocked_entry($client_ip, (string) ($settings['waf_blocked_ips'] ?? ''))
+                ?? ($automatic_block !== null ? $client_ip : null);
             if ($matching_entry !== null) {
                 // Immunity check: Ensure legitimate search engine crawlers are automatically pardoned
                 $ua = $ctx->userAgent;
@@ -160,13 +162,11 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                     BlocklistRepository::remove_blocked_ip($matching_entry);
                     BlocklistRepository::remove_blocked_ip($client_ip);
                 } else {
-                    $block_meta = FirewallEngine::get_ip_block_meta($matching_entry) ?: FirewallEngine::get_ip_block_meta($client_ip);
+                    $block_meta = FirewallEngine::get_ip_block_meta($matching_entry) ?: $automatic_block;
                     $expires_at = !empty($block_meta['expires_at']) ? (int) $block_meta['expires_at'] : 0;
 
-                    // Auto-heal expired temporary ban
+                    // Expiry takes effect before the background sweep reconciles edge state.
                     if ($expires_at > 0 && time() >= $expires_at) {
-                        BlocklistRepository::remove_blocked_ip($matching_entry);
-                        BlocklistRepository::remove_blocked_ip($client_ip);
                         $matching_entry = null;
                     }
 
@@ -192,13 +192,14 @@ final class AlwaysOnCoreGuard implements WafEvaluatorInterface {
                         $is_verified_human_session = CommerceSessionGuard::is_exempt_from_operational_ban();
                         $is_auth_admin = FirewallEngine::is_authenticated_administrator();
 
-                        if ($is_auth_admin) {
+                        if ($is_auth_admin || ($ban_source === 'rule_auto_ban' && !$is_manual_admin_ban && (
+                            $is_verified_human_session || AutomaticBanPolicy::uses_scoped_enforcement()
+                        ))) {
                             $matching_entry = null;
                         } elseif ($is_temp_unblocked && $is_non_exploit_operational_ban) {
                             // Temporary 15-minute unblock pass: exempt strictly from operational bans (never manual admin or exploit bans)
                             $matching_entry = null;
                         } elseif ($is_non_exploit_operational_ban && $is_verified_human_session) {
-                            // Verified shopper/member operational-ban exemption
                             $matching_entry = null;
                         }
 

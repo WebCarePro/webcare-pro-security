@@ -72,8 +72,7 @@ final class RouteClassifier {
         $has_wc_api  = isset($query_params['wc-api']) || (!$has_explicit_uri && isset($_GET['wc-api']));
 
         $is_store_commerce_rest = $resolved_rest_lower !== '' && (
-            str_starts_with($resolved_rest_lower, '/wc/store/v1/checkout')
-            || str_starts_with($resolved_rest_lower, '/wc/store/v1/cart')
+            preg_match('#^/wc/store/v1/(?:checkout|cart|batch)(?:/|$)#', $resolved_rest_lower) === 1
         );
 
         if (
@@ -87,7 +86,7 @@ final class RouteClassifier {
 
         // Match against compiled localized slugs if manifest exists
         if (!$commerce_matched && class_exists(CompiledStackManifest::class)) {
-            $manifest = CompiledStackManifest::load();
+            $manifest = CompiledStackManifest::load_for_request();
             if (!empty($manifest['commerce_slugs']) && is_array($manifest['commerce_slugs'])) {
                 foreach ($manifest['commerce_slugs'] as $c_slug) {
                     $c_slug_clean = strtolower(trim((string) $c_slug, '/'));
@@ -118,7 +117,7 @@ final class RouteClassifier {
 
         // Match against compiled localized membership slugs if manifest exists
         if (!$membership_matched && class_exists(CompiledStackManifest::class)) {
-            $manifest = CompiledStackManifest::load();
+            $manifest = CompiledStackManifest::load_for_request();
             if (!empty($manifest['membership_slugs']) && is_array($manifest['membership_slugs'])) {
                 foreach ($manifest['membership_slugs'] as $m_slug) {
                     $m_slug_clean = strtolower(trim((string) $m_slug, '/'));

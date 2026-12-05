@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       WebCare Pro Security & Firewall
  * Description:       Advanced security & malware scanner with core file integrity checks, heuristic threat analysis, and modern React dashboard.
- * Version:           0.0.2
+ * Version:           1.5.0
  * Requires at least: 7.0
  * Requires PHP:      8.3
  * Author:            Mir Alamin
@@ -235,7 +235,7 @@ if (function_exists('is_multisite') && is_multisite()) {
     return;
 }
 
-define('WEBCAREPROSCAN_VERSION', '0.0.2');
+define('WEBCAREPROSCAN_VERSION', '1.5.0');
 define('WEBCAREPROSCAN_FILE', __FILE__);
 define('WEBCAREPROSCAN_PATH', plugin_dir_path(__FILE__));
 define('WEBCAREPROSCAN_URL', plugin_dir_url(__FILE__));
@@ -297,6 +297,7 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
 
     // 2. Install Database Schema
     \WebCareProScanner\Database\Migration::install();
+    \WebCareProScanner\Core\CompiledStackManifest::compile();
 
     // 3. Compile Baseline Preload Micro-WAF Binary
     if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {

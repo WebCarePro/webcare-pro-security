@@ -99,7 +99,7 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
     }
 
     /**
-     * Evaluate Stripe & PayPal webhook signature headers against origin IPs.
+     * Validate webhook header shape without consuming or modifying the signed body.
      */
     private function evaluate_webhook_signatures(RequestContext $ctx, array $settings): ?WafVerdict {
         $raw_stripe_sig = (string) ($ctx->headers['stripe-signature'] ?? ($ctx->server['HTTP_STRIPE_SIGNATURE'] ?? ''));
@@ -121,97 +121,29 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
             return null;
         }
 
-        $is_genuine_webhook_origin = false;
-
-        if ($has_stripe_sig) {
-            $base_stripe_ips = class_exists(CommerceSessionGuard::class)
-                ? CommerceSessionGuard::STRIPE_WEBHOOK_IPS
-                : FirewallEngine::STRIPE_WEBHOOK_IPS;
-
-            $default_stripe_cidrs = array_map(
-                static function (string $ip): string {
-                    return !str_contains($ip, '/') ? $ip . '/32' : $ip;
-                },
-                array_values(array_unique(array_merge($base_stripe_ips, [
-                    '54.241.31.102',
-                    '54.241.34.107',
-                ])))
-            );
-
-            $stripe_cidrs = function_exists('apply_filters')
-                ? apply_filters('webcareproscan_stripe_webhook_cidrs', $default_stripe_cidrs)
-                : $default_stripe_cidrs;
-
-            foreach ((array) $stripe_cidrs as $stripe_cidr) {
-                if (ClientIpResolver::ip_in_range($client_ip, (string) $stripe_cidr)) {
-                    $is_genuine_webhook_origin = true;
-                    break;
-                }
-            }
-        }
-
-        if (!$is_genuine_webhook_origin && $has_paypal_sig) {
-            $base_paypal_cidrs = class_exists(CommerceSessionGuard::class)
-                ? CommerceSessionGuard::PAYPAL_WEBHOOK_CIDRS
-                : FirewallEngine::PAYPAL_WEBHOOK_CIDRS;
-
-            $default_paypal_cidrs = array_values(array_unique(array_merge($base_paypal_cidrs, [
-                '185.177.189.0/24',
-                '3.253.0.0/16',
-                '52.212.0.0/15',
-            ])));
-
-            $paypal_cidrs = function_exists('apply_filters')
-                ? apply_filters('webcareproscan_paypal_webhook_cidrs', $default_paypal_cidrs)
-                : $default_paypal_cidrs;
-
-            foreach ((array) $paypal_cidrs as $paypal_cidr) {
-                if (ClientIpResolver::ip_in_range($client_ip, (string) $paypal_cidr)) {
-                    $is_genuine_webhook_origin = true;
-                    break;
-                }
-            }
-        }
-
-        if ($is_genuine_webhook_origin) {
-            return null;
-        }
-
-        // Check if header format itself is a forged spoof or if the target URI is not a webhook endpoint
-        $req_uri_lower = strtolower($ctx->uri);
-        $is_dedicated_webhook_uri = (
-            str_contains($req_uri_lower, 'wc-api=')
-            || str_contains($req_uri_lower, '/wc-api/')
-            || str_contains($req_uri_lower, '/wp-json/wcpay')
-            || str_contains($req_uri_lower, '/wp-json/wc-stripe')
-            || str_contains($req_uri_lower, '/wp-json/stripe')
-            || str_contains($req_uri_lower, '/wp-json/ppcp')
-            || str_contains($req_uri_lower, '/wp-json/wc-ppcp')
-            || str_contains($req_uri_lower, '/wp-json/paypal')
-            || str_contains($req_uri_lower, '/wp-json/woocommerce')
-            || str_contains($req_uri_lower, 'webhook')
-        );
-
         $is_malformed_sig = false;
-        if ($has_stripe_sig && !preg_match('/\bt=\d+\b.*?\bv1=[a-f0-9]{64}\b/i', $raw_stripe_sig)) {
+        if ($has_stripe_sig && (strlen($raw_stripe_sig) > 4096 || !preg_match('/\bt=\d+\b.*?\bv1=[a-f0-9]{64}\b/i', $raw_stripe_sig))) {
             $is_malformed_sig = true;
         }
-        if ($has_paypal_sig && strlen(trim($raw_paypal_sig)) < 32) {
+        if ($has_paypal_sig && (strlen($raw_paypal_sig) < 32 || strlen($raw_paypal_sig) > 4096 || preg_match('#[^A-Za-z0-9+/=]#', $raw_paypal_sig) === 1)) {
             $is_malformed_sig = true;
         }
 
         $is_drill_request = !empty($ctx->headers['x-webcare-drill-secret']) || !empty($ctx->server['HTTP_X_WEBCARE_DRILL_SECRET']);
 
-        // Block immediately if header is malformed, sent to a non-webhook URI, or during red-team drill
-        if ($is_malformed_sig || !$is_dedicated_webhook_uri || $is_drill_request) {
+        // The receiving integration verifies authenticity with its own credentials.
+        $path = (string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?? '');
+        $is_login_script = str_ends_with($path, '/wp-login.php') || str_ends_with($path, '/xmlrpc.php')
+            || str_ends_with($path, '/wp-admin/admin-ajax.php');
+        if ($is_malformed_sig || strtoupper($ctx->method) !== 'POST' || $is_login_script || $is_drill_request) {
             $sig_type = $has_stripe_sig ? 'Stripe-Signature' : 'PayPal-Transmission-Sig';
 
             $can_translate = function_exists('did_action') && did_action('init');
             /* translators: 1: Webhook signature header type (e.g. Stripe-Signature), 2: Client IP address */
             $desc_fmt = $can_translate
                 /* translators: 1: Webhook signature header type (e.g. Stripe-Signature), 2: Client IP address */
-                ? __('Forged %1$s webhook header presented by unauthorized non-gateway IP (%2$s).', 'webcare-pro-security')
-                : 'Forged %1$s webhook header presented by unauthorized non-gateway IP (%2$s).';
+                ? __('Invalid %1$s webhook request from %2$s.', 'webcare-pro-security')
+                : 'Invalid %1$s webhook request from %2$s.';
 
             return new WafVerdict(
                 WafAction::Block,
@@ -221,7 +153,7 @@ final readonly class CommerceAndUploadEvaluator implements WafEvaluatorInterface
                     'category'    => 'Execution Armor',
                     'detector'    => 'CommerceAndUploadEvaluator',
                     'sig_id'      => 'sig:proto:forged_webhook_signature',
-                    'match_type'  => 'Webhook Origin Spoofing',
+                    'match_type'  => 'Webhook Request Validation',
                     'match_value' => $client_ip,
                     'payload'     => "Header: {$sig_type} URI: {$ctx->uri} Spoofed IP: {$client_ip}",
                     'status_code' => 403,

@@ -188,6 +188,8 @@ final class CompiledStackManifest {
             'paid-member-subscriptions/',
             'restrict-content-pro/',
             'armember/',
+            'tutor/',
+            'tutor-pro/',
             'woocommerce-memberships/',
         ]);
         $has_graphql = self::plugins_match_any($active_plugins, [
@@ -569,7 +571,7 @@ final class CompiledStackManifest {
      *                           Read-only diagnostics should pass false to avoid masking degraded flags.
      * @return array<string, mixed>
      */
-    public static function load(bool $auto_compile = true): array {
+    public static function load(bool $auto_compile = true, bool $diagnostic_read = true): array {
         if ($auto_compile && self::$request_cache !== null) {
             return self::$request_cache;
         }
@@ -647,7 +649,7 @@ final class CompiledStackManifest {
             }
         }
 
-        if (!$auto_compile && function_exists('opcache_invalidate')) {
+        if (!$auto_compile && $diagnostic_read && function_exists('opcache_invalidate')) {
             $opcache_active = filter_var(@ini_get('opcache.enable'), FILTER_VALIDATE_BOOLEAN)
                 && (PHP_SAPI !== 'cli' || filter_var(@ini_get('opcache.enable_cli'), FILTER_VALIDATE_BOOLEAN));
             $inv_ok = @opcache_invalidate($path, true);
@@ -688,6 +690,10 @@ final class CompiledStackManifest {
             self::$request_cache = $result;
         }
         return $result;
+    }
+
+    public static function load_for_request(): array {
+        return self::$request_cache ??= self::load(false, false);
     }
 
     /**

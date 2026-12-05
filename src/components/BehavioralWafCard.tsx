@@ -81,7 +81,6 @@ export const BehavioralWafCard = ({
     settings: {
       enable_form_traps: true,
       enable_phantom_endpoints: true,
-      auto_ban_bot_ip: true,
       ban_duration_hours: 24,
     },
     total_caught: 0,
@@ -191,7 +190,6 @@ export const BehavioralWafCard = ({
               ...hts,
               enable_form_traps: hts.enable_form_traps ?? hts.trap_login_forms ?? true,
               enable_phantom_endpoints: hts.enable_phantom_endpoints ?? hts.trap_phantom_endpoints ?? true,
-              auto_ban_bot_ip: hts.auto_ban_bot_ip ?? true,
             },
           });
         }
@@ -327,7 +325,6 @@ export const BehavioralWafCard = ({
     try {
       const formTraps = !!(honeytokenData.settings?.enable_form_traps ?? honeytokenData.settings?.trap_login_forms);
       const phantomTraps = !!(honeytokenData.settings?.enable_phantom_endpoints ?? honeytokenData.settings?.trap_phantom_endpoints);
-      const autoBan = !!honeytokenData.settings?.auto_ban_bot_ip;
       const canaryAdmin = honeytokenData.settings?.enable_canary_admin !== false;
       const honeyOptions = honeytokenData.settings?.enable_honey_options !== false;
 
@@ -338,7 +335,6 @@ export const BehavioralWafCard = ({
         trap_comment_forms: formTraps,
         enable_phantom_endpoints: phantomTraps,
         trap_phantom_endpoints: phantomTraps,
-        auto_ban_bot_ip: autoBan,
         enable_canary_admin: canaryAdmin,
         enable_honey_options: honeyOptions,
         ban_duration_hours: honeytokenData.settings?.ban_duration_hours || 24,
@@ -361,7 +357,6 @@ export const BehavioralWafCard = ({
               ...res.settings,
               enable_form_traps: res.settings.enable_form_traps ?? res.settings.trap_login_forms ?? true,
               enable_phantom_endpoints: res.settings.enable_phantom_endpoints ?? res.settings.trap_phantom_endpoints ?? true,
-              auto_ban_bot_ip: res.settings.auto_ban_bot_ip ?? true,
               enable_canary_admin: res.settings.enable_canary_admin !== false,
               enable_honey_options: res.settings.enable_honey_options !== false,
             },
@@ -1236,26 +1231,6 @@ export const BehavioralWafCard = ({
               <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
                 <input
                   type="checkbox"
-                  checked={!!honeytokenData.settings?.auto_ban_bot_ip}
-                  onChange={(e) =>
-                    setHoneytokenData({
-                      ...honeytokenData,
-                      settings: { ...honeytokenData.settings, auto_ban_bot_ip: e.target.checked },
-                    })
-                  }
-                  style={{ width: '16px', height: '16px', accentColor: '#ea580c' }}
-                />
-                <div>
-                  <span style={{ fontSize: '13px', fontWeight: 600 }}>Instant IP Ban Upon Trigger</span>
-                  <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                    Instantly writes offending IP into active ban table with zero false-positive tolerance.
-                  </div>
-                </div>
-              </label>
-
-              <label style={{ display: 'flex', alignItems: 'center', gap: '10px', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
                   checked={honeytokenData.settings?.enable_canary_admin !== false}
                   onChange={(e) =>
                     setHoneytokenData({
@@ -1268,7 +1243,7 @@ export const BehavioralWafCard = ({
                 <div>
                   <span style={{ fontSize: '13px', fontWeight: 600 }}>Ghost Admin Canary User (Pillar 8)</span>
                   <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                    Seeds dormant <code>webcare_canary_admin</code> with impossible password hash. Any login attempt triggers an immediate IP ban &amp; critical breach alert.
+                    Seeds dormant <code>webcare_canary_admin</code> with impossible password hash. A login attempt is stopped and recorded for review.
                   </div>
                 </div>
               </label>

@@ -8,10 +8,12 @@ use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\WafEvaluatorInterface;
 use WebCareProScanner\Contracts\WafVerdict;
+use WebCareProScanner\Core\RouteClassifier;
 use WebCareProScanner\Firewall\AdaptiveRateLimiter;
 use WebCareProScanner\Firewall\BotReconDefense;
 use WebCareProScanner\Firewall\CAF\ThreatScoreTracker;
 use WebCareProScanner\Firewall\Core\AllowlistManager;
+use WebCareProScanner\Firewall\Core\AutomaticBanPolicy;
 use WebCareProScanner\Firewall\Core\ClientIpResolver;
 use WebCareProScanner\Firewall\Core\CommerceSessionGuard;
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -133,7 +135,12 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         $is_verified_jetpack = FirewallEngine::is_verified_jetpack_request($client_ip, $request_uri, $settings, $ctx);
 
         // 1. Differential Threat Score & Behavioral Pre-Flight (CAF Phase 3)
-        if (!empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
+        $protected_flow = self::is_interactive_challenge_excluded($ctx);
+        $route = RouteClassifier::classify(['REQUEST_URI' => $request_uri, 'REQUEST_METHOD' => $method]);
+        $can_use_ip_score = !AutomaticBanPolicy::is_customer_site() && (
+            !in_array($route, [RouteClass::Commerce, RouteClass::Membership, RouteClass::AuthLogin], true) || $is_verified_jetpack
+        );
+        if ($can_use_ip_score && !empty($settings['caf_threat_score_enabled']) && class_exists(ThreatScoreTracker::class)) {
             $threat_verdict = ThreatScoreTracker::evaluate_client_verdict($ctx, $settings, [
                 'skip_pow_challenge' => $is_verified_jetpack,
             ]);
@@ -193,7 +200,8 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         $is_verified_shopper = class_exists(CommerceSessionGuard::class)
             && CommerceSessionGuard::has_active_shopper_session();
         $is_temp_unblocked = $client_ip !== '' && function_exists('get_transient') && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
-        $pow_ips = (!$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked) ? get_option('webcare_pow_enforced_ips', []) : [];
+        $pow_ips = (!$protected_flow && !AutomaticBanPolicy::is_customer_site() && !$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked)
+            ? get_option('webcare_pow_enforced_ips', []) : [];
         if (is_array($pow_ips) && isset($pow_ips[$client_ip])) {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
             if ($pow_exp > 0 && time() > $pow_exp) {
@@ -772,6 +780,13 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
      * empty-UA exemptions because headless credential-stuffing bots target them directly.
      */
     private static function is_commerce_empty_ua_exempt(RequestContext $ctx, array $settings, string $request_uri): bool {
+        // Read-only account entry points are used before customers establish a session.
+        if (in_array($ctx->method, ['GET', 'HEAD'], true) && in_array(RouteClassifier::classify([
+            'REQUEST_URI' => $request_uri,
+            'REQUEST_METHOD' => $ctx->method,
+        ]), [RouteClass::Commerce, RouteClass::Membership, RouteClass::AuthLogin], true)) {
+            return true;
+        }
         if (empty($settings['waf_ecommerce_safe_mode'])) {
             return false;
         }
@@ -782,6 +797,16 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return false;
         }
         return true;
+    }
+
+    public static function is_interactive_challenge_excluded(RequestContext $ctx): bool {
+        if (!in_array(strtoupper($ctx->method), ['GET', 'HEAD'], true)) {
+            return true;
+        }
+        $route = RouteClassifier::classify(['REQUEST_URI' => $ctx->uri, 'REQUEST_METHOD' => $ctx->method]);
+        return in_array($route, [RouteClass::AuthLogin, RouteClass::Membership, RouteClass::Commerce, RouteClass::AdminAjax, RouteClass::RestApi, RouteClass::GraphQL], true)
+            || (function_exists('wp_is_json_request') && wp_is_json_request())
+            || self::is_strict_payment_webhook_route($ctx->uri);
     }
 
     /**
@@ -996,17 +1021,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        $current_score = 0.0;
-        if ($client_ip !== '' && class_exists(ThreatScoreTracker::class)) {
-            $current_score = ThreatScoreTracker::get_current_score($client_ip);
-            $score_cooldown_key = 'webcareproscan_secfetch_scored_' . md5($client_ip);
-            $already_scored = function_exists('get_transient') ? (bool) get_transient($score_cooldown_key) : false;
-            if (!$already_scored) {
-                ThreatScoreTracker::record_event($client_ip, 'header_anomaly', 8.0);
-                if (function_exists('set_transient')) {
-                    set_transient($score_cooldown_key, 1, 600);
-                }
-            }
+        // A client or proxy can omit several headers together. Require independent
+        // evidence and do not let this rule manufacture its own corroboration.
+        if (self::is_interactive_challenge_excluded($ctx) || AutomaticBanPolicy::is_customer_site()
+            || $client_ip === '' || ThreatScoreTracker::get_current_score($client_ip) < 35.0) {
+            return null;
         }
 
         $corroboration = 0;
@@ -1018,9 +1037,6 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             $corroboration++;
         }
         if ($accept === '' || $accept === '*/*') {
-            $corroboration++;
-        }
-        if ($current_score >= 15.0) {
             $corroboration++;
         }
         if ($method === 'POST' && $origin === '' && trim($ctx->referer) === '') {

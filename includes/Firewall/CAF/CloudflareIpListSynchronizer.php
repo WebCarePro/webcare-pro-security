@@ -362,15 +362,20 @@ class CloudflareIpListSynchronizer {
             'status'       => 'queued',
         ]);
 
-        // Schedule immediate WP-Cron execution + non-blocking loopback flush so Cloudflare Edge drops the IP within seconds
+        // Publish for the background worker. A visitor's request must never wait
+        // for a loopback or for the Cloudflare API.
         if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_single_event')) {
             $next_scheduled = wp_next_scheduled(self::CRON_HOOK);
             if (!$next_scheduled || ($next_scheduled - $now) > 10) {
                 wp_schedule_single_event($now, self::CRON_HOOK);
             }
         }
-        if (php_sapi_name() !== 'cli' && (!defined('WEBCAREPROSCAN_TESTING') || !WEBCAREPROSCAN_TESTING) && CloudflareService::$mock_request_handler === null) {
-            self::trigger_background_queue_flush();
+        if (function_exists('add_action') && php_sapi_name() !== 'cli') {
+            add_action('shutdown', static function (): void {
+                if (function_exists('spawn_cron')) {
+                    spawn_cron();
+                }
+            });
         }
 
         return ['cf_sync_state' => 'queued', 'operation_id' => $operation_id];

@@ -239,7 +239,7 @@ class CommerceSessionGuard {
 
                 if (str_starts_with($cookie_name, 'wp_woocommerce_session_')) {
                     $raw_val = wp_unslash($cookie_val);
-                    $parts   = explode('||', $raw_val);
+                    $parts   = explode(str_contains($raw_val, '||') ? '||' : '|', $raw_val, 5);
                     if (count($parts) !== 4) {
                         continue;
                     }
@@ -378,7 +378,8 @@ class CommerceSessionGuard {
                     continue;
                 }
                 if (str_starts_with($cookie_name, 'wp_woocommerce_session_')) {
-                    $parts = explode('||', wp_unslash($cookie_val));
+                    $raw_val = wp_unslash($cookie_val);
+                    $parts = explode(str_contains($raw_val, '||') ? '||' : '|', $raw_val, 5);
                     if (count($parts) !== 4) {
                         continue;
                     }

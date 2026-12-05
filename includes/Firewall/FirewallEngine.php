@@ -66,7 +66,6 @@ class FirewallEngine {
         add_action('xmlrpc_call', [Core\ExploitSignatureEngine::class, 'enforce_xmlrpc_call_limits'], 1);
 
         // Flush Preload Micro-WAF custom rule ban intents queued prior to WordPress boot
-        add_action('init', [__CLASS__, 'flush_preload_ban_queue'], 5);
 
         // Synchronize and rotate Preload Auth HMAC Cookie for Pre-Boot WAF
         add_action('init', [__CLASS__, 'sync_preload_auth_cookie'], 1);
@@ -3586,16 +3585,6 @@ class FirewallEngine {
                     'detector' => 'ExploitSignatureEngine',
                     'sig_id'   => 'sig:upload:polyglot_embedded_script',
                 ],
-                'WAF-SVGZ-DECOMPRESSION-BOMB-OR-ERROR'  => [
-                    'category' => 'Malicious File Upload',
-                    'detector' => 'ExploitSignatureEngine',
-                    'sig_id'   => 'sig:upload:svgz_decompression_bomb',
-                ],
-                'WAF-UPLOAD-SCAN-INCOMPLETE-OR-MUTATED' => [
-                    'category' => 'Malicious File Upload',
-                    'detector' => 'ExploitSignatureEngine',
-                    'sig_id'   => 'sig:upload:incomplete_mutated_stream',
-                ],
                 'WAF-UPLOADS-PHP-DENY'                  => [
                     'category' => 'Execution Armor',
                     'detector' => 'FirewallEngine',
@@ -3605,11 +3594,6 @@ class FirewallEngine {
                     'category' => 'Protocol Defense',
                     'detector' => 'FirewallEngine',
                     'sig_id'   => 'sig:proto:unauthorized_put_request',
-                ],
-                'WAF-FORGED-WEBHOOK-TRAP'               => [
-                    'category' => 'Execution Armor',
-                    'detector' => 'FirewallEngine',
-                    'sig_id'   => 'sig:proto:forged_webhook_signature',
                 ],
                 'WAF-AUTH-TYPE-CONFUSION'               => [
                     'category' => 'Brute Force & Auth Armor',
@@ -5871,71 +5855,6 @@ class FirewallEngine {
         }
 
         return $extracted;
-    }
-
-    /**
-     * Flush any IP ban intents queued by Preload Micro-WAF custom rules before WordPress booted.
-     *
-     * Runs with a zero-overhead file_exists() check and deletes the queue atomically after processing.
-     *
-     * @return int Number of queued IP bans processed
-     */
-    public static function flush_preload_ban_queue(): int {
-        if (!class_exists(__NAMESPACE__ . '\MicroWafCompiler')) {
-            return 0;
-        }
-
-        $queue_file = trailingslashit(MicroWafCompiler::get_compiled_dir()) . '.preload_ban_queue.json';
-        if (!file_exists($queue_file)) {
-            return 0;
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Local compiled WAF queue file read before deletion
-        $raw = @file_get_contents($queue_file);
-        wp_delete_file($queue_file);
-
-        if (!is_string($raw) || $raw === '') {
-            return 0;
-        }
-
-        $items = json_decode($raw, true);
-        if (!is_array($items) || empty($items)) {
-            return 0;
-        }
-
-        $processed = 0;
-        foreach ($items as $entry) {
-            if (!is_array($entry)) {
-                continue;
-            }
-            $ip = sanitize_text_field((string) ($entry['ip'] ?? ''));
-            if (!filter_var($ip, FILTER_VALIDATE_IP) || self::is_server_origin_or_loopback($ip)) {
-                continue;
-            }
-            $rule_id = sanitize_text_field((string) ($entry['rule_id'] ?? 'MOD-CUSTOM'));
-            $reason = sanitize_text_field((string) ($entry['reason'] ?? 'Preload Micro-WAF Custom Rule Violation'));
-            $ban_ttl = isset($entry['ban_ttl']) ? (int) $entry['ban_ttl'] : 0;
-            if ($ban_ttl <= 0) {
-                continue; // Strictly skip entries with zero or missing ban_ttl; custom rules with ban_ttl=0 must never be promoted to a 24h ban.
-            }
-            $effective_ttl = $ban_ttl;
-            $sync_cf = !empty($entry['sync_cloudflare']);
-
-            self::add_blocked_ip(
-                $ip,
-                $reason,
-                $effective_ttl,
-                $rule_id,
-                'Preload Micro-WAF Custom Rule',
-                'Modular Behavioral WAF',
-                null,
-                null,
-                $sync_cf
-            );
-            $processed++;
-        }
-
-        return $processed;
     }
 
     /**

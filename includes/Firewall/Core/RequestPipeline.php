@@ -399,8 +399,8 @@ final class RequestPipeline {
             'REQUEST_URI'    => $ctx->uri,
             'REQUEST_METHOD' => $ctx->method,
         ]);
-        $manifest = CompiledStackManifest::load();
-        $route_evaluators = $manifest['routes'][$route_class->value] ?? [];
+        $manifest = CompiledStackManifest::load_for_request();
+        $route_evaluators = $manifest['routes'][$route_class->value] ?? self::MANDATORY_EVALUATORS;
         if (function_exists('apply_filters')) {
             $filtered_evals = apply_filters('webcareproscan_register_evaluators', $route_evaluators, $route_class, $ctx);
             if (is_array($filtered_evals)) {
@@ -770,7 +770,9 @@ final class RequestPipeline {
             return 'cleared_pow';
         }
 
-        return 'challenge';
+        return \WebCareProScanner\Firewall\Evaluators\ProtocolAndBotEvaluator::is_interactive_challenge_excluded($ctx)
+            ? 'observe_protected'
+            : 'challenge';
     }
 
     /**
@@ -827,6 +829,11 @@ final class RequestPipeline {
                 );
             }
             FirewallEngine::log_incident($rule, 'detected');
+            return;
+        }
+
+        if ($disposition === 'observe_protected') {
+            FirewallEngine::log_incident($rule, 'monitored');
             return;
         }
 

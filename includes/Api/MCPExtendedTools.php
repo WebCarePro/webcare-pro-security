@@ -601,7 +601,7 @@ class MCPExtendedTools {
             if (empty($guard['allowed'])) {
                 return self::error($guard['reason']);
             }
-            $ok = FirewallEngine::block_ip($ip, $reason, $ttl);
+            $ok = FirewallEngine::add_blocked_ip($ip, $reason, $ttl, admin_user: 'MCP administrator');
             return self::envelope([
                 'success'          => $ok,
                 'action'           => 'ban',

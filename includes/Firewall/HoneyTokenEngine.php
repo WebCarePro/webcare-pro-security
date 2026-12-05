@@ -98,7 +98,6 @@ class HoneyTokenEngine {
             'trap_login_forms'         => true,
             'trap_comment_forms'       => true,
             'trap_phantom_endpoints'   => true,
-            'auto_ban_bot_ip'          => false,
             'ban_duration_hours'       => 24,
             'enable_form_traps'        => true,
             'enable_phantom_endpoints' => true,
@@ -139,9 +138,6 @@ class HoneyTokenEngine {
             ? !empty($new_settings['enable_phantom_endpoints'])
             : !empty($new_settings['trap_phantom_endpoints']);
 
-        $auto_ban = isset($new_settings['auto_ban_bot_ip'])
-            ? !empty($new_settings['auto_ban_bot_ip'])
-            : !empty($current['auto_ban_bot_ip']);
 
         $canary_admin = isset($new_settings['enable_canary_admin'])
             ? !empty($new_settings['enable_canary_admin'])
@@ -164,7 +160,6 @@ class HoneyTokenEngine {
             'trap_login_forms'         => $form_traps,
             'trap_comment_forms'       => $form_traps,
             'trap_phantom_endpoints'   => $phantom_traps,
-            'auto_ban_bot_ip'          => $auto_ban,
             'ban_duration_hours'       => $ban_duration,
             'enable_form_traps'        => $form_traps,
             'enable_phantom_endpoints' => $phantom_traps,
@@ -204,7 +199,7 @@ class HoneyTokenEngine {
     public static function render_form_decoy() {
         echo '<div style="position: absolute !important; left: -9999px !important; opacity: 0 !important; height: 0 !important; width: 0 !important; overflow: hidden !important; pointer-events: none !important; z-index: -1;" aria-hidden="true" tabindex="-1">';
         echo '<label for="' . esc_attr(self::FIELD_NAME) . '">Security Verification (Leave blank)</label>';
-        echo '<input type="text" name="' . esc_attr(self::FIELD_NAME) . '" id="' . esc_attr(self::FIELD_NAME) . '" value="" tabindex="-1" autocomplete="off" />';
+        echo '<input type="text" name="' . esc_attr(self::FIELD_NAME) . '" id="' . esc_attr(self::FIELD_NAME) . '" value="" tabindex="-1" autocomplete="off" data-1p-ignore="true" data-lpignore="true" data-bwignore="true" />';
         echo '<input type="hidden" name="' . esc_attr(self::FIELD_FLAG) . '" value="1" />';
         echo '</div>';
     }
@@ -225,7 +220,7 @@ class HoneyTokenEngine {
                 'username' => sanitize_text_field(wp_unslash($username)),
                 'payload'  => sanitize_text_field(wp_unslash($_POST[self::FIELD_NAME])),
             ]);
-            return new \WP_Error('honeypot_triggered', esc_html__('Form verification failed. Please try again.', 'webcare-pro-security'));
+            // A non-empty decoy can be filled by password managers. Keep native authentication active.
         }
         // phpcs:enable WordPress.Security.NonceVerification.Missing
         return $user;
@@ -411,50 +406,6 @@ class HoneyTokenEngine {
                 exit;
             }
         }
-    }
-
-    /**
-     * Ban a trapped bot IP.
-     *
-     * @param string $ip
-     * @param int $duration_hours
-     */
-    public static function ban_bot_ip(string $ip, int $duration_hours = 24) {
-        if ((function_exists('current_user_can') && current_user_can('manage_options'))
-            || (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine') && FirewallEngine::is_authenticated_administrator())) {
-            return;
-        }
-        if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
-            if (FirewallEngine::is_server_origin_or_loopback($ip)) {
-                return;
-            }
-            $honey_incident_id = 'WEBCARE-' . strtoupper(substr(md5($ip . microtime(true)), 0, 8));
-            FirewallEngine::add_blocked_ip(
-                $ip,
-                'Honeytoken decoy credential or hidden field trap triggered',
-                $duration_hours * 3600,
-                'WAF-HONEYTOKEN-TRAP',
-                'Honeytoken Trap',
-                'Bot Trap',
-                $honey_incident_id
-            );
-        } else {
-            $waf_settings = SettingsManager::get_settings();
-            $blocked_ips = $waf_settings['waf_blocked_ips'] ?? '';
-
-            $ip_list = array_filter(array_map('trim', explode("\n", str_replace("\r", '', $blocked_ips))));
-            if (!in_array($ip, $ip_list, true)) {
-                $ip_list[] = $ip;
-                SettingsManager::save_settings(['waf_blocked_ips' => implode("\n", $ip_list)]);
-            }
-        }
-
-        // Set FastLocalStore entry with expiration for telemetry (zero DB writes)
-        \WebCareProScanner\Firewall\Core\FastLocalStore::set('honeypot_ban', md5($ip), [
-            'ip'         => $ip,
-            'banned_at'  => time(),
-            'expires_at' => time() + ($duration_hours * 3600),
-        ], $duration_hours * 3600);
     }
 
     /**
