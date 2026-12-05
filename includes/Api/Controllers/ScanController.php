@@ -1058,7 +1058,7 @@ final class ScanController extends AbstractApiController {
             );
         }
 
-        // If scan is already completed, return results directly (idempotent for reconnects)
+        // Return saved results for a reconnect that still holds the valid scan lease.
         $scan_query = "SELECT * FROM `{$table_scans}` WHERE id = %d";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $scan_row = $wpdb->get_row(
@@ -1091,6 +1091,7 @@ final class ScanController extends AbstractApiController {
         }
 
         $all_deep_findings  = [];
+        $checkpoint = null;
         $engine_diagnostics = [];
 
         $assert_lease_active = static function () use ($scan_id, $lease_token): void {
@@ -1101,6 +1102,46 @@ final class ScanController extends AbstractApiController {
 
         try {
             $assert_lease_active();
+            $checkpoint = new \WebCareProScanner\Scan\DeepAuditCheckpoint($scan_id);
+            if (!$checkpoint->acquire()) {
+                return new \WP_Error('scan_lock_conflict', __('Another worker is processing this deep audit.', 'webcare-pro-security'), ['status' => 409]);
+            }
+
+            $assert_lease_active();
+            $target = (string) ($scan_row['scan_target'] ?? $target);
+            $has_full_audit = in_array($target, ['full', 'full_filesystem', 'plugins_themes'], true);
+            $custom_options = [];
+            if ($target === 'custom') {
+                $custom_options = self::get_scan_custom_options($scan_id);
+                if (!is_array($custom_options)) {
+                    $req_custom = $request->get_param('custom_options');
+                    if (is_array($req_custom)) {
+                        $custom_options = \WebCareProScanner\System\SettingsManager::sanitize_custom_scan_options($req_custom);
+                    } else {
+                        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+                        $custom_options = $settings['custom_scan_options'] ?? \WebCareProScanner\System\SettingsManager::get_default_custom_scan_options();
+                    }
+                }
+            }
+            $stages = [];
+            if ($has_full_audit) {
+                $stages[] = 'database';
+            } elseif (!empty($custom_options['scan_posts_content'])) {
+                $stages[] = 'database_tables';
+            }
+            if ($has_full_audit || $target === 'suspicious_uploads' || !empty($custom_options['scan_images_executable'])) {
+                $stages[] = 'uploads_audit';
+            }
+
+            if (!(bool) $request->get_param('background_mode')) {
+                set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
+            }
+            set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
+            if ($stages !== [] && !self::run_deep_audit_slice($scan_id, $checkpoint, $stages, $engine_diagnostics, $assert_lease_active)) {
+                \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(10);
+                return rest_ensure_response(['success' => true, 'status' => 'running']);
+            }
+
             if ($target === 'unknown_files') {
                 // Find only unknown files (core & plugins & themes)
                 $core_integrity = new CoreIntegrity();
@@ -1125,9 +1166,7 @@ final class ScanController extends AbstractApiController {
                 $update_scanner = new UpdateScanner();
                 $all_deep_findings = array_merge($all_deep_findings, $update_scanner->scan((string) $scan_id));
             } elseif ($target === 'suspicious_uploads') {
-                // Detect .php, .sh, or suspicious file extensions inside wp-content/uploads
-                $uploads_scanner = new UploadsScanner();
-                $all_deep_findings = array_merge($all_deep_findings, $uploads_scanner->scan((string) $scan_id));
+                // The checkpointed uploads stage already saved its findings.
             } elseif ($target === 'crontab_audit') {
                 // Crontab & WP-Cron scheduled tasks audit
                 $cron_scanner = new CronScanner();
@@ -1194,23 +1233,11 @@ final class ScanController extends AbstractApiController {
                     }
                 }
             } elseif ($target === 'custom') {
-                $custom_options = self::get_scan_custom_options($scan_id);
-                if (!is_array($custom_options)) {
-                    $req_custom = $request->get_param('custom_options');
-                    if (is_array($req_custom)) {
-                        $custom_options = \WebCareProScanner\System\SettingsManager::sanitize_custom_scan_options($req_custom);
-                    } else {
-                        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
-                        $custom_options = $settings['custom_scan_options'] ?? \WebCareProScanner\System\SettingsManager::get_default_custom_scan_options();
-                    }
-                }
-
                 $all_deep_findings = array_merge(
                     $all_deep_findings,
-                    self::execute_custom_deep_engines($scan_id, $custom_options, $lease_token, $engine_diagnostics, $assert_lease_active)
+                    self::execute_custom_deep_engines($scan_id, $custom_options, $lease_token, $engine_diagnostics, $assert_lease_active, true)
                 );
 
-                delete_option("webcareproscan_scan_opts_{$scan_id}");
             } elseif ($target === 'filesystem_only') {
                 // Filesystem-only scan: no additional deep audit engines needed
             } else {
@@ -1239,18 +1266,6 @@ final class ScanController extends AbstractApiController {
                 }, $all_deep_findings, $engine_diagnostics);
 
                 $assert_lease_active();
-                $db_scanner = new DatabaseScanner();
-                self::run_isolated_audit_engine(
-                    $scan_id,
-                    'database',
-                    'Database & Persistence Scanner',
-                    static fn() => $db_scanner->scan((string) $scan_id, 100),
-                    $all_deep_findings,
-                    $engine_diagnostics,
-                    static fn(): ?string => $db_scanner->get_last_scan_error()
-                );
-
-                $assert_lease_active();
                 self::run_isolated_audit_engine($scan_id, 'content', 'Content & Post Scanner', static function () use ($scan_id) {
                     set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Content & Post Scanner: Inspecting published posts and comments for hidden SEO spam and XSS...', 120);
                     return (new ContentScanner())->scan((string) $scan_id, 100);
@@ -1266,12 +1281,6 @@ final class ScanController extends AbstractApiController {
                 self::run_isolated_audit_engine($scan_id, 'vulnerable_software', 'Software Updates & CVE Scanner', static function () use ($scan_id) {
                     set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Vulnerability Intelligence: Checking installed plugins, themes, and WP Core against CVE database...', 120);
                     return (new UpdateScanner())->scan((string) $scan_id);
-                }, $all_deep_findings, $engine_diagnostics);
-
-                $assert_lease_active();
-                self::run_isolated_audit_engine($scan_id, 'uploads_audit', 'Media & Uploads Audit', static function () use ($scan_id) {
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Media & Uploads Audit: Inspecting image metadata and attachments for embedded PHP code...', 120);
-                    return (new UploadsScanner())->scan((string) $scan_id);
                 }, $all_deep_findings, $engine_diagnostics);
 
                 self::run_isolated_audit_engine($scan_id, 'reputation', 'Reputation & DNSBL Checks', static function () use ($scan_id) {
@@ -1329,67 +1338,7 @@ final class ScanController extends AbstractApiController {
             // Assert lease is still held before mutating issue table
             $assert_lease_active();
 
-            // Pre-load all existing findings already saved for this scan to prevent any duplicate insertions
-            $exist_sql = "SELECT engine, type, file_path, line_number, description FROM `{$table_issues}` WHERE scan_id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $existing_issues = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($exist_sql, $scan_id),
-                ARRAY_A
-            ) ?: [];
-
-            $inserted_signatures = [];
-            foreach ($existing_issues as $ex) {
-                $norm_path = self::normalize_finding_path($ex['file_path'] ?? '');
-                $line_no = (int) ($ex['line_number'] ?? 0);
-                $sig = strtolower($ex['type'] ?? '') . '|' . $norm_path . '|' . $line_no;
-                $inserted_signatures[$sig] = true;
-            }
-
-            foreach ($correlated as $f) {
-                // Assert ownership + non-cancelled validation immediately before finding insert
-                if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
-                    ScanLock::release($scan_id, $lease_token);
-                    return new \WP_Error('scan_aborted', __('Scan was aborted. Halting finding inserts.', 'webcare-pro-security'), ['status' => 409]);
-                }
-
-                $scan_check_sql = "SELECT id FROM `{$table_scans}` WHERE id = %d AND status = 'running' AND generation_token = %s";
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-                $valid_scan = $wpdb->get_var($wpdb->prepare($scan_check_sql, $scan_id, $lease_token));
-                if (!$valid_scan) {
-                    ScanLock::release($scan_id, $lease_token);
-                    return new \WP_Error('scan_ownership_lost', __('Scan ownership lost or superseded. Aborting worker immediately.', 'webcare-pro-security'), ['status' => 409]);
-                }
-
-                $item = $f->to_array();
-                $norm_path = self::normalize_finding_path($item['file_path'] ?? '');
-                $line_no = (int) ($item['line_number'] ?? 0);
-                $sig = strtolower($item['type'] ?? '') . '|' . $norm_path . '|' . $line_no;
-                if (isset($inserted_signatures[$sig])) {
-                    continue; // Skip exact duplicate finding for this scan
-                }
-                $inserted_signatures[$sig] = true;
-
-                $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($item);
-                $status = ($matched_rule !== null) ? 'ignored' : 'open';
-
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->insert($table_issues, [
-                    'scan_id'      => $scan_id,
-                    'engine'       => $item['engine'],
-                    'type'         => $item['type'],
-                    'severity'     => $item['severity'],
-                    'confidence'   => $item['confidence'],
-                    'file_path'    => $item['file_path'],
-                    'line_number'  => $item['line_number'] ?? null,
-                    'code_snippet' => UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
-                    'evidence'     => UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
-                    'description'  => $item['description'],
-                    'status'       => $status,
-                    'created_at'   => current_time('mysql'),
-                    'created_at_gmt'=> gmdate('Y-m-d H:i:s'),
-                ]);
-            }
+            self::save_deep_audit_findings($scan_id, $correlated, $assert_lease_active);
 
             // Prune any duplicate issue rows to ensure clean database storage
             self::prune_duplicate_issues($scan_id);
@@ -1544,6 +1493,9 @@ final class ScanController extends AbstractApiController {
             if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
                 \WebCareProScanner\Scan\ScanVaultManager::finalize_manifest($scan_id, $completed_scan_row);
             }
+
+            $checkpoint->clear();
+            delete_option("webcareproscan_scan_opts_{$scan_id}");
 
             // Release the scan lock upon completion and clear background worker continuation
             ScanLock::release($scan_id, $lease_token);
@@ -5700,7 +5652,8 @@ final class ScanController extends AbstractApiController {
         array $custom_options,
         string $lease_token = '',
         array &$engine_diagnostics = [],
-        ?callable $assert_lease_active = null
+        ?callable $assert_lease_active = null,
+        bool $covered_by_slices = false
     ): array {
         $findings = [];
         $heartbeat = $assert_lease_active ?? static function (): void {};
@@ -5831,32 +5784,33 @@ final class ScanController extends AbstractApiController {
         if (!empty($custom_options['scan_posts_content'])) {
             $heartbeat();
             self::run_isolated_audit_engine($scan_id, 'posts_content', 'Posts & FSE Content Scanner', static fn() => (new ContentScanner())->scan_posts_only((string) $scan_id, 100), $findings, $engine_diagnostics);
-
-            $table_errors = [];
-            $table_incomplete = false;
-            self::run_isolated_audit_engine(
-                $scan_id,
-                'database_tables',
-                'Custom Database Tables Scanner',
-                static function () use ($scan_id, &$table_errors, &$table_incomplete) {
-                    $table_scanner = new \WebCareProScanner\Database\TableScanner();
-                    $monitor = class_exists('\\WebCareProScanner\\Resource\\ResourceMonitor')
-                        ? new \WebCareProScanner\Resource\ResourceMonitor(70, 20, 'balanced')
-                        : null;
-                    $res = $table_scanner->scan_all_custom_tables((string) $scan_id, 250, $monitor);
-                    $table_errors = is_array($res['errors'] ?? null) ? $res['errors'] : [];
-                    $table_incomplete = !empty($res['incomplete']);
-                    return is_array($res['findings'] ?? null) ? $res['findings'] : [];
-                },
-                $findings,
-                $engine_diagnostics,
-                static function () use (&$table_errors, &$table_incomplete): ?string {
-                    if (!empty($table_errors)) {
-                        return implode('; ', $table_errors);
+            if (!$covered_by_slices) {
+                $table_errors = [];
+                $table_incomplete = false;
+                self::run_isolated_audit_engine(
+                    $scan_id,
+                    'database_tables',
+                    'Custom Database Tables Scanner',
+                    static function () use ($scan_id, &$table_errors, &$table_incomplete) {
+                        $table_scanner = new \WebCareProScanner\Database\TableScanner();
+                        $monitor = class_exists('\\WebCareProScanner\\Resource\\ResourceMonitor')
+                            ? new \WebCareProScanner\Resource\ResourceMonitor(70, 20, 'balanced')
+                            : null;
+                        $res = $table_scanner->scan_all_custom_tables((string) $scan_id, 250, $monitor);
+                        $table_errors = is_array($res['errors'] ?? null) ? $res['errors'] : [];
+                        $table_incomplete = !empty($res['incomplete']);
+                        return is_array($res['findings'] ?? null) ? $res['findings'] : [];
+                    },
+                    $findings,
+                    $engine_diagnostics,
+                    static function () use (&$table_errors, &$table_incomplete): ?string {
+                        if (!empty($table_errors)) {
+                            return implode('; ', $table_errors);
+                        }
+                        return $table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null;
                     }
-                    return $table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null;
-                }
-            );
+                );
+            }
         }
 
         // 9. Scan comments for known dangerous URLs and suspicious content
@@ -5911,9 +5865,22 @@ final class ScanController extends AbstractApiController {
             self::run_isolated_audit_engine($scan_id, 'waf_status', 'Firewall Status Audit', static fn() => self::audit_waf_status((string) $scan_id), $findings, $engine_diagnostics);
         }
 
-        // 16. Scan images, binary, and other files as if they were executable
-        if (!empty($custom_options['scan_images_executable'])) {
-            self::run_isolated_audit_engine($scan_id, 'uploads_audit', 'Media & Uploads Executable Audit', static fn() => (new UploadsScanner())->scan((string) $scan_id), $findings, $engine_diagnostics);
+        if (!$covered_by_slices && !empty($custom_options['scan_images_executable'])) {
+            $uploads = new UploadsScanner();
+            $cursor = null;
+            self::run_isolated_audit_engine(
+                $scan_id,
+                'uploads_audit',
+                'Media & Uploads Executable Audit',
+                static function () use ($uploads, $scan_id, &$cursor): array {
+                    return $uploads->scan((string) $scan_id, $cursor);
+                },
+                $findings,
+                $engine_diagnostics,
+                static function () use ($uploads, &$cursor): ?string {
+                    return $uploads->get_last_scan_error() ?? (empty($cursor['complete']) ? 'Upload audit stopped at its resource limit.' : null);
+                }
+            );
         }
 
         // 17. Reputation Checks (Domain blocklist, spamvertised, spam IP)
@@ -6002,6 +5969,128 @@ final class ScanController extends AbstractApiController {
         }
 
         return $unique;
+    }
+
+    private static function run_deep_audit_slice(
+        int $scan_id,
+        \WebCareProScanner\Scan\DeepAuditCheckpoint $checkpoint,
+        array $stages,
+        array &$diagnostics,
+        callable $assert_active
+    ): bool {
+        $state = $checkpoint->read();
+        $index = $state['index'] ?? 0;
+        $diagnostics = $state['diagnostics'] ?? [];
+        $stage = $stages[$index] ?? null;
+        if ($stage === null) {
+            return true;
+        }
+
+        $cursor = $state['cursor'] ?? null;
+        $before = $cursor;
+        $findings = [];
+        $label = match ($stage) {
+            'database' => 'Database & Persistence Scanner',
+            'database_tables' => 'Custom Database Tables Scanner',
+            default => 'Media & Uploads Audit',
+        };
+        try {
+            if ($stage === 'database' || $stage === 'database_tables') {
+                $engine = new DatabaseScanner();
+                $findings = $engine->scan((string) $scan_id, 100, $cursor, custom_tables_only: $stage === 'database_tables');
+            } else {
+                set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Media & Uploads Audit', 120);
+                $engine = new UploadsScanner();
+                $findings = $engine->scan((string) $scan_id, $cursor);
+            }
+            $reason = $engine->get_last_scan_error();
+        } catch (\Throwable $error) {
+            $cursor = ['complete' => true];
+            $reason = self::sanitize_diagnostic_reason($error->getMessage());
+        }
+
+        $stalled = $cursor === $before ? ($state['stalled'] ?? 0) + 1 : 0;
+        $total = ($state['findings_count'] ?? 0) + count($findings);
+        $finished = !empty($cursor['complete']) || $stalled >= 3;
+        if ($finished) {
+            $diagnostics[$stage] = [
+                'engine' => $stage,
+                'label' => $label,
+                'status' => 'completed',
+                'findings_count' => $total,
+                'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
+            ];
+            $reason = $reason ?? ($stalled >= 3 ? 'The audit could not advance within the available resources.' : null);
+            if ($reason !== null) {
+                self::record_degraded_engine_diagnostic($scan_id, $stage, $label, self::sanitize_diagnostic_reason($reason), $findings, $diagnostics, 'incomplete');
+            }
+        }
+
+        // Finding inserts precede the checkpoint. A retry uses the same finding identity.
+        $assert_active();
+        self::save_deep_audit_findings($scan_id, (new CorrelationEngine())->correlate($findings), $assert_active);
+        $assert_active();
+        $checkpoint->write([
+            'index' => $finished ? $index + 1 : $index,
+            'cursor' => $finished ? null : $cursor,
+            'stalled' => $finished ? 0 : $stalled,
+            'findings_count' => $finished ? 0 : $total,
+            'diagnostics' => $diagnostics,
+        ]);
+
+        // Isolate the next engine or final aggregation in a fresh request.
+        return false;
+    }
+
+    private static function save_deep_audit_findings(int $scan_id, array $findings, callable $assert_active): void {
+        global $wpdb;
+        $table = $wpdb->prefix . 'webcareproscan_scan_issues';
+        foreach ($findings as $finding) {
+            $assert_active();
+            if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
+                throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('The scan was cancelled.', 'webcare-pro-security'));
+            }
+
+            $item = $finding->to_array();
+            $line = (int) ($item['line_number'] ?? 0);
+            $wpdb->last_error = '';
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $exists = $wpdb->get_var($wpdb->prepare(
+                'SELECT id FROM %i WHERE scan_id = %d AND type = %s AND file_path = %s AND COALESCE(line_number, 0) = %d LIMIT 1',
+                $table,
+                $scan_id,
+                $item['type'],
+                $item['file_path'],
+                $line
+            ));
+            if ($wpdb->last_error !== '') {
+                throw new \RuntimeException('Could not verify whether a scan finding is already saved.');
+            }
+            if ($exists !== null) {
+                continue;
+            }
+
+            $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($item);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $saved = $wpdb->insert($table, [
+                'scan_id' => $scan_id,
+                'engine' => $item['engine'],
+                'type' => $item['type'],
+                'severity' => $item['severity'],
+                'confidence' => $item['confidence'],
+                'file_path' => $item['file_path'],
+                'line_number' => $item['line_number'],
+                'code_snippet' => UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
+                'evidence' => UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
+                'description' => $item['description'],
+                'status' => $matched_rule !== null ? 'ignored' : 'open',
+                'created_at' => current_time('mysql'),
+                'created_at_gmt' => gmdate('Y-m-d H:i:s'),
+            ]);
+            if ($saved === false) {
+                throw new \RuntimeException('Could not save a deep audit finding.');
+            }
+        }
     }
 
     /**

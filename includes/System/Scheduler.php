@@ -232,6 +232,7 @@ class Scheduler {
                  $audit_request->set_param('scan_id', $scan_id);
                  $audit_request->set_param('lease_token', $lease_token);
                  $audit_request->set_param('target', $target);
+                 $audit_request->set_param('background_mode', true);
                  \WebCareProScanner\Api\Controllers\ScanController::run_deep_audit($audit_request);
                  return;
              }

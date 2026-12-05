@@ -805,6 +805,22 @@ final class ScanBackgroundWorker {
                 $audit_request->set_param('background_mode', true);
 
                 $audit_res = ScanController::run_deep_audit($audit_request);
+                $audit_data = $audit_res instanceof \WP_REST_Response ? $audit_res->get_data() : [];
+                if (($audit_data['status'] ?? '') !== 'completed') {
+                    $still_running = ScanLock::get_locked_scan_id() === $locked_id;
+                    if ($still_running) {
+                        self::schedule_continuation(10);
+                        self::dispatch_deferred_tick($locked_id, $bypass_idle_check || $handoff_supersedes_touch);
+                    } else {
+                        self::unschedule_continuation();
+                    }
+                    return [
+                        'status' => $still_running ? 'yielded' : 'error',
+                        'summary' => is_wp_error($audit_res)
+                            ? $audit_res->get_error_message()
+                            : __('Deep audit progress saved.', 'webcare-pro-security'),
+                    ];
+                }
                 self::unschedule_continuation();
 
                 return [

@@ -44,6 +44,8 @@ class HookInfiltrationSentinel {
         'all_plugins'               => 'Plugin List Manipulation & Stealth Backdoor Concealment',
         'pre_current_active_plugins'=> 'Active Plugin List Manipulation',
         'pre_user_query'            => 'Rogue Administrator User List Suppression',
+        'users_pre_query'           => 'User Query Result Substitution',
+        'views_users'               => 'User List Count Manipulation',
     ];
 
     /**

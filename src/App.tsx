@@ -3318,7 +3318,7 @@ Source Code,${escapeCsv(code)}
         while (!deepAuditSuccess && deepAuditAttempts < 12) {
           deepAuditAttempts++;
           try {
-            await apiRequest({
+            const auditResponse = await apiRequest({
               path: '/webcare-pro-security/v1/scan/deep-audit',
               method: 'POST',
               data: { 
@@ -3330,7 +3330,12 @@ Source Code,${escapeCsv(code)}
                 lease_token: activeLeaseToken
               },
             });
-            deepAuditSuccess = true;
+            if (auditResponse?.status === 'running') {
+              deepAuditAttempts = 0;
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              continue;
+            }
+            deepAuditSuccess = auditResponse?.status === 'completed';
           } catch (auditErr: any) {
             lastDeepError = auditErr;
             const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
@@ -3367,8 +3372,8 @@ Source Code,${escapeCsv(code)}
         clearInterval(deepAuditPollingInterval);
       }
 
-      if (!deepAuditSuccess && lastDeepError) {
-        throw lastDeepError;
+      if (!deepAuditSuccess) {
+        throw lastDeepError ?? new Error('The scan audit could not be completed.');
       }
 
       if (finishedByWorker) {
@@ -3565,7 +3570,7 @@ Source Code,${escapeCsv(code)}
         let targetedDeepDone = false;
         for (let attempt = 0; attempt < 10 && !targetedDeepDone; attempt++) {
           try {
-            await apiRequest({
+            const auditResponse = await apiRequest({
               path: '/webcare-pro-security/v1/scan/deep-audit',
               method: 'POST',
               data: { 
@@ -3577,12 +3582,21 @@ Source Code,${escapeCsv(code)}
                 lease_token: activeLeaseToken
               },
             });
-            targetedDeepDone = true;
+            if (auditResponse?.status === 'running') {
+              attempt = -1;
+              await new Promise((resolve) => setTimeout(resolve, 250));
+              continue;
+            }
+            targetedDeepDone = auditResponse?.status === 'completed';
           } catch (deepErr: any) {
             const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
             if (histRes?.summary?.status === 'completed') {
               targetedDeepDone = true;
               break;
+            }
+            if (histRes?.summary?.status === 'aborted' || histRes?.summary?.status === 'interrupted') {
+              await loadLatestScan();
+              return;
             }
             if (!isScanLockConflict(deepErr)) {
               throw deepErr;
@@ -3591,6 +3605,9 @@ Source Code,${escapeCsv(code)}
             if (activeRes?.lease_token) activeLeaseToken = activeRes.lease_token;
             await new Promise((res) => setTimeout(res, 2500));
           }
+        }
+        if (!targetedDeepDone) {
+          throw new Error('The targeted scan audit could not be completed.');
         }
       }
 

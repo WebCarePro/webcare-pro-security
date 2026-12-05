@@ -274,7 +274,7 @@ class TableScanner {
      * @param bool|null $has_unique_ordering Whether $order_by_columns is guaranteed unique (PRI or NOT-NULL UNIQUE index)
      * @return array{findings: Finding[], rows_scanned: int, next_cursor: int|null, unsafe_pagination?: bool}
      */
-    public function scan_table_batch($table, $columns, $primary_key, $last_id = 0, $batch_size = 100, $scan_id = '', ?array $order_by_columns = null, ?bool $has_unique_ordering = null) {
+    public function scan_table_batch($table, $columns, $primary_key, $last_id = 0, $batch_size = 100, $scan_id = '', ?array $order_by_columns = null, ?bool $has_unique_ordering = null, ?int $cell_byte_limit = null) {
         global $wpdb;
         $this->last_error = null;
         $findings = [];
@@ -297,7 +297,12 @@ class TableScanner {
             $primary_key = null;
         }
 
-        $select_cols = array_map(static fn(string $c): string => "`{$c}`", $safe_columns);
+        $select_cols = array_map(
+            static fn(string $column): string => $cell_byte_limit !== null && $column !== $primary_key
+                ? "LEFT(CAST(`{$column}` AS BINARY), " . ($cell_byte_limit + 1) . ") AS `{$column}`"
+                : "`{$column}`",
+            $safe_columns
+        );
         if ($primary_key && !in_array("`{$primary_key}`", $select_cols, true)) {
             array_unshift($select_cols, "`{$primary_key}`");
         }
@@ -343,7 +348,8 @@ class TableScanner {
                 return ['findings' => [], 'rows_scanned' => 0, 'next_cursor' => null, 'unsafe_pagination' => true];
             }
 
-            $order_sql = implode(', ', array_map(static fn(string $c): string => "`{$c}` ASC", $safe_order_cols));
+            $prefix = $cell_byte_limit === null ? '' : "`{$table}`.";
+            $order_sql = implode(', ', array_map(static fn(string $c): string => "{$prefix}`{$c}` ASC", $safe_order_cols));
 
             $raw_query = "SELECT {$col_sql} FROM `{$table}` ORDER BY {$order_sql} LIMIT %d OFFSET %d";
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -365,6 +371,7 @@ class TableScanner {
 
         $rows_scanned = count($rows);
         $next_cursor = null;
+        $truncated_cells = false;
 
         foreach ($rows as $row) {
             $row_id = $primary_key && isset($row[$primary_key]) ? $row[$primary_key] : null;
@@ -417,6 +424,10 @@ class TableScanner {
                 }
 
                 $raw_val = (string) $row[$column];
+                if ($cell_byte_limit !== null && strlen($raw_val) > $cell_byte_limit) {
+                    $truncated_cells = true;
+                    $raw_val = substr($raw_val, 0, $cell_byte_limit);
+                }
                 $strings_to_check = [];
 
                 if (SerializedDataScanner::is_serialized($raw_val)) {
@@ -454,6 +465,19 @@ class TableScanner {
 
                 foreach ($strings_to_check as $str) {
                     if (strlen($str) < 10) continue;
+
+                    if ($is_custom_code_storage && $column !== 'meta_key' && $column !== 'option_name'
+                        && strlen($str) <= 1048576 && stripos($str, '<script') !== false
+                        && !\WebCareProScanner\Core\MemoryGuard::is_over_budget()
+                    ) {
+                        $source = "{$table}.{$column}" . ($row_id !== null ? " [ID: {$row_id}]" : '');
+                        $script_scanner ??= new \WebCareProScanner\Malware\JavaScriptSecurityScanner();
+                        if (preg_match_all('~<script\b[^>]{0,1024}>(.{1,65535}?)</script\s*>~is', $str, $scripts)) {
+                            foreach (array_slice($scripts[1], 0, 8) as $script) {
+                                $findings = array_merge($findings, $script_scanner->scan_content($script, $source, (string) $scan_id));
+                            }
+                        }
+                    }
 
                     foreach ($this->patterns as $rule_key => $rule) {
                         // In legitimate custom-code storage / Elementor JSON, still catch ALL exploit payloads including 2026 ClickFix, EtherHiding, skimmers, and external untrusted script tags!
@@ -575,6 +599,7 @@ class TableScanner {
             'findings'          => $findings,
             'rows_scanned'      => $rows_scanned,
             'next_cursor'       => $rows_scanned < $batch_size ? null : $next_cursor,
+            'truncated_cells'   => $truncated_cells,
             'unsafe_pagination' => $unsafe_pagination,
         ];
     }

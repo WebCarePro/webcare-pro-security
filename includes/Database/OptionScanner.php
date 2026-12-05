@@ -110,8 +110,11 @@ class OptionScanner {
         // 1c. Privilege-Escalation Takeover Check: default_role + users_can_register & upload_path hijacking
         $default_role = strtolower((string) get_option('default_role', 'subscriber'));
         $anyone_can_register = (bool) get_option('users_can_register', false);
-        if (in_array($default_role, ['administrator', 'editor', 'shop_manager', 'author'], true)) {
-            $is_crit = ($default_role === 'administrator' || $anyone_can_register);
+        $role_object = get_role($default_role);
+        $sensitive_caps = ['manage_options', 'promote_users', 'edit_users', 'install_plugins', 'activate_plugins', 'unfiltered_html'];
+        $privileged_caps = $role_object ? array_intersect($sensitive_caps, array_keys(array_filter($role_object->capabilities))) : [];
+        if ($privileged_caps !== [] || in_array($default_role, ['administrator', 'editor', 'shop_manager', 'author'], true)) {
+            $is_crit = ($default_role === 'administrator' || ($anyone_can_register && $privileged_caps !== []));
             $findings[] = new Finding([
                 'engine'      => 'database-options',
                 'type'        => 'rogue_default_role_escalation',
@@ -119,7 +122,7 @@ class OptionScanner {
                 'confidence'  => 100,
                 'file_path'   => $options_table . ':default_role',
                 'description' => sprintf(
-                    "CRITICAL PRIVILEGE ESCALATION: WordPress 'default_role' is set to '%s'%s. Attackers exploit option-update flaws to register instant administrator accounts.",
+                    "The default registration role '%s' has elevated access%s. Review the role assigned to new accounts.",
                     $default_role,
                     $anyone_can_register ? ' while open user registration (users_can_register=1) is ENABLED' : ''
                 ),

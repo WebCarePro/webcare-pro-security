@@ -1063,6 +1063,18 @@ class ScanVaultManager {
             $available_by_scan[$scan_id][] = $temp_file;
         }
 
+        foreach (glob($dir . '/deep-audit-*.json*') ?: [] as $checkpoint) {
+            if (!preg_match('/\Adeep-audit-([1-9][0-9]*)\.json(?:\.tmp)?\z/', basename($checkpoint), $matches) ||
+                (int) $matches[1] === $locked_scan_id) {
+                continue;
+            }
+
+            $modified = @filemtime($checkpoint);
+            if ($modified !== false && $modified < $cutoff && wp_delete_file($checkpoint)) {
+                $removed++;
+            }
+        }
+
         if (!isset($wpdb->options) || !method_exists($wpdb, 'prepare') || !method_exists($wpdb, 'esc_like')) {
             return $removed;
         }

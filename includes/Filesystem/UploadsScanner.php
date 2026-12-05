@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Filesystem;
 
 use WebCareProScanner\Findings\Finding;
@@ -8,6 +10,11 @@ if (!defined('ABSPATH')) {
 }
 
 class UploadsScanner {
+    private ?string $last_scan_error = null;
+
+    public function get_last_scan_error(): ?string {
+        return $this->last_scan_error;
+    }
 
     /**
      * Dangerous executable and script extensions prohibited in media uploads.
@@ -39,25 +46,28 @@ class UploadsScanner {
      * @param string $scan_id
      * @return Finding[]
      */
-    public function scan($scan_id) {
+    public function scan($scan_id, ?array &$checkpoint = null) {
         $findings = [];
+        $this->last_scan_error = null;
 
         $upload_dir_info = wp_upload_dir();
         $uploads_path = !empty($upload_dir_info['basedir']) ? $upload_dir_info['basedir'] : '';
 
         if (empty($uploads_path) || !is_dir($uploads_path)) {
+            $checkpoint = ['complete' => true];
+            $this->last_scan_error = !empty($upload_dir_info['error']) ? 'The WordPress uploads directory is unavailable.' : null;
+            return $findings;
+        }
+
+        $uploads_path = realpath($uploads_path) ?: $uploads_path;
+        $checkpoint ??= ['root' => $uploads_path, 'stack' => [['path' => '', 'offset' => 0]], 'complete' => false];
+        if ($checkpoint['root'] !== $uploads_path) {
+            $checkpoint['complete'] = true;
+            $this->last_scan_error = 'The uploads directory changed during the audit.';
             return $findings;
         }
 
         try {
-            $flags = \FilesystemIterator::KEY_AS_PATHNAME | \FilesystemIterator::CURRENT_AS_FILEINFO | \FilesystemIterator::SKIP_DOTS;
-            $dir_iterator = new \RecursiveDirectoryIterator($uploads_path, $flags);
-            $iterator = new \RecursiveIteratorIterator(
-                $dir_iterator,
-                \RecursiveIteratorIterator::SELF_FIRST,
-                \RecursiveIteratorIterator::CATCH_GET_CHILD // Silently skip unreadable subdirectories without crashing
-            );
-
             $normalized_uploads = str_replace('\\', '/', rtrim($uploads_path, '/\\') . '/');
             $files_inspected = 0;
             $uploads_mode = class_exists('\\WebCareProScanner\\System\\SettingsManager')
@@ -69,12 +79,14 @@ class UploadsScanner {
             $symlink_scanner = new SymlinkScanner();
             $js_scanner      = new \WebCareProScanner\Malware\JavaScriptSecurityScanner();
 
-            foreach ($iterator as $item) {
+            foreach ($this->walk_uploads($uploads_path, $checkpoint['stack']) as $item) {
                 // Adaptive breathing & memory headroom check before each file
-                if ($monitor->throttle_and_check()) {
+                if ($files_inspected >= $max_files_limit || $monitor->throttle_and_check()) {
                     break;
                 }
 
+                $checkpoint['stack'][array_key_last($checkpoint['stack'])]['offset']++;
+                $files_inspected++;
                 try {
                     if ($item->isLink()) {
                         $sym_finding = $symlink_scanner->scan($item->getPathname(), $scan_id);
@@ -86,13 +98,9 @@ class UploadsScanner {
                     if (!$item->isFile()) {
                         continue;
                     }
-                } catch (\Throwable $e) {
+                } catch (\RuntimeException) {
+                    $this->last_scan_error = 'An upload could not be inspected.';
                     continue;
-                }
-
-                $files_inspected++;
-                if ($files_inspected > $max_files_limit) {
-                    break;
                 }
 
                 $real_path = $item->getPathname();
@@ -274,11 +282,68 @@ class UploadsScanner {
                     }
                 }
             }
-        } catch (\Throwable $e) {
-            // Suppress media inspection exceptions silently and return collected findings
+        } catch (\RuntimeException) {
+            $this->last_scan_error = 'Part of the uploads directory could not be read.';
         }
 
+        $checkpoint['complete'] = $checkpoint['stack'] === [];
+        if ($this->last_scan_error !== null) {
+            $checkpoint['error'] = $this->last_scan_error;
+        }
+        $this->last_scan_error = $checkpoint['error'] ?? null;
         return $findings;
+    }
+
+    /** @return \Generator<int, \DirectoryIterator> */
+    private function walk_uploads(string $root, array &$stack): \Generator {
+        while ($stack !== []) {
+            $index = array_key_last($stack);
+            $frame = $stack[$index];
+            $directory = $root . '/' . $frame['path'];
+            clearstatcache(true, $directory);
+            $resolved = realpath($directory);
+            $normalized_root = str_replace('\\', '/', rtrim($root, '/\\'));
+            $normalized_dir = $resolved === false ? '' : str_replace('\\', '/', $resolved);
+            if (is_link(rtrim($directory, '/')) ||
+                ($normalized_dir !== $normalized_root && !str_starts_with($normalized_dir, $normalized_root . '/'))) {
+                array_pop($stack);
+                $this->last_scan_error = 'An uploads directory changed during the audit.';
+                continue;
+            }
+
+            try {
+                $iterator = new \DirectoryIterator($directory);
+                $mtime = @filemtime($directory);
+                if (isset($frame['mtime']) && $frame['mtime'] !== $mtime) {
+                    $this->last_scan_error = 'An uploads directory changed during the audit. Some entries may require a subsequent scan.';
+                }
+                $stack[$index]['mtime'] = $mtime;
+                if ($frame['offset'] > 0) {
+                    $iterator->seek($frame['offset']);
+                }
+            } catch (\OutOfBoundsException) {
+                array_pop($stack);
+                continue;
+            } catch (\RuntimeException) {
+                array_pop($stack);
+                $this->last_scan_error = 'An uploads directory could not be read.';
+                continue;
+            }
+
+            for (; $iterator->valid(); $iterator->next()) {
+                if ($iterator->isDot()) {
+                    $stack[$index]['offset']++;
+                    continue;
+                }
+                if (!$iterator->isLink() && $iterator->isDir()) {
+                    $stack[$index]['offset']++;
+                    $stack[] = ['path' => ltrim($frame['path'] . '/' . $iterator->getFilename(), '/'), 'offset' => 0];
+                    continue 2;
+                }
+                yield $iterator;
+            }
+            array_pop($stack);
+        }
     }
 
     /**

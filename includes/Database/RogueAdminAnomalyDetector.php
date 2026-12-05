@@ -196,10 +196,11 @@ class RogueAdminAnomalyDetector {
         // Detect rogue API tokens, orphan app passwords, or suspicious external last_ip entries on privileged users
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $app_passwords = $wpdb->get_results(
-            "SELECT m.umeta_id, m.user_id, m.meta_value, u.user_login, u.user_email 
+            "SELECT m.umeta_id, m.user_id, m.meta_value, u.user_login
              FROM `{$wpdb->usermeta}` m 
              LEFT JOIN `{$wpdb->users}` u ON m.user_id = u.ID 
              WHERE m.meta_key = '_application_passwords' 
+             ORDER BY m.umeta_id ASC
              LIMIT 100"
         );
 
@@ -228,12 +229,14 @@ class RogueAdminAnomalyDetector {
                         'confidence'  => 85,
                         'file_path'   => "db:{$usermeta_table}:user_id_{$row->user_id}",
                         'description' => "User '{$row->user_login}' has malformed _application_passwords metadata.",
-                        'evidence'    => "User: {$row->user_login}, Raw value: " . substr((string) $row->meta_value, 0, 100),
+                        'evidence'    => "Unexpected application-password metadata format.",
                     ]);
                     continue;
                 }
 
-                $is_admin = user_can((int) $row->user_id, 'manage_options') || user_can((int) $row->user_id, 'edit_posts');
+                $is_admin = user_can((int) $row->user_id, 'manage_options')
+                    || user_can((int) $row->user_id, 'promote_users')
+                    || user_can((int) $row->user_id, 'install_plugins');
 
                 foreach ($passwords as $entry) {
                     if (!is_array($entry)) {
@@ -245,7 +248,7 @@ class RogueAdminAnomalyDetector {
                     $created  = isset($entry['created']) ? (int) $entry['created'] : 0;
 
                     // Anomaly A: Malformed or missing UUID/App identifier
-                    if (empty($uuid)) {
+                    if (!is_string($uuid) || !wp_is_uuid($uuid)) {
                         $findings[] = new Finding([
                             'engine'      => 'database-micro-anomaly',
                             'type'        => 'suspicious_app_password_structure',
@@ -270,7 +273,7 @@ class RogueAdminAnomalyDetector {
                             'user_id'     => (int) $row->user_id,
                             'user_login'  => (string) $row->user_login,
                             'description' => "Privileged account '{$row->user_login}' possesses an active Application Password ('{$app_name}') that has never recorded usage. Review and revoke if unauthorized.",
-                            'evidence'    => "User: {$row->user_login}, App Name: {$app_name}, UUID: {$uuid}",
+                            'evidence'    => "User: {$row->user_login}, App Name: {$app_name}, Created: " . ($created > 0 ? gmdate('Y-m-d H:i:s', $created) : 'Unknown'),
                         ]);
                     }
                 }

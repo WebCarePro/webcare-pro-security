@@ -1,6 +1,9 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Database;
 
+use WebCareProScanner\Core\MemoryGuard;
 use WebCareProScanner\Findings\Finding;
 use WebCareProScanner\Resource\ResourceMonitor;
 
@@ -60,100 +63,132 @@ class DatabaseScanner {
      * @param int $batch_size Rows per table batch
      * @return Finding[]
      */
-    public function scan($scan_id, $batch_size = 100) {
+    public function scan($scan_id, $batch_size = 100, ?array &$checkpoint = null, bool $custom_tables_only = false) {
         $this->last_scan_errors = [];
         $findings = [];
         $monitor = new ResourceMonitor(70, 20, 'balanced');
         $configured_db_batch = (int) (\WebCareProScanner\System\SettingsManager::get('scan_db_batch_size', 500) ?: $batch_size);
-        $adaptive_row_batch = $monitor->get_adaptive_batch_size($configured_db_batch);
+        $adaptive_row_batch = min(100, $monitor->get_adaptive_batch_size($configured_db_batch));
 
-        // 1. Audit wp_options first
-        if (!empty($scan_id)) {
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Scanning wp_options & core settings...', 120);
-        }
-        $option_findings = $this->option_scanner->scan_options($scan_id);
-        $findings = array_merge($findings, $option_findings);
+        $checkpoint ??= [];
+        if ($checkpoint === []) {
+            if (!$custom_tables_only) {
+                // 1. Audit wp_options first
+                if (!empty($scan_id)) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Scanning wp_options & core settings...', 120);
+                }
+                $option_findings = $this->option_scanner->scan_options($scan_id);
+                $findings = array_merge($findings, $option_findings);
 
-        // 2. Audit Rogue Administrators & Database Micro-Anomalies
-        if (!empty($scan_id)) {
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Inspecting rogue administrators & user meta anomalies...', 120);
-        }
-        $rogue_findings = $this->rogue_admin_detector->scan((string) $scan_id);
-        $findings = array_merge($findings, $rogue_findings);
+                // 2. Audit Rogue Administrators & Database Micro-Anomalies
+                if (!empty($scan_id)) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Inspecting rogue administrators & user meta anomalies...', 120);
+                }
+                $rogue_findings = $this->rogue_admin_detector->scan((string) $scan_id);
+                $findings = array_merge($findings, $rogue_findings);
 
-        // 3. Audit Rogue MySQL Triggers (Ultimate Database-Level Persistence)
-        if (!empty($scan_id)) {
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Auditing engine triggers for database-level persistence...', 120);
-        }
-        $trigger_findings = $this->scan_rogue_triggers((string) $scan_id);
-        $findings = array_merge($findings, $trigger_findings);
-        if ($this->last_trigger_error !== null) {
-            $this->last_scan_errors[] = 'MySQL trigger audit: ' . $this->last_trigger_error;
-            $findings[] = $this->build_degraded_finding('rogue_triggers', 'MySQL Trigger Audit', $this->last_trigger_error);
-        }
+                // 3. Audit Rogue MySQL Triggers (Ultimate Database-Level Persistence)
+                if (!empty($scan_id)) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'MySQL Database: Auditing engine triggers for database-level persistence...', 120);
+                }
+                $trigger_findings = $this->scan_rogue_triggers((string) $scan_id);
+                $findings = array_merge($findings, $trigger_findings);
+                if ($this->last_trigger_error !== null) {
+                    $this->last_scan_errors[] = 'MySQL trigger audit: ' . $this->last_trigger_error;
+                    $findings[] = $this->build_degraded_finding('rogue_triggers', 'MySQL Trigger Audit', $this->last_trigger_error);
+                }
 
-        // 4. Audit WP-Cron & Scheduled Hook Persistence
-        if (!empty($scan_id)) {
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", 'WP-Cron Sentinel: Auditing scheduled hooks & persistence backdoors...', 120);
-        }
-        try {
-            $cron_findings = $this->cron_persistence_scanner->scan((string) $scan_id);
-            $findings = array_merge($findings, $cron_findings);
-        } catch (\Throwable $e) {
-            $this->last_scan_errors[] = 'WP-Cron persistence: ' . $e->getMessage();
-            $findings[] = $this->build_degraded_finding('cron_persistence', 'WP-Cron Persistence Audit', $e->getMessage());
-        }
+                // 4. Audit WP-Cron & Scheduled Hook Persistence
+                if (!empty($scan_id)) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'WP-Cron Sentinel: Auditing scheduled hooks & persistence backdoors...', 120);
+                }
+                try {
+                    $cron_findings = $this->cron_persistence_scanner->scan((string) $scan_id);
+                    $findings = array_merge($findings, $cron_findings);
+                } catch (\Throwable $e) {
+                    $this->last_scan_errors[] = 'WP-Cron persistence: ' . $e->getMessage();
+                    $findings[] = $this->build_degraded_finding('cron_persistence', 'WP-Cron Persistence Audit', $e->getMessage());
+                }
 
-        // 5. Audit Database-Stored Code Snippets & Custom Headers/Footers
-        if (!empty($scan_id)) {
-            set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Database Snippet Auditor: Inspecting Code Snippets & header/footer scripts...', 120);
-        }
-        try {
-            $snippet_findings = $this->snippet_code_auditor->scan((string) $scan_id);
-            $findings = array_merge($findings, $snippet_findings);
-            $snippet_err = $this->snippet_code_auditor->get_last_error();
-            if ($snippet_err !== null) {
-                $this->last_scan_errors[] = 'Database snippet auditor: ' . $snippet_err;
-                $findings[] = $this->build_degraded_finding('snippet_auditor', 'Database Snippet Auditor', $snippet_err);
+                // 5. Audit Database-Stored Code Snippets & Custom Headers/Footers
+                if (!empty($scan_id)) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Database Snippet Auditor: Inspecting Code Snippets & header/footer scripts...', 120);
+                }
+                try {
+                    $snippet_findings = $this->snippet_code_auditor->scan((string) $scan_id);
+                    $findings = array_merge($findings, $snippet_findings);
+                    $snippet_err = $this->snippet_code_auditor->get_last_error();
+                    if ($snippet_err !== null) {
+                        $this->last_scan_errors[] = 'Database snippet auditor: ' . $snippet_err;
+                        $findings[] = $this->build_degraded_finding('snippet_auditor', 'Database Snippet Auditor', $snippet_err);
+                    }
+                } catch (\Throwable $e) {
+                    $this->last_scan_errors[] = 'Database snippet auditor: ' . $e->getMessage();
+                    $findings[] = $this->build_degraded_finding('snippet_auditor', 'Database Snippet Auditor', $e->getMessage());
+                }
+
+                // 5b (Phase 4). Audit Action Scheduler fileless persistence (`wp_actionscheduler_actions`)
+                try {
+                    $as_findings = $this->scan_actionscheduler_persistence((string) $scan_id);
+                    if (!empty($as_findings)) {
+                        $findings = array_merge($findings, $as_findings);
+                    }
+                } catch (\Throwable) {
+                    // Table may not exist on non-WooCommerce/ActionScheduler sites
+                }
             }
-        } catch (\Throwable $e) {
-            $this->last_scan_errors[] = 'Database snippet auditor: ' . $e->getMessage();
-            $findings[] = $this->build_degraded_finding('snippet_auditor', 'Database Snippet Auditor', $e->getMessage());
-        }
 
-        // 5b (Phase 4). Audit Action Scheduler fileless persistence (`wp_actionscheduler_actions`)
-        try {
-            $as_findings = $this->scan_actionscheduler_persistence((string) $scan_id);
-            if (!empty($as_findings)) {
-                $findings = array_merge($findings, $as_findings);
+            // 6. Discover all tables and calculate grand total row estimate upfront
+            $tables = $this->table_scanner->get_tables();
+            if ($custom_tables_only) {
+                global $wpdb;
+                $tables = array_values(array_diff($tables, [$wpdb->options, $wpdb->comments]));
             }
-        } catch (\Throwable) {
-            // Table may not exist on non-WooCommerce/ActionScheduler sites
+            $tables_err = $this->table_scanner->get_last_error();
+            if ($tables_err !== null) {
+                $this->last_scan_errors[] = 'Table discovery: ' . $tables_err;
+                $findings[] = $this->build_degraded_finding('database_tables', 'MySQL Table Discovery', $tables_err);
+            }
+
+            // Pre-calculate approximate grand total rows across all tables for accurate remaining counter
+            $grand_total_rows = 0;
+            $table_row_estimates = [];
+            foreach ($tables as $t) {
+                $est = $this->get_table_row_count($t);
+                $table_row_estimates[$t] = $est;
+                $grand_total_rows += $est;
+            }
+            $checkpoint = [
+                'tables' => $tables,
+                'estimates' => $table_row_estimates,
+                'estimated_rows' => $grand_total_rows,
+                'table_index' => 0,
+                'table_rows' => 0,
+                'rows' => 0,
+                'cursor' => 0,
+                'errors' => $this->last_scan_errors,
+                'complete' => false,
+            ];
         }
 
-        // 6. Discover all tables and calculate grand total row estimate upfront
-        $tables = $this->table_scanner->get_tables();
-        $tables_err = $this->table_scanner->get_last_error();
-        if ($tables_err !== null) {
-            $this->last_scan_errors[] = 'Table discovery: ' . $tables_err;
-            $findings[] = $this->build_degraded_finding('database_tables', 'MySQL Table Discovery', $tables_err);
-        }
+        $tables = $checkpoint['tables'];
+        $table_row_estimates = $checkpoint['estimates'];
+        $grand_total_rows = $checkpoint['estimated_rows'];
+        $total_rows_scanned = $checkpoint['rows'];
         $total_tables = count($tables);
-        $total_rows_scanned = 0;
+        $this->last_scan_errors = $checkpoint['errors'];
 
-        // Pre-calculate approximate grand total rows across all tables for accurate remaining counter
-        $grand_total_rows = 0;
-        $table_row_estimates = [];
-        foreach ($tables as $t) {
-            $est = $this->get_table_row_count($t);
-            $table_row_estimates[$t] = $est;
-            $grand_total_rows += $est;
-        }
-
-        foreach ($tables as $table_idx => $table) {
+        for ($table_idx = $checkpoint['table_index']; $table_idx < $total_tables; $table_idx++) {
             if ($monitor->is_nearing_limits()) {
-                break; // Stop early to prevent server strain
+                break;
             }
+
+            $table = $tables[$table_idx];
+            $cursor = $checkpoint['cursor'];
+            $table_rows_scanned = $checkpoint['table_rows'];
+            $checkpoint['table_index'] = $table_idx + 1;
+            $checkpoint['cursor'] = 0;
+            $checkpoint['table_rows'] = 0;
 
             // Respect developer table exclusion list
             if (class_exists('\\WebCareProScanner\\System\\SettingsManager') && \WebCareProScanner\System\SettingsManager::is_table_excluded($table)) {
@@ -172,49 +207,40 @@ class DatabaseScanner {
             }
 
             $table_num = $table_idx + 1;
-            $table_rows_scanned = 0;
             $table_approx_rows = $table_row_estimates[$table] ?? $this->get_table_row_count($table);
 
-            if (!empty($scan_id)) {
-                $status_msg = sprintf(
-                    'MySQL Table: %s [%d/%d] (Row %s%s)',
-                    $table,
-                    $table_num,
-                    $total_tables,
-                    number_format($table_rows_scanned),
-                    $table_approx_rows > 0 ? ' / ' . number_format($table_approx_rows) : ''
-                );
-                $rows_left = max(0, $grand_total_rows - $total_rows_scanned);
-                set_transient("webcareproscan_active_scan_file_{$scan_id}", $status_msg, 120);
-                set_transient("webcareproscan_scan_db_progress_{$scan_id}", [
-                    'current_table'        => $table,
-                    'table_index'          => $table_num,
-                    'total_tables'         => $total_tables,
-                    'table_rows_scanned'   => $table_rows_scanned,
-                    'table_approx_rows'    => $table_approx_rows,
-                    'overall_rows_scanned' => $total_rows_scanned,
-                    'overall_total_rows'   => $grand_total_rows,
-                    'overall_rows_left'    => $rows_left,
-                    'completed'            => false,
-                ], 120);
-            }
-
-            $cursor = 0;
             while ($cursor !== null) {
                 if ($monitor->throttle_and_check()) {
+                    $checkpoint['table_index'] = $table_idx;
+                    $checkpoint['cursor'] = $cursor;
+                    $checkpoint['table_rows'] = $table_rows_scanned;
                     break 2;
                 }
+
+                // mysqli can buffer results before PHP inspects a row. Reserve headroom for copies and detector state.
+                $buffer_budget = min(8388608, intdiv(MemoryGuard::get_remaining_budget_bytes(), 3));
+                $column_count = count($meta['columns']);
+                $cell_byte_limit = min(262144, max(1, intdiv($buffer_budget, $column_count)));
+                $row_batch = max(1, min($adaptive_row_batch, intdiv($buffer_budget, $cell_byte_limit * $column_count)));
 
                 $batch_res = $this->table_scanner->scan_table_batch(
                     $table,
                     $meta['columns'],
                     $meta['primary_key'],
                     $cursor,
-                    $adaptive_row_batch,
+                    $row_batch,
                     $scan_id,
                     $meta['order_by_columns'] ?? null,
-                    $meta['has_unique_ordering'] ?? null
+                    $meta['has_unique_ordering'] ?? null,
+                    $cell_byte_limit
                 );
+
+                if (!empty($batch_res['truncated_cells'])) {
+                    $notice = "Table '{$table}' has values larger than the database inspection limit.";
+                    if (!in_array($notice, $this->last_scan_errors, true)) {
+                        $this->last_scan_errors[] = $notice;
+                    }
+                }
 
                 $batch_rows = (int) ($batch_res['rows_scanned'] ?? 0);
                 $table_rows_scanned += $batch_rows;
@@ -259,18 +285,22 @@ class DatabaseScanner {
             }
         }
 
+        $checkpoint['rows'] = $total_rows_scanned;
+        $checkpoint['errors'] = array_slice($this->last_scan_errors, 0, 20);
+        $checkpoint['complete'] = $checkpoint['table_index'] >= $total_tables;
+
         if (!empty($scan_id)) {
-            $db_incomplete = !empty($this->last_scan_errors);
+            $db_incomplete = !$checkpoint['complete'] || !empty($this->last_scan_errors);
             // Retain the final completion summary for 120 seconds so frontend poller never misses it
             set_transient("webcareproscan_scan_db_progress_{$scan_id}", [
-                'current_table'        => 'All MySQL Tables',
-                'table_index'          => $total_tables,
+                'current_table'        => $tables[$checkpoint['table_index']] ?? 'All MySQL Tables',
+                'table_index'          => min($total_tables, $checkpoint['table_index'] + 1),
                 'total_tables'         => $total_tables,
                 'table_rows_scanned'   => $total_rows_scanned,
                 'table_approx_rows'    => $total_rows_scanned,
                 'overall_rows_scanned' => $total_rows_scanned,
                 'overall_total_rows'   => max($grand_total_rows, $total_rows_scanned),
-                'overall_rows_left'    => 0,
+                'overall_rows_left'    => $db_incomplete ? max(0, $grand_total_rows - $total_rows_scanned) : 0,
                 'completed'            => !$db_incomplete,
                 'incomplete'           => $db_incomplete,
                 'errors'               => $this->last_scan_errors,
