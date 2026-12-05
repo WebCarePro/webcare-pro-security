@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.3 - 2026-12-06\n- Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active."
+    "changelog": "v:0.0.3 - 2026-12-06\n- Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.\n- Refresh the release documentation for progressive enforcement, compatibility, private evidence, and resumable scans."
   },
   "previous_versions": []
 }

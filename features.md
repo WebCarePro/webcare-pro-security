@@ -6,6 +6,12 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 
 ---
 
+## Supported platform and enforcement
+
+WebCare Pro Security & Firewall supports single-site WordPress 7.0+ with PHP 8.3+. WordPress Multisite activation and runtime are blocked.
+
+Use the feature catalog to identify the settings and workflows relevant to your site. Before enforcing stricter rules, exercise your own checkout, account, forms, editor, APIs, and background integrations. Verify the active caching and proxy configuration when it affects these requests.
+
 ## Table of Contents
 
 1. [Next-Gen Cyber Command Center & Threat Dashboard](#1-next-gen-cyber-command-center--threat-dashboard)
@@ -20,13 +26,13 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 10. [Web Application Firewall (WAF Lite) & Virtual Patching](#10-web-application-firewall-waf-lite--virtual-patching)
 11. [Dedicated WAF Incident Logs, Threat Intelligence & Attack Forensics](#11-dedicated-waf-incident-logs-threat-intelligence--attack-forensics)
 12. [Smart 404 Scanner Rate-Limiter & Reconnaissance Shield](#12-smart-404-scanner-rate-limiter--reconnaissance-shield)
-13. [Cloudflare Edge Defense & Zero-Resource WAF (100% Free Plan)](#13-cloudflare-edge-defense--zero-resource-waf-100-free-plan)
+13. [Optional Cloudflare Edge Defense](#13-optional-cloudflare-edge-defense)
 14. [Community Threat Intelligence & Botnet IP Blacklists](#14-community-threat-intelligence--botnet-ip-blacklists)
 15. [Active Session Sentinel & Anti-Hijack Defense](#15-active-session-sentinel--anti-hijack-defense)
 16. [Inline Expandable User Session Forensics & Real IP Tracking](#16-inline-expandable-user-session-forensics--real-ip-tracking)
 17. [Multi-Factor Authentication (2FA) & Login Hardening](#17-multi-factor-authentication-2fa--login-hardening)
 18. [WebAuthn Passwordless Biometric Login & Native Windows Hello Ceremony](#18-webauthn-passwordless-biometric-login--native-windows-hello-ceremony)
-19. [Dedicated Notification Center & 68-Event Granular Alert Matrix](#19-dedicated-notification-center--68-event-granular-alert-matrix)
+19. [Security Notifications and Event Controls](#19-security-notifications-and-event-controls)
 20. [Enterprise HTTP Security Headers & 1-Click Site Hardening](#20-enterprise-http-security-headers--1-click-site-hardening)
 21. [1-Click WP_DEBUG & Sensitive Configuration Remediation Engine](#21-1-click-wp_debug--sensitive-configuration-remediation-engine)
 22. [Bot Recon Defense & AI Scraper Shield](#22-bot-recon-defense--ai-scraper-shield)
@@ -53,12 +59,12 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 43. [Unified 5-Tier Threat Correlation Engine & Attack Kill-Chain Forensics](#43-unified-5-tier-threat-correlation-engine--attack-kill-chain-forensics)
 44. [1-Click Panic Button Emergency Site Lockdown & Containment Protocol](#44-1-click-panic-button-emergency-site-lockdown--containment-protocol)
 45. [Global Command Center & All Modules Mega-Menu (Ctrl+K Navigation)](#45-global-command-center--all-modules-mega-menu-ctrlk-navigation)
-46. [Zero-Allocation Streaming Session Queue & Microsecond Disk Cursor](#46-zero-allocation-streaming-session-queue--microsecond-disk-cursor)
+46. [Streaming File Queue and Resumable Deep Audit](#46-streaming-file-queue-and-resumable-deep-audit)
 47. [Host Antivirus Immunity & Heuristic Engine Resilience (CPGuard / Imunify360 Bypass Defense)](#47-host-antivirus-immunity--heuristic-engine-resilience-cpguard--imunify360-bypass-defense)
 48. [Data Privacy, Safety Policies & Clean Uninstall Lifecycle](#48-data-privacy-safety-policies--clean-uninstall-lifecycle)
 49. [CrashGuard Zero-Downtime Circuit Breaker & Safe Mode Self-Preservation](#49-crashguard-zero-downtime-circuit-breaker--safe-mode-self-preservation)
 50. [Pre-Install Supply-Chain Gatekeeper & Update Risk Advisor](#50-pre-install-supply-chain-gatekeeper--update-risk-advisor)
-51. [Zero-SQL Partitioned WAF Incident Filesystem Engine](#51-zero-sql-partitioned-waf-incident-filesystem-engine)
+51. [Filesystem WAF Logs and Evidence Redaction](#51-filesystem-waf-logs-and-evidence-redaction)
 52. [System Doctor, Plugin Compatibility Checker & Per-Item 1-Click Fix Engine](#52-system-doctor-plugin-compatibility-checker--per-item-1-click-fix-engine)
 53. [Turbo Scan Engine Optimization, In-Memory Caching & Bulk Ingestion](#53-turbo-scan-engine-optimization-in-memory-caching--bulk-ingestion)
 54. [Cryptographic Plugin Activity & Tamper-Evident Forensic Audit Ledger](#54-cryptographic-plugin-activity--tamper-evident-forensic-audit-ledger)
@@ -91,7 +97,7 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 81. [2026 AI Threat Defense: WordPress 7.0+ Interactivity API & Block Binding Firewall](#81-2026-ai-threat-defense-wordpress-70-interactivity-api--block-binding-firewall)
 82. [2026 AI Threat Defense: Database Canary Honey-Tokens & Ghost Admin User Tripwire](#82-2026-ai-threat-defense-database-canary-honey-tokens--ghost-admin-user-tripwire)
 83. [Context-Adaptive Firewall (CAF 2.0) & Dynamic Ecosystem Gating](#83-context-adaptive-firewall-caf-20--dynamic-ecosystem-gating)
-84. [ThreatScore First-Hit Critical Exploit Hard Banning & Instant Zero-Latency Cloudflare Edge Offload](#84-threatscore-first-hit-critical-exploit-hard-banning--instant-zero-latency-cloudflare-edge-offload)
+84. [Progressive Enforcement and Cloudflare Synchronization](#84-progressive-enforcement-and-cloudflare-synchronization)
 85. [Egress & SSRF Firewall Legitimate Webhook Whitelisting & Caller Attribution](#85-egress--ssrf-firewall-legitimate-webhook-whitelisting--caller-attribution)
 86. [Runtime SQL RASP & Affiliate Ecosystem Shield (Rule #43)](#86-runtime-sql-rasp--affiliate-ecosystem-shield-rule-43)
 87. [Plugin Compatibility & Conflict Checker + Dedicated Threat Intel Tab](#87-plugin-compatibility--conflict-checker--dedicated-threat-intel-tab)
@@ -100,13 +106,13 @@ Built with a high-performance **React 18 + TypeScript** administrative single-pa
 90. [Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System](#90-cloudflare-edge-waf-4--1-smart-consolidation--autonomous-auto-sync-system)
 91. [2026 Advanced Smart Rules Suite (Rules #48–#54) & In-Depth Perimeter Armor](#91-2026-advanced-smart-rules-suite-rules-4854--in-depth-perimeter-armor)
 92. [High-Traffic WooCommerce & E-Commerce Production Hardening](#92-high-traffic-woocommerce--e-commerce-production-hardening)
-93. [Production Telemetry Intelligence & Zero-False-Positive Refinements](#93-production-telemetry-intelligence--zero-false-positive-refinements)
+93. [False-Positive Triage and Route Compatibility](#93-false-positive-triage-and-route-compatibility)
 94. [Outbound Egress & SSRF Perimeter Shield with Verified Core Loopback Parity](#94-outbound-egress--ssrf-perimeter-shield-with-verified-core-loopback-parity)
 95. [Real-Time WP-Cron Control Center (16 Tasks) & Overdue Schedule Auto-Recovery](#95-real-time-wp-cron-control-center-16-tasks--overdue-schedule-auto-recovery)
 96. [Community Forum CAF Profile & Composable Hybrid Multi-Stack Portal (bbPress, BuddyPress, wpForo)](#96-community-forum-caf-profile--composable-hybrid-multi-stack-portal-bbpress-buddypress-wpforo)
 97. [Dual-Layer Database & Vault Session Encryption with 30-Day Forensic Retention Lock](#97-dual-layer-database--vault-session-encryption-with-30-day-forensic-retention-lock)
 98. [Package-Based Remediation & CRC-32 Archive-Entry Integrity Validation](#98-package-based-remediation--crc-32-archive-entry-integrity-validation)
-99. [Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)](#99-multisite-subsite-table-isolation--fail-closed-sandbox-detection-pcp-hardening)
+99. [Single-Site Support and Plugin Check Isolation](#99-single-site-support-and-plugin-check-isolation)
 100. [Interactive Scan Options & Memory Governor Modal with Dynamic Cache Exclusions](#100-interactive-scan-options--memory-governor-modal-with-dynamic-cache-exclusions)
 101. [Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload](#101-origin-resource-shield--universal-cloudvps-architecture-agnostic-edge-offload)
 
@@ -176,6 +182,7 @@ Hackers frequently hide malicious code inside normal-looking images, fake plugin
 - **Crontab & Scheduled Task Auditing:**
   - Audits Linux server-level crontab files (`/var/spool/cron`, `crontab -l`) for rogue persistence jobs.
   - Audits WordPress virtual `wp-cron` hooks in `wp_options:cron` for suspicious callbacks, piped curl/wget downloads, and orphaned hooks.
+- **Coverage reporting.** Full-file heuristics stream large files with overlapping windows. The database and uploads stages resume across requests and report incomplete work separately from findings.
 
 ---
 
@@ -230,8 +237,8 @@ Finding malware is only half the battle—fixing it without breaking your websit
 When dangerous hacker files or alien scripts are found, you shouldn't just leave them sitting there, but deleting them immediately might be risky if you aren't sure what they are. The Quarantine Vault works like a hospital isolation ward: it locks the infected file inside a secure, encrypted folder where it cannot run, spread, or execute. You can inspect it safely, and either restore it if it's harmless or permanently delete it forever.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Safe Cryptographic Isolation:** Safely isolates infected or unknown files into a protected, `.htaccess`-guarded directory outside executable paths. Preserves original file permissions, timestamps, and SHA-256 cryptographic hashes in `wp_webcareproscan_quarantine`.
-- **Intelligent Quarantine Eligibility Safeguards:** Enforces strict boundary checks (`canQuarantineIssue`): prevents quarantining critical configuration files (`wp-config.php`, `.htaccess`, `wp-settings.php`, `wp-load.php`) to eliminate site crashes. Restricts quarantine strictly to alien and rogue files. Automatic 1-click quarantine on scan completion is purposefully omitted by design to prevent false positives from automatically disabling mission-critical website files—every quarantine action requires explicit administrator review and confirmation.
+- **Private quarantine storage.** Quarantine requires a directory outside the document root or verified HTTP denial for the configured path. The vault records the original path, file hash, and restore metadata.
+- **Quarantine eligibility.** Review the finding before moving an eligible file. Critical WordPress configuration and bootstrap files are excluded from ordinary quarantine actions.
 - **Quarantine Vault Hub (`QuarantineTab`):** Responsive table with horizontal overflow support, displaying original path, quarantine filename, isolation date, file size, and SHA-256 hash, with 1-click instant file restoration and permanent vault deletion.
 
 ---
@@ -306,26 +313,27 @@ When attacks are blocked, this screen shows you full forensic proof of what happ
 - **Multi-Field Forensic Search:** Real-time search across IP addresses, target URIs, malicious payload signatures, and User-Agents, combined with category, action, and HTTP method filters.
 - **Expandable Forensic Deep-Dive Accordion:** Per-incident inspection view displaying rule trigger descriptions, raw User-Agent fingerprints, and syntax-highlighted malicious payload excerpts with 1-click JSON export.
 - **Export & Forensics Reporting:** Download filtered incident records as CSV (`.csv`), raw JSON (`.json`), or formatted printable audit reports (`window.print()`).
+- **Evidence handling.** Request and referrer query data, matched values, and credential-like strings are redacted before persistence and export. Optional outbound AI analysis uses the same redaction boundary.
 
 ---
 
 ## 12. Smart 404 Scanner Rate-Limiter & Reconnaissance Shield
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-When automated hacker bots attack a WordPress website, they usually test hundreds of random web addresses (like `yoursite.com/secret.php` or `yoursite.com/admin-login.php`) within a few seconds looking for vulnerabilities. This feature catches them in the act: if an unknown bot causes multiple "Page Not Found" (404) errors in a short period, it locks them out automatically. Real human visitors and search engines like Google are never affected.
+Repeated missing-path requests can trigger a temporary 404 lockout. Review the initiating paths and shared visitor context if a legitimate user is affected.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Automated 404 Scanner Lockouts:** Automatically isolates fuzzing and vulnerability scanning bots that trigger repetitive 404 errors across WordPress installations (default 10 probes in 60s trigger a 30-minute block).
 - **DNS-Verified Search Engine Exemption:** Genuine search engines (Googlebot, Bingbot, DuckDuckBot, Yandex, Baidu, Yahoo) verified via Reverse DNS (PTR) + Forward DNS (A/AAAA) confirmation with 24h caching are strictly exempted to prevent search engine indexing drops or SEO penalties.
-- **Static Asset & Media Exclusion:** Missing static assets (`.jpg`, `.png`, `.webp`, `.svg`, `.css`, `.js`, `.ico`, `.woff`, `.pdf`) are ignored from 404 tallies, completely preventing false-positive lockouts for legitimate human visitors.
+- **Static assets.** Ordinary missing images, fonts, scripts, and styles are excluded from the 404 counter. Existing lockouts have their own enforcement path.
 - **High-Risk Reconnaissance Acceleration:** High-threat backdoor and sensitive file probes (`.env`, `.git`, `.bak`, `wp-config.php.bak`, `shell.php`, database dumps) advance the counter by 3 to swiftly isolate active exploit scanners.
 
 ---
 
-## 13. Cloudflare Edge Defense & Zero-Resource WAF (100% Free Plan)
+## 13. Optional Cloudflare Edge Defense
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-If your website gets hit by a massive flood of hacker traffic, it can overwhelm your hosting server and make your site go down. Cloudflare is a free service that stands between the internet and your server. Our plugin gives you pre-made, 1-click security rules designed for Cloudflare's 100% free plan. It stops attacks in the cloud—before they ever reach your server—saving your server memory and bandwidth completely.
+When configured, Cloudflare can enforce supported checks at the edge before traffic reaches WordPress. Available rule, list, and rate-limit capacity depends on the connected plan and zone.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Zero-Resource Threat Interception:** Blocks malicious bots and automated exploits at Cloudflare's Global Anycast Edge before requests ever reach your origin server or consume PHP and MySQL resources.
@@ -387,13 +395,14 @@ Passwords alone are no longer enough to protect your business. Multi-Factor Auth
 - **QR Code Onboarding:** Renders client-side vector QR codes compatible with Google Authenticator, Microsoft Authenticator, 1Password, Authy, and Apple Keychain.
 - **Cryptographic Emergency Recovery Codes:** Generates single-use hashed backup recovery codes for account access if a user loses their phone.
 - **Brute-Force Protection:** Automatically locks user accounts after 5 consecutive incorrect TOTP code attempts.
+- **Privileged 2FA.** Enforcement considers effective WordPress capabilities, including administrators with custom roles.
 
 ---
 
 ## 18. WebAuthn Passwordless Biometric Login & Native Windows Hello Ceremony
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Imagine logging into your WordPress website the exact same way you unlock your smartphone: with your fingerprint, Face ID, or a Windows Hello PIN—with zero passwords to remember or type. WebAuthn allows you to register your computer or security key (like a YubiKey). When you visit your login page, you just tap "Sign in with Passkey", touch your sensor or enter your PIN, and you are logged in instantly. It is 100% immune to phishing.
+WebAuthn supports passkeys and security keys for phishing-resistant authentication on supported browsers and devices.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Complete Native WebAuthn Ceremony (`WebAuthnManager.php`):** Implements the official W3C WebAuthn Level 3 protocol directly inside WordPress core login lifecycle (`wp-login.php`).
@@ -403,13 +412,13 @@ Imagine logging into your WordPress website the exact same way you unlock your s
 
 ---
 
-## 19. Dedicated Notification Center & 68-Event Granular Alert Matrix
+## 19. Security Notifications and Event Controls
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When something important happens—like malware is detected, a new administrator is created, or an attack is blocked—you need to know right away. The Notification Center lets you choose exactly how you want to be notified: by Email, Slack, Discord, ClickUp, Asana, or custom webhooks. You have complete control over 68 distinct security alerts across 11 categories, so your inbox stays calm and noise-free.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Granular 68-Event Security Matrix (`NotificationDispatcher.php`, `NotificationsPage.tsx`):** Configurable Email + Webhook switches across 11 categories: Core Scans & Threats, Plugin Self-Defense, Supply-Chain & SBOM, Behavioral WAF & Traps, Cloudflare & WAF, Auth & 2FA Access, File Integrity Monitoring (FIM), Vulnerabilities & CVEs, Backups & Vault, DevSecOps & AI, and Executive Digests (`weekly_peace_of_mind_digest`).
+- **Configurable delivery.** The Notifications page exposes supported email and webhook events for scans, account security, firewall activity, backup and integrity workflows, and digests.
 - **Multi-Channel Dispatch Engine (`WebhookService.php`):** Native SSRF-validated support for transactional HTML + Schema.org JSON-LD Email (`wp_mail`), Slack Block Kit webhooks, Discord Embeds, ClickUp tasks, Asana tasks, and Generic JSON Webhooks (Zapier, Make, n8n).
 - **Asynchronous Non-Blocking Delivery & Setup Studio Parity:** Queues live event webhooks via WordPress cron (`webcareproscan_dispatch_webhook_queue`) with AES-256-GCM secret vaulting and Response DLP redaction so live visitor/checkout flows are never delayed.
 
@@ -441,7 +450,7 @@ When web developers build or fix a website, they often turn on a developer setti
 - **Automated Configuration Remediation (`RemediationManager::disable_wp_debug`):** Safely parses and updates `wp-config.php` via REST endpoint `/remediation/disable-wp-debug`.
 - **Atomic File Alteration with Syntax Tokenizer Validation:** Uses PHP's native `token_get_all()` parser to safely locate and update `WP_DEBUG`, `WP_DEBUG_LOG`, and `WP_DEBUG_DISPLAY` constants to `false` without syntax corruption.
 - **Pre-Remediation Vault Backup:** Captures an encrypted safety backup snapshot of `wp-config.php` into the WebCare Vault prior to modification.
-- **OPcache Invalidation:** Immediately calls `opcache_invalidate()` on `wp-config.php` to guarantee the changes take effect immediately across all PHP worker processes.
+- **OPcache refresh.** The configuration workflow invalidates cached PHP when the host supports it.
 
 ---
 
@@ -477,9 +486,9 @@ Model Context Protocol (MCP) is the cutting-edge standard that allows modern AI 
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Official MCP JSON-RPC 2.0 Compliance (`MCPAgentService.php`):** Implements an agentic server endpoint at `/wp-json/webcare-pro-security/v1/mcp` accepting JSON-RPC 2.0 tool discovery and execution requests.
-- **Full Tool Suite:** Exposes structured security tools: `webcare_get_security_posture`, `webcare_list_findings`, `webcare_trigger_scan`, `webcare_quarantine_file`, and `webcare_whitelist_finding`.
-- **Strict Read-Only Default Governance:** Defaults `mcp_permission_scope` to `'read_only'`, strictly forbidding mutating operations (quarantine, file edits, user changes) unless an administrator explicitly elevates permissions in settings.
-- **Sliding-Window Rate Limiting & Ring-Buffer Audit:** Per-token rate-limiter (30–300 req/min) and persistent 150-event ring-buffer execution log (`webcareproscan_mcp_audit_log`) recording tool calls, timestamps, client IPs, and durations.
+- **Registered tools.** The MCP service exposes security posture, findings, scan controls, and remediation functions subject to token scope and tool permissions.
+- **Read-only defaults.** The MCP permission scope restricts actions by default. Administrators explicitly authorize higher-impact operations, and registered tools enforce the effective scope.
+- **Token lifecycle and audit.** OAuth keeps pending registrations separate from approved clients. Token changes are serialized. The service applies rate limits and records a bounded activity history.
 
 ---
 
@@ -561,7 +570,7 @@ Sometimes a custom script that you or your developer wrote gets flagged by the s
 ## 31. Granular Rule-Scoped & Category-Scoped IP Allowlisting & In-Place Policy Management
 
 ### 👨‍🎓 Plain-English Overview (For Everyone & Non-Tech Users)
-When troubleshooting legitimate visitor or developer blocks in traditional security plugins, whitelisting an IP address turns off all firewall protection for that IP. If an exempted computer later gets infected with malware or an attacker hijacks that IP, they can launch SQL injection or file upload attacks with zero protection. WebCare Pro Security introduces the **Principle of Least Privilege** to IP allowlisting: when you allow an IP from the firewall incident logs, you can allow it *only* for the specific rule that blocked it (like XML-RPC or a REST API endpoint), or for a specific group of rules. All other 30+ enterprise security rules remain 100% active. You can also restrict the exemption strictly to a single URL path, set an automatic expiration schedule (such as 24 hours), and edit active policies in place anytime without re-creating them.
+Use a rule-scoped allowlist to correct a specific false positive. Review the matched rule and route first, then choose the smallest exception that lets the legitimate request complete.
 
 ### 🛠️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Zero-Trust Principle of Least Privilege:** Completely replaces blunt, binary IP bypasses with granular, multi-tiered exemption scopes evaluated at sub-millisecond speeds in memory (FirewallEngine.php):
@@ -573,7 +582,7 @@ When troubleshooting legitimate visitor or developer blocks in traditional secur
 - **Catalog-Driven Rule Name Resolution (get_firewall_rules_catalog()):** Maintains an authoritative catalog of 50+ enterprise inspection rules across 21 functional categories, resolving raw rule tokens (e.g. WAF-XMLRPC-DISABLED) into human-readable titles (e.g. XML-RPC Access Prohibited) with visual category badges across allowlist tables and audit logs.
 - **Interactive Manual Rule & Group Category Selectors (FirewallPage.tsx):** The manual allowlist builder features dedicated searchable dropdown selectors allowing administrators to pick individual rules or rule categories, configure paths, and assign TTL expirations directly.
 - **Interactive In-Place Policy Editors:** Dedicated edit modals allow instant in-place modification of active allowlist entries (adjusting rule scopes, categories, paths, TTLs, and notes) and banlist entries (adjusting ban duration and justification) without deleting or re-adding records.
-- **100% Forensic Audit Visibility:** Whitelisted requests that match inspection signatures are safely passed and logged with status 'bypassed' and tag 'Rule-Scoped Allowlist Exemption' into partitioned incident logs, preserving total forensic observability.
+- **Allowlist evidence.** The incident log can record a matching rule-scoped exemption. WAF evidence is redacted before storage or export.
 
 ---
 
@@ -584,7 +593,7 @@ Normally, WordPress plugins only run after WordPress loads its core files and co
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Zero-Dependency Standalone Runtime (`MicroWafCompiler.php`):** Compiles WAF rules to OPcache-shared static PHP arrays (`micro-waf-compiled.php`), intercepting malicious requests in PHP's early request lifecycle via `auto_prepend_file` before WordPress core boots or database connections initialize.
-- **Linux Fail2ban & CrowdSec Integration:** Automatically formats and appends early dropped requests to a standardized append-only syslog (`wp-content/uploads/webcare-pro-security/waf-logs/fail2ban.log`), enabling instant kernel/network-level blocking via Linux Fail2ban jails and CrowdSec parsers.
+- **Host integration.** The compiler can provide a local Fail2ban-compatible log for owner-managed host tooling. Verify log location, scope, and authentication before using it for enforcement.
 - **Automatic Environment Detection & Safe Installer:** Detects server environment (PHP-FPM `.user.ini` vs Apache/LiteSpeed `.htaccess`) and safely injects/uninstalls `auto_prepend_file` directives with delimited marker comments.
 - **Preload Micro-WAF Host Prepend Chaining:** Automatically detects pre-existing `auto_prepend_file` scripts (e.g. Wordfence or hosting runtime scripts) and chains execution so third-party tools are not clobbered or disabled.
 - **Fail-Safe Architecture:** Features emergency query bypass tokens (`webcare_waf_bypass`) and `WEBCARE_DISABLE_MICRO_WAF` constant support to prevent lockout scenarios.
@@ -634,10 +643,10 @@ Modern WordPress plugins are built using dozens of underlying code libraries (ca
 ## 36. 2026 AI Threat Defense, Prompt-Injection Guard & Decoy Ghost Route Traps
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-As hackers begin using automated AI bots to probe websites, they look for hidden weaknesses or try to trick AI chat features into revealing private passwords. We protect your site with clever "Decoy Traps": invisible links and fake web addresses that real human visitors never see. If an automated hacker bot tries to explore these fake doors, the trap snaps shut: the bot is immediately blocked and banned before it can touch any of your real content.
+Decoy routes can identify automated reconnaissance. A canary hit is recorded and can trigger a request-level response. Review the incident and the applicable enforcement policy.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Autonomous AI Pentest Bot & Decoy Canary Trap (`GhostRouteTrap.php`):** Injects invisible canary link tags into `wp_footer` and `login_footer` and provisions phantom REST honeypot routes (`/webcare-internal/v1/telemetry-debug`, `/webcare-core/v1/system-env`, `/webcare-admin/v1/database-dump`). Autonomous scrapers and aggressive vulnerability scanners accessing canaries are instantly intercepted with 403 Forbidden, tarpitted with artificial latency, blocked at client IP, and synchronized with Cloudflare Edge IP Lists.
+- **Ghost route canaries.** Decoy route requests can generate a reconnaissance incident and a request-level response. Automatic bans and edge synchronization follow the active site policy.
 - **Search Engine & Uptime Monitor Crawler Immunity:** Hardened with reverse-DNS crawler verification (`BotReconDefense::is_genuine_search_engine()`) so legitimate search engine bots (Googlebot, Bingbot, etc.) are never banned or pushed to Cloudflare Edge. Emitted `X-Robots-Tag: noindex, nofollow, noarchive` and virtual `robots.txt` disallow directives on canary routes.
 - **WordPress 7.0+ AI Client & Prompt-Injection Guard (`PromptInjectionGuard.php`):** Proactively inspects user comments and incoming prompt vectors destined for LLM tools against prompt override attacks, DAN jailbreak patterns, secret extraction attempts (`.env`, `DB_PASSWORD`), and invisible Unicode tag character smuggling (`\x{E0000}`–`\x{E007F}`). Comments with detected prompt injections default to WordPress moderation hold (`comment_approved = 0`) instead of breaking user experience.
 
@@ -688,7 +697,7 @@ Have you ever cleaned malware from a WordPress site, only for the exact same hac
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Automated Surveillance Enlistment (`ReinfectionWatchdog.php`):** Automatically registers quarantined or remediated threat files into high-frequency surveillance tracking (`webcareproscan_reinfection_watchdog` option) hooked into `webcareproscan_file_quarantined`.
 - **Hourly Automated Cron Verification:** Runs an hourly cron `webcareproscan_reinfection_hourly_check` continuously monitoring remediated paths across a 72-hour threat window, verifying whether deleted backdoors reappear or disinfected files undergo hash drift.
-- **Zero-Breakage Persistence Vault:** Quarantines resurrected files immediately into the secure vault without resorting to rigid directory permission freezes (`chmod 0555`), guaranteeing that legitimate media uploads and caching engines continue working smoothly.
+- **Quarantine on recurrence.** Configured reinfection monitoring can isolate eligible recurring findings in private quarantine storage.
 - **Interactive Watchdog Console:** Provides administrators with 1-click manual verification triggers, active watch lists, reinfection incident logs, and resolution management.
 
 ---
@@ -699,7 +708,7 @@ Have you ever cleaned malware from a WordPress site, only for the exact same hac
 Official plugins from WordPress.org can easily be checked against official copies. But what about custom-built themes, private client plugins, or paid premium extensions that aren't on WordPress.org? The "Time-Machine" Baseline Engine lets you take a snapshot of your custom code when you know it is clean. If someone later tampers with your theme or injects malicious code, you can view the exact differences side-by-side and restore your clean files with one click.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Bespoke Asset Baseline Archives (`LocalSnapshotManager.php`):** Captures compressed, read-only baseline snapshots (`.gz`) of custom client themes, bespoke plugins, and premium extensions stored in hardened directory `wp-content/uploads/webcare-pro-security/snapshots/` protected by `.htaccess` and `index.php`.
+- **Custom snapshots.** LocalSnapshotManager stores custom code baselines in a dedicated uploads subdirectory with deny files. Verify server-level HTTP denial for any snapshot path served by your web server.
 - **Visual Myers Diff Inspection:** Calculates side-by-side file comparisons with diff metrics (lines added/removed/modified) and content previews against verified snapshots to detect tampering, supply-chain adulteration, or unauthorized edits.
 - **1-Click Atomic Restoration:** Supports 1-click atomic restoration of modified or injected files back to clean baseline state using native WordPress filesystem abstractions with fallback handling.
 
@@ -759,16 +768,14 @@ With dozens of powerful security features, you want navigation to be effortless.
 
 ---
 
-## 46. Zero-Allocation Streaming Session Queue & Microsecond Disk Cursor
+## 46. Streaming File Queue and Resumable Deep Audit
 
-### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Many WordPress security plugins crash or slow down websites because they try to load lists of 50,000 files into your server's memory all at once. Our Zero-Allocation Streaming Queue stores the scanning list directly on disk in a private, protected session file. The scanner moves through the file in tiny, lightning-fast batches, using less than 2 megabytes of RAM regardless of how huge your website is.
+The scanner saves its work so larger audits can continue across requests.
 
-### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Ephemeral Stream Queue Storage (`ScanQueueManager.php`):** Eliminates massive PHP array memory allocations and MySQL `wp_options` transient bloat by streaming discovered files directly into private line-delimited session files (`wp-content/uploads/webcare-security-scanner/scan-sessions/{scan_id}/queue.txt`) protected by `.htaccess` and `index.php`.
-- **Instant Microsecond Batch Seeking:** Replaces expensive `unserialize()` and `array_splice()` operations with O(1) atomic `fseek()` cursor offsets and byte tracking, reducing batch retrieval latency from seconds to <5ms on 50,000+ file sites.
-- **Constant-Memory Recursive Directory Traversal:** Utilizes `RecursiveIteratorIterator` to pipe file paths directly to the disk stream writer callback without accumulating memory, maintaining flat ~2MB RAM consumption regardless of website size.
-- **Automated Ephemeral Cleanup:** Automatic lifecycle cleanup for completed or aborted scans and stale sessions older than 2 hours.
+- **Filesystem queue.** ScanQueueManager streams discovered paths into private session files and tracks progress with a disk cursor. Queues require verified private storage.
+- **Database and uploads.** DeepAuditCheckpoint saves the current stage, table cursor, or directory position. A browser request or the background worker can continue the audit. Findings are saved before the checkpoint advances.
+- **Resource limits.** The scanner reads large executable files in overlapping chunks. Audits can pause near resource limits, and diagnostics identify incomplete inspection, including oversized database values or tables that cannot be paginated safely.
+- **Scan history.** Scan completion and each engine’s coverage are reported separately. Completed or stale audit buffers are eligible for cleanup.
 
 ---
 
@@ -779,19 +786,19 @@ Web hosting companies run server-level antivirus tools (like Imunify360 or CPGua
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Dynamic Runtime Token Assembly:** Completely eliminated static decompressor and unpacker signatures (such as raw gzinflate/base64_decode pairings, static rot13 character maps, and hex escape patterns) that triggered aggressive false-positive quarantine by server-level security daemons like CPGuard, Imunify360, and ClamAV.
-- **Fault-Tolerant Engine Instantiation:** Hardened `HeuristicEngine` and `FileScanner` with file existence verification and defensive exception boundaries, guaranteeing that if any sub-detector is ever quarantined or blocked by third-party hosting tools, the scanner continues its audit gracefully without throwing a fatal 500 batch error.
+- **Scanner fault isolation.** FileScanner and its heuristic detectors use bounded reads and error boundaries. Review coverage diagnostics if part of the scan fails.
 
 ---
 
 ## 48. Data Privacy, Safety Policies & Clean Uninstall Lifecycle
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Your privacy is sacred. WebCare Pro Security runs 100% locally on your own server. It never sends your visitor data, files, or browsing habits to any outside servers or third parties. Furthermore, if you ever decide to uninstall the plugin, it completely cleans up after itself—removing all custom database tables, settings, and temporary files so your website remains completely clean and clutter-free.
+Strict Local Mode is the default. Core firewall and scanner analysis can run locally. Owners can opt into individual outbound services for verification, intelligence, alerts, or AI analysis.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Non-Destructive Operations:** All Auto-Cure, Quarantine, and Remediation operations create automated pre-action safety snapshots in the local backup vault before modifying files on disk.
 - **Zero Tracking or Telemetry:** The plugin does NOT track, collect, store, or sell any personal data, analytics, or browsing habits.
-- **100% On-Premise Execution:** Scans, heuristic checks, file integrity monitoring, brute-force defenses, 2FA generation, and firewall evaluation run 100% locally within your PHP environment.
+- **Outbound controls.** PrivacyGate applies channel permissions and records outbound decisions locally. Review each provider’s purpose and the data the integration can send in [readme.txt](readme.txt).
 - **Clean 6-Table Database Purge on Uninstall (`uninstall.php`):** When "Auto-Remove All Data on Uninstall" is active (default), deleting the plugin automatically drops all 6 custom database tables (`webcareproscan_scans`, `webcareproscan_scan_issues`, `webcareproscan_scan_files`, `webcareproscan_quarantine`, `webcareproscan_firewall_logs`, `webcareproscan_login_history`), purges user meta, clears transients, deletes options, removes crons, and purges upload storage folders.
 
 ---
@@ -803,8 +810,8 @@ Security tools must never be the reason your website crashes or shows "There has
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Top-Level Bootstrap Guard (`CrashGuard::shield_bootstrap()`):** Wraps all heavy plugin initialization, WAF hooks, and routing controllers inside an early defensive `try/catch (\Throwable $e)` envelope.
 - **Early Scoped Shutdown Interceptor (`CrashGuard::handle_fatal_shutdown()`):** Registers a shutdown handler before heavy includes load. Catches low-level fatal errors (`E_ERROR`, `E_PARSE`, `E_CORE_ERROR`, `E_COMPILE_ERROR`), verifies whether the offending file resides within the plugin directory (`str_starts_with`), and activates Safe Mode without crashing the host PHP execution pool.
-- **Sliding-Window Multi-Strike Circuit Breaker:** Employs a sliding-window strike limiter requiring 3 consecutive fatal crashes within a 5-minute (300-second) window before triggering safe deactivation, preventing transient server glitches from disabling security indefinitely.
-- **Micro-WAF Preload Shield:** Includes a standalone defensive `try/catch` guard directly inside compiled `auto_prepend_file` templates (`MicroWafCompiler.php`), guaranteeing early pre-WordPress inspection never aborts the request before core boots.
+- **Crash isolation.** Caught errors can trigger temporary Safe Mode after repeated failures. Fatal shutdown handling has its own escalation path.
+- **Preload recovery.** The generated pre-bootstrap script has error handling and falls back to normal WordPress processing when applicable.
 - **Zero-Friction 1-Click Recovery:** Sticky admin notice displays file, line, and timestamp incident forensics with 1-click incident clearing (`webcareproscan_reset_crashguard`) and safe deactivation routes.
 
 ---
@@ -822,16 +829,13 @@ Many WordPress hacks happen when an otherwise legitimate plugin you already use 
 
 ---
 
-## 51. Zero-SQL Partitioned WAF Incident Filesystem Engine
+## 51. Filesystem WAF Logs and Evidence Redaction
 
-### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Under high-volume bot attacks or brute-force scans, writing thousands of incident logs into your WordPress database can quickly slow down or crash your server. WebCare Pro Security includes a Zero-SQL Filesystem Logging Engine that writes blocked attacks into lightweight, daily compressed log files on your server. This gives you detailed forensic logs with zero database load.
+WAF incidents are stored in daily local log files. Review the firewall decision and enforcement outcome together when diagnosing a false positive.
 
-### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **High-Performance Filesystem Appending (`WafFileLogger.php`):** Blocked HTTP requests and WAF telemetry are streamed directly to partitioned daily JSON Lines logs (`wp-content/uploads/webcare-quarantine/waf-logs/waf-YYYY-MM-DD.json.gz` or `.log`) using atomic append operations (`LOCK_EX`).
-- **Zero Database Load Under Attack:** Deflects thousands of malicious probes, SQL injection fuzzers, and botnet scrapers without issuing single `INSERT` or `UPDATE` queries to MySQL/MariaDB.
-- **Fail2ban & CrowdSec Native Ingestion:** Generates standardized syslog-compatible records directly ingestible by host-level intrusion prevention engines (`fail2ban`, `crowdsec`, `auditd`).
-- **Automated Retention & Microsecond Retrieval:** Automatically purges logs beyond the administrator's configured retention window (default 30 days) and streams forensic views directly into the WAF Incident Logs UI.
+- **Filesystem storage.** WafFileLogger stores incident records under the configured WAF vault. Retention settings govern cleanup.
+- **Evidence redaction.** EvidenceRedactor removes query strings and sensitive values before cases are written, viewed, or exported. The AI service applies redaction before optional provider dispatch.
+- **Enforcement status.** Logs distinguish request blocks, challenges and rate limits, temporary IP bans, and Cloudflare sync outcomes. An active edge snapshot does not establish when a particular incident was enforced.
 
 ---
 
@@ -908,7 +912,7 @@ Managing blocked and trusted IP addresses is no longer done through messy, error
 When someone or something gets locked out of your website, you need to know why. The Active Lockouts Hub shows exactly who was banned, which specific rule caught them (like an SQL injection attempt or login brute force), and how much time remains on their ban. You can even click on any locked IP to see the exact malicious requests and payloads they sent before being blocked.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Deep Forensic Attribution (`FirewallEngine.php`):** Clearly distinguishes between automated WAF rule bans (e.g. Forbidden Honeypot Username Trap, SQL Injection Shield, Rate Limiter) and manual administrative blocks (`Custom block by {admin_user}: {reason}`).
+- **Forensic attribution.** Review the originating rule and distinguish automated enforcement, login cooldowns, and manual blocks.
 - **Authoritative Incident Tracking (`WEBCARE-XXXXXXXX`):** Every active lockout card displays its cryptographic Incident ID with 1-click clipboard copy and precise ban timestamps (`blocked_at`, `ban_ago`, `duration`, `expires_at`, `time_remaining`).
 - **Expandable Recent Attack History Drawer:** Interactive accordion on each locked IP reveals its last 1–3 intercepted incidents (incident ID, timestamp, WAF category, attack description, request URI, HTTP method, and captured payload snippet).
 - **In-Modal Manual Block Creator & Live Filtering:** Expandable administrative block form directly inside the modal with customizable ban durations (Permanent, 1 Hour, 6 Hours, 24 Hours, 7 Days, 30 Days, 1 Year) and instant live search across IPs, Incident IDs, and violation reasons.
@@ -918,7 +922,7 @@ When someone or something gets locked out of your website, you need to know why.
 ## 58. Welcome Guide & Deep Feature Educational Hub
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Getting started with enterprise website security shouldn't require reading hundreds of pages of documentation. The Welcome Guide pops up directly in the dashboard to walk you through the essential protection steps, explains how your privacy is protected with zero external data sharing, and links directly to in-depth technical guides and direct consultations with senior security engineer Mir Alamin.
+The Welcome Guide explains local protection, privacy settings, and common setup tasks.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **In-Console Welcome Wizard (`WelcomeModal.tsx`):** Modern setup modal guiding administrators through on-premise storage verifications, zero-telemetry architecture, and recommended baseline hardening toggles.
@@ -963,7 +967,7 @@ When someone fails to log in, you need to know why: did a legitimate customer ju
 ## 61. Authoritative Search Crawler CIDR Fallback & Automated False-Positive Ban Pruning
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Search engines like Google and Bing constantly crawl your website to keep your SEO rankings updated. Some web hosts or cloud firewalls block reverse-DNS lookups, which can cause security plugins to mistake Googlebot for a fake bot and accidentally ban it. WebCare Pro Security embeds official network IP ranges for Google and Bing directly into the plugin. Even if reverse DNS lookups fail, legitimate search engine crawlers are never banned, and if a crawler was mistakenly restricted earlier, the system automatically detects it and forgives the ban instantly.
+Crawler verification can use official ranges when available. Check the reported verification and edge status when troubleshooting crawler access.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Authoritative Subnet Range Ingestion (`BotReconDefense.php`):** Embedded official Googlebot (`66.249.64.0/19`, `64.233.160.0/19`, `72.14.192.0/18`, `209.85.128.0/17`, `2001:4860::/32`) and Bingbot IPv4/IPv6 CIDR ranges directly into memory.
@@ -1080,7 +1084,7 @@ Server-Side Request Forgery (SSRF) occurs when a vulnerable plugin makes an outb
 As WordPress sites adopt AI tools, chat agents, and autonomous assistants, many third-party plugins store sensitive OpenAI, Anthropic, or Gemini API keys in plaintext in the database or register public API routes without proper permission checks. WebCare Pro Security automatically discovers AI/MCP connectors, flags exposed routes missing authentication, and migrates plaintext API credentials into military-grade AES-256-GCM authenticated encrypted storage with 1 click.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Third-Party AI & MCP Discovery (`AiAgentInventoryScanner.php`):** Scans active plugins, database option keys (`wp_options`), and registered REST namespaces for autonomous agents, LLM integrations, and MCP tools.
+- **Site surface inventory.** SiteSurfaceGraphBuilder records applicable active plugins and available REST routes for local diagnostics.
 - **Exposed Route Verification:** Audits REST route declarations across AI namespaces to identify exposed endpoints missing authorization callbacks (`permission_callback`).
 - **Automated Plaintext Key Migration (`SecretVault.php`):** Scans for plaintext LLM secrets (`openai`, `anthropic`, `gemini`, `mcp`) and encrypts them via AES-256-GCM AEAD encryption into secure `webcare_gcm:<base64>` envelopes.
 
@@ -1109,7 +1113,7 @@ Setting up an enterprise security plugin shouldn't feel overwhelming. Setup Stud
 - **Multi-Mode Onboarding (`SetupWizard.tsx`, `build/wizard.js`):** Independent single-page React onboarding studio offering **60s Calm (3 steps)**, **Express (6 steps)**, and **Pro (14 steps)** with URL-synced navigation and Blueprint import/export.
 - **Server Gate & Telemetry Readiness (`Step02RuntimeTelemetry.tsx`):** Verifies PHP 8.3+, WordPress 7.0+, SAPI, memory headroom, execution limits, and critical PHP extensions (`curl`, `openssl`, `zip`, `zlib`, `mbstring`, `json`, `sodium`, `opcache`).
 - **Instant Canonical Zero-Lockout Whitelist Sync (`Step03ZeroLockoutWhitelist.tsx`, `SystemController::save_wizard_settings()`):** Toggling `Whitelist My Current IP` or adding custom IPv4/IPv6 CIDR blocks immediately persists via `POST /wizard/save` directly into canonical `SettingsManager` (`waf_whitelisted_ips`) and `FirewallEngine` metadata (`webcareproscan_waf_whitelisted_ips_meta`) so entries appear immediately in Firewall Rules.
-- **Live Stack Auto-Detection (`CompiledStackManifest`):** Auto-detects active E-Commerce, LMS, Community Forums, and Affiliate plugins (AffiliateWP, SliceWP, Solid Affiliate, Easy Affiliate, Ultimate Affiliate Pro, YITH) alongside canonical 68-event Notification Center mapping and dual-mode policy (`wp-content/webcare-policy.php` + `wp webcare` WP-CLI).
+- **Stack detection and notifications.** The compiled manifest identifies recognized commerce, membership, community, and affiliate integrations. Setup Studio also exposes available notification and policy settings.
 
 ---
 
@@ -1119,7 +1123,7 @@ Setting up an enterprise security plugin shouldn't feel overwhelming. Setup Stud
 Connecting your website to Cloudflare's free edge network stops malicious bots and massive DDoS attacks before they ever reach your web server. However, generating API tokens and finding 32-character Zone IDs inside Cloudflare's dashboard can be confusing. WebCare Pro Security makes this completely effortless: one click opens Cloudflare with all the required security permissions pre-selected. Once you paste your token, the plugin instantly contacts Cloudflare to discover your website's Zone ID automatically—no copy-pasting cryptic IDs required.
 
 ### 🛠️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **1-Click Pre-Configured Token Generator (CloudflareEdgeTab.tsx):** Provides a direct deep-link to Cloudflare's API Token creation screen with pre-filled parameter permissions (Zone:Read, Zone WAF:Edit, Firewall Services:Edit, Analytics:Read, and Cache Purge), eliminating permission misconfiguration and 403 API rejections.
+- **Cloudflare setup.** The Setup Studio accepts a scoped API token and a zone configuration. Review the token permissions required by the actions you enable.
 - **Automated Zone ID Resolution (ScannerRoutes.php):** Implements an automated discovery endpoint (/webcare-pro-security/v1/cloudflare/detect-zone) that queries https://api.cloudflare.com/client/v4/zones using the provided bearer token, matches the current WordPress domain name against available Cloudflare zones, and automatically populates the Zone ID field in real time.
 - **Live Proxy Telemetry Verification:** Continuously inspects inbound HTTP headers (HTTP_CF_RAY, HTTP_CF_CONNECTING_IP) to provide real-time status pills indicating whether edge proxying is active and protecting the origin server, or running in local on-premise fallback mode.
 
@@ -1244,21 +1248,21 @@ Modern WordPress (7.0+) uses the "Interactivity API" and "Block Bindings" to pow
 ## 82. 2026 AI Threat Defense: Database Canary Honey-Tokens & Ghost Admin User Tripwire
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-A "honey-token" is a digital tripwire designed to catch intruders red-handed. WebCare Pro Security provisions a dormant, invisible "Ghost Administrator" user (`webcare_canary_admin`) in your database with an impossible cryptographic password. This user is completely hidden from your everyday WordPress user lists so it never causes confusion. It also plants fake "honey-options" in your database pretending to be private AWS and Stripe API keys. Since legitimate visitors and admins will never touch these decoy accounts and options, any attempt to log in as the canary admin or query a honey-option can only come from an attacker who stole your database. The moment a tripwire is touched, the intruder's IP is banned immediately and you receive a high-priority alert.
+Canary accounts and decoy options help surface suspicious activity. A hit records an incident. The shared ban policy determines whether an IP-wide action is eligible.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Ghost Admin Canary User Tripwire (`HoneyTokenEngine.php`):** Automatically provisions and arms a dormant `webcare_canary_admin` user inside `wp_users` with a cryptographically impossible password hash and `_webcareproscan_is_canary` meta tag. Hooks into `authenticate` at priority 1 to intercept any brute-force, credential-stuffing, or leaked database dump reuse attempt, immediately logging a critical breach and auto-banning the offender IP.
+- **Ghost admin canary.** HoneyTokenEngine can detect authentication attempts involving a decoy user and record a security incident.
 - **Hidden Security Canary Architecture:** Filters `pre_user_query` on `wp-admin/users.php` to conceal the tripwire canary user from everyday administrative screens, avoiding confusion while keeping it armed and exposed to SQL injectors and automated scrapers.
-- **Database Honey Options Sentinel:** Plants decoy API credentials in `wp_options` (`_webcareproscan_canary_aws_secret`, `_webcareproscan_canary_stripe_secret`, `_webcareproscan_canary_vault_backup`). Intercepts `pre_option_*` queries to catch unauthorized read attempts from compromised plugins or arbitrary SQL execution, triggering instant out-of-band alerts via `NotificationDispatcher` (`db_canary_tripwire_breach`) and immediate IP isolation.
+- **Honey options.** Decoy option reads can generate a security alert. The shared enforcement policy governs any IP-wide action.
 - **Reseed & Health Management Endpoint (`ScannerRoutes.php`):** Dedicated REST route `/behavioral/honeytoken/reseed-db-canaries` allowing administrators to programmatically verify and re-seed database canaries.
-- **Administrator & Local Gateway Immunity:** Enhanced `trigger_trap()`, `ban_bot_ip()`, and `FirewallEngine::add_blocked_ip()` to guarantee that authenticated administrators actively browsing `wp-admin` and local Docker/container bridge gateways (172.17.x.x, 172.18.x.x, 10.0.2.x) can never be trapped or blocked by self-seeding routines.
+- **Operational policy.** Eligible administrator and origin traffic receives scoped protections under the request context and automatic-ban admission rules.
 
 ---
 
 ## 83. Context-Adaptive Firewall (CAF 2.0) & Dynamic Ecosystem Gating
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Traditional security firewalls inspect every request against hundreds of rules for software you don't even use. If your website is a simple blog, why should your server spend CPU power checking for WooCommerce shopping cart attacks? The Context-Adaptive Firewall (CAF 2.0) fingerprints your exact WordPress setup. If you don't have WooCommerce, e-commerce rules are completely put to sleep. If you don't use page builders like Elementor or Divi, those checks are skipped. Legitimate shoppers checking out on e-commerce stores and administrators saving pages experience blazing-fast speeds with zero false alarms.
+The context-adaptive firewall uses the detected site profile and request route to select relevant evaluators. Less reliance on generic browser and bot signals reduces friction on supported workflows.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Ecosystem Fingerprinting & O(1) Static Query Helpers (`AdaptiveFirewallAdvisor.php`):** Expanded stack fingerprinting to tag commerce (WooCommerce, EDD, SureCart, FluentCart, GiveWP, WP EasyCart), LMS/membership (LearnDash, MemberPress, LifterLMS, Simple Membership, Ultimate Member), forms, and page builders (Elementor, Divi, Bricks, Beaver Builder, WPBakery). Introduced static cached O(1) runtime helpers (`has_ecosystem()`, `is_plugin_slug_active()`, `get_active_profile_rules()`) to eliminate repeated option lookups.
@@ -1269,17 +1273,14 @@ Traditional security firewalls inspect every request against hundreds of rules f
 
 ---
 
-## 84. ThreatScore First-Hit Critical Exploit Hard Banning & Instant Zero-Latency Cloudflare Edge Offload
+## 84. Progressive Enforcement and Cloudflare Synchronization
 
-### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-When an automated hacker scanner hits your website with an undeniable, dangerous attack—such as SQL injection, PHP code injection, or directory traversal—giving them 20 "strikes" before banning them gives them too many chances to find a vulnerability. WebCare Pro Security's ThreatScore system recognizes deterministic exploits instantly: hit #1 triggers an immediate 24-hour hard ban. Better yet, the ban is pushed straight to Cloudflare's global edge network in the background after sending the attacker a 403 Forbidden response. The attacker is blocked globally before they can make a second attempt, without slowing down your server for a single millisecond.
+The firewall can block a confirmed exploit on its first request. An automatic ban is a separate decision that applies to later requests from that address.
 
-### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Deterministic Exploit First-Hit Banning (`FirewallEngine.php` & `ThreatScoreTracker.php`):** Introduced `WEIGHT_CRITICAL_EXPLOIT` (85.0 points) in `ThreatScoreTracker` and re-calibrated `handle_rule_violation()` so deterministic exploits (SQL Injection, PHP Code Injection, Execution Armor, Path Traversal, Cross-Site Scripting, Malicious File Upload, Virtual Patches, AI Prompt Injection) trigger an immediate hard ban (24h) and Cloudflare edge push on hit #1 instead of requiring cumulative violations.
-- **Zero-Latency Post-Response Edge Push (`CloudflareIpListSynchronizer.php`):** Added `flush_immediate_shutdown_bans()` via `register_shutdown_function()` leveraging `fastcgi_finish_request()` and `litespeed_finish_request()` to immediately flush HTTP 403 responses to attackers (0ms visitor latency) while pushing attacker IPs directly to Cloudflare Edge in the background.
-- **Adaptive Burst Throttling & Swarm Subnet Aggregation:** Introduced a 10-second burst limiter (`webcareproscan_cf_instant_burst`) that handles up to 5 instant bans immediately and seamlessly diverts high-velocity botnet swarms (>5 bans/10s) into the background batch queue for /24 IPv4 and /64 IPv6 subnet aggregation.
-- **Bi-Directional Cloudflare Unban Synchronization:** Implemented `unban_ip_immediately($ip)` wired directly into `FirewallEngine::remove_blocked_ip($ip)`, ensuring that unbanning an IP locally in WordPress simultaneously purges matching Zone IP Access Rules and Account Custom IP List items on Cloudflare Edge.
-- **Active Edge Ban Ledger & Auto-Pruning:** Maintained lightweight ledger `webcareproscan_cf_active_edge_bans` tracking active edge items and their `expires_at` timestamps, with automated 5-minute cron pruning of expired temporary bans from Cloudflare Edge.
+- **Automatic ban admission.** AutomaticBanPolicy requires three distinct confirmed requests within 15 minutes on eligible sites. The maximum automatic ban is one hour. Commerce and membership site profiles use scoped enforcement, and unverified proxy identities are excluded from automatic IP bans.
+- **Scoped challenges.** Eligible interactive browser requests can receive a WebCrypto challenge. Read-only favicon GET requests can load without an HTML challenge. API-native responses are used where applicable.
+- **Edge synchronization.** When enabled, eligible IP bans are queued for Cloudflare. Confirmed edge enforcement appears as CF Ban on the latest applicable recorded hit. Cloudflare evaluates visitors before WordPress can verify their sessions.
+- **Administrator controls.** Review temporary local enforcement and pending or active edge changes in the firewall UI. Unban actions can queue removal at the edge.
 
 ---
 
@@ -1333,12 +1334,12 @@ One of the most frustrating WordPress infections is the "hidden redirect hack"�
 ## 89. Next-Gen Cryptographic Self-Defense & In-Memory Integrity Verification
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-How do you know that your security plugin itself hasn't been modified or disabled by malware? WebCare Pro Security includes built-in Cryptographic Self-Defense. The plugin maintains a cryptographically verified manifest of all tracked production files (292+ manifest entries) that make up its package. In real time, the plugin inspects its own files: if any file is missing, altered, or if a hacker drops an unknown rogue file into the plugin's folder, the scanner detects it instantly and alerts you with a 1-click self-repair option to keep your security 100% pristine.
+The plugin compares packaged files against its bundled integrity manifest. Review missing or changed package members before opening a repair workflow.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Cryptographic Baseline Manifest (`includes/System/plugin-manifest.json`):** Tracks exact SHA-256 cryptographic hashes for all tracked production plugin files compiled during packaging (`npm run package`), excluding development files and git caches.
 - **In-Memory Integrity Audit (`PluginSelfDefense.php`):** Computes real-time SHA-256 hashes of plugin files on disk and compares them against the embedded manifest. Detects modified files (`modified_files`), deleted components (`missing_files`), and untracked rogue files (`untracked_files`) dropped into the plugin tree.
-- **Zero-False-Positive Architecture:** Strictly ignores runtime cache directories and localized assets, achieving verified 100% pristine baseline audits (`status => 'pristine'`, `has_issues => false`).
+- **Manifest coverage.** The manifest tracks packaged files. Development files and generated runtime storage are outside that comparison.
 - **Interactive Self-Defense Badge:** Surfaces live self-defense integrity status directly in the Cyber Command Center and Settings header, providing instant visibility into plugin health and tamper resistance.
 
 ---
@@ -1346,12 +1347,12 @@ How do you know that your security plugin itself hasn't been modified or disable
 ## 90. Cloudflare Edge WAF "4 + 1" Smart Consolidation & Autonomous Auto-Sync System
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Cloudflare's Free Plan allows a maximum of 5 Custom Firewall Rules. If a security plugin uses all 5 rules, you can't create any custom rules of your own (like whitelisting your office IP or blocking specific countries). The WebCare Pro "4 + 1" Smart Cloudflare Engine consolidates enterprise edge protection into exactly 4 Master Rules, leaving 1 rule slot 100% free and permanently reserved for you. Even better, these rules update automatically in the background whenever you activate or deactivate plugins, and automatically escalate edge challenges if your website comes under a heavy brute-force or bot attack.
+The Cloudflare integration consolidates managed rules to conserve zone capacity. Check your plan, existing rules, and current service quotas before deploying.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Guaranteed 1 Free Slot for Site Owner (20% Quota Preservation):**
+- **Managed rule budget.**
   * Strictly caps WebCare-managed rules to `MAX_WEBCARE_SLOTS = 4` in `CloudflareSlotOptimizer.php`.
-  * Dynamically calculates remaining slot budget via `min(4, max(0, 5 - count(user_rules)))`, ensuring user-defined dashboard rules are never overwritten or deleted.
+  * The optimizer uses the number of existing user rules to limit how many plugin-managed rules it can place.
 - **The 4 Unified Master Compound Rules:**
   1. **Rule 1 (Action: BLOCK) — Zero-Day Perimeter, Malicious Sinks & Threat List:** Drops script execution in `uploads/` and `upgrade/` (`.php`, `.phtml`, `.phar`, `.sh`), sensitive file probes (`wp-config.php`, `.env`, `.git`, `.htpasswd`, `debug.log`, backups), hostile HTTP methods (`TRACE`, `TRACK`, `DEBUG`), and Cloudflare Account IP Blocklist (`$webcare_threat_blocklist`), while routing `/xmlrpc.php` to the origin server so Jetpack's verified Automattic Smart Pass and local WAF defenses can inspect requests dynamically.
   2. **Rule 2 (Action: BLOCK) — StackGuard Inactive Plugin Lockdown & Stack-Scoped CVE Virtual Patches:** Automatically extracts deactivated plugins from `StackSnapshot->inactive_plugins` and drops bot probes targeting dormant directories (`starts_with(http.request.uri.path, "/wp-content/plugins/{slug}/")`), plus compiles high-priority CVE virtual patches with AST byte-budget truncation (<4,000 bytes).
@@ -1377,9 +1378,9 @@ Modern cyber threats in 2026 don't just rely on basic password guessing. Attacke
 - **Smart Rule #49 (Authentication Array Type-Confusion Trap):** Detects and aborts non-scalar array submissions (`user_login[]=admin`, `pwd[]=`, `rp_key[]=`, `key[]=`) targeting authentication and password-reset endpoints (`wp-login.php`, `action=rp`, `action=resetpass`, `/my-account`). Gated to non-administrative sessions to prevent PHP 8+ `TypeError` fatals and loose comparison auth bypasses without interfering with benign builder or translation arrays.
 - **Smart Rule #50 (Unauthenticated Shortcode & Callable Render Gadget Trap):** Intercepts unauthenticated calls to `admin-ajax.php` and REST endpoints passing `action=parse-media-shortcode` or serialized/JSON callable arrays (`["System", "exec"]`, `render_callback`) targeting known RCE gadget chains in third-party builders and plugins.
 - **Smart Rule #51 (WordPress 7.0+ Interactivity API & Block Bindings Shield):** Protects WordPress 6.5–7.0+ Interactivity API directives (`data-wp-init`, `data-wp-watch`, `data-wp-on--*`) against prototype pollution (`__proto__`, `constructor.prototype`), and uses `BlockDirectiveSanitizer.php` to intercept unauthorized block bindings targeting sensitive meta keys (`_application_passwords`, `wp_capabilities`, `_wc_stripe`, `_paypal`).
-- **Smart Rule #52 (Forged Payment Gateway Webhook Trap):** Deep packet inspection on incoming webhooks presenting `Stripe-Signature` or `PayPal-Transmission-Sig` headers from unauthenticated public IPs outside official gateway CIDRs and ASNs, immediately blocking and banning forged payment signals.
-- **Smart Rule #53 (Sensitive Log, `.env.*` & Byte-Range Exfiltration Instant Ban):** Catches unauthorized requests targeting `/wc-logs/`, `php_errorlog`, `.env.*`, `.svn/wc.db`, `auth.json`, and `Range: bytes=` partial exfiltration probes, escalating culprits directly to an instant 1st-hit 24h local and Cloudflare ban.
-- **Smart Rule #54 (Gzipped `.svgz` In-Memory Decompression & Polyglot Upload Trap):** Transparently decompresses `.svgz` streams in memory using `gzdecode()` on `\x1f\x8b` gzip signatures prior to SVG sanitization, escalating malicious polyglot, webshell, and executable uploads to immediate 24h bans.
+- **Payment callback handling.** The firewall recognizes supported callback routes and leaves native signature verification and payment state transitions to the gateway integration.
+- **Sensitive file and log protection.** Confirmed sensitive-file or log probes can be blocked at request time. Automatic bans are subject to the shared admission policy.
+- **Compressed SVG upload inspection.** The upload check uses bounded decompression and inspects suspicious SVG content. Raster image embeds permitted by the policy are handled separately from active content.
 
 ---
 
@@ -1390,21 +1391,21 @@ Running security on a busy online store is very different from securing a person
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Asynchronous Webhook Customer IP Extraction (`handle_woo_payment_failure()` & `DistributedVelocityShield`):** Resolves the authentic shopper's IP address directly from `$order->get_customer_ip_address()` when payment gateways (Stripe, PayPal, WooPayments, Klarna, Mollie, 3DS) report failed orders asynchronously, strictly safeguarding payment gateway servers from carding lockouts.
-- **Checkout Failure Velocity Deduplication:** Introduced per-request static memoization in `DistributedVelocityShield::record_checkout_failure()` and removed duplicate cross-calls from `FirewallEngine`, guaranteeing declined cards are counted exactly once toward velocity limits instead of 2x–4x double-counting.
+- **Checkout failure deduplication.** The velocity tracker deduplicates supported payment failures to reduce double counting.
 - **WooCommerce Block Checkout & Store API Protection:** Enforces Carding Lockout (Rule #38) on `/wc/store/v1/checkout`, Coupon Lockout (Rule #39) on `/wc/store/v1/cart/apply-coupon`, and Catalog Scraping Defense (Rule #42) on `/wc/store/v1/products` prior to safe route allowlisting, including sub-request inspection for `/wc/store/v1/batch`.
-- **Order Notes & Complex Passwords False-Positive Elimination:** Refactored `evaluate_rules()` XSS matching to require HTML tag context and JavaScript assignment markers, eliminating false alarms on benign checkout notes (e.g. "leave package on back porch") and masked sensitive password fields from payload regex checks.
+- **Checkout input handling.** Signatures consider context in checkout notes and other fields. Sensitive values are redacted from the recorded evidence.
 - **Tuned Coupon Velocity Shield with Cart Session Leniency:** Raised default failed coupon attempts from 5 to 8 in `SettingsManager.php`, granting shoppers with verified active cart cookies/sessions an additional 4 attempts (up to 12 attempts) before enforcing a 15-minute coupon lockout.
 
 ---
 
-## 93. Production Telemetry Intelligence & Zero-False-Positive Refinements
+## 93. False-Positive Triage and Route Compatibility
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Real-world production environments introduce edge cases: modern smartphones and browsers automatically probe for web integration files (like Google First-Party Sets and Apple App Associations), speed testing tools (like WebPageTest and Google Lighthouse) run automated mobile tests in rapid bursts, and WordPress administrative check tools (Plugin Check) spin up temporary testing sandboxes. Based on real-world log telemetry across high-traffic production websites, WebCare Pro Security incorporates intelligent exemptions for standard browser integration paths, protects synthetic speed audit tools from 404 lockouts, routes Jetpack XML-RPC requests cleanly, and immunizes test runners from false privilege alerts.
+Use WAF Logs to identify which rule acted on a legitimate workflow. Confirm the request method, route, response, and repeatability before changing enforcement. Browser headers may be absent in legitimate clients, and discovery assets cannot run a browser challenge.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **RFC 8615 Standard Well-Known Path Exemption (`track_404_request()`):** Automatically immunizes standard `/.well-known/*` paths (First-Party Sets `/.well-known/related-website-set.json`, Web App manifests `/.well-known/assetlinks.json`, `/.well-known/apple-app-site-association`, ACME challenges `/.well-known/acme-challenge/`, `security.txt`) from 404 scanner attack counters, ensuring standard OS/browser integration queries never trigger lockouts.
-- **Synthetic Performance Audit Runner Immunity (`BotReconDefense::is_synthetic_performance_tool()`):** Identifies read-only synthetic audit user-agents (`PTST/`, `WebPageTest`, `Chrome-Lighthouse`, `Google-PageSpeed`, `PageSpeed`, `GTmetrix`, `SpeedCurve`, `PingdomTMS`) on `GET`/`HEAD` requests and exempts them from 404 rate-limiting during automated site diagnostics.
+- **Discovery resources.** Standard well-known paths and static assets are evaluated in context before counting 404 reconnaissance. Suspicious probes can still contribute to the counter.
+- **Performance audits.** Recognized read-only synthetic tools can receive a higher 404 threshold on low-risk requests. Their User-Agent alone does not exempt sensitive probes.
 - **Cloudflare Edge Rule 1 & Jetpack Smart Pass Integration:** Stripped `/xmlrpc.php` from Cloudflare Edge Rule 1 Wirefilter, routing XML-RPC traffic to the origin server where the Automattic Jetpack Smart Pass (`is_verified_jetpack_request()`) validates authentic synchronization from official Automattic CIDR subnets (`192.0.64.0/18`, `198.181.116.0/22`) while blocking unauthorized attacker probes.
 - **Plugin Check (PCP) Test Harness & Sandbox Immunity:** Added dynamic sandbox table prefix exemptions (`_pc_`), caller stack inspection (`Plugin_Check`, `Runtime_Environment`, `Amend_DB_Base_Prefix`), and immediate referer/action fast-paths across all 4 Runtime RASP hooks (`rasp_guard_critical_options`, `rasp_guard_user_role_assignment`, `rasp_guard_user_registration`, `rasp_guard_user_metadata_injection`), preventing test runners in wp-admin from triggering privilege violation logs.
 
@@ -1476,16 +1477,11 @@ When a WordPress core file or popular plugin file is modified by malware, you ne
 
 ---
 
-## 99. Multisite Subsite Table Isolation & Fail-Closed Sandbox Detection (PCP Hardening)
+## 99. Single-Site Support and Plugin Check Isolation
 
-### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-WordPress Multisite networks run multiple websites from a single installation, with each site having its own database tables (like `wp_2_options`, `wp_3_options`). Additionally, compliance tools like WordPress Plugin Check (PCP) create temporary "sandbox" databases during testing. WebCare Pro's sandbox detector enforces strict table isolation: it verifies that test sandboxes only affect temporary test tables and never touch your live subsite data, and ensures normal Multisite subsite actions (like changing a site title) are never mistaken for test sandboxes.
+The plugin supports single-site WordPress 7.0+ with PHP 8.3+. WordPress Multisite activation and runtime are blocked by the main plugin entry file.
 
-### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Strict Table Isolation Verification (`FirewallEngine.php`):** Requires `$wpdb->base_prefix` to strictly equal `$orig_prefix . 'pc_'`, and verifies that `$wpdb->users` and `$wpdb->usermeta` match the exact isolated sandbox namespace (`wp_pc_users` / `wp_pc_usermeta`).
-- **Multisite Options Alignment & Fail-Closed Blog ID Validation:** Dynamically calculates expected subsite sandbox prefixes (`$expected_sandbox_site_prefix = ($is_ms && $blog_id > 1) ? $expected_sandbox_base . $blog_id . '_' : $expected_sandbox_base`) and verifies that `$wpdb->prefix` and `$wpdb->options` strictly match the isolated namespace while physically diverging from live production options.
-- **Fail-Closed Multisite Blog ID Validation:** Strictly requires `$wpdb->blogid` on multisite installations to be a valid positive integer or decimal digit string (`ctype_digit()`), rejecting missing, zero, negative, or corrupted blog IDs.
-- **Multisite Subsite Immunity in Hook Strippers (`Plugin.php`):** Ensures normal subsite option changes (e.g. updating `blogname` or `blogdescription` on `wp_2_`) are never stripped, restricting hook detachment exclusively to genuine Plugin Check sandbox or install routines.
+Plugin Check is part of the local release gate for the supported single-site environment. Its sandbox helpers verify synthetic test context before cooperating with isolated checks.
 
 ---
 
@@ -1508,11 +1504,11 @@ Every server is configured differently. Some shared hosting plans have strict me
 ## 101. Origin Resource Shield & Universal Cloud/VPS Architecture-Agnostic Edge Offload
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-When a massive bot swarm or hacker probe hits your website, processing thousands of malicious requests inside PHP and MySQL can exhaust your server's memory and CPU, causing slow load times or 503 errors for legitimate customers. The Origin Resource Shield connects your website to Cloudflare's free edge network. Threats are stopped and banned at Cloudflare's global edge servers before they ever reach your hosting server—protecting Cloud VPS, dedicated bare-metal, Docker containers, and managed WordPress hosts alike.
+Optional Cloudflare edge enforcement can reduce requests reaching the origin. The result depends on the configured rules, active zone, and workload.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Architecture-Agnostic Origin Shield:** Eliminates hosting-specific terminology in favor of universal edge offloading metrics applicable to Cloud VPS (DigitalOcean, Linode, AWS EC2, Hetzner), bare-metal servers, containerized Docker/Kubernetes environments, and managed WordPress hosts.
-- **PHP-FPM & MySQL Contention Relief:** Offloads IP bans directly to Cloudflare Edge Access Rules via post-response shutdown hooks (`fastcgi_finish_request()`), ensuring origin PHP-FPM workers and MySQL connection pools are preserved for legitimate visitor traffic.
+- **Asynchronous edge work.** Eligible IP actions queue for Cloudflare when synchronization is enabled. Visitor requests do not wait on API delivery.
 - **Automated Origin Survival Mode:** Automatically engages during distributed layer-7 surges and credential stuffing swarms, escalating edge challenge rules to absorb traffic spikes before server resource thresholds are breached.
 - **Live Connection Telemetry:** Validates edge connectivity against Cloudflare's Zone API, displaying verified zone indicators and real-time proxy status pills.
 

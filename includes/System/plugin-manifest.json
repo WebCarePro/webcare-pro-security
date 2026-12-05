@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-05T21:08:37.681Z",
+  "generated_at": "2026-12-05T23:52:06.412Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -1224,8 +1224,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "7b67c9c6ea86a462a4bda3197dbecd5dfc4e00c89069f045e343f654ec28d758",
-      "size": 17945
+      "sha256": "d605676d4e90b46bd8bb03cb437204f4158992101d6685365795b23e166f29fd",
+      "size": 19220
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",
