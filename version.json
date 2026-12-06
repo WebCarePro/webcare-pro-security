@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-06",
+  "released_at": "2026-12-07",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.3 - 2026-12-06\n- Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.\n- Refresh the release documentation for progressive enforcement, compatibility, private evidence, and resumable scans."
+    "changelog": "v:0.0.3 - 2026-12-07\n- Reduce scanner alerts on visible map, booking, and checkout embeds by reading each iframe's source, dimensions, and inline style. Report the line of a hidden external frame even when a visible frame appears first.\n- Count each crawler request once across firewall checks and keep rate limits working when APCu is disabled. A crawler with a ten-request allowance can use all ten.\n- Use the dated changelog entry for the release metadata and updater summary when packaging."
   },
   "previous_versions": []
 }

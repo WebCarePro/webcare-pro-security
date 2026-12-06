@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-06T21:07:30.051Z",
+  "generated_at": "2026-12-06T21:44:08.383Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -544,8 +544,8 @@
       "size": 95215
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "b77030055ac013123b6f73cb3d8a12ff6687b8e9af939e253d6694c8069797cc",
-      "size": 96820
+      "sha256": "61b10de23fdfa08acca8424c425969fcf9592426a6d3620b4ea598c49b72c3eb",
+      "size": 96919
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "2dad51192507b7b07e2b6f424e987d67b0092b5524b9814289f32d48599c6f97",
@@ -652,8 +652,8 @@
       "size": 42425
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
-      "sha256": "da19d1198bf92d8903a22c1210f81c1f5d1b209ffdd9c19cba090c585bbe6ed9",
-      "size": 9974
+      "sha256": "a40bed9e9daed402ade244634334f4a752ebd02ef6ed1c554f45153f0a42690a",
+      "size": 9857
     },
     "includes/Firewall/Core/TransientRateLimiter.php": {
       "sha256": "93d86ac98f30c02dbba90cd4a173a98d6d79cc1baf60b56d680d62d089dd9562",
@@ -712,8 +712,8 @@
       "size": 2377
     },
     "includes/Firewall/Evaluators/AiAgentBehaviorEvaluator.php": {
-      "sha256": "f1847911ffc803b5133b14924c1823dae8642d0a5c6492ec87e4ca552aa64b6d",
-      "size": 34442
+      "sha256": "b5b14e89b1e88510e731111532c2de752dc5a0f47ca7e11cb8cd4f93970d705b",
+      "size": 34448
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
       "sha256": "40febdf96fe29efb420eb3e2d577a9edcf24f637cf19df5b6ef549df65d49866",
@@ -724,8 +724,8 @@
       "size": 9193
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "b03415304b46007b1a3c2e042c1e8d6e4e57bf1f84e1490076c50ddcd0a4b9d9",
-      "size": 59495
+      "sha256": "0020dbe62782eb4283fbd6bb4b1bb60d8df7f54cb2680074f6be3090776c4621",
+      "size": 59501
     },
     "includes/Firewall/FirewallEngine.php": {
       "sha256": "31e21c1f00ace70514274481159c21251bc8a000a3b701a1b3a74bdb3e41fa60",
@@ -924,8 +924,8 @@
       "size": 14019
     },
     "includes/Malware/SuspiciousStringDetector.php": {
-      "sha256": "8509d0513922534c0b95c1fd31e651ac9d6ba6e2cdc5376100510d0916371a9d",
-      "size": 10161
+      "sha256": "77ea246524cf04967c8876dc9875b7bbe7a25b88ea8d3584314f2cc5a4c74ea4",
+      "size": 11721
     },
     "includes/Malware/TaintAnalysisEngine.php": {
       "sha256": "0bbd260e4769de59be7ba225f5f73de1b611bbc51d8a4ff12f0d1db4fc22ba5f",
@@ -1224,8 +1224,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "d605676d4e90b46bd8bb03cb437204f4158992101d6685365795b23e166f29fd",
-      "size": 19220
+      "sha256": "3b7708e7fa2a979993b2d81cfa1d88ca9105fa0fe9b62b38d14d3052d1240aa2",
+      "size": 19425
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",

@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall;
 
+use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 use WebCareProScanner\System\SettingsManager;
 
@@ -257,7 +258,8 @@ class BotReconDefense {
         string $user_agent,
         array $settings,
         ?string $request_uri = null,
-        ?string $method = null
+        ?string $method = null,
+        ?RequestContext $request = null
     ): ?array {
         if (empty($user_agent)) {
             return null;
@@ -350,7 +352,7 @@ class BotReconDefense {
 
         // 2b. Check Commercial / SEO Crawler Policy & Multi-Level Subnet Swarms (PetalBot, Bytespider, etc.)
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\SubnetSwarmGuard')) {
-            $swarm_decision = \WebCareProScanner\Firewall\Core\SubnetSwarmGuard::inspect_crawler_swarm($client_ip, $user_agent, $settings);
+            $swarm_decision = \WebCareProScanner\Firewall\Core\SubnetSwarmGuard::inspect_crawler_swarm($client_ip, $user_agent, $settings, $request);
             if ($swarm_decision !== null) {
                 if ($swarm_decision['action'] === 'block') {
                     return [

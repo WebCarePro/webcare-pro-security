@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Firewall\Core;
 
+use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\System\SettingsManager;
 
@@ -33,6 +34,9 @@ if (!defined('ABSPATH')) {
  * @package WebCareProScanner\Firewall\Core
  */
 final class SubnetSwarmGuard {
+
+    /** @var \WeakMap<RequestContext, array{int, int, int}>|null */
+    private static ?\WeakMap $crawler_counts = null;
 
     public const POLICY_ALLOW    = 'allow';
     public const POLICY_THROTTLE = 'throttle';
@@ -148,7 +152,7 @@ final class SubnetSwarmGuard {
      * @param array<string, mixed> $settings
      * @return array{action: string, rule_id?: string, message?: string, retry_after?: int}|null
      */
-    public static function inspect_crawler_swarm(string $ip, string $user_agent, array $settings = []): ?array {
+    public static function inspect_crawler_swarm(string $ip, string $user_agent, array $settings = [], ?RequestContext $request = null): ?array {
         $family = self::detect_crawler_family($ip, $user_agent);
         if ($family === null) {
             return null;
@@ -168,16 +172,14 @@ final class SubnetSwarmGuard {
         }
 
         if ($policy === self::POLICY_THROTTLE) {
-            // Track bounded rolling counters across 3 scopes in crawler namespace:
-            // 1. IP scope
-            $ip_hits = self::increment_rolling_counter('crawler_ip', $ip, 60);
-
-            // 2. Subnet /24 or /48 scope
-            $subnet = self::get_subnet_prefix($ip);
-            $subnet_hits = self::increment_rolling_counter('crawler_subnet', $subnet, 60);
-
-            // 3. Broader crawler family scope
-            $family_hits = self::increment_rolling_counter('crawler_family', $family, 60);
+            if ($request === null) {
+                $counts = self::count_crawler_request($ip, $family);
+            } else {
+                // Both bot evaluators can inspect the same request.
+                self::$crawler_counts ??= new \WeakMap();
+                $counts = self::$crawler_counts[$request] ??= self::count_crawler_request($ip, $family);
+            }
+            [$ip_hits, $subnet_hits, $family_hits] = $counts;
 
             // Throttle criteria: IP hits > 10/min OR Subnet hits > 60/min OR Family hits > 150/min
             if ($ip_hits > 10 || $subnet_hits > 60 || $family_hits > 150) {
@@ -191,6 +193,15 @@ final class SubnetSwarmGuard {
         }
 
         return null;
+    }
+
+    /** @return array{int, int, int} Counts for the address, subnet and crawler family. */
+    private static function count_crawler_request(string $ip, string $family): array {
+        return [
+            self::increment_rolling_counter('crawler_ip', $ip),
+            self::increment_rolling_counter('crawler_subnet', self::get_subnet_prefix($ip)),
+            self::increment_rolling_counter('crawler_family', $family),
+        ];
     }
 
     /**
@@ -231,7 +242,7 @@ final class SubnetSwarmGuard {
     }
 
     /**
-     * Increment an in-memory/transient rolling counter with strict namespace isolation.
+     * Count events within the current TTL window in the shared firewall store.
      *
      * Namespaces:
      * - 'crawler_ip', 'crawler_subnet', 'crawler_family'
@@ -243,24 +254,7 @@ final class SubnetSwarmGuard {
      * @return int Current count after increment
      */
     public static function increment_rolling_counter(string $namespace, string $key, int $ttl_seconds = 60): int {
-        $clean_key = 'wcps_swarm_' . $namespace . '_' . substr(hash('xxh128', $key), 0, 16);
-
-        // Fast APCu path if available
-        if (function_exists('apcu_inc')) {
-            $success = false;
-            $val = apcu_inc($clean_key, 1, $success);
-            if ($success) {
-                return (int) $val;
-            }
-            apcu_store($clean_key, 1, $ttl_seconds);
-            return 1;
-        }
-
-        // WordPress transient fallback
-        $val = (int) get_transient($clean_key);
-        $val++;
-        set_transient($clean_key, $val, $ttl_seconds);
-        return $val;
+        return FastLocalStore::increment('swarm_' . $namespace, $key, $ttl_seconds)['count'];
     }
 
     /**
@@ -270,10 +264,6 @@ final class SubnetSwarmGuard {
      * @param string $key
      */
     public static function reset_counter_for_testing(string $namespace, string $key): void {
-        $clean_key = 'wcps_swarm_' . $namespace . '_' . substr(hash('xxh128', $key), 0, 16);
-        if (function_exists('apcu_delete')) {
-            @apcu_delete($clean_key);
-        }
-        delete_transient($clean_key);
+        FastLocalStore::delete('swarm_' . $namespace, $key);
     }
 }

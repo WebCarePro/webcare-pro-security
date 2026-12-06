@@ -313,13 +313,20 @@ try {
     vData = JSON.parse(fs.readFileSync(versionJsonPath, 'utf8'));
   }
   const currentVersion = manifestData.version;
+  const changelog = fs.readFileSync(path.join(ROOT_DIR, 'changelog.txt'), 'utf8');
+  const activeEntry = changelog.trimStart().split(/\r?\n(?=v:)/, 1)[0].trimEnd();
+  const releaseHeader = /^v:([^\s]+) - (\d{4}-\d{2}-\d{2})\r?$/m.exec(activeEntry);
+  if (!releaseHeader || releaseHeader[1] !== currentVersion) {
+    throw new Error('The active changelog entry must match the packaged version.');
+  }
   vData.version = currentVersion;
   vData.download_url = `https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/${PLUGIN_SLUG}.zip`;
   vData.manifest_url = `https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json`;
-  vData.released_at = new Date().toISOString().split('T')[0];
+  vData.released_at = releaseHeader[2];
+  vData.sections = { ...vData.sections, changelog: activeEntry.replace(/\r\n/g, '\n') };
   fs.writeFileSync(versionJsonPath, JSON.stringify(vData, null, 2), 'utf8');
   console.log(`✓ Synchronized version.json for version ${currentVersion}`);
 } catch (e) {
-  console.warn(`[Warning] Could not update version.json: ${e.message}`);
+  throw new Error(`Could not update version.json: ${e.message}`);
 }
 

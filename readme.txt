@@ -261,6 +261,8 @@ To compile the React admin application from source:
 == Changelog ==
 
 = 0.0.3 =
+* Reduce false alerts on visible iframe embeds and identify hidden external frames that follow visible ones.
+* Count each crawler request once so legitimate crawls receive their full configured allowance.
 * Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.
 * Refresh firewall, compatibility, scan coverage, and external-service documentation.
 

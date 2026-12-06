@@ -175,7 +175,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
 
         // 3b. Check Commercial / SEO Crawler Swarm Guard (PetalBot, Bytespider, Semrush, etc.)
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\SubnetSwarmGuard')) {
-            $swarm_check = \WebCareProScanner\Firewall\Core\SubnetSwarmGuard::inspect_crawler_swarm($ctx->ip, $ua, $settings);
+            $swarm_check = \WebCareProScanner\Firewall\Core\SubnetSwarmGuard::inspect_crawler_swarm($ctx->ip, $ua, $settings, $ctx);
             if ($swarm_check !== null) {
                 if ($swarm_check['action'] === 'block') {
                     return new WafVerdict(
