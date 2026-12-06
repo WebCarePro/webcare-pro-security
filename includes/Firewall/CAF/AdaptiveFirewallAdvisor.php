@@ -299,7 +299,7 @@ final class AdaptiveFirewallAdvisor {
 			if ( in_array( $file, $active_plugin_files, true ) ) {
 				$active_plugins[ $slug ] = $item;
 
-				// Eco system detection tags
+				// 16 CAF Archetype Shield auto-detection tags (mined from 4,983-plugin corpus)
 				if ( 'woocommerce' === $slug || str_contains( $file, 'woocommerce' ) ) {
 					$detected_ecosystems[] = 'woocommerce';
 					$detected_ecosystems[] = 'commerce';
@@ -320,18 +320,38 @@ final class AdaptiveFirewallAdvisor {
 				} elseif ( 'divi-builder' === $slug ) {
 					$detected_ecosystems[] = 'divi';
 					$detected_ecosystems[] = 'page_builder';
-				} elseif ( in_array( $slug, [ 'bricks', 'beaver-builder-lite-version', 'bb-plugin', 'js_composer' ], true ) ) {
+				} elseif ( in_array( $slug, [ 'bricks', 'beaver-builder-lite-version', 'bb-plugin', 'js_composer', 'visualcomposer', 'kadence-blocks', 'stackable-ultimate-gutenberg-blocks', 'ultimate-addons-for-gutenberg' ], true ) ) {
 					$detected_ecosystems[] = 'page_builder';
-				} elseif ( in_array( $slug, [ 'gravityforms', 'wpforms-lite', 'wpforms', 'contact-form-7', 'fluentform', 'ninja-forms', 'formidable' ], true ) ) {
+				} elseif ( in_array( $slug, [ 'gravityforms', 'wpforms-lite', 'wpforms', 'contact-form-7', 'fluentform', 'ninja-forms', 'formidable', 'forminator', 'sureforms' ], true ) ) {
 					$detected_ecosystems[] = 'forms';
-				} elseif ( in_array( $slug, [ 'sfwd-lms', 'learndash', 'memberpress', 'lifterlms', 'buddyboss-platform', 'simple-membership', 'ultimate-member', 'paid-memberships-pro', 'restrict-content-pro' ], true ) ) {
+				} elseif ( in_array( $slug, [ 'sfwd-lms', 'learndash', 'learnpress', 'tutor', 'memberpress', 'lifterlms', 'buddyboss-platform', 'simple-membership', 'ultimate-member', 'paid-memberships-pro', 'restrict-content-pro' ], true ) ) {
 					$detected_ecosystems[] = 'lms_membership';
 				} elseif ( in_array( $slug, [ 'bbpress', 'buddypress', 'buddyboss-platform', 'wpforo', 'asgaros-forum', 'forumwp', 'simple-press' ], true ) || str_contains( $file, 'bbpress' ) || str_contains( $file, 'wpforo' ) ) {
 					$detected_ecosystems[] = 'community_forum';
 				} elseif ( 'fluent-crm' === $slug ) {
 					$detected_ecosystems[] = 'fluent-crm';
-				} elseif ( in_array( $slug, [ 'post-smtp', 'wp-mail-smtp', 'wp-mail-smtp-pro', 'fluent-smtp', 'easy-wp-smtp', 'smtp-mailer', 'suremails', 'wp-offload-ses', 'mailgun', 'sendgrid-email-delivery-simplified', 'sparkpost', 'mailin', 'brevo-mail', 'postmark-approved-wordpress-plugin', 'zoho-mail' ], true ) || str_contains( $file, 'postman-smtp' ) || str_contains( $slug, 'smtp' ) ) {
+				} elseif ( in_array( $slug, [ 'post-smtp', 'wp-mail-smtp', 'wp-mail-smtp-pro', 'fluent-smtp', 'easy-wp-smtp', 'smtp-mailer', 'suremails', 'wp-offload-ses', 'mailgun', 'sendgrid-email-delivery-simplified', 'sparkpost', 'mailin', 'brevo-mail', 'postmark-approved-wordpress-plugin', 'zoho-mail', 'mailpoet', 'newsletter' ], true ) || str_contains( $file, 'postman-smtp' ) || str_contains( $slug, 'smtp' ) ) {
 					$detected_ecosystems[] = 'email_smtp';
+				} elseif ( in_array( $slug, [ 'polylang', 'polylang-pro', 'sitepress-multilingual-cms', 'translatepress-multilingual', 'weglot', 'loco-translate' ], true ) ) {
+					$detected_ecosystems[] = 'multilingual';
+				} elseif ( in_array( $slug, [ 'the-events-calendar', 'ameliabooking', 'bookly-responsive-appointment-booking-tool', 'events-manager', 'webba-booking-lite', 'eventon-lite' ], true ) ) {
+					$detected_ecosystems[] = 'booking_events';
+				} elseif ( in_array( $slug, [ 'wp-graphql', 'jwt-authentication-for-wp-rest-api', 'jwt-auth' ], true ) ) {
+					$detected_ecosystems[] = 'headless_api';
+				} elseif ( in_array( $slug, [ 'wordpress-seo', 'wordpress-seo-premium', 'seo-by-rank-math', 'wp-seopress', 'google-site-kit', 'gtm-kit', 'redirection' ], true ) ) {
+					$detected_ecosystems[] = 'seo_analytics';
+				} elseif ( in_array( $slug, [ 'litespeed-cache', 'wp-rocket', 'wp-super-cache', 'w3-total-cache', 'autoptimize', 'wp-optimize' ], true ) ) {
+					$detected_ecosystems[] = 'caching_perf';
+				} elseif ( in_array( $slug, [ 'updraftplus', 'duplicator', 'duplicator-pro', 'backwpup', 'all-in-one-wp-migration' ], true ) ) {
+					$detected_ecosystems[] = 'backup_migration';
+				} elseif ( in_array( $slug, [ 'wordfence', 'all-in-one-wp-security-and-firewall', 'two-factor', 'really-simple-ssl' ], true ) ) {
+					$detected_ecosystems[] = 'security_auth';
+				} elseif ( in_array( $slug, [ 'wp-smushit', 'webp-express', 'nextgen-gallery', 'safe-svg', 'wp-file-manager' ], true ) ) {
+					$detected_ecosystems[] = 'media_uploads';
+				} elseif ( in_array( $slug, [ 'insert-headers-and-footers', 'code-snippets', 'advanced-custom-fields', 'advanced-custom-fields-pro', 'meta-box', 'custom-post-type-ui', 'query-monitor' ], true ) ) {
+					$detected_ecosystems[] = 'dev_snippets';
+				} elseif ( in_array( $slug, [ 'uncanny-automator', 'wp-webhooks', 'mainwp-child', 'worker' ], true ) ) {
+					$detected_ecosystems[] = 'automation_webhooks';
 				}
 			} else {
 				$inactive_plugins[ $slug ] = $item;

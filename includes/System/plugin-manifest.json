@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-06T19:39:47.546Z",
+  "generated_at": "2026-12-06T19:49:35.097Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -548,8 +548,8 @@
       "size": 96820
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "f33ea8aeb8001ddce1f1c3e170a85ccf03ded4ae9f0fc0f442491d64c1ec6a1f",
-      "size": 35583
+      "sha256": "2dad51192507b7b07e2b6f424e987d67b0092b5524b9814289f32d48599c6f97",
+      "size": 37777
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "d30d76b1c858be27ca8019879a77bd7d945ec99e3e5237c330de3f1c27051a44",
