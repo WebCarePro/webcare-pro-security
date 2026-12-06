@@ -70,15 +70,18 @@ final class RouteClassifier {
         $has_wc_ajax = isset($query_params['wc-ajax']) || (!$has_explicit_uri && isset($_GET['wc-ajax']));
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $has_wc_api  = isset($query_params['wc-api']) || (!$has_explicit_uri && isset($_GET['wc-api']));
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $has_edd_listener = isset($query_params['edd-listener']) || (!$has_explicit_uri && isset($_GET['edd-listener']));
 
         $is_store_commerce_rest = $resolved_rest_lower !== '' && (
-            preg_match('#^/wc/store/v1/(?:checkout|cart|batch)(?:/|$)#', $resolved_rest_lower) === 1
+            preg_match('#^/(?:wc/store/v1/(?:checkout|cart|batch)|wc-stripe|wc-paypal|payu|afterpay|airwallex|surecart)(?:/|$)#', $resolved_rest_lower) === 1
         );
 
         if (
             preg_match('#/(?:checkout|cart|wc-api)(?:/|$)#', $path_trailing) === 1
             || $has_wc_ajax
             || $has_wc_api
+            || $has_edd_listener
             || $is_store_commerce_rest
         ) {
             $commerce_matched = true;

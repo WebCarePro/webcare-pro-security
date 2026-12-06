@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-06T18:20:47.665Z",
+  "generated_at": "2026-12-06T19:39:47.546Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -436,8 +436,8 @@
       "size": 31792
     },
     "includes/Core/RouteClassifier.php": {
-      "sha256": "b8f9bebd800288f8df2c403d83f4c00db246a4f823a208161a741ec27d5e8ca8",
-      "size": 6196
+      "sha256": "c50c56baca9f124f10ad82f1874645afea6988b1d3e98ba90ffaa9661e3e8f6b",
+      "size": 6481
     },
     "includes/Core/StreamIoHelper.php": {
       "sha256": "238e6a479f566cbb132d2afd430240a63db2dbab9ef94381ea419110d84d1ee3",
