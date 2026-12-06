@@ -1,6 +1,8 @@
 v:0.0.3 - 2026-12-06
 - Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.
 - Refresh the release documentation for progressive enforcement, compatibility, private evidence, and resumable scans.
+- Make `BehavioralVaultManager` shard reads strictly read-only (`wp_upload_dir(null, false)`) so fresh WordPress installs without an existing `wp-content/uploads/` directory never fail closed with HTTP 503.
+- Refine malware scanner heuristics (`MAL-STAGED-BACKDOOR`, `MAL-SUSPICIOUS-GLOBALS`, `MAL-SHELL-EXEC`, `SUSP-HIDDEN-IFRAME`) with non-PHP file scoping, PHP comment stripping, tainted-input requirements, and word-bounded iframe attribute matching to dramatically reduce false positives across popular WordPress.org plugins while preserving webshell and dropper detection.
 
 v:0.0.5 - 2026-12-05
 - Separate blocked requests from automatic IP bans. Require distinct confirmed incidents and preserve access for customers and members on shared networks.

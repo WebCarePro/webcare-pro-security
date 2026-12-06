@@ -58,3 +58,6 @@ old/
 
 # Local WAF Forensic Exports
 waf-logs-*.json
+
+# Local Ubuntu VM Test Lab (contains local credentials & lab notes)
+wp-vm-ubuntu-test.md

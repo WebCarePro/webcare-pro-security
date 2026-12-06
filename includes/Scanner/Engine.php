@@ -47,18 +47,34 @@ class Engine {
         }
 
         $patterns = Rules::get_patterns();
+        $ext = strtolower(pathinfo($filepath, PATHINFO_EXTENSION));
+        $is_php_file = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'php8', 'phar', 'inc'], true);
+        $code_without_comments = null;
         $lines = explode("\n", $content);
 
         foreach ($patterns as $rule) {
-            if (preg_match($rule['pattern'], $content)) {
+            if (($rule['file_scope'] ?? '') === 'non_php' && $is_php_file) {
+                continue;
+            }
+
+            $scan_content = $content;
+            if (!empty($rule['strip_php_comments']) && $is_php_file) {
+                if ($code_without_comments === null) {
+                    $code_without_comments = self::strip_php_comments_preserve_lines($content);
+                }
+                $scan_content = $code_without_comments;
+            }
+
+            if (preg_match($rule['pattern'], $scan_content)) {
                 // Find line number and excerpt
                 $line_number = 1;
                 $snippet = '';
+                $scan_lines = ($scan_content === $content) ? $lines : explode("\n", $scan_content);
 
-                foreach ($lines as $idx => $line) {
+                foreach ($scan_lines as $idx => $line) {
                     if (preg_match($rule['pattern'], $line)) {
                         $line_number = $idx + 1;
-                        $snippet = trim($line);
+                        $snippet = trim($lines[$idx] ?? $line);
                         if (strlen($snippet) > 200) {
                             $snippet = substr($snippet, 0, 197) . '...';
                         }
@@ -78,6 +94,38 @@ class Engine {
         }
 
         return $issues;
+    }
+
+    /**
+     * Strip PHP comments and docblocks while preserving line numbers.
+     *
+     * @param string $content
+     * @return string
+     */
+    private static function strip_php_comments_preserve_lines(string $content): string {
+        if (!function_exists('token_get_all') || !str_contains($content, '<?')) {
+            return $content;
+        }
+
+        $tokens = @token_get_all($content);
+        if (!is_array($tokens)) {
+            return $content;
+        }
+
+        $out = '';
+        foreach ($tokens as $token) {
+            if (is_array($token)) {
+                if ($token[0] === T_COMMENT || $token[0] === T_DOC_COMMENT) {
+                    $out .= str_repeat("\n", substr_count($token[1], "\n"));
+                } else {
+                    $out .= $token[1];
+                }
+            } else {
+                $out .= $token;
+            }
+        }
+
+        return $out;
     }
 
     /**

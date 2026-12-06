@@ -16,11 +16,11 @@ class Rules {
     public static function get_patterns() {
         $p1 = '/' . 'ev' . 'al\s*\(\s*base' . '64_decode\s*\(/i';
         $p2 = '/' . 'gz' . 'inflate\s*\(\s*base' . '64_decode\s*\(/i';
-        $p3 = '/\b(' . 'shell_' . 'exec|pass' . 'thru|proc_' . 'open|pop' . 'en)\s*\(/i';
+        $p3 = '/\b(' . 'shell_' . 'exec|pass' . 'thru|proc_' . 'open|pop' . 'en)\s*\([^;]{0,160}(?:\$(?:_GET|_POST|_REQUEST|_COOKIE|_SERVER\s*\[\s*[\'"]HTTP_)|base' . '64_decode|gz' . 'inflate|str_rot13|urldecode)/i';
         $p4 = '/\$(?:_POST|_GET|_REQUEST|_COOKIE)\s*\[[^\]]+\]\s*\(/i';
         $p5 = '/\b(' . 'c9' . '9shell|r5' . '7shell|WSO' . '_VERSION|Files' . 'Man|wso_' . 'password)\b/i';
         $p6 = '/\b' . 'sys' . 'tem\s*\(\s*\$(?:_GET|_POST|_REQUEST)/i';
-        $p7 = '/<iframe[^>]+(?:display:\s*none|width\s*=\s*["\']?0["\']?|height\s*=\s*["\']?0["\']?)/i';
+        $p7 = '/<iframe(?=[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|\bwidth\s*=\s*["\']?0["\']?|\bheight\s*=\s*["\']?0["\']?))(?=[^>]+src\s*=\s*["\']?(?:(?:https?:)?\/\/(?!(?:www\.)?(?:google\.com|maps\.google\.[a-z.]+|docs\.google\.com|spreadsheets\.google\.com|googletagmanager\.com|youtube\.com|youtube-nocookie\.com|player\.vimeo\.com)\b)|data\s*:\s*text\/html|javascript\s*:))[^>]*>/i';
         $p8 = '/\bev' . 'al\s*\(\s*(?:String\.fromCharCode|atob|unescape)\s*\(/i';
         $p9 = '/\b(?:Coin' . 'Hive|cryptonight|coinhive\.min\.js)\b/i';
         $p10 = '/<\?' . 'php[\s\S]{0,80}?(?:eval|base64_decode|system|shell_exec|assert)\s*\(/i';
@@ -44,12 +44,14 @@ class Rules {
                 'severity'    => 'high',
                 'description' => 'System shell execution command detected (system-level command wrappers).',
                 'pattern'     => $p3,
+                'strip_php_comments' => true,
             ],
             [
                 'id'          => 'MAL-SUSPICIOUS-GLOBALS',
                 'severity'    => 'high',
                 'description' => 'Variable function call executing request payloads.',
                 'pattern'     => $p4,
+                'strip_php_comments' => true,
             ],
             [
                 'id'          => 'MAL-PHP-BACKDOOR-TAG',
@@ -86,6 +88,7 @@ class Rules {
                 'severity'    => 'critical',
                 'description' => 'Staged executable PHP script tag or webshell embedded inside text or static file.',
                 'pattern'     => $p10,
+                'file_scope'  => 'non_php',
             ],
             [
                 'id'          => 'MAL-JS-REDIRECTOR',

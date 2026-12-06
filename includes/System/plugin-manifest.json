@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-05T23:52:06.412Z",
+  "generated_at": "2026-12-06T18:20:47.665Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -672,8 +672,8 @@
       "size": 34268
     },
     "includes/Firewall/CustomRules/BehavioralVaultManager.php": {
-      "sha256": "6dd48d9b24eac27645b7d533df01cb299e7e70292fd995da6a9b1cf6f3e23fb4",
-      "size": 15175
+      "sha256": "906f837d7eb3ac6c46c41843e2832e70b288c4d27169fe84a4465274778a8c26",
+      "size": 16172
     },
     "includes/Firewall/CustomRules/ComponentIntegrityVerifier.php": {
       "sha256": "b9dcf8ccdbb0cb90bbe2b60b6285602cde6af227aae5256874706811fcafbe51",
@@ -1020,12 +1020,12 @@
       "size": 48698
     },
     "includes/Scanner/Engine.php": {
-      "sha256": "5a9d941f0945cd1b7b3a1499dab8140b3648123419333b79343e10a6e623eb95",
-      "size": 11875
+      "sha256": "eb508a8bd4238ff2ddac205f7e2e4625e91e5107cbccb345b8ae5348a8f5b39c",
+      "size": 13588
     },
     "includes/Scanner/Rules.php": {
-      "sha256": "32b4aab80b70100ef575383f2fb728c29a21e6855ab6f0c9e47432d17c8c5c6d",
-      "size": 4314
+      "sha256": "d30d6b49fcda6bba29938eb805bdddaf2513f4ebfbb3e12f3ccee24927c1c455",
+      "size": 4874
     },
     "includes/Security/AtomicNonceStore.php": {
       "sha256": "0ac74aaa8abbad6550dd2f68b4d527d6bfbb84adeacbad4e3519f4f488a961e0",

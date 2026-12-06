@@ -34,6 +34,24 @@ class BehavioralVaultManager {
     const SHARD_RULES     = 'custom_firewall_rules';
 
     /**
+     * Resolve the vault directory path without creating directories or throwing.
+     *
+     * Used on read-only hot paths (such as live WAF request evaluation) so a
+     * brand-new WordPress install or read-only uploads directory never triggers
+     * filesystem writes or fail-closed 503 exceptions.
+     *
+     * @return string|null Absolute directory path, or null if uploads basedir is unavailable.
+     */
+    private static function resolve_vault_dir(): ?string {
+        $upload_dir = wp_upload_dir(null, false);
+        if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
+            return null;
+        }
+
+        return wp_normalize_path(rtrim((string) $upload_dir['basedir'], '/\\') . '/' . self::VAULT_FOLDER);
+    }
+
+    /**
      * Get or create the isolated, hardened intel vault directory in uploads.
      *
      * @return string Absolute directory path.
@@ -89,10 +107,14 @@ class BehavioralVaultManager {
      * Get path to a specific shard file.
      *
      * @param string $shard_name
+     * @param bool   $create Whether to create the vault directory if missing.
      * @return string
      */
-    public static function get_shard_path(string $shard_name): string {
-        $dir = self::get_vault_dir();
+    public static function get_shard_path(string $shard_name, bool $create = true): string {
+        $dir = $create ? self::get_vault_dir() : self::resolve_vault_dir();
+        if ($dir === null || $dir === '') {
+            return '';
+        }
         $safe_name = sanitize_key($shard_name);
         return rtrim($dir, '/\\') . '/' . $safe_name . self::SHARD_EXT;
     }
@@ -191,8 +213,8 @@ class BehavioralVaultManager {
      * @return array|null Null on failure or tamper detection.
      */
     public static function read_shard(string $shard_name): ?array {
-        $path = self::get_shard_path($shard_name);
-        if (!file_exists($path) || !is_readable($path)) {
+        $path = self::get_shard_path($shard_name, false);
+        if ($path === '' || !file_exists($path) || !is_readable($path)) {
             return null;
         }
 
