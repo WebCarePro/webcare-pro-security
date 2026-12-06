@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-06T20:18:50.642Z",
+  "generated_at": "2026-12-06T21:07:30.051Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -756,8 +756,8 @@
       "size": 29076
     },
     "includes/Firewall/MicroWafCompiler.php": {
-      "sha256": "166ecd55ae3ddb8416bbbce8df4b020aa0f9563b7a11dcf2e31098e391e4e2d7",
-      "size": 174144
+      "sha256": "78dd5b4fedfccbc36ae4159243287311ef9a1c4f5ccb3f6dfa3229fa1bb6b9a3",
+      "size": 174261
     },
     "includes/Firewall/NextGen/AbilitiesApiShield.php": {
       "sha256": "0d7a2694cc432a69f9e2967a5d09c1a6a6ab8a9a521d9c9d01f9238840235827",

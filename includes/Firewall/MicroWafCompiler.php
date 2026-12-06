@@ -811,6 +811,56 @@ class MicroWafCompiler {
         $out .= "    return;\n";
         $out .= "}\n\n";
 
+        // Responder function (MUST be declared before the IIFE executes; conditional function declarations in PHP are not compile-time hoisted)
+        $out .= "if (!function_exists('webcare_micro_waf_block')) {\n";
+        $out .= "    function webcare_micro_waf_block(string \$ip, string \$rule_id, string \$desc, string \$fail2ban_log): void {\n";
+        $out .= "    // Log in Linux Fail2ban / CrowdSec compatible format (strip CRLF to prevent log injection)\n";
+        $out .= "    \$timestamp = gmdate('Y-m-d H:i:s');\n";
+        $out .= "    \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
+        $out .= "    \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
+        $out .= "    \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [BLOCKED] IP: %s | Rule: %s | URI: %s | Method: %s\\n\", \$timestamp, \$ip, \$rule_id, \$uri, \$method);\n";
+        $out .= "    @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n\n";
+
+        $out .= "    \$is_wc_ajax = !empty(\$_GET['wc-ajax']) || str_contains(\$uri, 'wc-ajax=');\n";
+        $out .= "    \$is_json_or_ajax = \$is_wc_ajax || str_contains(\$uri, '/wp-json/') || str_contains(\$uri, 'admin-ajax.php') || str_contains((string) (\$_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');\n";
+        $out .= "    // Respond with HTTP 403 Forbidden\n";
+        $out .= "    if (!headers_sent()) {\n";
+        $out .= "        http_response_code(403);\n";
+        $out .= "        header('HTTP/1.1 403 Forbidden');\n";
+        $out .= "        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private');\n";
+        $out .= "        header('Pragma: no-cache');\n";
+        $out .= "        header('X-LiteSpeed-Cache-Control: no-cache');\n";
+        $out .= "        header(\$is_json_or_ajax ? 'Content-Type: application/json; charset=UTF-8' : 'Content-Type: text/html; charset=UTF-8');\n";
+        $out .= "        header('X-WebCare-Defense: Preload-Micro-WAF-Active');\n";
+        $out .= "        header('Connection: close');\n";
+        $out .= "    }\n\n";
+        $out .= "    if (\$is_wc_ajax) {\n";
+        $out .= "        echo json_encode(['result' => 'failure', 'messages' => '<div class=\"woocommerce-error\" role=\"alert\">Access Denied (403)</div>', 'reload' => false, 'refresh' => false, 'rule_id' => \$rule_id]);\n";
+        $out .= "        exit;\n";
+        $out .= "    }\n\n";
+        $out .= "    if (\$is_json_or_ajax) {\n";
+        $out .= "        echo json_encode(['code' => 'webcare_preload_waf_blocked', 'message' => 'Access Denied (403)', 'rule_id' => \$rule_id]);\n";
+        $out .= "        exit;\n";
+        $out .= "    }\n\n";
+
+        $out .= "    echo '<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>403 Forbidden - WebCare Micro-WAF</title>';\n";
+        $out .= "    echo '<style>body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#090d16;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:20px;box-sizing:border-box;}';\n";
+        $out .= "    echo '.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:32px;max-width:540px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.5);}';\n";
+        $out .= "    echo 'h1{font-size:22px;color:#f43f5e;margin-top:0;display:flex;align-items:center;gap:10px;}';\n";
+        $out .= "    echo 'p{color:#94a3b8;font-size:14px;line-height:1.6;}';\n";
+        $out .= "    echo '.meta{background:#1e293b;padding:12px 16px;border-radius:8px;font-family:monospace;font-size:12px;color:#38bdf8;margin:18px 0;word-break:break-all;}';\n";
+        $out .= "    echo '.footer{color:#64748b;font-size:11px;margin-top:24px;border-top:1px solid #1e293b;padding-top:12px;}';\n";
+        $out .= "    echo '</style></head><body><div class=\"card\">';\n";
+        $out .= "    echo '<h1>Access Denied (403)</h1>';\n";
+        $out .= "    echo '<p>Your request was intercepted by the WebCare Zero-Latency Preload Micro-WAF due to a verified security policy violation.</p>';\n";
+        $out .= "    echo '<div class=\"meta\"><strong>Client IP:</strong> ' . htmlspecialchars(\$ip, ENT_QUOTES, 'UTF-8') . '<br><strong>Trigger:</strong> ' . htmlspecialchars(\$rule_id, ENT_QUOTES, 'UTF-8') . '<br><strong>Timestamp:</strong> ' . htmlspecialchars(\$timestamp, ENT_QUOTES, 'UTF-8') . ' UTC</div>';\n";
+        $out .= "    echo '<p>If you believe this is an error, please contact the site administrator.</p>';\n";
+        $out .= "    echo '<div class=\"footer\">Protected by WebCare Pro Security &bull; Zero-Resource Preload Shield</div>';\n";
+        $out .= "    echo '</div></body></html>';\n";
+        $out .= "        exit;\n";
+        $out .= "    }\n";
+        $out .= "}\n\n";
+
         // Micro-WAF Core Engine with Self-Preservation Try/Catch
         $out .= "try {\n";
         $out .= "    (function() {\n";
@@ -1690,56 +1740,6 @@ class MicroWafCompiler {
             $out .= "    require_once {$chained_export};\n";
             $out .= "}\n\n";
         }
-
-        // Responder function
-        $out .= "if (!function_exists('webcare_micro_waf_block')) {\n";
-        $out .= "    function webcare_micro_waf_block(string \$ip, string \$rule_id, string \$desc, string \$fail2ban_log): void {\n";
-        $out .= "    // Log in Linux Fail2ban / CrowdSec compatible format (strip CRLF to prevent log injection)\n";
-        $out .= "    \$timestamp = gmdate('Y-m-d H:i:s');\n";
-        $out .= "    \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
-        $out .= "    \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
-        $out .= "    \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [BLOCKED] IP: %s | Rule: %s | URI: %s | Method: %s\\n\", \$timestamp, \$ip, \$rule_id, \$uri, \$method);\n";
-        $out .= "    @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n\n";
-
-        $out .= "    \$is_wc_ajax = !empty(\$_GET['wc-ajax']) || str_contains(\$uri, 'wc-ajax=');\n";
-        $out .= "    \$is_json_or_ajax = \$is_wc_ajax || str_contains(\$uri, '/wp-json/') || str_contains(\$uri, 'admin-ajax.php') || str_contains((string) (\$_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');\n";
-        $out .= "    // Respond with HTTP 403 Forbidden\n";
-        $out .= "    if (!headers_sent()) {\n";
-        $out .= "        http_response_code(403);\n";
-        $out .= "        header('HTTP/1.1 403 Forbidden');\n";
-        $out .= "        header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0, private');\n";
-        $out .= "        header('Pragma: no-cache');\n";
-        $out .= "        header('X-LiteSpeed-Cache-Control: no-cache');\n";
-        $out .= "        header(\$is_json_or_ajax ? 'Content-Type: application/json; charset=UTF-8' : 'Content-Type: text/html; charset=UTF-8');\n";
-        $out .= "        header('X-WebCare-Defense: Preload-Micro-WAF-Active');\n";
-        $out .= "        header('Connection: close');\n";
-        $out .= "    }\n\n";
-        $out .= "    if (\$is_wc_ajax) {\n";
-        $out .= "        echo json_encode(['result' => 'failure', 'messages' => '<div class=\"woocommerce-error\" role=\"alert\">Access Denied (403)</div>', 'reload' => false, 'refresh' => false, 'rule_id' => \$rule_id]);\n";
-        $out .= "        exit;\n";
-        $out .= "    }\n\n";
-        $out .= "    if (\$is_json_or_ajax) {\n";
-        $out .= "        echo json_encode(['code' => 'webcare_preload_waf_blocked', 'message' => 'Access Denied (403)', 'rule_id' => \$rule_id]);\n";
-        $out .= "        exit;\n";
-        $out .= "    }\n\n";
-
-        $out .= "    echo '<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>403 Forbidden - WebCare Micro-WAF</title>';\n";
-        $out .= "    echo '<style>body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#090d16;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:20px;box-sizing:border-box;}';\n";
-        $out .= "    echo '.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:32px;max-width:540px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.5);}';\n";
-        $out .= "    echo 'h1{font-size:22px;color:#f43f5e;margin-top:0;display:flex;align-items:center;gap:10px;}';\n";
-        $out .= "    echo 'p{color:#94a3b8;font-size:14px;line-height:1.6;}';\n";
-        $out .= "    echo '.meta{background:#1e293b;padding:12px 16px;border-radius:8px;font-family:monospace;font-size:12px;color:#38bdf8;margin:18px 0;word-break:break-all;}';\n";
-        $out .= "    echo '.footer{color:#64748b;font-size:11px;margin-top:24px;border-top:1px solid #1e293b;padding-top:12px;}';\n";
-        $out .= "    echo '</style></head><body><div class=\"card\">';\n";
-        $out .= "    echo '<h1>Access Denied (403)</h1>';\n";
-        $out .= "    echo '<p>Your request was intercepted by the WebCare Zero-Latency Preload Micro-WAF due to a verified security policy violation.</p>';\n";
-        $out .= "    echo '<div class=\"meta\"><strong>Client IP:</strong> ' . htmlspecialchars(\$ip, ENT_QUOTES, 'UTF-8') . '<br><strong>Trigger:</strong> ' . htmlspecialchars(\$rule_id, ENT_QUOTES, 'UTF-8') . '<br><strong>Timestamp:</strong> ' . htmlspecialchars(\$timestamp, ENT_QUOTES, 'UTF-8') . ' UTC</div>';\n";
-        $out .= "    echo '<p>If you believe this is an error, please contact the site administrator.</p>';\n";
-        $out .= "    echo '<div class=\"footer\">Protected by WebCare Pro Security &bull; Zero-Resource Preload Shield</div>';\n";
-        $out .= "    echo '</div></body></html>';\n";
-        $out .= "        exit;\n";
-        $out .= "    }\n";
-        $out .= "}\n";
 
         return $out;
     }
