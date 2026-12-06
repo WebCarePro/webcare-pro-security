@@ -509,8 +509,10 @@ class OutboundEgressFirewall {
             && ($port === null || !in_array($port, $restricted_internal_ports, true));
 
         // Same-host loopbacks (e.g. wp-cron.php, site-health loopback checks, REST background calls, watchdog canaries)
-        // require BOTH an authorized WordPress loopback path/caller AND a verified site web port
-        if ($is_same_host && $is_wp_cron_or_loopback && $is_allowed_loopback_port) {
+        // require BOTH an authorized WordPress loopback path/caller (or exact canonical site host on an allowed web port)
+        // AND a verified site web port (never restricted internal ports like 22/3306/6379/11211).
+        $is_exact_canonical_site_host = in_array($host, $canonical_hosts, true);
+        if ($is_same_host && ($is_wp_cron_or_loopback || $is_exact_canonical_site_host) && $is_allowed_loopback_port) {
             // Legitimate internal self-request to site itself; do not treat as external SSRF or raw-IP egress
             return false;
         }
