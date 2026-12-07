@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T09:33:23.435Z",
+  "generated_at": "2026-12-07T10:11:56.527Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -292,8 +292,8 @@
       "size": 8179
     },
     "includes/Auth/ApplicationPasswordSentinel.php": {
-      "sha256": "be3081167b1ca5552dbeee552a284c3c5ec199e740cc2f08cb7606604a8c233c",
-      "size": 38896
+      "sha256": "aabce3fbafd56030461e7e510dc64168fe9bce02ac1d9de6013c3670a1692f4e",
+      "size": 38767
     },
     "includes/Auth/LoginHardening.php": {
       "sha256": "a19ac93e005096fdbe91e27d85aa0d26f0e69d1a46755e5f2f922af35d92bdaf",
@@ -640,8 +640,8 @@
       "size": 2006
     },
     "includes/Firewall/Core/RaspPrivilegeGuard.php": {
-      "sha256": "8e5140383e7a62ebd65696d72cd341f82acc642271a467f4e4d8c42efe966eee",
-      "size": 49673
+      "sha256": "8f32d6938279a2d55211cccb2efadf9e3e680ae37cfee0921d4530d0cc8e7afb",
+      "size": 51009
     },
     "includes/Firewall/Core/RequestBodyReader.php": {
       "sha256": "ccc10ad69f2d77ad2a0d464489907f45605448a1e7f6879a057c1f3b26de36b2",
@@ -780,8 +780,8 @@
       "size": 41440
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "06e1785e677be845df7b9290720bc0e9e5c4531a034c068b19351e90c8987518",
-      "size": 182774
+      "sha256": "a556df074baf9d685c86ef7deab6ff236cf26dbc0417c26e2ed5b2e3a0a427c2",
+      "size": 184888
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "19a85d9cc61b40f10353df9a7243777d1879671c1f192292e55098c69f55abd0",
@@ -828,8 +828,8 @@
       "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
-      "sha256": "fff8d80b5dbf106d7c3f527d0d636605a850013897412042dee8f34d6e08577f",
-      "size": 77927
+      "sha256": "51afc622a2ba475ba1a4dcabfbe98adfacd5f5d672237ab8ff2ef3d177ee5856",
+      "size": 77970
     },
     "includes/Forensics/AttackChainEngine.php": {
       "sha256": "213db583100e6a2d19fceb46ba0b64b7bfb1a7d4adeba1bf685cad4e2992b9eb",
@@ -1224,8 +1224,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "76d2d60c1f4ddb0c2dd7f5d04588916a20130ad848d954055e9246fe48ccc8bb",
-      "size": 19548
+      "sha256": "f7b46a61b80db5ab6f1286f58ceaf1dd8069c48d055f25e844f41fe9566b54e0",
+      "size": 19677
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",

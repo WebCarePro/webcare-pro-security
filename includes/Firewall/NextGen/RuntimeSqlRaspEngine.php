@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Firewall\NextGen;
 
 use WebCareProScanner\Contracts\SecurityModuleInterface;
+use WebCareProScanner\Firewall\Core\RaspPrivilegeGuard;
 use WebCareProScanner\Firewall\FirewallEngine;
 
 if (!defined('ABSPATH')) {
@@ -555,6 +556,12 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             if (!\WebCareProScanner\Firewall\DeclarativePatchVerifier::is_test_context()) {
                 return false;
             }
+        }
+
+        // Authentication can issue queries before WordPress has resolved the current user.
+        // Inspect them as unauthenticated instead of starting authentication again.
+        if (doing_filter('determine_current_user')) {
+            return true;
         }
 
         if (function_exists('is_user_logged_in') && is_user_logged_in()) {
@@ -2056,6 +2063,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 return false;
             }
 
+            $set_assign_part = '';
             if ($verb === 'UPDATE') {
                 $set_assign_part = preg_replace('/^.*?\bSET\s+/is', '', $set_part) ?? $set_part;
                 // Disallow mutating meta_key into sensitive key or reassigning row ownership user_id
@@ -2086,6 +2094,14 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 }
                 if (empty($meta_keys)) {
                     return false;
+                }
+                if (
+                    $verb === 'UPDATE'
+                    && $meta_keys === ['_application_passwords']
+                    && doing_filter('determine_current_user')
+                    && self::is_verified_application_password_usage_update($set_assign_part, $where_part, $written_value, $backtrace_frames)
+                ) {
+                    return true;
                 }
             } elseif (
                 preg_match('/^\s*`?umeta_id`?\s*=\s*[1-9]\d*(?:\s+LIMIT\s+\d+)?\s*$/i', trim($where_part)) === 1
@@ -2191,8 +2207,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         // Sensitive metadata requires authenticated administrator OR verified Core/WooCommerce origin with strict privilege checks
-        $current_uid  = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
-        $is_logged_in = function_exists('is_user_logged_in') && is_user_logged_in() && $current_uid > 0;
+        $resolving_user = doing_filter('determine_current_user');
+        $current_uid  = $resolving_user ? 0 : get_current_user_id();
+        $is_logged_in = $current_uid > 0;
         if ($is_logged_in && function_exists('current_user_can') && (current_user_can('manage_options') || current_user_can('promote_users'))) {
             return true;
         }
@@ -2244,7 +2261,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             return false;
         }
 
-        $target_user = ($target_uid > 0 && function_exists('get_userdata')) ? get_userdata($target_uid) : null;
+        $target_user = (!$resolving_user && $target_uid > 0 && function_exists('get_userdata')) ? get_userdata($target_uid) : null;
         $target_is_privileged = ($target_user instanceof \WP_User) && (
             (class_exists(FirewallEngine::class) && FirewallEngine::is_user_privileged($target_user))
             || $target_user->has_cap('manage_options')
@@ -2351,10 +2368,42 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         return true;
     }
 
+    /** Bind WordPress's authentication usage write to the stored credential metadata. */
+    private static function is_verified_application_password_usage_update(
+        string $assignment,
+        string $where,
+        ?string $written_value,
+        ?array $frames
+    ): bool {
+        if (
+            $written_value === null
+            || preg_match('/^\s*`?meta_value`?\s*=\s*\'(?:\\\\.|\'\'|[^\'\\\\])*\'\s*$/sD', $assignment) !== 1
+            || preg_match('/^\s*`?user_id`?\s*=\s*([1-9]\d*)\s+AND\s+`?meta_key`?\s*=\s*\'_application_passwords\'\s*$/iD', $where, $match) !== 1
+        ) {
+            return false;
+        }
+
+        $user_id = (int) $match[1];
+        $core_user_file = (defined('WPINC') ? WPINC : 'wp-includes') . '/user.php';
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Verify provenance and metadata without logging arguments.
+        $frames ??= debug_backtrace(0, 25);
+        foreach ($frames as $frame) {
+            if (
+                ($frame['class'] ?? '') === \WP_Application_Passwords::class
+                && ($frame['function'] ?? '') === 'record_application_password_usage'
+                && ($frame['args'][0] ?? null) === $user_id
+                && self::matches_core_file_path((string) ($frame['file'] ?? ''), $core_user_file)
+            ) {
+                return RaspPrivilegeGuard::claim_verified_password_usage($user_id, $written_value);
+            }
+        }
+
+        return false;
+    }
+
     /**
-     * Allow benign standalone single-table/single-column existence checks against INFORMATION_SCHEMA.(TABLES|COLUMNS)
-     * (e.g. `SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = '...'`),
-     * while blocking any UNION, subquery injection, wildcard schema enumeration, or column enumeration.
+     * Allow standalone single-table/single-column existence checks against INFORMATION_SCHEMA.(TABLES|COLUMNS).
+     * Reject query shapes that enumerate the schema or combine the check with other statements.
      */
     private static function is_safe_single_table_existence_check(string $skeleton, string $uncommented_sql = ''): bool {
         // Must never target privilege or global schema enumeration views

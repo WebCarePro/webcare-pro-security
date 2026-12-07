@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Auth;
 
 use WebCareProScanner\Firewall\FirewallEngine;
@@ -50,7 +52,7 @@ class ApplicationPasswordSentinel {
         add_action('wp_authorize_application_password_form', [__CLASS__, 'render_step_up_2fa_form'], 10, 2);
 
         // 5. Hook password creation for forensic logging and telemetry
-        add_action('wp_create_application_password', [__CLASS__, 'on_application_password_created'], 20, 4);
+        add_action('wp_create_application_password', [__CLASS__, 'on_application_password_created'], 20, 2);
 
         // 6. Enforce Application Password policy consistently on WordPress core REST routes
         add_filter('rest_pre_dispatch', [__CLASS__, 'enforce_rest_policy'], 10, 3);
@@ -532,12 +534,10 @@ class ApplicationPasswordSentinel {
      * Hook into wp_create_application_password for telemetry and audit logging.
      *
      * @param int    $user_id User ID
-     * @param string $new_password Generated raw password
      * @param array  $new_item Created item record (uuid, app_id, name, created)
-     * @param string $raw_password Unhashed password
      * @return void
      */
-    public static function on_application_password_created(int $user_id, string $new_password, array $new_item, string $raw_password): void {
+    public static function on_application_password_created(int $user_id, array $new_item): void {
         $user      = function_exists('get_userdata') ? get_userdata($user_id) : null;
         $username  = $user instanceof \WP_User ? $user->user_login : "User #{$user_id}";
         $app_name  = sanitize_text_field($new_item['name'] ?? 'Unknown App');

@@ -1,4 +1,6 @@
 v:0.0.3 - 2026-12-07
+- Fix WordPress application password creation by consuming only the account ID and password metadata from the native creation hook.
+- Keep SQL inspection active during WordPress REST authentication without restarting user resolution. Allow verified WordPress usage updates that preserve the existing application passwords.
 - Keep shared crawler allowances available to other clients when a single address or subnet has already reached its limit. Group IPv6 addresses by their actual network prefix and identify the limit reached in the firewall log.
 - Reduce scanner alerts on visible map, booking, and checkout embeds by reading each iframe's source, dimensions, and inline style. Report the line of a hidden external frame even when a visible frame appears first.
 - Count each crawler request once across firewall checks and keep rate limits working when APCu is disabled. A crawler with a ten-request allowance can use all ten.

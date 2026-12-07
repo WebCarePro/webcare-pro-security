@@ -23,6 +23,9 @@ class RaspPrivilegeGuard {
 
     private static array $role_rollback_in_progress = [];
 
+    /** @var array{user_id: int, hash: string}|null */
+    private static ?array $verified_password_usage = null;
+
     /**
      * Record a RASP violation as a behavioral signal without creating an automated IP ban.
      *
@@ -626,6 +629,16 @@ class RaspPrivilegeGuard {
      * @return null|bool null to proceed with core update, false to abort
      */
     public static function rasp_guard_user_metadata_injection($check, int $object_id, string $meta_key, $meta_value, $prev_value = '') {
+        $resolving_user = doing_filter('determine_current_user');
+        if ($meta_key === '_application_passwords' && $resolving_user) {
+            // SQL inspection can be enabled independently of the metadata enforcement policy.
+            self::$verified_password_usage = null;
+            if (self::matches_stored_password_usage($object_id, $meta_value)) {
+                self::$verified_password_usage = ['user_id' => $object_id, 'hash' => hash('sha256', maybe_serialize($meta_value))];
+                return $check;
+            }
+        }
+
         $settings = SettingsManager::get_settings();
         if (empty($settings['waf_enabled']) || empty($settings['waf_runtime_rasp_privilege_guard'])) {
             return $check;
@@ -660,17 +673,21 @@ class RaspPrivilegeGuard {
             return $check;
         }
 
-        if (FirewallEngine::is_trusted_plugin_check_or_cli_runtime() || FirewallEngine::is_authenticated_administrator()) {
+        if (!$resolving_user && (FirewallEngine::is_trusted_plugin_check_or_cli_runtime() || FirewallEngine::is_authenticated_administrator())) {
             return $check;
         }
 
-        if (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can')) {
+        if (!$resolving_user && function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can')) {
             if (current_user_can('manage_options')) {
                 return $check;
             }
         }
 
-        $target_user          = function_exists('get_userdata') ? get_userdata($object_id) : null;
+        if ($meta_key === '_application_passwords' && !$resolving_user && self::matches_stored_password_usage($object_id, $meta_value)) {
+            return $check;
+        }
+
+        $target_user          = !$resolving_user && function_exists('get_userdata') ? get_userdata($object_id) : null;
         $target_is_privileged = ($target_user instanceof \WP_User) && self::is_user_privileged($target_user);
 
         // Evaluate whether the requested capabilities or user_level payload is strictly unprivileged
@@ -693,7 +710,7 @@ class RaspPrivilegeGuard {
         // 1. NEVER allow non-admin or cron to mutate _application_passwords (handled solely by the verified Core REST usage-ping check below).
         // 2. NEVER allow non-admin or cron to mutate an existing privileged user ($target_is_privileged === true).
         // 3. NEVER allow non-admin or cron to write any privileged capability or user_level > 1 ($payload_is_unprivileged must be true).
-        if ($meta_key !== '_application_passwords' && !$target_is_privileged && $payload_is_unprivileged) {
+        if (!$resolving_user && $meta_key !== '_application_passwords' && !$target_is_privileged && $payload_is_unprivileged) {
             // Case A: Authenticated Shop Manager (manage_woocommerce) updating a non-privileged customer's role/capabilities to another non-privileged role
             if (function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('current_user_can') && current_user_can('manage_woocommerce')) {
                 return $check;
@@ -814,95 +831,8 @@ class RaspPrivilegeGuard {
             }
         }
 
-        if ($meta_key === '_application_passwords') {
-            $existing = !empty($prev_value) && is_array($prev_value) ? $prev_value : get_user_meta($object_id, '_application_passwords', true);
-            if (is_array($existing) && is_array($meta_value) && count($existing) === count($meta_value)) {
-                $existing_map = [];
-                $existing_uuid_set_valid = true;
-                foreach ($existing as $item) {
-                    if (!is_array($item) || !isset($item['uuid']) || !is_string($item['uuid']) || $item['uuid'] === '' || isset($existing_map[$item['uuid']])) {
-                        $existing_uuid_set_valid = false;
-                        break;
-                    }
-                    $existing_map[$item['uuid']] = $item;
-                }
-
-                $is_only_usage_ping = $existing_uuid_set_valid;
-                $updated_uuid_set = [];
-                if ($is_only_usage_ping) {
-                    foreach ($meta_value as $new_item) {
-                        if (!is_array($new_item) || !isset($new_item['uuid']) || !is_string($new_item['uuid']) || $new_item['uuid'] === '' || isset($updated_uuid_set[$new_item['uuid']])) {
-                            $is_only_usage_ping = false;
-                            break;
-                        }
-
-                        $uuid = $new_item['uuid'];
-                        if (!isset($existing_map[$uuid])) {
-                            $is_only_usage_ping = false;
-                            break;
-                        }
-                        $updated_uuid_set[$uuid] = true;
-                        $old_item = $existing_map[$uuid];
-
-                        // WordPress application-password usage recording may update only last_used and last_ip.
-                        // Preserve the exact field set and every other value, including app_id and the password hash.
-                        if (
-                            count($new_item) !== count($old_item) ||
-                            count(array_diff_key($new_item, $old_item)) > 0 ||
-                            count(array_diff_key($old_item, $new_item)) > 0
-                        ) {
-                            $is_only_usage_ping = false;
-                            break;
-                        }
-
-                        foreach ($old_item as $field => $old_value) {
-                            if ($field === 'last_used' || $field === 'last_ip') {
-                                continue;
-                            }
-                            if (!array_key_exists($field, $new_item)) {
-                                $is_only_usage_ping = false;
-                                break 2;
-                            }
-                            if ($field === 'password') {
-                                if (!is_string($old_value) || !is_string($new_item[$field]) || !hash_equals($old_value, $new_item[$field])) {
-                                    $is_only_usage_ping = false;
-                                    break 2;
-                                }
-                            } elseif ($new_item[$field] !== $old_value) {
-                                $is_only_usage_ping = false;
-                                break 2;
-                            }
-                        }
-
-                        if (array_key_exists('last_used', $new_item) && $new_item['last_used'] !== ($old_item['last_used'] ?? null)) {
-                            if ($new_item['last_used'] !== null && (!is_int($new_item['last_used']) || $new_item['last_used'] < 0)) {
-                                $is_only_usage_ping = false;
-                                break;
-                            }
-                            if (is_int($old_item['last_used'] ?? null) && is_int($new_item['last_used']) && $new_item['last_used'] < $old_item['last_used']) {
-                                $is_only_usage_ping = false;
-                                break;
-                            }
-                        }
-
-                        if (array_key_exists('last_ip', $new_item) && $new_item['last_ip'] !== ($old_item['last_ip'] ?? null)) {
-                            $new_last_ip = $new_item['last_ip'];
-                            if ($new_last_ip !== null && (!is_string($new_last_ip) || filter_var($new_last_ip, FILTER_VALIDATE_IP) === false)) {
-                                $is_only_usage_ping = false;
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                if ($is_only_usage_ping && count($updated_uuid_set) === count($existing_map)) {
-                    return $check;
-                }
-            }
-        }
-
         $client_ip = ClientIpResolver::get_client_ip();
-        $is_auth_user = function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('get_current_user_id') && (int) get_current_user_id() > 0;
+        $is_auth_user = !$resolving_user && function_exists('is_user_logged_in') && is_user_logged_in() && function_exists('get_current_user_id') && (int) get_current_user_id() > 0;
         $auth_uid = $is_auth_user ? (int) get_current_user_id() : 0;
         $log_desc = $is_auth_user
             ? sprintf(
@@ -937,11 +867,118 @@ class RaspPrivilegeGuard {
             && !$target_is_privileged
             && $payload_is_unprivileged;
 
-        if (!$is_non_priv_self_attempt && !FirewallEngine::is_authenticated_administrator() && !ClientIpResolver::is_server_origin_or_loopback($client_ip)) {
+        if (!$resolving_user && !$is_non_priv_self_attempt && !FirewallEngine::is_authenticated_administrator() && !ClientIpResolver::is_server_origin_or_loopback($client_ip)) {
             self::record_rasp_behavioral_signal($client_ip);
         }
 
         return false;
+    }
+
+    private static function matches_stored_password_usage(int $user_id, mixed $replacement): bool {
+        $stored = get_user_meta($user_id, '_application_passwords', false);
+        return is_array($stored) && count($stored) === 1
+            && self::is_application_password_usage_update($stored[0] ?? null, $replacement);
+    }
+
+    /**
+     * Compare the proposed usage update with the stored application password records.
+     * Check every credential field before accepting a usage-only change.
+     */
+    public static function is_application_password_usage_update(mixed $existing, mixed $replacement): bool {
+        if (!is_array($existing) || !is_array($replacement) || $existing === [] || count($existing) !== count($replacement)) {
+            return false;
+        }
+
+        $existing_map = [];
+        $existing_uuid_set_valid = true;
+        foreach ($existing as $item) {
+            if (!is_array($item) || !isset($item['uuid']) || !is_string($item['uuid']) || $item['uuid'] === '' || isset($existing_map[$item['uuid']])) {
+                $existing_uuid_set_valid = false;
+                break;
+            }
+            $existing_map[$item['uuid']] = $item;
+        }
+
+        $is_only_usage_ping = $existing_uuid_set_valid;
+        $updated_uuid_set = [];
+        if ($is_only_usage_ping) {
+            foreach ($replacement as $new_item) {
+                if (!is_array($new_item) || !isset($new_item['uuid']) || !is_string($new_item['uuid']) || $new_item['uuid'] === '' || isset($updated_uuid_set[$new_item['uuid']])) {
+                    $is_only_usage_ping = false;
+                    break;
+                }
+
+                $uuid = $new_item['uuid'];
+                if (!isset($existing_map[$uuid])) {
+                    $is_only_usage_ping = false;
+                    break;
+                }
+                $updated_uuid_set[$uuid] = true;
+                $old_item = $existing_map[$uuid];
+
+                // WordPress application-password usage recording may update only last_used and last_ip.
+                // Preserve the exact field set and every other value, including app_id and the password hash.
+                if (
+                    count($new_item) !== count($old_item) ||
+                    count(array_diff_key($new_item, $old_item)) > 0 ||
+                    count(array_diff_key($old_item, $new_item)) > 0
+                ) {
+                    $is_only_usage_ping = false;
+                    break;
+                }
+
+                foreach ($old_item as $field => $old_value) {
+                    if ($field === 'last_used' || $field === 'last_ip') {
+                        continue;
+                    }
+                    if (!array_key_exists($field, $new_item)) {
+                        $is_only_usage_ping = false;
+                        break 2;
+                    }
+                    if ($field === 'password') {
+                        if (!is_string($old_value) || !is_string($new_item[$field]) || !hash_equals($old_value, $new_item[$field])) {
+                            $is_only_usage_ping = false;
+                            break 2;
+                        }
+                    } elseif ($new_item[$field] !== $old_value) {
+                        $is_only_usage_ping = false;
+                        break 2;
+                    }
+                }
+
+                if (array_key_exists('last_used', $new_item) && $new_item['last_used'] !== ($old_item['last_used'] ?? null)) {
+                    if ($new_item['last_used'] !== null && (!is_int($new_item['last_used']) || $new_item['last_used'] < 0)) {
+                        $is_only_usage_ping = false;
+                        break;
+                    }
+                    if (is_int($old_item['last_used'] ?? null) && is_int($new_item['last_used']) && $new_item['last_used'] < $old_item['last_used']) {
+                        $is_only_usage_ping = false;
+                        break;
+                    }
+                }
+
+                if (array_key_exists('last_ip', $new_item) && $new_item['last_ip'] !== ($old_item['last_ip'] ?? null)) {
+                    $new_last_ip = $new_item['last_ip'];
+                    if ($new_last_ip !== null && (!is_string($new_last_ip) || filter_var($new_last_ip, FILTER_VALIDATE_IP) === false)) {
+                        $is_only_usage_ping = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        return $is_only_usage_ping && count($updated_uuid_set) === count($existing_map);
+    }
+
+    /** Match and consume the metadata guard's approval for the exact SQL write. */
+    public static function claim_verified_password_usage(int $user_id, string $serialized_metadata): bool {
+        $verified = self::$verified_password_usage;
+        if ($verified === null || $verified['user_id'] !== $user_id || !hash_equals($verified['hash'], hash('sha256', $serialized_metadata))) {
+            return false;
+        }
+
+        self::$verified_password_usage = null;
+        return true;
     }
 
     /**

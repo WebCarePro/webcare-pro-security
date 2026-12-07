@@ -283,7 +283,7 @@ class WafFileLogger {
         $user_role        = !empty($rule['user_role']) ? sanitize_key($rule['user_role']) : '';
         $is_authenticated = isset($rule['is_authenticated']) ? (bool) $rule['is_authenticated'] : false;
 
-        if (empty($username) && function_exists('is_user_logged_in') && is_user_logged_in()) {
+        if (empty($username) && !doing_filter('determine_current_user') && function_exists('is_user_logged_in') && is_user_logged_in()) {
             $current_user     = wp_get_current_user();
             $user_id          = (int) $current_user->ID;
             $username         = sanitize_user($current_user->user_login);
