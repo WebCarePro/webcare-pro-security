@@ -74,7 +74,7 @@ final class RouteClassifier {
         $has_edd_listener = isset($query_params['edd-listener']) || (!$has_explicit_uri && isset($_GET['edd-listener']));
 
         $is_store_commerce_rest = $resolved_rest_lower !== '' && (
-            preg_match('#^/(?:wc/store/v1/(?:checkout|cart|batch)|wc-stripe|wc-paypal|payu|afterpay|airwallex|surecart)(?:/|$)#', $resolved_rest_lower) === 1
+            preg_match('#^/(?:wc/store/v1/(?:checkout|cart|batch)|wc-stripe|wc-paypal|payu|afterpay|airwallex|surecart|dokan/v1|cartflows)(?:/|$)#', $resolved_rest_lower) === 1
         );
 
         if (

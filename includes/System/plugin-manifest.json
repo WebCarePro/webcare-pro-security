@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T15:15:39.136Z",
+  "generated_at": "2026-12-07T17:18:49.221Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -436,8 +436,8 @@
       "size": 31792
     },
     "includes/Core/RouteClassifier.php": {
-      "sha256": "c50c56baca9f124f10ad82f1874645afea6988b1d3e98ba90ffaa9661e3e8f6b",
-      "size": 6481
+      "sha256": "4319b6ae22272274412d5dc043005140192d6642d8ebc111f92cd76bbfe9c96f",
+      "size": 6500
     },
     "includes/Core/StreamIoHelper.php": {
       "sha256": "238e6a479f566cbb132d2afd430240a63db2dbab9ef94381ea419110d84d1ee3",
@@ -548,8 +548,8 @@
       "size": 96910
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "2dad51192507b7b07e2b6f424e987d67b0092b5524b9814289f32d48599c6f97",
-      "size": 37777
+      "sha256": "be935d7410c3e6ac05edae506a7397f69fc913264bed3150f74598c2b1eb0977",
+      "size": 37894
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "d30d76b1c858be27ca8019879a77bd7d945ec99e3e5237c330de3f1c27051a44",
@@ -928,8 +928,8 @@
       "size": 11721
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "840c7aaf59dcf50cbd09c1f9f04c9b026c9c1d78f3a6a415cec323a14b9449d4",
-      "size": 155744
+      "sha256": "918e53efb497b12bc3a63e000143518cb22c0f0cfdd2545cd75de181f6342f18",
+      "size": 156343
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "6971bf029d87eb56666061168593fe4df3ff499e4153f273f99a1b22b5e6a413",

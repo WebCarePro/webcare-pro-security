@@ -61,16 +61,16 @@ final class AdaptiveFirewallAdvisor {
 					$eco[] = 'woocommerce';
 					$eco[] = 'commerce';
 				}
-				if ( preg_match( '/(?:easy-digital-downloads|surecart|fluent-cart|give|wp-easycart)/i', $active_str ) ) {
+				if ( preg_match( '/(?:easy-digital-downloads|surecart|fluent-cart|give|wp-easycart|dokan|cartflows)/i', $active_str ) ) {
 					$eco[] = 'commerce';
 				}
-				if ( preg_match( '/(?:learndash|sfwd-lms|memberpress|lifterlms|simple-membership|ultimate-member)/i', $active_str ) ) {
+				if ( preg_match( '/(?:learndash|sfwd-lms|tutor-pro|memberpress|paid-memberships-pro|restrict-content-pro|lifterlms|simple-membership|ultimate-member)/i', $active_str ) ) {
 					$eco[] = 'lms_membership';
 				}
 				if ( preg_match( '/(?:bbpress|buddypress|buddyboss-platform|wpforo|asgaros-forum|forumwp|simple-press)/i', $active_str ) ) {
 					$eco[] = 'community_forum';
 				}
-				if ( preg_match( '/(?:elementor|divi-builder|bricks|beaver-builder|bb-plugin|js_composer)/i', $active_str ) ) {
+				if ( preg_match( '/(?:elementor|divi-builder|bricks|breakdance|oxygen|pagelayer|jet-engine|revslider|beaver-builder|bb-plugin|js_composer)/i', $active_str ) ) {
 					$eco[] = 'page_builder';
 				}
 				if ( preg_match( '/(?:post-smtp|postman|wp-mail-smtp|fluent-smtp|easy-wp-smtp|smtp-mailer|suremails|wp-offload-ses|mailgun|sendgrid|sparkpost|mailin|brevo|postmark|zoho-mail)/i', $active_str ) ) {
