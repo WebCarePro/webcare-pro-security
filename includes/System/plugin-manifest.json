@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T17:23:13.177Z",
+  "generated_at": "2026-12-07T17:28:33.928Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -928,8 +928,8 @@
       "size": 11721
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "951f67f45512fbb87b138d5f1475cf42e9511686d6e75564528c858117f3813b",
-      "size": 156409
+      "sha256": "e3ddab801bb38020576ccfe5efb3f1175e220042275286993d0fa3e51110f80e",
+      "size": 157049
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "6971bf029d87eb56666061168593fe4df3ff499e4153f273f99a1b22b5e6a413",
