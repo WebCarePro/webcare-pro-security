@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T17:28:33.928Z",
+  "generated_at": "2026-12-07T17:40:35.690Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -908,8 +908,8 @@
       "size": 12969
     },
     "includes/Malware/JavaScriptSecurityScanner.php": {
-      "sha256": "27129cc85c1e3928049271d038b815d26932f3f467f4460176dd0c65018bdc34",
-      "size": 20618
+      "sha256": "759416030d5c2be86d100e6e7f7dfcb32df1c433fd14b1adee0fa04301f546d5",
+      "size": 20939
     },
     "includes/Malware/KnownHashDetector.php": {
       "sha256": "b3ab9032a9bfb9079860b50b2bf0a0a23ac82249ea922918c8f148b511ce465c",
