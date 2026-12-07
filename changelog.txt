@@ -1,4 +1,5 @@
 v:0.0.3 - 2026-12-08
+- Use request-data flow when checking PHP stream-wrapper registration in complete files, so unrelated form fields do not trigger critical malware alerts.
 - Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers.
 
 v:0.0.3 - 2026-12-07

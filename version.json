@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.3 - 2026-12-08\n- Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers."
+    "changelog": "v:0.0.3 - 2026-12-08\n- Use request-data flow when checking PHP stream-wrapper registration in complete files, so unrelated form fields do not trigger critical malware alerts.\n- Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers."
   },
   "previous_versions": []
 }

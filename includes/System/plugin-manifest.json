@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T18:17:19.141Z",
+  "generated_at": "2026-12-07T20:09:48.040Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -932,8 +932,8 @@
       "size": 157049
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "6971bf029d87eb56666061168593fe4df3ff499e4153f273f99a1b22b5e6a413",
-      "size": 25332
+      "sha256": "96e9e3ab39ea13b707c4ac8fe06c09bcfbbd4e0d474e85613e2fe21ff2abfd17",
+      "size": 25623
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "da5fafa4cfa7675090a58581c011bdd7bc7762638d6bec5069cd9b5c535fc194",
