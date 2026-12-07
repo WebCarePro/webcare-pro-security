@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-06T21:44:08.383Z",
+  "generated_at": "2026-12-07T09:33:23.435Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -544,8 +544,8 @@
       "size": 95215
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "61b10de23fdfa08acca8424c425969fcf9592426a6d3620b4ea598c49b72c3eb",
-      "size": 96919
+      "sha256": "32fedb8db5f42d6e94f8b9740e6ddbf7685829edaa00be42c0477c36ebf861b9",
+      "size": 96910
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "2dad51192507b7b07e2b6f424e987d67b0092b5524b9814289f32d48599c6f97",
@@ -652,8 +652,8 @@
       "size": 42425
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
-      "sha256": "a40bed9e9daed402ade244634334f4a752ebd02ef6ed1c554f45153f0a42690a",
-      "size": 9857
+      "sha256": "2fb9fd37db99edb4bdb5a79287d04e14093866bba41e69401980aebf32ab3cee",
+      "size": 9592
     },
     "includes/Firewall/Core/TransientRateLimiter.php": {
       "sha256": "93d86ac98f30c02dbba90cd4a173a98d6d79cc1baf60b56d680d62d089dd9562",
@@ -1224,8 +1224,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "3b7708e7fa2a979993b2d81cfa1d88ca9105fa0fe9b62b38d14d3052d1240aa2",
-      "size": 19425
+      "sha256": "76d2d60c1f4ddb0c2dd7f5d04588916a20130ad848d954055e9246fe48ccc8bb",
+      "size": 19548
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",

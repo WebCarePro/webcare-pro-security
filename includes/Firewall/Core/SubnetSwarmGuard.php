@@ -35,8 +35,8 @@ if (!defined('ABSPATH')) {
  */
 final class SubnetSwarmGuard {
 
-    /** @var \WeakMap<RequestContext, array{int, int, int}>|null */
-    private static ?\WeakMap $crawler_counts = null;
+    /** @var \WeakMap<RequestContext, string>|null First exceeded scope, or an empty string for an admitted request. */
+    private static ?\WeakMap $crawler_limits = null;
 
     public const POLICY_ALLOW    = 'allow';
     public const POLICY_THROTTLE = 'throttle';
@@ -98,23 +98,17 @@ final class SubnetSwarmGuard {
             return 'invalid';
         }
 
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-            $octets = explode('.', $ip);
-            return count($octets) === 4 ? $octets[0] . '.' . $octets[1] . '.' . $octets[2] . '.0/24' : $ip;
+        $packed = inet_pton($ip);
+        if ($packed === false) {
+            return 'invalid';
         }
-
-        if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-            $expanded = inet_ntop((string) inet_pton($ip));
-            if ($expanded === false) {
-                return $ip;
-            }
-            // First 3 hextets correspond to /48
-            $hextets = explode(':', $expanded);
-            $p = array_slice($hextets, 0, 3);
-            return implode(':', $p) . '::/48';
+        if (str_starts_with($packed, str_repeat("\0", 10) . "\xff\xff")) {
+            $packed = substr($packed, 12);
         }
-
-        return $ip;
+        if (strlen($packed) === 4) {
+            return inet_ntop(substr($packed, 0, 3) . "\0") . '/24';
+        }
+        return inet_ntop(substr($packed, 0, 6) . str_repeat("\0", 10)) . '/48';
     }
 
     /**
@@ -173,20 +167,17 @@ final class SubnetSwarmGuard {
 
         if ($policy === self::POLICY_THROTTLE) {
             if ($request === null) {
-                $counts = self::count_crawler_request($ip, $family);
+                $scope = self::exceeded_crawler_limit($ip, $family);
             } else {
                 // Both bot evaluators can inspect the same request.
-                self::$crawler_counts ??= new \WeakMap();
-                $counts = self::$crawler_counts[$request] ??= self::count_crawler_request($ip, $family);
+                self::$crawler_limits ??= new \WeakMap();
+                $scope = self::$crawler_limits[$request] ??= self::exceeded_crawler_limit($ip, $family);
             }
-            [$ip_hits, $subnet_hits, $family_hits] = $counts;
-
-            // Throttle criteria: IP hits > 10/min OR Subnet hits > 60/min OR Family hits > 150/min
-            if ($ip_hits > 10 || $subnet_hits > 60 || $family_hits > 150) {
+            if ($scope !== '') {
                 return [
                     'action'      => 'throttle',
                     'rule_id'     => self::THROTTLE_RULE_ID,
-                    'message'     => sprintf('Commercial crawler %s rate limited (%d req/min in subnet).', self::CRAWLER_FAMILIES[$family]['name'], $subnet_hits),
+                    'message'     => sprintf('Commercial crawler %s reached its per-minute %s limit.', self::CRAWLER_FAMILIES[$family]['name'], $scope),
                     'retry_after' => 120,
                 ];
             }
@@ -195,13 +186,18 @@ final class SubnetSwarmGuard {
         return null;
     }
 
-    /** @return array{int, int, int} Counts for the address, subnet and crawler family. */
-    private static function count_crawler_request(string $ip, string $family): array {
-        return [
-            self::increment_rolling_counter('crawler_ip', $ip),
-            self::increment_rolling_counter('crawler_subnet', self::get_subnet_prefix($ip)),
-            self::increment_rolling_counter('crawler_family', $family),
-        ];
+    /** Charge a shared allowance only after the narrower scope admits the request. */
+    private static function exceeded_crawler_limit(string $ip, string $family): string {
+        if (self::increment_rolling_counter('crawler_ip', $ip) > 10) {
+            return 'address';
+        }
+        if (self::increment_rolling_counter('crawler_subnet', self::get_subnet_prefix($ip)) > 60) {
+            return 'subnet';
+        }
+        if (self::increment_rolling_counter('crawler_family', $family) > 150) {
+            return 'family';
+        }
+        return '';
     }
 
     /**

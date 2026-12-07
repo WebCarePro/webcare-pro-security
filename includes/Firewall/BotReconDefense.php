@@ -366,10 +366,10 @@ class BotReconDefense {
                 if ($swarm_decision['action'] === 'throttle') {
                     return [
                         'id'          => $swarm_decision['rule_id'] ?? 'WAF-SUBNET-SWARM-THROTTLE',
-                        'name'        => 'Commercial Crawler Subnet Swarm Throttled',
+                        'name'        => 'Commercial Crawler Rate Limited',
                         'category'    => 'Bot Recon Defense',
-                        'match_type'  => 'Subnet Rate Limit',
-                        'match_value' => $swarm_decision['message'] ?? 'Crawler throttled',
+                        'description' => $swarm_decision['message'] ?? 'Crawler throttled',
+                        'match_type'  => 'Crawler Rate Limit',
                         'status_code' => 429,
                         'retry_after' => $swarm_decision['retry_after'] ?? 120,
                     ];
