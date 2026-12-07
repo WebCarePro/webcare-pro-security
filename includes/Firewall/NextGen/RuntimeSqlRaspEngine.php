@@ -2217,7 +2217,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- RASP provenance verification for sensitive usermeta
         $frames = $backtrace_frames ?? debug_backtrace(0, 25);
         $origin_frame = null;
-        foreach ($frames as $frame) {
+        foreach ($frames as $index => $frame) {
+            // Query Monitor forwards core's session write through its database drop-in.
+            if ($meta_keys === ['session_tokens'] && self::is_forwarded_session_query($frame, $frames[$index + 1] ?? [])) {
+                continue;
+            }
             if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
@@ -2366,6 +2370,21 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         return true;
+    }
+
+    private static function is_forwarded_session_query(array $frame, array $caller): bool {
+        if (
+            ($frame['class'] ?? '') !== 'wpdb' || ($frame['function'] ?? '') !== 'query'
+            || ($caller['class'] ?? '') !== 'QM_DB' || ($caller['function'] ?? '') !== 'query'
+            || !is_string($frame['args'][0] ?? null) || $frame['args'][0] !== ($caller['args'][0] ?? null)
+            || !defined('WP_PLUGIN_DIR')
+        ) {
+            return false;
+        }
+
+        $wrapper = realpath(WP_PLUGIN_DIR . '/query-monitor/classes/DB.php');
+        return $wrapper !== false && realpath((string) ($frame['file'] ?? '')) === $wrapper
+            && self::matches_core_file_path((string) ($caller['file'] ?? ''), (defined('WPINC') ? WPINC : 'wp-includes') . '/class-wpdb.php');
     }
 
     /** Bind WordPress's authentication usage write to the stored credential metadata. */
