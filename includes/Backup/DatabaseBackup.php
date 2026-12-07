@@ -553,10 +553,46 @@ class DatabaseBackup {
         $throttle_ms = (int) $state['throttle_ms'];
         $batch_size = (int) $state['batch_size'];
 
+        // Per-session exclusive writer lease so concurrent REST ticks & background workers never duplicate chunks (R2)
+        $lock_path = $filepath . '.lock';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $lock_fp = @fopen($lock_path, 'c');
+        if (!$lock_fp || !@flock($lock_fp, LOCK_EX | LOCK_NB)) {
+            if (is_resource($lock_fp)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($lock_fp);
+            }
+            return [
+                'success'   => true,
+                'busy'      => true,
+                'status'    => $state['status'],
+                'state'     => $state,
+                'telemetry' => $this->collect_telemetry($state),
+            ];
+        }
+
+        // Re-read freshest session state under the exclusive lock
+        $fresh_state = $this->get_session_state($session_id);
+        if (!$fresh_state || $fresh_state['status'] !== 'running') {
+            @flock($lock_fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($lock_fp);
+            return [
+                'success'   => true,
+                'status'    => $fresh_state['status'] ?? 'stopped',
+                'state'     => $fresh_state ?: $state,
+                'telemetry' => $this->collect_telemetry($fresh_state ?: $state),
+            ];
+        }
+        $state = $fresh_state;
+
         // Open in append mode
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Low-memory progressive streaming append
         $fp = $use_gzip ? @gzopen($filepath, 'a9') : @fopen($filepath, 'a');
         if (!$fp) {
+            @flock($lock_fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($lock_fp);
             $error_details = [
                 'title'                    => 'Vault Write Failure',
                 'technical_message'        => 'Could not append to backup archive in vault. Check storage permissions and disk space.',
@@ -587,12 +623,19 @@ class DatabaseBackup {
             ];
         }
 
-        $write_fn = function ($str) use ($fp, $use_gzip) {
+        $write_fn = function (string $str) use ($fp, $use_gzip): void {
+            $expected = strlen($str);
+            if ($expected === 0) {
+                return;
+            }
             if ($use_gzip) {
-                gzwrite($fp, $str);
+                $written = @gzwrite($fp, $str);
             } else {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                fwrite($fp, $str);
+                $written = @fwrite($fp, $str);
+            }
+            if ($written === false || $written !== $expected) {
+                throw new \RuntimeException('Short or failed write to database backup archive. Disk quota or I/O error.');
             }
         };
 
@@ -648,7 +691,11 @@ class DatabaseBackup {
                 }
 
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $wpdb->last_error = '';
                 $rows = $wpdb->get_results($query, ARRAY_A);
+                if ($wpdb->last_error !== '' || $rows === null) {
+                    throw new \RuntimeException('Database query failed during backup: ' . ($wpdb->last_error !== '' ? $wpdb->last_error : 'null result set'));
+                }
 
                 if (!empty($rows)) {
                     $batch_count = count($rows);
@@ -717,10 +764,18 @@ class DatabaseBackup {
                 $write_fn("-- Dump fully completed on " . current_time('mysql') . "\n");
 
                 if ($use_gzip) {
-                    gzclose($fp);
+                    if (!@gzclose($fp)) {
+                        throw new \RuntimeException('Failed to flush and close compressed backup stream.');
+                    }
                 } else {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    fclose($fp);
+                    if (!@fflush($fp) || !@fclose($fp)) {
+                        throw new \RuntimeException('Failed to flush and close backup stream.');
+                    }
+                }
+                clearstatcache(true, $filepath);
+                if (!file_exists($filepath) || (@filesize($filepath) ?: 0) <= 0) {
+                    throw new \RuntimeException('Completed backup archive is missing or zero bytes.');
                 }
 
                 // Finalize restrictive 0600 file permissions on completed backup archive
@@ -760,10 +815,14 @@ class DatabaseBackup {
                 }
             } else {
                 if ($use_gzip) {
-                    gzclose($fp);
+                    if (!@gzclose($fp)) {
+                        throw new \RuntimeException('Failed to flush and close compressed backup chunk.');
+                    }
                 } else {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    fclose($fp);
+                    if (!@fflush($fp) || !@fclose($fp)) {
+                        throw new \RuntimeException('Failed to flush and close backup chunk.');
+                    }
                 }
 
                 // Finalize restrictive 0600 file permissions on completed backup archive
@@ -831,6 +890,15 @@ class DatabaseBackup {
                 'telemetry' => $this->collect_telemetry($state, $step_start, $step_ru_start),
                 'error'     => $error_details,
             ];
+        } finally {
+            if (is_resource($lock_fp)) {
+                @flock($lock_fp, LOCK_UN);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($lock_fp);
+            }
+            if (($state['status'] ?? '') !== 'running' && file_exists($lock_path)) {
+                wp_delete_file($lock_path);
+            }
         }
 
         $this->save_session_state($session_id, $state);

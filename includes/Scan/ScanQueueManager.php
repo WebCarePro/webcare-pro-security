@@ -118,14 +118,30 @@ class ScanQueueManager {
                     }
 
                     \WebCareProScanner\Scanner\Engine::stream_scannable_files($path, function ($filepath) use ($fp, &$total_files) {
+                        $line = $filepath . "\n";
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                        fwrite($fp, $filepath . "\n");
+                        $written = @fwrite($fp, $line);
+                        if ($written === false || $written !== strlen($line)) {
+                            throw new \RuntimeException('Short write while initializing scan queue.');
+                        }
                         $total_files++;
                     }, $remaining_limit);
                 }
 
+                // Append explicit durable end-of-queue sentinel and verify write (S1)
+                $eof_line = "__WEBCARE_QUEUE_EOF__\n";
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                $eof_written = @fwrite($fp, $eof_line);
+                if ($eof_written === false || $eof_written !== strlen($eof_line) || !@fflush($fp)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($fp);
+                    throw new \RuntimeException('Failed to flush durable EOF marker to scan queue.');
+                }
+
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
+                if (!@fclose($fp)) {
+                    throw new \RuntimeException('Failed to close scan queue file cleanly.');
+                }
 
                 $meta = [
                     'scan_id'         => (int) $scan_id,
@@ -133,15 +149,12 @@ class ScanQueueManager {
                     'total_files'     => $total_files,
                     'processed_count' => 0,
                     'cursor_offset'   => 0,
+                    'eof_marker'      => true,
                     'created_at'      => time(),
                 ];
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                $meta_file = $session_dir . '/' . self::META_FILE_NAME;
-                if (@file_put_contents($meta_file, (string) wp_json_encode($meta), LOCK_EX) === false) {
-                    throw new \RuntimeException('Unable to write scan queue metadata.');
+                if (!self::write_meta_atomic($session_dir, $meta)) {
+                    throw new \RuntimeException('Unable to atomically persist scan queue metadata.');
                 }
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict private scan metadata.
-                @chmod($meta_file, 0600);
 
                 return $total_files;
             }
@@ -173,6 +186,7 @@ class ScanQueueManager {
                 ];
             }
             return [
+                'state'        => 'unreadable',
                 'files'        => [],
                 'line_bytes'   => [],
                 'remaining'    => 0,
@@ -184,12 +198,12 @@ class ScanQueueManager {
         if (($meta['storage_mode'] ?? 'disk') === 'disk') {
             $session_dir = self::get_session_dir($scan_id);
             if (!$session_dir) {
-                return ['files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
+                return ['state' => 'unreadable', 'files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
             }
 
             $queue_file = $session_dir . '/' . self::QUEUE_FILE_NAME;
-            if (!file_exists($queue_file)) {
-                return ['files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
+            if (!file_exists($queue_file) || !is_readable($queue_file)) {
+                return ['state' => 'unreadable', 'files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
             }
 
             $cursor = (int) ($meta['cursor_offset'] ?? 0);
@@ -200,16 +214,21 @@ class ScanQueueManager {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
             $fp = @fopen($queue_file, 'rb');
             if (!$fp) {
-                return ['files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
+                return ['state' => 'unreadable', 'files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'none'];
             }
 
             if ($cursor > 0) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fseek
-                fseek($fp, $cursor);
+                if (@fseek($fp, $cursor) !== 0) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($fp);
+                    return ['state' => 'unreadable', 'files' => [], 'line_bytes' => [], 'remaining' => $remaining, 'total' => $total, 'storage_mode' => 'disk'];
+                }
             }
 
             $files = [];
             $line_bytes = [];
+            $reached_eof_marker = false;
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_feof
             while (!feof($fp) && count($files) < $batch_size) {
@@ -220,6 +239,10 @@ class ScanQueueManager {
                 }
                 $bytes = strlen($line);
                 $trimmed = trim($line);
+                if ($trimmed === '__WEBCARE_QUEUE_EOF__') {
+                    $reached_eof_marker = true;
+                    break;
+                }
                 if ($trimmed !== '') {
                     $files[] = $trimmed;
                     $line_bytes[] = $bytes;
@@ -229,7 +252,16 @@ class ScanQueueManager {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             fclose($fp);
 
+            if (!empty($files)) {
+                $state = 'ready';
+            } elseif ($remaining === 0 && ($reached_eof_marker || $total === 0 || empty($meta['eof_marker']))) {
+                $state = 'exhausted';
+            } else {
+                $state = 'corrupted';
+            }
+
             return [
+                'state'        => $state,
                 'files'        => $files,
                 'line_bytes'   => $line_bytes,
                 'remaining'    => $remaining,
@@ -241,11 +273,12 @@ class ScanQueueManager {
         // Transient mode
         $queue = get_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id);
         if (!is_array($queue)) {
-            return ['files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'transient'];
+            return ['state' => 'unreadable', 'files' => [], 'line_bytes' => [], 'remaining' => 0, 'total' => 0, 'storage_mode' => 'transient'];
         }
 
         $files = array_slice($queue, 0, $batch_size);
         return [
+            'state'        => empty($files) ? 'exhausted' : 'ready',
             'files'        => $files,
             'line_bytes'   => [],
             'remaining'    => count($queue),
@@ -290,8 +323,9 @@ class ScanQueueManager {
             $total = (int) ($meta['total_files'] ?? 0);
             $remaining = max(0, $total - $meta['processed_count']);
 
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($session_dir . '/' . self::META_FILE_NAME, wp_json_encode($meta));
+            if (!self::write_meta_atomic($session_dir, $meta)) {
+                throw new \RuntimeException('Failed to atomically persist scan queue cursor update.');
+            }
 
             if ($remaining === 0) {
                 self::cleanup($scan_id);
@@ -470,5 +504,37 @@ class ScanQueueManager {
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir
         @rmdir($dir);
+    }
+
+    /**
+     * Atomically persist queue metadata via same-directory temp file + rename (S1).
+     *
+     * @param string $session_dir
+     * @param array<string, mixed> $meta
+     * @return bool
+     */
+    private static function write_meta_atomic(string $session_dir, array $meta): bool {
+        $payload = (string) wp_json_encode($meta);
+        if ($payload === '') {
+            return false;
+        }
+        $meta_file = $session_dir . '/' . self::META_FILE_NAME;
+        $tmp_file  = $meta_file . '.tmp.' . bin2hex(random_bytes(6));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        $written = @file_put_contents($tmp_file, $payload, LOCK_EX);
+        if ($written === false || $written !== strlen($payload)) {
+            if (file_exists($tmp_file)) {
+                wp_delete_file($tmp_file);
+            }
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict private scan metadata.
+        @chmod($tmp_file, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic same-directory replacement
+        if (!@rename($tmp_file, $meta_file)) {
+            wp_delete_file($tmp_file);
+            return false;
+        }
+        return true;
     }
 }

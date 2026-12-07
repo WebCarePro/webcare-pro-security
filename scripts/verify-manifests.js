@@ -124,22 +124,28 @@ for (const [source, val] of Object.entries(compatibility)) {
 }
 
 // Verify WP compatibility consistency
-const wpFloors = [
-  compatibility['webcare-wp-scanner.php (Requires at least)'],
-  compatibility['readme.txt (Requires at least)'],
-  compatibility['version.json (requires_wp)'],
-].filter(Boolean);
-if (new Set(wpFloors).size > 1) {
+const wpFloorKeys = [
+  `${mainPhpFilename} (Requires at least)`,
+  'readme.txt (Requires at least)',
+  'version.json (requires_wp)',
+];
+const wpFloors = wpFloorKeys.map(k => compatibility[k]);
+if (wpFloors.some(v => !v)) {
+  errors.push(`Missing WordPress compatibility floor in: ${wpFloorKeys.filter((k, i) => !wpFloors[i]).join(', ')}`);
+} else if (new Set(wpFloors).size > 1) {
   errors.push(`WordPress compatibility floor mismatch: ${wpFloors.join(', ')}`);
 }
 
 // Verify PHP compatibility consistency
-const phpFloors = [
-  compatibility['webcare-wp-scanner.php (Requires PHP)'],
-  compatibility['readme.txt (Requires PHP)'],
-  compatibility['version.json (requires_php)'],
-].filter(Boolean);
-if (new Set(phpFloors).size > 1) {
+const phpFloorKeys = [
+  `${mainPhpFilename} (Requires PHP)`,
+  'readme.txt (Requires PHP)',
+  'version.json (requires_php)',
+];
+const phpFloors = phpFloorKeys.map(k => compatibility[k]);
+if (phpFloors.some(v => !v)) {
+  errors.push(`Missing PHP compatibility floor in: ${phpFloorKeys.filter((k, i) => !phpFloors[i]).join(', ')}`);
+} else if (new Set(phpFloors).size > 1) {
   errors.push(`PHP compatibility floor mismatch: ${phpFloors.join(', ')}`);
 }
 

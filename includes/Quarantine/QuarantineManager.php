@@ -463,7 +463,21 @@ class QuarantineManager {
                 }
             }
         } else {
-            // Overwrite allowed: atomic rename with safe copy fallback
+            // Overwrite allowed: journal/preserve existing live file before swapping so a DB failure never loses it (R1)
+            $prior_live_backup = null;
+            if (file_exists($dest_path)) {
+                $prior_live_backup = $dest_dir . '/.webcare-prior-live-' . bin2hex(random_bytes(8)) . '.tmp';
+                if (!@copy($dest_path, $prior_live_backup)) {
+                    wp_delete_file($staging_path);
+                    return [
+                        'success' => false,
+                        'message' => __('Unable to create safety backup of existing destination file prior to overwrite restore.', 'webcare-pro-security'),
+                    ];
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($prior_live_backup, 0600);
+            }
+
             // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
             if (@rename($staging_path, $dest_path)) {
                 $committed = true;
@@ -475,6 +489,9 @@ class QuarantineManager {
 
         if (!$committed) {
             wp_delete_file($staging_path);
+            if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
+                wp_delete_file($prior_live_backup);
+            }
             return [
                 'success' => false,
                 'message' => __('Failed to commit restored file into destination path. Check filesystem permissions.', 'webcare-pro-security'),
@@ -490,24 +507,35 @@ class QuarantineManager {
             @chmod($dest_path, $perms);
         }
 
-        // Update database record FIRST to preserve recoverability until DB state commits (Finding 1.3)
+        // Update database record FIRST to preserve recoverability until DB state commits (Finding 1.3 / R1)
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $db_updated = $wpdb->update($table, [
             'status'          => 'restored',
             'restored_at'     => current_time('mysql'),
             'restored_at_gmt' => gmdate('Y-m-d H:i:s'),
-        ], ['id' => $quarantine_id]);
+        ], ['id' => $quarantine_id, 'status' => 'quarantined']);
 
-        if ($db_updated === false) {
-            // Roll back restored file so the system state remains consistent
-            wp_delete_file($dest_path);
+        if ($db_updated === false || (int) $db_updated === 0) {
+            // Roll back restored file without destroying a pre-existing overwritten live file
+            if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+                if (!@rename($prior_live_backup, $dest_path)) {
+                    @copy($prior_live_backup, $dest_path);
+                    wp_delete_file($prior_live_backup);
+                }
+            } else {
+                wp_delete_file($dest_path);
+            }
             return [
                 'success' => false,
-                'message' => __('Database update failed during restore. Restored file reverted and quarantine vault preserved.', 'webcare-pro-security'),
+                'message' => __('Database update failed during restore. Previous destination state restored and quarantine vault preserved.', 'webcare-pro-security'),
             ];
         }
 
-        // Only once database commit is confirmed, safely unlink vault storage file
+        // Only once database commit is confirmed, safely unlink prior-live safety backup and vault storage file
+        if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
+            wp_delete_file($prior_live_backup);
+        }
         wp_delete_file($source_path);
 
         // If issue exists, set status back to open

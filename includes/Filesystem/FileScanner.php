@@ -17,6 +17,26 @@ class FileScanner {
     private $js_scanner;
     private $url_scanner;
 
+    /**
+     * Per-file coverage record for the most recent scan_file() invocation (S2).
+     *
+     * @var array<string, mixed>
+     */
+    private array $last_scan_coverage = [
+        'status'  => 'complete',
+        'reason'  => '',
+        'engines' => [],
+    ];
+
+    /**
+     * Retrieve the coverage record for the most recent scan_file() call.
+     *
+     * @return array<string, mixed>
+     */
+    public function get_last_scan_coverage(): array {
+        return $this->last_scan_coverage;
+    }
+
     public function __construct() {
         $this->symlink_scanner    = class_exists(SymlinkScanner::class) ? new SymlinkScanner() : null;
         $this->permission_scanner = class_exists(PermissionScanner::class) ? new PermissionScanner() : null;
@@ -204,14 +224,34 @@ class FileScanner {
         $is_verified_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path);
 
         // 4. PHP Heuristic Malware Scan
+        $this->last_scan_coverage = [
+            'status'  => 'complete',
+            'reason'  => $is_verified_authentic ? 'verified_authentic' : '',
+            'engines' => [],
+        ];
         if (!$is_verified_authentic && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
             try {
                 $malware_findings = $this->heuristic_engine->scan_file($file_path, $scan_id, $custom_options);
                 if (!empty($malware_findings)) {
                     $findings = array_merge($findings, $malware_findings);
                 }
+                if (method_exists($this->heuristic_engine, 'get_last_coverage')) {
+                    $h_cov = $this->heuristic_engine->get_last_coverage();
+                    if (is_array($h_cov) && !empty($h_cov['partial'])) {
+                        $this->last_scan_coverage['status'] = 'partial';
+                        $this->last_scan_coverage['reason'] = (string) ($h_cov['reason'] ?? 'resource_limited');
+                        $this->last_scan_coverage['engines']['heuristic'] = 'partial';
+                    } else {
+                        $this->last_scan_coverage['engines']['heuristic'] = 'complete';
+                    }
+                } else {
+                    $this->last_scan_coverage['engines']['heuristic'] = 'complete';
+                }
             } catch (\Throwable $e) {
-                // Guard against individual file heuristic failure
+                // Record explicit engine failure so callers never mislabel an uninspected file as clean (S2)
+                $this->last_scan_coverage['status'] = 'engine_error';
+                $this->last_scan_coverage['reason'] = 'heuristic_exception';
+                $this->last_scan_coverage['engines']['heuristic'] = 'error';
             }
         }
 

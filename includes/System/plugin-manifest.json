@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T20:09:48.040Z",
+  "generated_at": "2026-12-07T21:03:26.329Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -248,8 +248,8 @@
       "size": 45513
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "b9e486bd4280ab44b55af377feff9834c9a50bd52568dd552ecca8238af01f73",
-      "size": 375287
+      "sha256": "ef7aeb8535dc90ff4595a6c17e2d7a62138eab18359036614c713e0817b0bb33",
+      "size": 376847
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "b89c3c41f11e1550823ff70b4dc0dd1e2c3aa5a8849ab27f7b8666f49d1cef04",
@@ -324,8 +324,8 @@
       "size": 57392
     },
     "includes/Backup/DatabaseBackup.php": {
-      "sha256": "24d5617c85fdf3953978f405b3bef4259e25db1f1799357c118758c48bed8d65",
-      "size": 55401
+      "sha256": "3c5e9d8db2ed75dd0419bbb489af11663d1668428a03c4963d7d3f7876cf9128",
+      "size": 58899
     },
     "includes/Cli/WafCliCommand.php": {
       "sha256": "5797279fd51bd394b0a9e80159fc633f9a69df7e387b7931f539b7922650ff59",
@@ -492,8 +492,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "df09743476328e9582613c1dec534816630267843b1e61a787ee566bfee8bec8",
-      "size": 26258
+      "sha256": "d2a0cba684c5fda34bd39b9686d25d19651ceb55b2d21e09c92e4cbf490193c8",
+      "size": 27993
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "10eec591e0d9f16019927d5befd6905d364014726d2914b0a0c616aeb24aab01",
@@ -952,8 +952,8 @@
       "size": 1192
     },
     "includes/Quarantine/QuarantineManager.php": {
-      "sha256": "ee9c74681995eb08c56b7cd8eee67127511b1290b4b698f0dc99c9cdd937eb19",
-      "size": 34819
+      "sha256": "128ca5411f680c05cd3f4a294a548e393fa4367b2634389d1667b674e176f101",
+      "size": 36401
     },
     "includes/Quarantine/ReinfectionWatchdog.php": {
       "sha256": "15a66c5701f26bbf4aef407442f347aa315049f27c8c82d566c6353afcf31cbb",
@@ -1008,8 +1008,8 @@
       "size": 21516
     },
     "includes/Scan/ScanQueueManager.php": {
-      "sha256": "f1bf3210a56190e2591e2f975da4224425e11b512834943a1df7aa717b67c9f2",
-      "size": 17466
+      "sha256": "be9113d9b63aef03dbd2308c0c9b2d326544a815e7f38c88051945abe8854bb2",
+      "size": 20577
     },
     "includes/Scan/ScanState.php": {
       "sha256": "0e6453e77ebf5d8510d6fd3003092574c00cb6345908c4408c9c126757e89f76",

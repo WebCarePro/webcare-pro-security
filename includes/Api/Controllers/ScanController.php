@@ -736,8 +736,25 @@ final class ScanController extends AbstractApiController {
             $files_to_process = $batch_data['files'];
             $line_bytes = $batch_data['line_bytes'];
             $remaining = $batch_data['remaining'];
+            $queue_state = (string) ($batch_data['state'] ?? (empty($files_to_process) ? 'unreadable' : 'ready'));
 
             if (empty($files_to_process)) {
+                // Only genuinely exhausted queues may finish the file phase cleanly (S1)
+                if ($queue_state !== 'exhausted') {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $wpdb->update(
+                        $table_scans,
+                        ['status' => 'failed'],
+                        ['id' => $scan_id, 'status' => 'running']
+                    );
+                    $batch_finished_cleanly = true;
+                    return new \WP_Error(
+                        'scan_queue_' . sanitize_key($queue_state),
+                        __('Scan queue became unreadable or incomplete before finishing. File phase halted rather than marking uninspected files clean.', 'webcare-pro-security'),
+                        ['status' => 500, 'queue_state' => $queue_state]
+                    );
+                }
+
                 // Check if scan exists in DB to prevent hard 404 failure
                 $check_sql = "SELECT id FROM {$wpdb->prefix}webcareproscan_scans WHERE id = %d";
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
@@ -795,16 +812,25 @@ final class ScanController extends AbstractApiController {
                 }
 
                 $findings = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
+                $scan_coverage = $file_scanner->get_last_scan_coverage();
+                $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
                 $rel_path = ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
                 $file_size = @filesize($filepath) ?: 0;
-                $file_status = !empty($findings) ? 'threat' : 'clean';
+                if (!empty($findings)) {
+                    $file_status = 'threat';
+                } elseif (in_array($coverage_status, ['engine_error', 'unreadable', 'partial', 'skipped_policy'], true)) {
+                    $file_status = $coverage_status;
+                } else {
+                    $file_status = 'clean';
+                }
 
                 $batch_files_records[] = [
-                    'file_path'    => $rel_path,
-                    'full_path'    => $filepath,
-                    'file_size'    => $file_size,
-                    'status'       => $file_status,
-                    'threat_count' => count($findings),
+                    'file_path'       => $rel_path,
+                    'full_path'       => $filepath,
+                    'file_size'       => $file_size,
+                    'status'          => $file_status,
+                    'coverage_status' => $coverage_status,
+                    'threat_count'    => count($findings),
                 ];
 
                 $processed_count++;

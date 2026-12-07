@@ -2,6 +2,13 @@ v:0.0.3 - 2026-12-08
 - Use request-data flow when checking PHP stream-wrapper registration in complete files, so unrelated form fields do not trigger critical malware alerts.
 - Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers.
 
+v:0.0.3 - 2026-12-08
+- Harden scan queue integrity (S1): verify queue writes and durable EOF markers, persist queue metadata atomically, and return explicit `ready`/`exhausted`/`unreadable`/`corrupted` states so lost or unreadable queues never finalize a scan as clean.
+- Track per-file engine coverage separately from findings (S2) in `FileScanner` and `ScanController` so heuristic exceptions or memory-limited partial inspections are never mislabeled as `clean`.
+- Protect overwrite quarantine restores (R1) by backing up the existing live destination before swapping and restoring it on database failure or zero-row updates instead of deleting the file.
+- Harden chunked database backups (R2) with a per-session exclusive `flock()` writer lease, exact write byte-count checks, explicit `$wpdb->last_error` verification, and validated stream close before marking completion.
+- Fix `scripts/verify-manifests.js` (R3) to check the active `webcare-pro-security.php` compatibility headers and fail on missing or mismatched WP/PHP floors.
+
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.
 - Fix WordPress application password creation by consuming only the account ID and password metadata from the native creation hook.
