@@ -188,7 +188,7 @@ class Engine {
                     }
                     if (defined('WEBCAREPROSCAN_PATH')) {
                         $plugin_root = str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH));
-                        if ($plugin_root !== '' && str_starts_with($pathname, $plugin_root)) {
+                        if ($plugin_root !== '' && ($pathname === $plugin_root || str_starts_with($pathname, $plugin_root . '/'))) {
                             return false;
                         }
                     }
@@ -213,7 +213,7 @@ class Engine {
                     $pathname = str_replace('\\', '/', $item->getPathname());
                     if (defined('WEBCAREPROSCAN_PATH')) {
                         $plugin_root = str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH));
-                        if ($plugin_root !== '' && str_starts_with($pathname, $plugin_root)) {
+                        if ($plugin_root !== '' && ($pathname === $plugin_root || str_starts_with($pathname, $plugin_root . '/'))) {
                             continue;
                         }
                     }

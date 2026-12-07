@@ -62,35 +62,87 @@ class KnownVendorManifest {
      * Check if a file matches a known clean upstream vendor hash.
      * Uses 128-bit truncated SHA-256 (first 32 hex chars / 16 bytes) for O(1) matching.
      *
+    /**
+     * Compute both raw SHA-256 and LF-normalized SHA-256 in a single bounded 64 KB streaming pass (S5).
+     * Carries a trailing CR (\r) across chunk boundaries so CRLF sequences split across reads normalize identically.
+     *
+     * @param string $file_path
+     * @return array{raw: string, lf: string}|null
+     */
+    public static function compute_streaming_hashes(string $file_path): ?array {
+        if (!file_exists($file_path) || !is_readable($file_path) || !is_file($file_path)) {
+            return null;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fp = @fopen($file_path, 'rb');
+        if (!$fp) {
+            return null;
+        }
+        $raw_ctx = hash_init('sha256');
+        $lf_ctx  = hash_init('sha256');
+        $pending_cr = false;
+
+        try {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+            while (($chunk = fread($fp, 65536)) !== false && $chunk !== '') {
+                hash_update($raw_ctx, $chunk);
+                if ($pending_cr) {
+                    $chunk = "\r" . $chunk;
+                    $pending_cr = false;
+                }
+                if (str_ends_with($chunk, "\r")) {
+                    $pending_cr = true;
+                    $chunk = substr($chunk, 0, -1);
+                }
+                if ($chunk !== '') {
+                    hash_update($lf_ctx, str_replace("\r\n", "\n", $chunk));
+                }
+            }
+            if ($pending_cr) {
+                hash_update($lf_ctx, "\r");
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fp);
+        }
+
+        return [
+            'raw' => hash_final($raw_ctx),
+            'lf'  => hash_final($lf_ctx),
+        ];
+    }
+
+    /**
      * @param string $file_path Absolute path to the file.
      * @param string|null $content Optional file contents if already read into memory.
      * @return array|null Returns array metadata ['library' => string, 'file' => string] if matched, null otherwise.
      */
     public static function match_known_hash(string $file_path, ?string $content = null): ?array {
-        if (!file_exists($file_path) || !is_readable($file_path)) {
+        if ($content !== null && $content !== '') {
+            $raw_prefix = substr(hash('sha256', $content), 0, 32);
+            if (isset(self::$known_good_hashes[$raw_prefix])) {
+                return self::$known_good_hashes[$raw_prefix];
+            }
+            $lf_prefix = substr(hash('sha256', str_replace("\r\n", "\n", $content)), 0, 32);
+            if (isset(self::$known_good_hashes[$lf_prefix])) {
+                return self::$known_good_hashes[$lf_prefix];
+            }
             return null;
         }
 
-        // Fast path: compute sha256 prefix of raw file
-        $raw_sha256 = hash_file('sha256', $file_path);
-        if ($raw_sha256) {
-            $prefix128 = substr($raw_sha256, 0, 32);
-            if (isset(self::$known_good_hashes[$prefix128])) {
-                return self::$known_good_hashes[$prefix128];
-            }
+        $hashes = self::compute_streaming_hashes($file_path);
+        if ($hashes === null) {
+            return null;
         }
 
-        // Line ending normalization check (CRLF vs LF)
-        if ($content === null) {
-            $content = @file_get_contents($file_path);
+        $prefix128 = substr($hashes['raw'], 0, 32);
+        if (isset(self::$known_good_hashes[$prefix128])) {
+            return self::$known_good_hashes[$prefix128];
         }
 
-        if ($content !== false && strlen($content) > 0) {
-            $lf_content = str_replace("\r\n", "\n", $content);
-            $lf_prefix128 = substr(hash('sha256', $lf_content), 0, 32);
-            if (isset(self::$known_good_hashes[$lf_prefix128])) {
-                return self::$known_good_hashes[$lf_prefix128];
-            }
+        $lf_prefix128 = substr($hashes['lf'], 0, 32);
+        if (isset(self::$known_good_hashes[$lf_prefix128])) {
+            return self::$known_good_hashes[$lf_prefix128];
         }
 
         return null;

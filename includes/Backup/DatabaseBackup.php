@@ -375,7 +375,15 @@ class DatabaseBackup {
         $batch_size = isset($options['batch_size']) ? max(100, min(2500, (int) $options['batch_size'])) : 1000;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $tables = $wpdb->get_col("SHOW TABLES");
+        $all_tables = $wpdb->get_col("SHOW TABLES");
+        $include_all_schema = !empty($options['include_all_schema_tables']);
+        $site_prefix = (string) ($wpdb->prefix ?? '');
+        if (!$include_all_schema && $site_prefix !== '' && is_array($all_tables)) {
+            // Default to this WordPress site's prefixed tables so multi-site shared DBs never leak sibling sites (R4)
+            $tables = array_values(array_filter($all_tables, static fn($t) => is_string($t) && str_starts_with($t, $site_prefix)));
+        } else {
+            $tables = is_array($all_tables) ? $all_tables : [];
+        }
         if (empty($tables)) {
             return [
                 'success' => false,
@@ -652,7 +660,7 @@ class DatabaseBackup {
                 $pk_col = $table_meta['pk_column'];
 
                 // 1. If starting this table: write DROP TABLE IF EXISTS and CREATE TABLE schema
-                if ($state['current_row_offset'] === 0 && $state['last_primary_id'] === 0) {
+                if ($state['current_row_offset'] === 0 && ($state['last_primary_id'] === null || $state['last_primary_id'] === 0 && (int) ($state['table_rows_processed'] ?? 0) === 0)) {
                     $write_fn("-- --------------------------------------------------------\n");
                     $write_fn("-- Structure for table `{$table_name}`\n");
                     $write_fn("DROP TABLE IF EXISTS `{$table_name}`;\n");
@@ -678,12 +686,17 @@ class DatabaseBackup {
                     continue;
                 }
 
-                // 2. Fetch rows in chunks
+                // 2. Fetch rows in chunks (unset cursor on first page preserves valid 0 and negative integer PKs) (R4)
                 if ($pk_col) {
-                    // Cursor pagination via primary key for maximum query performance on massive tables
-                    $raw_query = "SELECT * FROM `{$table_name}` WHERE `{$pk_col}` > %d ORDER BY `{$pk_col}` ASC LIMIT %d";
-                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                    $query = $wpdb->prepare($raw_query, $state['last_primary_id'], $batch_size);
+                    if ($state['last_primary_id'] === null || ((int) ($state['table_rows_processed'] ?? 0) === 0 && $state['last_primary_id'] === 0)) {
+                        $raw_query = "SELECT * FROM `{$table_name}` ORDER BY `{$pk_col}` ASC LIMIT %d";
+                        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                        $query = $wpdb->prepare($raw_query, $batch_size);
+                    } else {
+                        $raw_query = "SELECT * FROM `{$table_name}` WHERE `{$pk_col}` > %d ORDER BY `{$pk_col}` ASC LIMIT %d";
+                        // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
+                        $query = $wpdb->prepare($raw_query, $state['last_primary_id'], $batch_size);
+                    }
                 } else {
                     $raw_query = "SELECT * FROM `{$table_name}` LIMIT %d OFFSET %d";
                     // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared

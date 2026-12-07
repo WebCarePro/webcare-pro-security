@@ -557,43 +557,24 @@ class ChecksumProvider {
             return true;
         }
 
-        // 2. High-Speed 128-bit Truncated SHA-256 Micro-Manifest for Known Upstream Vendors
+        // 2. Single-pass bounded streaming SHA-256 (raw + LF-normalized) — zero full-file RAM spikes (S5)
+        // Exact cryptographic digests only; resemblance heuristics never establish verified provenance (S4)
+        $hashes = class_exists('\WebCareProScanner\Integrity\KnownVendorManifest')
+            ? KnownVendorManifest::compute_streaming_hashes($file_path)
+            : null;
+        if ($hashes === null) {
+            return false;
+        }
+
         if (class_exists('\WebCareProScanner\Integrity\KnownVendorManifest')) {
             if (KnownVendorManifest::match_known_hash($file_path) !== null) {
                 return true;
             }
         }
 
-        // Fast hash verification (O(1) dictionary lookup)
-        $sha256 = hash_file('sha256', $file_path);
         $whitelisted_hashes = self::get_whitelisted_vendor_hashes();
-        if ($sha256 && isset($whitelisted_hashes[$sha256])) {
+        if (isset($whitelisted_hashes[$hashes['raw']]) || isset($whitelisted_hashes[$hashes['lf']])) {
             return true;
-        }
-
-        // Normalize line endings to test LF hash if file was saved with CRLF or vice versa
-        $content = @file_get_contents($file_path);
-        if ($content !== false && strlen($content) > 0) {
-            $lf_sha256 = hash('sha256', str_replace("\r\n", "\n", $content));
-            if (isset($whitelisted_hashes[$lf_sha256])) {
-                return true;
-            }
-
-            // Vendor pattern recognition for Articulate Storyline / Uncanny SCORM packages in uploads
-            $norm = str_replace('\\', '/', $file_path);
-            if (preg_match('#/wp-content/uploads/uncanny-snc/[^/]+/html5/lib/scripts/[^/]+\.js$#i', $norm)) {
-                // Must have authentic Articulate Storyline / ds-bootstrap vendor header
-                if (strpos($content, 'ds-bootstrap') !== false || strpos($content, 'Articulate') !== false || strpos($content, 'window.DS=window.DS||{}') !== false) {
-                    // Strict anti-malware verification: must NOT contain webshell droppers or malicious sinks
-                    $has_malware_sink = (bool) preg_match('/(?<!->|::|function\s)\b(assert|create_function|passthru|shell_exec|system|proc_open|popen)\s*\(/i', $content);
-                    $has_payload_dropper = (bool) preg_match('#\\b(base64_decode|gzinflate|gzuncompress|str_rot13)\\s*\\(#i', $content);
-                    $has_exfil = (bool) preg_match('/https?:\/\/(?:discord(?:app)?\.com\/api\/webhooks|api\.telegram\.org\/bot|pastebin\.com\/api|transfer\.sh|iplogger\.org)/i', $content);
-
-                    if (!$has_malware_sink && !$has_payload_dropper && !$has_exfil) {
-                        return true;
-                    }
-                }
-            }
         }
 
         return false;

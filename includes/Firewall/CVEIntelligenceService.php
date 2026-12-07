@@ -150,29 +150,26 @@ class CVEIntelligenceService {
         }
 
         $bounds = [];
-        // Split on comma or ' and '
-        $parts = preg_split('/[, ]+(?:and\s+)?/i', $str);
-        if (!$parts) {
-            $parts = [$str];
-        }
-
-        foreach ($parts as $part) {
-            $part = trim($part);
-            if ($part === '') {
-                continue;
-            }
-
-            if (preg_match('/^<=\s*([0-9a-zA-Z._+-]+)/', $part, $m)) {
-                $bounds['versionEndIncluding'] = $m[1];
-            } elseif (preg_match('/^<\s*([0-9a-zA-Z._+-]+)/', $part, $m)) {
-                $bounds['versionEndExcluding'] = $m[1];
-            } elseif (preg_match('/^>=\s*([0-9a-zA-Z._+-]+)/', $part, $m)) {
-                $bounds['versionStartIncluding'] = $m[1];
-            } elseif (preg_match('/^>\s*([0-9a-zA-Z._+-]+)/', $part, $m)) {
-                $bounds['versionStartExcluding'] = $m[1];
-            } elseif (preg_match('/^([0-9]+(?:\.[0-9a-zA-Z._+-]+)*)$/', $part, $m)) {
-                // Bare version number usually denotes upper fixed limit or <= version
-                $bounds['versionEndIncluding'] = $m[1];
+        // Parse operator+version pairs while preserving spaces between operator and version (e.g. "< 2.0", ">= 1.0, < 2.5") (V1)
+        if (preg_match_all('/(<=|>=|<|>|=)?\s*([0-9]+(?:\.[0-9a-zA-Z._+-]+)*)/', $str, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $op  = $m[1];
+                $ver = $m[2];
+                if ($op === '<=') {
+                    $bounds['versionEndIncluding'] = $ver;
+                } elseif ($op === '<') {
+                    $bounds['versionEndExcluding'] = $ver;
+                } elseif ($op === '>=') {
+                    $bounds['versionStartIncluding'] = $ver;
+                } elseif ($op === '>') {
+                    $bounds['versionStartExcluding'] = $ver;
+                } elseif ($op === '=') {
+                    $bounds['versionStartIncluding'] = $ver;
+                    $bounds['versionEndIncluding']   = $ver;
+                } else {
+                    // Bare version number denotes upper inclusive limit
+                    $bounds['versionEndIncluding'] = $ver;
+                }
             }
         }
 
@@ -645,8 +642,8 @@ class CVEIntelligenceService {
             return 'unknown';
         };
 
-        // 1. WordPress Core Check
-        if ($component_type === 'core' || strpos(strtolower($component_slug), 'core') !== false) {
+        // 1. WordPress Core Check (strict slug match — never treat plugins containing "core" as WP Core) (V1)
+        if ($component_type === 'core' || in_array(strtolower(trim($component_slug)), ['wordpress', 'wordpress-core', 'wp-core'], true)) {
             global $wp_version;
             $installed_wp = (string) ($wp_version ?? '6.7.0');
             $range_status = $eval_component_status($installed_wp, 'wordpress');

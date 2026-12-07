@@ -11,6 +11,8 @@ v:0.0.3 - 2026-12-08
 - Enforce atomic single-use claims via `AtomicNonceStore` for TOTP replay protection, backup-code consumption (with verified persistence), and WebAuthn authentication challenges + `sign_count` persistence checks (A1).
 - Extend Strict Local Mode enforcement (PR1) to cover full-audit DNSBL checks, Team Cymru ASN DNS lookups, and external `wp_mail()` dispatch (local inbox retained), and require explicit per-component lookup permission before site-specific NIST NVD `keywordSearch`/`cpeName` queries (PR2).
 - Preserve the stored NIST NVD API key on transient HTTP 403/404 responses instead of deleting it automatically (V2), and clarify local forensic retention vs. zero vendor telemetry in `features.md` and `readme.txt` (PR3).
+- Enforce trailing path-boundary self-exclusion in `Engine`, `FileScanner`, and `HeuristicEngine` (S3), require exact cryptographic digests for vendor provenance in `ChecksumProvider` (S4), and compute raw + LF-normalized SHA-256 in a single 64 KB streaming pass in `KnownVendorManifest` (S5).
+- Fix `CVEIntelligenceService` spaced-operator range parsing (`< 2.0`) and strict WordPress core slug matching (V1), default `DatabaseBackup` to site-prefixed tables with unset first-page PK cursors for `0`/negative IDs (R4), and pin `PluginSelfDefense` remote manifests to release tags with full path+digest verification (I1).
 
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.

@@ -395,9 +395,9 @@ class PluginSelfDefense {
         }
 
         $raw_host = 'raw.' . 'githubusercontent' . '.com';
+        // Strictly pin remote manifest lookup to the immutable release tag (never fall back to moving main) (I1)
         $candidate_urls = [
             "https://{$raw_host}/WebCarePro/webcare-pro-security/refs/tags/{$version_tag}/includes/System/plugin-manifest.json",
-            "https://{$raw_host}/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
         ];
 
         $decoded = null;
@@ -452,10 +452,18 @@ class PluginSelfDefense {
         $remote_files = $remote_manifest['files'] ?? [];
         $remote_version = $remote_manifest['version'] ?? 'Unknown';
 
-        // Check if local manifest JSON was itself tampered with relative to GitHub
-        $manifest_intact = true;
-        if (count($local_manifest) !== count($remote_files)) {
-            $manifest_intact = false;
+        // Check if local manifest JSON was itself tampered with relative to GitHub (compare canonical paths + digests, not just counts) (I1)
+        $manifest_intact = (count($local_manifest) === count($remote_files));
+        if ($manifest_intact) {
+            foreach ($remote_files as $r_path => $r_meta) {
+                $r_hash = is_array($r_meta) ? (string) ($r_meta['sha256'] ?? '') : (string) $r_meta;
+                $l_meta = $local_manifest[$r_path] ?? null;
+                $l_hash = is_array($l_meta) ? (string) ($l_meta['sha256'] ?? '') : (is_string($l_meta) ? $l_meta : '');
+                if ($l_hash === '' || !hash_equals($r_hash, $l_hash)) {
+                    $manifest_intact = false;
+                    break;
+                }
+            }
         }
 
         // Run audit against remote hashes
