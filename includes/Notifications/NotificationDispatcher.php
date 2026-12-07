@@ -939,6 +939,15 @@ class NotificationDispatcher {
 
         $html .= '</table></td></tr></table></body></html>';
 
+        // Suppress external wp_mail() transport under Strict Local Mode unless explicitly opted in (PR1)
+        if (
+            class_exists(\WebCareProScanner\Core\PrivacyGate::class)
+            && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
+            && empty(SettingsManager::get_settings()['privacy_allow_strict_local_mail'])
+        ) {
+            return false;
+        }
+
         try {
             return (bool) wp_mail($to, $subject, $html, $headers);
         } catch (\Throwable $e) {

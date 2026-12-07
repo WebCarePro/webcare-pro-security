@@ -544,6 +544,10 @@ final class AllowlistManager {
         }
 
         // 3. Reverse DNS check against Team Cymru ASN mapping DNS service (origin.asn.cymru.com)
+        // Suppressed under Strict Local Mode so visitor IPv4 addresses never leave the server via DNS (PR1)
+        if (class_exists(\WebCareProScanner\Core\PrivacyGate::class) && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()) {
+            return '';
+        }
         $asn = '';
         if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
             $octets = explode('.', $ip);

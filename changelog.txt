@@ -8,6 +8,9 @@ v:0.0.3 - 2026-12-08
 - Protect overwrite quarantine restores (R1) by backing up the existing live destination before swapping and restoring it on database failure or zero-row updates instead of deleting the file.
 - Harden chunked database backups (R2) with a per-session exclusive `flock()` writer lease, exact write byte-count checks, explicit `$wpdb->last_error` verification, and validated stream close before marking completion.
 - Fix `scripts/verify-manifests.js` (R3) to check the active `webcare-pro-security.php` compatibility headers and fail on missing or mismatched WP/PHP floors.
+- Enforce atomic single-use claims via `AtomicNonceStore` for TOTP replay protection, backup-code consumption (with verified persistence), and WebAuthn authentication challenges + `sign_count` persistence checks (A1).
+- Extend Strict Local Mode enforcement (PR1) to cover full-audit DNSBL checks, Team Cymru ASN DNS lookups, and external `wp_mail()` dispatch (local inbox retained), and require explicit per-component lookup permission before site-specific NIST NVD `keywordSearch`/`cpeName` queries (PR2).
+- Preserve the stored NIST NVD API key on transient HTTP 403/404 responses instead of deleting it automatically (V2), and clarify local forensic retention vs. zero vendor telemetry in `features.md` and `readme.txt` (PR3).
 
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.

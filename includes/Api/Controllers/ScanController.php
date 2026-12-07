@@ -6655,6 +6655,14 @@ final class ScanController extends AbstractApiController {
      */
     public static function audit_reputation_checks(string $scan_id, array $opts): array {
         $findings = [];
+        // Enforce Strict Local Mode before any external DNSBL / Spamhaus resolution (PR1)
+        if (
+            empty($opts['test_domain'])
+            && class_exists(\WebCareProScanner\Core\PrivacyGate::class)
+            && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
+        ) {
+            return $findings;
+        }
         $site_url = get_bloginfo('url');
         $host = wp_parse_url($site_url, PHP_URL_HOST);
 

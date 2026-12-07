@@ -585,6 +585,14 @@ class WebAuthnManager {
             ];
         }
 
+        // Atomically claim the challenge so concurrent replay requests cannot both verify (A1)
+        if (!\WebCareProScanner\Security\AtomicNonceStore::consume('webauthn_auth_challenge', sanitize_key($session_id) . ':' . (string) $stored['challenge'], 300)) {
+            return [
+                'success' => false,
+                'message' => __('Authentication challenge has already been consumed. Please try again.', 'webcare-pro-security'),
+            ];
+        }
+
         $credential_id = !empty($payload['rawId']) ? sanitize_text_field($payload['rawId']) : sanitize_text_field($payload['id'] ?? '');
         $response      = $payload['response'] ?? [];
         $client_data_b64 = $response['clientDataJSON'] ?? '';
@@ -761,7 +769,13 @@ class WebAuthnManager {
             if ($incoming_sign_count > 0) {
                 $user_creds[$matched_cred_idx]['sign_count'] = $incoming_sign_count;
             }
-            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($matched_user_id, self::META_CREDENTIALS, $user_creds);
+            $saved = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($matched_user_id, self::META_CREDENTIALS, $user_creds);
+            if ($incoming_sign_count > 0 && $saved === false) {
+                return [
+                    'success' => false,
+                    'message' => __('Unable to persist authenticator counter state. Please try again.', 'webcare-pro-security'),
+                ];
+            }
         }
 
         // Authenticate user into WordPress

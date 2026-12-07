@@ -797,7 +797,7 @@ Strict Local Mode is the default. Core firewall and scanner analysis can run loc
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Non-Destructive Operations:** All Auto-Cure, Quarantine, and Remediation operations create automated pre-action safety snapshots in the local backup vault before modifying files on disk.
-- **Zero Tracking or Telemetry:** The plugin does NOT track, collect, store, or sell any personal data, analytics, or browsing habits.
+- **Zero Vendor Telemetry & Local-Only Forensic Storage:** The plugin never transmits analytics, behavioral tracking, or personal data to WebCare Pro or third parties unless explicitly enabled by the site owner. Security forensic records (client IP, User-Agent, redacted request URI/referrer, rule ID, and acting user ID/login for audit trails) are stored strictly locally on your own server under your retention and purge controls.
 - **Outbound controls.** PrivacyGate applies channel permissions and records outbound decisions locally. Review each provider’s purpose and the data the integration can send in [readme.txt](readme.txt).
 - **Clean 6-Table Database Purge on Uninstall (`uninstall.php`):** When "Auto-Remove All Data on Uninstall" is active (default), deleting the plugin automatically drops all 6 custom database tables (`webcareproscan_scans`, `webcareproscan_scan_issues`, `webcareproscan_scan_files`, `webcareproscan_quarantine`, `webcareproscan_firewall_logs`, `webcareproscan_login_history`), purges user meta, clears transients, deletes options, removes crons, and purges upload storage folders.
 

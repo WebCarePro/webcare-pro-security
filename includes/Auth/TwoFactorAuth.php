@@ -554,8 +554,8 @@ class TwoFactorAuth {
             return ['valid' => false, 'error' => __('Invalid or expired verification code.', 'webcare-pro-security'), 'type' => ''];
         }
 
-        $replay_hash_key = 'webcareproscan_totp_hash_' . hash('sha256', $user_id . ':' . $code);
-        if (get_transient($replay_hash_key)) {
+        // Atomic single-use claim per user+time-step so concurrent requests can never replay a TOTP code (A1)
+        if (!\WebCareProScanner\Security\AtomicNonceStore::consume('totp_step', $user_id . ':' . $matched_step, 120)) {
             return [
                 'valid' => false,
                 'error' => __('This authentication code has already been used. Please wait for the next rotating code in your authenticator app.', 'webcare-pro-security'),
@@ -564,7 +564,6 @@ class TwoFactorAuth {
         }
 
         \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'webcareproscan_totp_last_step', $matched_step);
-        set_transient($replay_hash_key, 1, 120);
 
         return ['valid' => true, 'error' => '', 'type' => 'totp'];
     }
@@ -603,9 +602,15 @@ class TwoFactorAuth {
 
         foreach ($stored as $index => $hashed_code) {
             if (wp_check_password($code, $hashed_code)) {
-                // Consume code
+                // Atomically claim this backup code and verify persistence before accepting (A1)
+                if (!\WebCareProScanner\Security\AtomicNonceStore::consume('backup_code', $user_id . ':' . hash('sha256', (string) $hashed_code), 86400)) {
+                    return false;
+                }
                 unset($stored[$index]);
-                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_BACKUP_CODES, array_values($stored));
+                $persisted = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::META_BACKUP_CODES, array_values($stored));
+                if ($persisted === false) {
+                    return false;
+                }
                 return true;
             }
         }

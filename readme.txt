@@ -77,7 +77,7 @@ In your database tool, browse the wp_options table and delete the option named w
 
 == External Services ==
 
-Strict Local Mode is enabled by default. For an external feature, enable the matching Privacy channel and configure the feature. The following entries describe each service, its purpose, timing, and data. DNS reputation checks have separate triggers. Network requests also expose ordinary connection metadata, such as the server’s source address, to their destination.
+Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN DNS, and external email transports unless explicitly enabled. Security forensic logs (client IP, User-Agent, redacted URI/referrer, rule ID, and audit user ID/login) remain stored locally on your own server under your retention and purge settings. For an external feature, enable the matching Privacy channel and configure the feature. The following entries describe each service, its purpose, timing, and data. Network requests also expose ordinary connection metadata, such as the server’s source address, to their destination.
 
 1. WordPress.org Checksum API
 * Service: WordPress Foundation (https://api.wordpress.org/core/checksums/1.0/).

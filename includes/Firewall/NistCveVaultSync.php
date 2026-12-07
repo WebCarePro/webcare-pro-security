@@ -2575,6 +2575,11 @@ class NistCveVaultSync {
         if (!empty($GLOBALS['wp_mock_http_callback']) && is_callable($GLOBALS['wp_mock_http_callback'])) {
             return call_user_func($GLOBALS['wp_mock_http_callback'], $url, $args);
         }
+        // Site-specific component/version queries require explicit per-component lookup permission (PR2)
+        $is_site_specific_query = str_contains($url, 'keywordSearch=') || str_contains($url, 'cpeName=');
+        if ($is_site_specific_query && !\WebCareProScanner\Core\PrivacyGate::is_channel_enabled(\WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP)) {
+            return new \WP_Error('webcare_privacy_blocked', __('Site-specific NIST NVD component query skipped: bulk-feed-only mode does not disclose installed plugin or core versions.', 'webcare-pro-security'));
+        }
         if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
             return new \WP_Error('webcare_privacy_blocked', __('NIST NVD query skipped by WebCare Pro Strict Local Mode.', 'webcare-pro-security'));
         }
@@ -2664,12 +2669,8 @@ class NistCveVaultSync {
             ];
         }
         $code = (int) wp_remote_retrieve_response_code($res);
-        // If NIST rejects an unactivated/revoked API key (403/404), clear invalid key and retry once on Free Tier
+        // If NIST returns 403/404 with an API key, retry once without the header but NEVER erase the stored key (V2)
         if (($code === 403 || $code === 404) && $api_key !== '') {
-            $nist_hdr = strtolower((string) wp_remote_retrieve_header($res, 'message'));
-            if (str_contains($nist_hdr, 'apikey') || $code === 403 || $code === 404) {
-                delete_option(self::OPTION_API_KEY_ENC);
-            }
             unset($req_args['headers']['apiKey']);
             $requests_made++;
             $res = self::perform_nist_http_get($url, $req_args);
