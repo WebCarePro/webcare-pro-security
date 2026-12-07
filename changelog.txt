@@ -1,3 +1,6 @@
+v:0.0.3 - 2026-12-08
+- Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers.
+
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.
 - Fix WordPress application password creation by consuming only the account ID and password metadata from the native creation hook.

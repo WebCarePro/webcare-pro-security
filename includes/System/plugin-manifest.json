@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T17:55:43.035Z",
+  "generated_at": "2026-12-07T18:17:19.141Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -900,8 +900,8 @@
       "size": 11544
     },
     "includes/Malware/DeobfuscationEngine.php": {
-      "sha256": "8cd5a19b80063953e8109baf507b935a0e9b979488bc9b0fb8c7c5d37f29d60d",
-      "size": 19596
+      "sha256": "bae482e3a7067b1f97c38bddcbd5f185b5c3000c5eabcde70bc13cbcd9d14485",
+      "size": 20595
     },
     "includes/Malware/HeuristicEngine.php": {
       "sha256": "42f3c0c14f0c870294eb9a8ab707ef8c7f64b26f9052a71c5b2f6ec2b3e3f56f",
