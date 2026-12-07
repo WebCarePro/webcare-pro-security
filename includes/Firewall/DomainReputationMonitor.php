@@ -78,6 +78,17 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function run_reputation_audit(bool $force_refresh = false): array {
+        if (class_exists('\\WebCareProScanner\\Core\\PrivacyGate') && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()) {
+            return [
+                'score'             => 100,
+                'scanned_timestamp' => time(),
+                'domain'            => (string) (wp_parse_url(home_url('/'), PHP_URL_HOST) ?? 'localhost'),
+                'issues'            => [],
+                'strict_local_mode' => true,
+                'message'           => __('External DNSBL and TLS reputation probes are suppressed while Strict Local Mode is active.', 'webcare-pro-security'),
+            ];
+        }
+
         if (!$force_refresh) {
             $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
                 ? \WebCareProScanner\System\SettingsManager::get_settings()

@@ -131,10 +131,21 @@ class SecurityHeadersEngine {
             return;
         }
 
+        // Only enforce on read-only GET/HEAD query-string probes (never on POST /wp-comments-post.php where $_POST['author'] is the commenter's name)
+        $method = strtoupper( isset( $_SERVER['REQUEST_METHOD'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_METHOD'] ) ) : 'GET' );
+        if ( ! in_array( $method, [ 'GET', 'HEAD' ], true ) ) {
+            return;
+        }
+        $req_uri = isset( $_SERVER['REQUEST_URI'] ) ? sanitize_text_field( wp_unslash( (string) $_SERVER['REQUEST_URI'] ) ) : '';
+        $req_path = strtolower( (string) ( wp_parse_url( $req_uri, PHP_URL_PATH ) ?? '' ) );
+        if ( str_ends_with( $req_path, '/wp-comments-post.php' ) ) {
+            return;
+        }
+
         // Check query string for ?author=1, ?author[]=1, or ?author_name=admin
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Author enumeration detection on guest GET requests
-        if (isset($_REQUEST['author']) || (isset($_GET['author_name']) && $_GET['author_name'] !== '')) {
-            wp_safe_redirect(home_url('/'), 301);
+        if ( isset( $_GET['author'] ) || ( isset( $_GET['author_name'] ) && $_GET['author_name'] !== '' ) ) {
+            wp_safe_redirect( home_url( '/' ), 301 );
             exit;
         }
     }

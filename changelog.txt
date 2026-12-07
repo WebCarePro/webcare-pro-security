@@ -6,6 +6,9 @@ v:0.0.3 - 2026-12-07
 - Reduce scanner alerts on visible map, booking, and checkout embeds by reading each iframe's source, dimensions, and inline style. Report the line of a hidden external frame even when a visible frame appears first.
 - Count each crawler request once across firewall checks and keep rate limits working when APCu is disabled. A crawler with a ten-request allowance can use all ten.
 - Use the dated changelog entry for the release metadata and updater summary when packaging.
+- Restrict `SecurityHeadersEngine::protect_user_enumeration()` strictly to read-only `GET`/`HEAD` query-string author probes (`$_GET['author']` / `$_GET['author_name']`) so guest WordPress comments and WooCommerce reviews submitting `$_POST['author']` to `wp-comments-post.php` are never redirected or dropped.
+- Enforce `PrivacyGate::is_strict_local_mode()` in `DomainReputationMonitor::run_reputation_audit()` so external DNSBL and TLS socket probes are suppressed under Strict Local Mode.
+- Refine `TaintAnalysisEngine` (fixed-prefix and `class_exists`/capability-guarded plugin dispatchers) and `JavaScriptSecurityScanner` (8 KB local proximity windows on large bundled assets) to cut critical scanner false positives while preserving webshell, Magecart, and ClickFix detection.
 
 v:0.0.3 - 2026-12-06
 - Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.

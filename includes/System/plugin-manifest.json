@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T10:39:09.639Z",
+  "generated_at": "2026-12-07T15:15:39.136Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -704,8 +704,8 @@
       "size": 74043
     },
     "includes/Firewall/DomainReputationMonitor.php": {
-      "sha256": "89f12173f141491467097211f8ef1b2d01725b8e41d5af4b7907a54c5a203df9",
-      "size": 16339
+      "sha256": "86d78ccc46607b5e9b0ce3371b287ab459ec81b234b7306b03014eac5c97cbfb",
+      "size": 16967
     },
     "includes/Firewall/Evaluators/AffiliateShieldEvaluator.php": {
       "sha256": "26890100dc80dbaade92897f40c5c43a6ef1c9c0e179138155f59b7996ca88d3",
@@ -840,8 +840,8 @@
       "size": 29608
     },
     "includes/Hardening/SecurityHeadersEngine.php": {
-      "sha256": "f4bc86918c1cfb49c530d5590fbc4a838e0dfcdcf91a77d4a2fe7c98e6480716",
-      "size": 15597
+      "sha256": "fd5baef23819799cbdd7671706d164b55aa9b7bf69dce2f21d2d24b93f938c9b",
+      "size": 16325
     },
     "includes/Identity/HIBPBreachAuditor.php": {
       "sha256": "771b0a7954952dfa1d6b5e9fd620245ea2ffb1bc3efe847103ee819db62824f4",
@@ -908,8 +908,8 @@
       "size": 12969
     },
     "includes/Malware/JavaScriptSecurityScanner.php": {
-      "sha256": "2b63a2a2192b54c118b20c93a61e503281b5f0e59263d8628714ae6b88bd8a9c",
-      "size": 19958
+      "sha256": "27129cc85c1e3928049271d038b815d26932f3f467f4460176dd0c65018bdc34",
+      "size": 20618
     },
     "includes/Malware/KnownHashDetector.php": {
       "sha256": "b3ab9032a9bfb9079860b50b2bf0a0a23ac82249ea922918c8f148b511ce465c",
@@ -928,8 +928,8 @@
       "size": 11721
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "0bbd260e4769de59be7ba225f5f73de1b611bbc51d8a4ff12f0d1db4fc22ba5f",
-      "size": 149385
+      "sha256": "840c7aaf59dcf50cbd09c1f9f04c9b026c9c1d78f3a6a415cec323a14b9449d4",
+      "size": 155744
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "6971bf029d87eb56666061168593fe4df3ff499e4153f273f99a1b22b5e6a413",
