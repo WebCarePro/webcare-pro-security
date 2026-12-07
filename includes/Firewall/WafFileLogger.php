@@ -378,32 +378,52 @@ class WafFileLogger {
         $filename = self::get_daily_filename();
         $filepath = $dir . '/' . $filename;
 
-        // Rotation Guard: If single partition file exceeds 10MB, rotate it to .1, .2, .3
-        if (file_exists($filepath) && @filesize($filepath) >= (10 * 1024 * 1024)) {
-            for ($i = 3; $i >= 1; $i--) {
-                $old_rot = $filepath . '.' . $i;
-                if ($i === 3 && file_exists($old_rot)) {
-                    wp_delete_file($old_rot);
-                } elseif (file_exists($old_rot)) {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- High-speed local log rotation before file append
-                    @rename($old_rot, $filepath . '.' . ($i + 1));
-                }
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- High-speed local log rotation before file append
-            @rename($filepath, $filepath . '.1');
-        }
-
         $json_line = wp_json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if ($json_line === false) {
             return false;
         }
+        $line_payload = $json_line . "\n";
+        $expected_len = strlen($line_payload);
 
-        // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
-        $bytes = @file_put_contents($filepath, $json_line . "\n", FILE_APPEND | LOCK_EX);
-        if ($bytes !== false) {
-            \WebCareProScanner\Firewall\Core\WafVaultManager::update_daily_index($record);
+        // Serialize rotation + append under a single exclusive lockfile so concurrent writers never split/lose lines (O2)
+        $lock_path = $filepath . '.lock';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $lock_fp = @fopen($lock_path, 'c');
+        if ($lock_fp) {
+            @flock($lock_fp, LOCK_EX);
         }
-        return $bytes !== false;
+
+        try {
+            clearstatcache(true, $filepath);
+            // Rotation Guard: If single partition file exceeds 10MB, rotate it to .1, .2, .3 under the lock
+            if (file_exists($filepath) && @filesize($filepath) >= (10 * 1024 * 1024)) {
+                for ($i = 3; $i >= 1; $i--) {
+                    $old_rot = $filepath . '.' . $i;
+                    if ($i === 3 && file_exists($old_rot)) {
+                        wp_delete_file($old_rot);
+                    } elseif (file_exists($old_rot)) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Locked local log rotation
+                        @rename($old_rot, $filepath . '.' . ($i + 1));
+                    }
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Locked local log rotation
+                @rename($filepath, $filepath . '.1');
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
+            $bytes = @file_put_contents($filepath, $line_payload, FILE_APPEND | LOCK_EX);
+            $write_ok = ($bytes !== false && $bytes === $expected_len);
+            if ($write_ok) {
+                \WebCareProScanner\Firewall\Core\WafVaultManager::update_daily_index($record);
+            }
+            return $write_ok;
+        } finally {
+            if ($lock_fp) {
+                @flock($lock_fp, LOCK_UN);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($lock_fp);
+            }
+        }
     }
 
     /**

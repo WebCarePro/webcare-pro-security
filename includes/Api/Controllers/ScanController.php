@@ -797,9 +797,6 @@ final class ScanController extends AbstractApiController {
                 $in_progress_filepath = $filepath;
                 $in_progress_bytes = (int) ($line_bytes[$idx] ?? 0);
 
-                // Update live heartbeat and last active file path
-                set_transient("webcareproscan_active_scan_file_{$scan_id}", $filepath, 120);
-
                 // Factor in file complexity weight
                 $weight = \WebCareProScanner\Resource\ResourceMonitor::get_file_weight($filepath);
                 $accumulated_weight += $weight;
@@ -883,9 +880,9 @@ final class ScanController extends AbstractApiController {
                     ]);
                 }
 
-                // Checkpoint queue cursor and progress immediately on file #1 and every 5 files so live status stays current
-                // and mid-batch timeouts/crashes never roll progress back to 0.
-                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 5) {
+                // Batched checkpoint on file #1 and every 25 files (reduces shared-host DB transient writes by >85%) (O3)
+                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 25) {
+                    set_transient("webcareproscan_active_scan_file_{$scan_id}", $filepath, 120);
                     if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting progress update.', 'webcare-pro-security'), ['status' => 409]);

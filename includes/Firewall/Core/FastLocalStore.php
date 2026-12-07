@@ -96,23 +96,22 @@ final class FastLocalStore {
 
         if (self::use_ext_object_cache()) {
             $meta_key = $full_key . ':meta';
-            $found    = false;
-            $existing = wp_cache_get($full_key, self::CACHE_GROUP, false, $found);
-            if (!$found || !is_numeric($existing)) {
-                $reset_at = $now + $ttl_seconds;
-                wp_cache_set($full_key, $delta, self::CACHE_GROUP, $ttl_seconds);
+            $reset_at = $now + $ttl_seconds;
+            // Atomic add-first initialization prevents lost counts between concurrent cold writers (O1)
+            if (function_exists('wp_cache_add') && wp_cache_add($full_key, $delta, self::CACHE_GROUP, $ttl_seconds)) {
                 wp_cache_set($meta_key, $reset_at, self::CACHE_GROUP, $ttl_seconds);
                 return ['count' => $delta, 'reset_at' => $reset_at, 'ttl' => $ttl_seconds];
             }
 
             $new_count = wp_cache_incr($full_key, $delta, self::CACHE_GROUP);
             if (!is_int($new_count)) {
-                $new_count = (int) $existing + $delta;
+                $existing = wp_cache_get($full_key, self::CACHE_GROUP);
+                $new_count = (is_numeric($existing) ? (int) $existing : 0) + $delta;
                 wp_cache_set($full_key, $new_count, self::CACHE_GROUP, $ttl_seconds);
             }
-            $reset_at = (int) wp_cache_get($meta_key, self::CACHE_GROUP);
-            if ($reset_at <= $now) {
-                $reset_at = $now + $ttl_seconds;
+            $stored_reset = (int) wp_cache_get($meta_key, self::CACHE_GROUP);
+            if ($stored_reset > $now) {
+                $reset_at = $stored_reset;
             }
             return ['count' => $new_count, 'reset_at' => $reset_at, 'ttl' => max(1, $reset_at - $now)];
         }
@@ -253,11 +252,16 @@ final class FastLocalStore {
     }
 
     /**
-     * Build a canonical collision-safe key.
+     * Build a canonical site-scoped collision-safe key (isolates shared APCu/Redis segments) (O1).
      */
     private static function build_key(string $namespace, string $key): string {
+        static $site_scope = null;
+        if ($site_scope === null) {
+            $site_id = (defined('ABSPATH') ? ABSPATH : '') . '|' . (function_exists('home_url') ? (string) home_url() : '');
+            $site_scope = substr(sha1($site_id), 0, 10);
+        }
         $ns = preg_replace('/[^a-z0-9_\-]/i', '_', $namespace) ?: 'waf';
-        return 'wcp_' . $ns . '_' . sha1($key);
+        return 'wcp_' . $site_scope . '_' . $ns . '_' . sha1($key);
     }
 
     private static function use_ext_object_cache(): bool {

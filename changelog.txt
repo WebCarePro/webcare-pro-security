@@ -13,6 +13,7 @@ v:0.0.3 - 2026-12-08
 - Preserve the stored NIST NVD API key on transient HTTP 403/404 responses instead of deleting it automatically (V2), and clarify local forensic retention vs. zero vendor telemetry in `features.md` and `readme.txt` (PR3).
 - Enforce trailing path-boundary self-exclusion in `Engine`, `FileScanner`, and `HeuristicEngine` (S3), require exact cryptographic digests for vendor provenance in `ChecksumProvider` (S4), and compute raw + LF-normalized SHA-256 in a single 64 KB streaming pass in `KnownVendorManifest` (S5).
 - Fix `CVEIntelligenceService` spaced-operator range parsing (`< 2.0`) and strict WordPress core slug matching (V1), default `DatabaseBackup` to site-prefixed tables with unset first-page PK cursors for `0`/negative IDs (R4), and pin `PluginSelfDefense` remote manifests to release tags with full path+digest verification (I1).
+- Harden shared-hosting storage and performance: atomic `wp_cache_add()` + site-scoped keys in `FastLocalStore` (O1), exclusive lockfile around `WafFileLogger` rotation+append with verified byte counts (O2), batched 25-file scan DB checkpoints removing per-file active-file transient writes (O3), and adaptive 30s idle polling with in-flight guards in `WebCareShell` (U1).
 
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.
