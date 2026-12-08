@@ -30,8 +30,21 @@ final readonly class ConfidenceQuorumEvaluator {
         '/vendor_prefixed/',
         '/jetpack_vendor/',
         '/phpunit/',
+        '/tests/',
         '/freemius/',
         '/action-scheduler/',
+        '/phpseclib/',
+        '/phpseclib3/',
+        '/tcpdf/',
+        '/mpdf/',
+        '/open-telemetry/',
+        '/3rdparty/',
+        '/third-party/',
+        '/lib/packages/',
+        '/includes/lib/',
+        '/libs/',
+        '/redux-core/',
+        '/wp-sheet-editor/',
         '/lib/vendor/',
         '/node_modules/',
         '/wp-content/cache/',
@@ -73,11 +86,16 @@ final readonly class ConfidenceQuorumEvaluator {
     /**
      * Evaluate multi-signal quorum for all findings produced for a single file.
      *
-     * @param Finding[] $findings
-     * @param string    $file_path
+     * @param Finding[]                                         $findings
+     * @param string                                            $file_path
+     * @param \WebCareProScanner\Scanner\ParsedFileContext|null $ctx
      * @return Finding[]
      */
-    public static function apply_quorum(array $findings, string $file_path): array {
+    public static function apply_quorum(
+        array $findings,
+        string $file_path,
+        ?\WebCareProScanner\Scanner\ParsedFileContext $ctx = null
+    ): array {
         if (empty($findings)) {
             return $findings;
         }
@@ -89,12 +107,38 @@ final readonly class ConfidenceQuorumEvaluator {
             && (str_contains($norm_path, '/wp-content/plugins/') || str_contains($norm_path, '/wp-content/themes/'))
             && self::ends_with_any($norm_path, self::MINIFIED_BUNDLE_SUFFIXES);
 
+        $features = class_exists(\WebCareProScanner\Scanner\QuorumScorer::class)
+            ? \WebCareProScanner\Scanner\QuorumScorer::extractFeatures($findings, $file_path, $ctx)
+            : [];
+        $scoreResult = !empty($features)
+            ? \WebCareProScanner\Scanner\QuorumScorer::scoreFeatures($features)
+            : null;
+        $hasConcreteProof = !empty($features)
+            ? \WebCareProScanner\Scanner\QuorumScorer::hasConcreteCompromiseProof($findings, $features)
+            : false;
+
         $axes = [
             'proof'       => false,
             'heuristic'   => false,
             'high_risk'   => $is_high_risk,
             'known_hash'  => false,
         ];
+
+        $is_damped_context = (
+            ($features['db_option_source_only'] ?? 0.0) >= 1.0
+            || ($features['file_write_sink_only'] ?? 0.0) >= 1.0
+            || (($features['wp_capability_guard'] ?? 0.0) >= 1.0 && ($features['wp_nonce_or_sanitizer'] ?? 0.0) >= 1.0)
+        );
+        $is_vendor_test_dir = !$is_high_risk && (
+            str_contains($norm_path, '/vendor/')
+            || str_contains($norm_path, '/vendor-prefixed/')
+            || str_contains($norm_path, '/vendor_prefixed/')
+            || str_contains($norm_path, '/jetpack_vendor/')
+            || str_contains($norm_path, '/phpunit/')
+            || str_contains($norm_path, '/tests/')
+            || str_contains($norm_path, '/3rdparty/')
+            || str_contains($norm_path, '/third-party/')
+        );
 
         foreach ($findings as $f) {
             if (!$f instanceof Finding) {
@@ -103,18 +147,27 @@ final readonly class ConfidenceQuorumEvaluator {
             $engine = strtolower((string) $f->engine);
             $type   = strtolower((string) $f->type);
 
-            if (str_contains($engine, 'hash') || str_contains($type, 'known_malware_hash')) {
+            if (str_contains($engine, 'hash') || str_contains($type, 'known_malware_hash') || str_contains($type, 'timestomp_file_tamper')) {
                 $axes['known_hash'] = true;
                 $axes['proof']      = true;
             } elseif (
-                str_contains($engine, 'taint')
-                || str_contains($engine, 'deobfuscator')
-                || str_contains($engine, 'webshell')
-                || str_contains($engine, 'integrity')
-                || str_contains($type, 'webshell')
-                || str_contains($type, 'taint')
+                str_contains($engine, 'integrity')
                 || str_contains($type, 'rogue_user_ini')
+                || str_contains($type, 'rogue_subdirectory_htaccess')
                 || str_contains($type, 'executable_in_uploads')
+                || str_contains($type, 'quarantined_suspected_file')
+            ) {
+                $axes['proof'] = true;
+            } elseif (
+                (
+                    str_contains($engine, 'taint')
+                    || str_contains($engine, 'deobfuscator')
+                    || str_contains($engine, 'webshell')
+                    || str_contains($type, 'webshell')
+                    || str_contains($type, 'taint')
+                )
+                && !$is_damped_context
+                && (!$is_vendor_test_dir || $hasConcreteProof)
             ) {
                 $axes['proof'] = true;
             } else {
@@ -134,6 +187,27 @@ final readonly class ConfidenceQuorumEvaluator {
                     continue;
                 }
                 $sev = strtolower((string) $f->severity);
+
+                // Rule 0: Calibrated QuorumScorer damping for damped contexts (DB option only,
+                // file write only, capability+nonce guarded, or vendor/test path without hard compromise proof)
+                if (
+                    $scoreResult !== null
+                    && !$hasConcreteProof
+                    && ($is_damped_context || $is_vendor_test_dir)
+                    && $sev === 'critical'
+                    && $scoreResult['recommended_severity'] !== 'critical'
+                ) {
+                    $targetSev = ($is_vendor_test_dir || ($features['db_option_source_only'] ?? 0.0) >= 1.0 || ($features['file_write_sink_only'] ?? 0.0) >= 1.0)
+                        ? 'info'
+                        : $scoreResult['recommended_severity'];
+                    $f->severity   = $targetSev;
+                    $f->confidence = min((int) $f->confidence, $targetSev === 'info' ? 45 : 65);
+                    if (!str_contains((string) $f->evidence, '[Quorum ')) {
+                        $f->evidence = trim((string) $f->evidence . sprintf(' [Quorum Calibrated: p=%.2f damped by context/guards]', $scoreResult['probability']));
+                    }
+                    $downgraded = true;
+                    continue;
+                }
 
                 // Rule 1: Single-signal heuristic in known vendor/page-builder/cache path -> downgrade to info/review
                 if ($is_vendor_cache && !$axes['proof'] && $signal_count <= 1 && in_array($sev, ['critical', 'high', 'medium'], true)) {
@@ -175,6 +249,7 @@ final readonly class ConfidenceQuorumEvaluator {
             'is_vendor_cache'    => $is_vendor_cache,
             'is_minified_bundle' => $is_minified_bundle,
             'downgraded'         => $downgraded,
+            'quorum_score'       => $scoreResult,
         ];
 
         if (function_exists('apply_filters')) {

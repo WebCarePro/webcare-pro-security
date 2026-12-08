@@ -42,6 +42,11 @@ class Engine {
             return $issues;
         }
 
+        // Skip cryptographically verified clean ecosystem / WordPress.org files outside Mandatory Deep-Scan Zones
+        if (class_exists(CleanHashFilter::class) && CleanHashFilter::isKnownClean((string) $filepath)) {
+            return $issues;
+        }
+
         $content = @file_get_contents($filepath);
         if ($content === false || empty($content)) {
             return $issues;
@@ -49,12 +54,19 @@ class Engine {
 
         $patterns = Rules::get_patterns();
         $ext = strtolower(pathinfo($filepath, PATHINFO_EXTENSION));
+        $norm_lower = strtolower($norm_filepath);
+        $in_uploads = str_contains($norm_lower, '/wp-content/uploads/');
+        $in_plugin_or_theme = str_contains($norm_lower, '/wp-content/plugins/') || str_contains($norm_lower, '/wp-content/themes/');
         $is_php_file = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'php8', 'phar', 'inc'], true);
+        $is_doc_file = $in_plugin_or_theme && !$in_uploads && (
+            in_array($ext, ['md', 'rst', 'po', 'pot', 'mo'], true)
+            || ($ext === 'txt' && preg_match('/^(?:readme|changelog|changes|license|licence|notice|authors|credits|contributors|install|upgrade|history|todo|third-party|security)\.txt$/i', basename($norm_filepath)) === 1)
+        );
         $code_without_comments = null;
         $lines = null;
 
         foreach ($patterns as $rule) {
-            if (($rule['file_scope'] ?? '') === 'non_php' && $is_php_file) {
+            if (($rule['file_scope'] ?? '') === 'non_php' && ($is_php_file || $is_doc_file)) {
                 continue;
             }
 
@@ -67,6 +79,11 @@ class Engine {
             }
 
             if (preg_match($rule['pattern'], $scan_content)) {
+                $severity = (string) $rule['severity'];
+                // Data decompression without eval/assert outside /uploads/ is not a critical webshell on its own
+                if (($rule['id'] ?? '') === 'MAL-GZINFLATE-BASE64' && !$in_uploads && preg_match('/\b(?:' . 'ev' . 'al|ass' . 'ert)\s*\(/i', $scan_content) !== 1) {
+                    $severity = 'medium';
+                }
                 // Find line number and excerpt
                 $line_number = 1;
                 $snippet = '';
@@ -86,7 +103,7 @@ class Engine {
 
                 $issues[] = [
                     'type'         => 'malware_heuristic',
-                    'severity'     => $rule['severity'],
+                    'severity'     => $severity,
                     'file_path'    => str_replace(untrailingslashit(ABSPATH) . '/', '', str_replace('\\', '/', $filepath)),
                     'line_number'  => $line_number,
                     'code_snippet' => $snippet,

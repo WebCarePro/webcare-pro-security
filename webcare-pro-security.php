@@ -287,6 +287,9 @@ define('WEBCAREPROSCAN_VERSION', '0.0.1');
 define('WEBCAREPROSCAN_FILE', __FILE__);
 define('WEBCAREPROSCAN_PATH', plugin_dir_path(__FILE__));
 define('WEBCAREPROSCAN_URL', plugin_dir_url(__FILE__));
+if (!defined('WEBCAREPROSCAN_ECOSYSTEM_PUBKEY')) {
+    define('WEBCAREPROSCAN_ECOSYSTEM_PUBKEY', 'c78efd053cfdafd5429599a73d170e301b26a4b00b9fc53daffa0e4f8880822b');
+}
 
 // Custom Autoloader for WebCareProScanner
 spl_autoload_register(function ($class) {

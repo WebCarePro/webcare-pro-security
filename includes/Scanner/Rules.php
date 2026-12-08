@@ -28,16 +28,18 @@ class Rules {
 
         return [
             [
-                'id'          => 'MAL-EVAL-BASE64',
-                'severity'    => 'critical',
-                'description' => 'Obfuscated execution: dynamic code evaluation combined with encoded payloads.',
-                'pattern'     => $p1,
+                'id'                 => 'MAL-EVAL-BASE64',
+                'severity'           => 'critical',
+                'description'        => 'Obfuscated execution: dynamic code evaluation combined with encoded payloads.',
+                'pattern'            => $p1,
+                'strip_php_comments' => true,
             ],
             [
-                'id'          => 'MAL-GZINFLATE-BASE64',
-                'severity'    => 'critical',
-                'description' => 'Decompression obfuscation: compression routines combined with encoded payloads.',
-                'pattern'     => $p2,
+                'id'                 => 'MAL-GZINFLATE-BASE64',
+                'severity'           => 'critical',
+                'description'        => 'Decompression obfuscation: compression routines combined with encoded payloads.',
+                'pattern'            => $p2,
+                'strip_php_comments' => true,
             ],
             [
                 'id'          => 'MAL-SHELL-EXEC',

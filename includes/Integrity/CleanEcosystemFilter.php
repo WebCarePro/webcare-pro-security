@@ -59,6 +59,16 @@ final class CleanEcosystemFilter {
             return str_replace('\\', '/', self::$custom_index_path);
         }
 
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $vault_dir = rtrim(str_replace('\\', '/', \WebCareProScanner\Vault\VaultLocator::getIntelligenceDir()), '/');
+            if ($vault_dir !== '') {
+                $vault_eco = $vault_dir . '/clean-ecosystem.bin';
+                if (is_file($vault_eco) && is_readable($vault_eco)) {
+                    return $vault_eco;
+                }
+            }
+        }
+
         if (class_exists(PrivacyGate::class)) {
             $root = PrivacyGate::resolve_storage_root();
             if ($root !== '') {
@@ -70,9 +80,11 @@ final class CleanEcosystemFilter {
         }
 
         if (defined('WEBCAREPROSCAN_PATH')) {
-            $bundled = rtrim(str_replace('\\', '/', (string) WEBCAREPROSCAN_PATH), '/') . '/includes/Integrity/clean-ecosystem.bin';
-            if (is_file($bundled) && is_readable($bundled)) {
-                return $bundled;
+            $plugin_base = rtrim(str_replace('\\', '/', (string) WEBCAREPROSCAN_PATH), '/');
+            foreach ([$plugin_base . '/intelligence/clean-ecosystem.bin', $plugin_base . '/includes/Integrity/clean-ecosystem.bin'] as $bundled) {
+                if (is_file($bundled) && is_readable($bundled)) {
+                    return $bundled;
+                }
             }
         }
 
@@ -92,6 +104,12 @@ final class CleanEcosystemFilter {
         }
         if (defined('WEBCARE_ECOSYSTEM_PUBKEY') && is_string(WEBCARE_ECOSYSTEM_PUBKEY) && WEBCARE_ECOSYSTEM_PUBKEY !== '') {
             $candidates[] = WEBCARE_ECOSYSTEM_PUBKEY;
+        }
+        if (class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)) {
+            $pinned = \WebCareProScanner\Scanner\CleanHashFilter::getPinnedPublicKeyHex();
+            if ($pinned !== '') {
+                $candidates[] = $pinned;
+            }
         }
         if (class_exists(ReleaseManifest::class)) {
             foreach (ReleaseManifest::trusted_keys() as $k => $v) {
@@ -190,7 +208,14 @@ final class CleanEcosystemFilter {
             return ['valid' => false, 'count' => 0];
         }
 
-        $pub_hex   = self::resolve_public_key_hex($public_key_hex);
+        $is_unsigned_test_override = defined('WEBCAREPROSCAN_TESTING')
+            && WEBCAREPROSCAN_TESTING
+            && self::$custom_index_path !== null
+            && self::$custom_index_path !== ''
+            && str_replace('\\', '/', self::$custom_index_path) === $path
+            && $public_key_hex === null
+            && (self::$custom_public_key_hex === null || self::$custom_public_key_hex === '');
+        $pub_hex   = $is_unsigned_test_override ? '' : self::resolve_public_key_hex($public_key_hex);
         $cache_key = $path . '|' . $mtime . '|' . $size . '|' . $pub_hex;
         if (isset(self::$validated_index_cache[$cache_key])) {
             return self::$validated_index_cache[$cache_key];

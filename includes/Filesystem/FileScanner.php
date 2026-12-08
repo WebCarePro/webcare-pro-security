@@ -278,161 +278,227 @@ class FileScanner {
         // Runs AFTER Step 3c (.htaccess/.user.ini/php.ini) so config hijacks are never bypassed.
         $is_verified_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path);
 
-        // 4. PHP Heuristic Malware Scan
+        // 4. PHP Heuristic Malware Scan (Single-Pass ParsedFileContext for <= 512 KB files)
         $this->last_scan_coverage = [
             'status'  => 'complete',
             'reason'  => $is_verified_authentic ? 'verified_authentic' : '',
             'engines' => [],
         ];
-        if (!$is_verified_authentic && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
-            try {
-                $malware_findings = $this->heuristic_engine->scan_file($file_path, $scan_id, $custom_options);
-                if (!empty($malware_findings)) {
-                    $findings = array_merge($findings, $malware_findings);
-                }
-                if (method_exists($this->heuristic_engine, 'get_last_coverage')) {
-                    $h_cov = $this->heuristic_engine->get_last_coverage();
-                    if (is_array($h_cov) && !empty($h_cov['partial'])) {
-                        $this->last_scan_coverage['status'] = 'partial';
-                        $this->last_scan_coverage['reason'] = (string) ($h_cov['reason'] ?? 'resource_limited');
-                        $this->last_scan_coverage['engines']['heuristic'] = 'partial';
+        $parsed_ctx = null;
+        $is_php_like_ext = in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif', 'inc', 'module', 'suspected', 'shtml'], true);
+        if (!$is_verified_authentic && $is_php_like_ext && ($do_backdoors || $do_urls) && class_exists(\WebCareProScanner\Scanner\ParsedFileContext::class)) {
+            $parsed_ctx = \WebCareProScanner\Scanner\ParsedFileContext::fromFile($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
+        }
+
+        try {
+            if (!$is_verified_authentic && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
+                try {
+                    $malware_findings = $this->heuristic_engine->scan_file($file_path, $scan_id, $custom_options, $parsed_ctx);
+                    if (!empty($malware_findings)) {
+                        $findings = array_merge($findings, $malware_findings);
+                    }
+                    if (method_exists($this->heuristic_engine, 'get_last_coverage')) {
+                        $h_cov = $this->heuristic_engine->get_last_coverage();
+                        if (is_array($h_cov) && !empty($h_cov['partial'])) {
+                            $this->last_scan_coverage['status'] = 'partial';
+                            $this->last_scan_coverage['reason'] = (string) ($h_cov['reason'] ?? 'resource_limited');
+                            $this->last_scan_coverage['engines']['heuristic'] = 'partial';
+                        } else {
+                            $this->last_scan_coverage['engines']['heuristic'] = 'complete';
+                        }
                     } else {
                         $this->last_scan_coverage['engines']['heuristic'] = 'complete';
                     }
-                } else {
-                    $this->last_scan_coverage['engines']['heuristic'] = 'complete';
+                } catch (\Throwable $e) {
+                    // Record explicit engine failure so callers never mislabel an uninspected file as clean (S2)
+                    $this->last_scan_coverage['status'] = 'engine_error';
+                    $this->last_scan_coverage['reason'] = 'heuristic_exception';
+                    $this->last_scan_coverage['engines']['heuristic'] = 'error';
                 }
-            } catch (\Throwable $e) {
-                // Record explicit engine failure so callers never mislabel an uninspected file as clean (S2)
-                $this->last_scan_coverage['status'] = 'engine_error';
-                $this->last_scan_coverage['reason'] = 'heuristic_exception';
-                $this->last_scan_coverage['engines']['heuristic'] = 'error';
             }
-        }
 
-        // 5. Client-Side JavaScript & Inline Script Threat Scan (ClickFix, EtherHiding, Magecart, Skimmers)
-        if (!$is_verified_authentic && ($do_backdoors || $do_urls)) {
-            if ($this->js_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true)) {
-                $js_findings = $this->js_scanner->scan_file($file_path, $scan_id);
-                if (!empty($js_findings)) {
-                    $findings = array_merge($findings, $js_findings);
-                }
-            } elseif (in_array($ext, ['html', 'htm', 'shtml', 'php', 'phtml'], true) && is_readable($file_path) && filesize($file_path) <= 2 * 1024 * 1024) {
-                // Skip known vendor library bundles for inline JS & URL extraction
-                $is_authentic_lib = \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path);
+            // 5. Client-Side JavaScript & Inline Script Threat Scan (ClickFix, EtherHiding, Magecart, Skimmers)
+            if (!$is_verified_authentic && ($do_backdoors || $do_urls)) {
+                $norm_lower = strtolower($norm_path);
+                $is_plugin_or_theme_php = in_array($ext, ['php', 'phtml', 'inc'], true)
+                    && (str_contains($norm_lower, '/wp-content/plugins/') || str_contains($norm_lower, '/wp-content/themes/'))
+                    && !str_contains($norm_lower, '/wp-content/uploads/')
+                    && !str_contains($norm_lower, '/wp-content/mu-plugins/');
 
-                if (!$is_authentic_lib) {
-                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
-                        \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                if ($this->js_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true)) {
+                    $js_findings = $this->js_scanner->scan_file($file_path, $scan_id);
+                    if (!empty($js_findings)) {
+                        $findings = array_merge($findings, $js_findings);
                     }
-                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
-                        $this->last_scan_coverage['status'] = 'partial';
-                        $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
-                        $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
-                    } else {
-                        $raw_markup = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
-                        if (!is_string($raw_markup)) {
+                } elseif (in_array($ext, ['html', 'htm', 'shtml', 'php', 'phtml'], true) && is_readable($file_path)) {
+                    // Skip known vendor library bundles for inline JS & URL extraction
+                    $is_authentic_lib = \WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path);
+
+                    if (!$is_authentic_lib) {
+                        if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
+                            \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                        }
+                        if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
                             $this->last_scan_coverage['status'] = 'partial';
-                            $this->last_scan_coverage['reason'] = 'read_budget_exceeded';
+                            $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
                             $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
-                            $raw_markup = '';
-                        }
-                        if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
-                            if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
-                                foreach ($sm[1] as $script_block) {
-                                    $script_block = trim($script_block);
-                                    if ($script_block === '') {
-                                        continue;
-                                    }
-                                    $inline_js_findings = $this->js_scanner->scan_content($script_block, $file_path, $scan_id);
-                                    if (!empty($inline_js_findings)) {
-                                        $findings = array_merge($findings, $inline_js_findings);
-                                    }
-                                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
-                                        \WebCareProScanner\Core\MemoryGuard::gc_sweep();
-                                        $this->last_scan_coverage['status'] = 'partial';
-                                        $this->last_scan_coverage['reason'] = 'memory_budget_exceeded';
-                                        $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
-                                        break;
-                                    }
-                                }
-                            }
-                            unset($sm);
-                        }
-                        if ($do_urls && $this->url_scanner !== null && $raw_markup !== '') {
-                            if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
-                                $this->last_scan_coverage['status'] = 'partial';
-                                $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
-                                $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                        } else {
+                            $markup_size = (int) (@filesize($file_path) ?: 0);
+                            if ($markup_size > \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES) {
+                                // Large files (> 512 KB): stream in 64 KB overlapping windows so dense bundles
+                                // are inspected completely without read_budget_exceeded partial skips.
+                                $seen_stream_urls = [];
+                                \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(
+                                    $file_path,
+                                    function (string $chunk) use (&$findings, &$seen_stream_urls, $file_path, $scan_id, $do_urls, $is_plugin_or_theme_php): bool {
+                                        if ($this->js_scanner !== null && stripos($chunk, '<script') !== false) {
+                                            if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $chunk, $sm) && !empty($sm[1])) {
+                                                foreach ($sm[1] as $script_block) {
+                                                    $script_block = trim($script_block);
+                                                    if ($script_block === '') {
+                                                        continue;
+                                                    }
+                                                    foreach ($this->js_scanner->scan_content($script_block, $file_path, $scan_id) as $jsf) {
+                                                        $findings[] = $jsf;
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if ($do_urls && !$is_plugin_or_theme_php && $this->url_scanner !== null) {
+                                            foreach ($this->url_scanner->scan_urls($chunk) as $uh) {
+                                                if (($uh['severity'] ?? 'low') === 'low') {
+                                                    continue;
+                                                }
+                                                $u_key = (string) ($uh['url'] ?? '') . '|' . (string) ($uh['type'] ?? '');
+                                                if (isset($seen_stream_urls[$u_key])) {
+                                                    continue;
+                                                }
+                                                $seen_stream_urls[$u_key] = true;
+                                                $findings[] = new Finding([
+                                                    'engine'      => 'malware-url',
+                                                    'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                                    'severity'    => $uh['severity'] ?? 'high',
+                                                    'confidence'  => $uh['confidence'] ?? 85,
+                                                    'file_path'   => $file_path,
+                                                    'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
+                                                    'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                                                ]);
+                                            }
+                                        }
+                                        return true;
+                                    },
+                                    max_total_bytes: min($markup_size, 16 * 1024 * 1024)
+                                );
+                                $this->last_scan_coverage['engines']['inline_js_url'] = 'complete';
                             } else {
-                                foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
-                                    if (($uh['severity'] ?? 'low') === 'low') {
-                                        continue;
-                                    }
-                                    $findings[] = new Finding([
-                                        'engine'      => 'malware-url',
-                                        'type'        => $uh['type'] ?? 'suspicious_external_url',
-                                        'severity'    => $uh['severity'] ?? 'high',
-                                        'confidence'  => $uh['confidence'] ?? 85,
-                                        'file_path'   => $file_path,
-                                        'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
-                                        'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
-                                    ]);
+                                // Reuse ParsedFileContext rawContent (zero second disk read!)
+                                $raw_markup = ($parsed_ctx !== null)
+                                    ? $parsed_ctx->rawContent
+                                    : \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
+                                if (!is_string($raw_markup)) {
+                                    $raw_markup = '';
                                 }
+                                if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
+                                    if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
+                                        foreach ($sm[1] as $script_block) {
+                                            $script_block = trim($script_block);
+                                            if ($script_block === '') {
+                                                continue;
+                                            }
+                                            $inline_js_findings = $this->js_scanner->scan_content($script_block, $file_path, $scan_id);
+                                            if (!empty($inline_js_findings)) {
+                                                $findings = array_merge($findings, $inline_js_findings);
+                                            }
+                                            if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
+                                                \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                                                $this->last_scan_coverage['status'] = 'partial';
+                                                $this->last_scan_coverage['reason'] = 'memory_budget_exceeded';
+                                                $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                                                break;
+                                            }
+                                        }
+                                    }
+                                    unset($sm);
+                                }
+                                // Scope URLScanner out of plugin/theme PHP SDK source files (keep active on uploads, HTML, JS, and DB posts)
+                                if ($do_urls && !$is_plugin_or_theme_php && $this->url_scanner !== null && $raw_markup !== '') {
+                                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
+                                        $this->last_scan_coverage['status'] = 'partial';
+                                        $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
+                                        $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                                    } else {
+                                        foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
+                                            if (($uh['severity'] ?? 'low') === 'low') {
+                                                continue;
+                                            }
+                                            $findings[] = new Finding([
+                                                'engine'      => 'malware-url',
+                                                'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                                'severity'    => $uh['severity'] ?? 'high',
+                                                'confidence'  => $uh['confidence'] ?? 85,
+                                                'file_path'   => $file_path,
+                                                'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
+                                                'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                                            ]);
+                                        }
+                                    }
+                                }
+                                unset($raw_markup);
                             }
                         }
-                        unset($raw_markup);
                     }
                 }
             }
-        }
 
-        // 5b. Dedicated URL Threat Intel on standalone JS files when scan_malicious_urls is active
-        if (!$is_verified_authentic && $do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
-            if (!\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)) {
-                $seen_js_urls = [];
-                \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(
-                    $file_path,
-                    function (string $chunk) use (&$findings, &$seen_js_urls, $file_path): bool {
-                        foreach ($this->url_scanner->scan_urls($chunk) as $uh) {
-                            if (($uh['severity'] ?? 'low') === 'low') {
-                                continue;
+            // 5b. Dedicated URL Threat Intel on standalone JS files when scan_malicious_urls is active
+            if (!$is_verified_authentic && $do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
+                if (!\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)) {
+                    $seen_js_urls = [];
+                    \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(
+                        $file_path,
+                        function (string $chunk) use (&$findings, &$seen_js_urls, $file_path): bool {
+                            foreach ($this->url_scanner->scan_urls($chunk) as $uh) {
+                                if (($uh['severity'] ?? 'low') === 'low') {
+                                    continue;
+                                }
+                                $u_key = (string) ($uh['url'] ?? '') . '|' . (string) ($uh['type'] ?? '');
+                                if (isset($seen_js_urls[$u_key])) {
+                                    continue;
+                                }
+                                $seen_js_urls[$u_key] = true;
+                                $findings[] = new Finding([
+                                    'engine'      => 'malware-url',
+                                    'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                    'severity'    => $uh['severity'] ?? 'high',
+                                    'confidence'  => $uh['confidence'] ?? 85,
+                                    'file_path'   => $file_path,
+                                    'description' => $uh['desc'] ?? 'Suspicious external URL detected in JavaScript file.',
+                                    'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                                ]);
                             }
-                            $u_key = (string) ($uh['url'] ?? '') . '|' . (string) ($uh['type'] ?? '');
-                            if (isset($seen_js_urls[$u_key])) {
-                                continue;
-                            }
-                            $seen_js_urls[$u_key] = true;
-                            $findings[] = new Finding([
-                                'engine'      => 'malware-url',
-                                'type'        => $uh['type'] ?? 'suspicious_external_url',
-                                'severity'    => $uh['severity'] ?? 'high',
-                                'confidence'  => $uh['confidence'] ?? 85,
-                                'file_path'   => $file_path,
-                                'description' => $uh['desc'] ?? 'Suspicious external URL detected in JavaScript file.',
-                                'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
-                            ]);
+                            return true;
                         }
-                        return true;
-                    }
-                );
-            }
-        }
-
-        // 6. Strict Official Integrity & Rogue/Unknown File Detection
-        if ($do_core || $do_unbundled || $do_plugins || $do_themes) {
-            try {
-                $integrity_findings = $this->verify_official_integrity($file_path, $scan_id, $custom_options);
-                if (!empty($integrity_findings)) {
-                    $findings = array_merge($findings, $integrity_findings);
+                    );
                 }
-            } catch (\Throwable $e) {
-                // Guard against individual file integrity verification error
             }
-        }
 
-        if (!empty($findings) && class_exists(\WebCareProScanner\Findings\ConfidenceQuorumEvaluator::class)) {
-            $findings = \WebCareProScanner\Findings\ConfidenceQuorumEvaluator::apply_quorum($findings, $file_path);
+            // 6. Strict Official Integrity & Rogue/Unknown File Detection
+            if ($do_core || $do_unbundled || $do_plugins || $do_themes) {
+                try {
+                    $integrity_findings = $this->verify_official_integrity($file_path, $scan_id, $custom_options);
+                    if (!empty($integrity_findings)) {
+                        $findings = array_merge($findings, $integrity_findings);
+                    }
+                } catch (\Throwable $e) {
+                    // Guard against individual file integrity verification error
+                }
+            }
+
+            if (!empty($findings) && class_exists(\WebCareProScanner\Findings\ConfidenceQuorumEvaluator::class)) {
+                $findings = \WebCareProScanner\Findings\ConfidenceQuorumEvaluator::apply_quorum($findings, $file_path, $parsed_ctx);
+            }
+        } finally {
+            $parsed_ctx = null;
         }
 
         return $findings;
