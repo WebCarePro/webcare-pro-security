@@ -287,17 +287,46 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
      * Prevent third-party plugins from accidentally exposing secret/API-key settings to
      * WordPress 7.2's `core/settings-get` ability via `show_in_abilities => true`.
      *
-     * @param array<string, mixed> $args
-     * @param array<string, mixed> $defaults
-     * @return array<string, mixed>
+     * Note: WordPress Core invokes `apply_filters('register_setting_args', $args, ...)` BEFORE
+     * `wp_parse_args()`, so third-party plugins calling legacy 3-arg `register_setting($group, $name, 'callback')`
+     * pass a string/callable `$args`. Parameters must accept `mixed` to avoid PHP 8.3+ TypeErrors.
+     *
+     * @param mixed $args
+     * @param mixed $defaults
+     * @param mixed $optionGroup
+     * @param mixed $optionName
+     * @return mixed
      */
-    public static function filterRegisterSettingArgs(array $args, array $defaults, string $optionGroup, string $optionName): array {
-        if (empty($args['show_in_abilities']) || !self::isSecretSettingName($optionName)) {
+    public static function filterRegisterSettingArgs(mixed $args, mixed $defaults = [], mixed $optionGroup = '', mixed $optionName = ''): mixed {
+        if (!is_string($optionName) || $optionName === '' || !self::isSecretSettingName($optionName)) {
             return $args;
         }
 
-        $allowed = function_exists('apply_filters')
-            ? (bool) apply_filters('webcareproscan_allow_secret_in_abilities', false, $optionName, $optionGroup)
+        if (is_callable($args)) {
+            return $args;
+        }
+
+        if (!is_array($args)) {
+            if (is_string($args) && stripos($args, 'show_in_abilities') !== false) {
+                if (function_exists('wp_parse_args')) {
+                    $args = wp_parse_args($args, is_array($defaults) ? $defaults : []);
+                } else {
+                    $parsed = [];
+                    parse_str($args, $parsed);
+                    $args = array_merge(is_array($defaults) ? $defaults : [], $parsed);
+                }
+            } else {
+                return $args;
+            }
+        }
+
+        if (empty($args['show_in_abilities'])) {
+            return $args;
+        }
+
+        $groupStr = is_string($optionGroup) ? $optionGroup : '';
+        $allowed  = function_exists('apply_filters')
+            ? (bool) apply_filters('webcareproscan_allow_secret_in_abilities', false, $optionName, $groupStr)
             : false;
 
         if (!$allowed) {

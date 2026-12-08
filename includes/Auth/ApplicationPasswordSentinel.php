@@ -65,12 +65,12 @@ class ApplicationPasswordSentinel {
      * Suppress WordPress 7.2's outbound Application Password creation email when Strict Local Mode
      * is enabled so zero unintended external SMTP/mail egress leaves the server.
      *
-     * @param bool                 $send
-     * @param mixed                $user
-     * @param array<string, mixed> $new_item
+     * @param mixed $send
+     * @param mixed $user
+     * @param mixed $new_item
      */
-    public static function filter_wp72_created_email(bool $send, $user = null, array $new_item = []): bool {
-        if (!$send) {
+    public static function filter_wp72_created_email(mixed $send, mixed $user = null, mixed $new_item = []): bool {
+        if (empty($send)) {
             return false;
         }
         if (
@@ -79,7 +79,7 @@ class ApplicationPasswordSentinel {
         ) {
             return false;
         }
-        return $send;
+        return (bool) $send;
     }
 
     /**

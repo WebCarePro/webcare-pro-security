@@ -26,9 +26,7 @@ use WebCareProScanner\WordPress\UserScanner;
 use WebCareProScanner\WordPress\WordPressSecurityScanner;
 use WebCareProScanner\Api\ScannerRoutes;
 
-if (!defined('ABSPATH')) {
-    exit;
-}
+require_once __DIR__ . '/AbstractApiController.php';
 
 /**
  * ScanController

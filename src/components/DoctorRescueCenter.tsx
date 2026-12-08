@@ -256,9 +256,50 @@ export const DoctorRescueCenter = ({ apiRequest }: DoctorRescueCenterProps) => {
   };
 
   const handleCopySnippet = async (checkId: string, snippet: string) => {
+    const copyWithExecFallback = (text: string): boolean => {
+      if (typeof document === 'undefined') {
+        return false;
+      }
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '-9999px';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      try {
+        ta.setSelectionRange(0, text.length);
+      } catch {
+        // Ignore selection range errors on unsupported inputs
+      }
+      let ok = false;
+      try {
+        ok = document.execCommand('copy');
+      } catch {
+        ok = false;
+      }
+      document.body.removeChild(ta);
+      return ok;
+    };
+
     try {
-      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(snippet);
+      let copied = false;
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText && typeof window !== 'undefined' && window.isSecureContext) {
+        try {
+          await navigator.clipboard.writeText(snippet);
+          copied = true;
+        } catch {
+          copied = copyWithExecFallback(snippet);
+        }
+      } else {
+        copied = copyWithExecFallback(snippet);
+      }
+
+      if (!copied) {
+        throw new Error('clipboard_unavailable');
       }
       setCopiedSnippetId(checkId);
       setTimeout(() => setCopiedSnippetId((prev) => (prev === checkId ? null : prev)), 2500);

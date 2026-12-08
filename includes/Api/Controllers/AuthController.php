@@ -16,6 +16,8 @@ if (!defined('ABSPATH')) {
  *
  * Author: Mir Alamin (WebCare Pro)
  */
+require_once __DIR__ . '/AbstractApiController.php';
+
 final class AuthController extends AbstractApiController {
 
     private const WEBAUTH_ACCOUNT_RATE_WINDOW = 300;

@@ -20,6 +20,8 @@ if (!defined('ABSPATH')) {
  *
  * Author: Mir Alamin (WebCare Pro)
  */
+require_once __DIR__ . '/AbstractApiController.php';
+
 final class SystemController extends AbstractApiController {
 
     /**
