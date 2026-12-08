@@ -90,6 +90,7 @@ final class RestRouter {
         'hooks'                => Controllers\IntegrityController::class,
 
         // 9. SystemController
+        'status'               => Controllers\SystemController::class,
         'backup'               => Controllers\SystemController::class,
         'settings'             => Controllers\SystemController::class,
         'activity-logs'        => Controllers\SystemController::class,

@@ -666,24 +666,11 @@ class DatabaseBackup {
                     $write_fn("DROP TABLE IF EXISTS `{$table_name}`;\n");
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
                     $create_res = $wpdb->get_row("SHOW CREATE TABLE `{$table_name}`", ARRAY_A);
-                    if (isset($create_res['Create Table'])) {
-                        $write_fn($create_res['Create Table'] . ";\n\n");
+                    if ($wpdb->last_error !== '' || empty($create_res['Create Table'])) {
+                        throw new \RuntimeException('Unable to read the table definition during backup.');
                     }
+                    $write_fn($create_res['Create Table'] . ";\n\n");
                     $write_fn("-- Dumping data for `{$table_name}`\n");
-                }
-
-                // If table has 0 rows, mark it done immediately
-                if ($table_meta['total_rows'] === 0) {
-                    $state['table_logs'][] = [
-                        'table' => $table_name,
-                        'rows'  => 0,
-                    ];
-                    $state['current_table_index']++;
-                    $state['current_row_offset'] = 0;
-                    $state['last_primary_id'] = 0;
-                    $state['table_rows_processed'] = 0;
-                    $state['tables_completed']++;
-                    continue;
                 }
 
                 // 2. Fetch rows in chunks (unset cursor on first page preserves valid 0 and negative integer PKs) (R4)

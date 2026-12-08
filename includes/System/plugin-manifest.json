@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T02:11:06.563Z",
+  "generated_at": "2026-12-08T02:18:18.140Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -284,8 +284,8 @@
       "size": 11248
     },
     "includes/Api/RestRouter.php": {
-      "sha256": "c59190767a6fd52a4fbf5fa1930aa4bd32718180daaee60553d8c74130bda33b",
-      "size": 10318
+      "sha256": "590792ec4b27c3cc86d138e38cf060cb6fc7f080846ceb09f082785eb959003b",
+      "size": 10389
     },
     "includes/Api/ScannerRoutes.php": {
       "sha256": "54944d07983e6e962770f3f0d5466eccdb571f3c2493a88ad001a2ff39fad246",
@@ -324,8 +324,8 @@
       "size": 58168
     },
     "includes/Backup/DatabaseBackup.php": {
-      "sha256": "bd1ec146c2375d268481743b8b356d8620a1c77f73a24dd0bd63ba40c8d50d85",
-      "size": 59996
+      "sha256": "46fe2bbfb6282bb997fc651afe598147b2a59327874d7c38680f8fa52d0c5f83",
+      "size": 59538
     },
     "includes/Cli/WafCliCommand.php": {
       "sha256": "45590b9e9af6e6f8f1c882d420d0a42e98bf76d5dd694da264787f4936e5f5e8",
