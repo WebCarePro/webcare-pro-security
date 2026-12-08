@@ -411,7 +411,7 @@ class DatabaseBackup {
         $use_gzip = function_exists('gzopen');
         $ext = $use_gzip ? 'sql.gz' : 'sql';
         $filename = "db_backup_{$date_str}_" . wp_generate_password(32, false) . ".{$ext}";
-        $filepath = $this->backup_dir . '/' . $filename;
+        $filepath = $this->backup_dir . '/.' . $filename . '.partial';
 
         // Inspect each table's row count and primary key for optimized cursor pagination
         $table_metadata = [];
@@ -488,13 +488,18 @@ class DatabaseBackup {
                 . "SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';\n\n";
 
         if ($use_gzip) {
-            gzwrite($fp, $header);
-            gzclose($fp);
+            $written = gzwrite($fp, $header);
+            $closed = gzclose($fp);
         } else {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($fp, $header);
+            $written = fwrite($fp, $header);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fp);
+            $closed = fclose($fp);
+        }
+        $committed_bytes = $written === strlen($header) && $closed ? $this->sync_archive($filepath) : false;
+        if ($committed_bytes === false || $committed_bytes === 0) {
+            wp_delete_file($filepath);
+            return ['success' => false, 'message' => 'Could not commit the backup header.', 'error' => 'backup_header_write_failed'];
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($filepath, 0600);
@@ -515,6 +520,9 @@ class DatabaseBackup {
             'session_id'            => $session_id,
             'filename'              => $filename,
             'filepath'              => $filepath,
+            'committed_bytes'       => $committed_bytes,
+            'committed_chunks'      => 0,
+            'archive_ready'         => false,
             'use_gzip'              => $use_gzip,
             'status'                => 'running', // running | completed | failed | cancelled
             'throttle_ms'           => $throttle_ms,
@@ -538,7 +546,10 @@ class DatabaseBackup {
             'error_details'         => null,
         ];
 
-        $this->save_session_state($session_id, $state);
+        if (!$this->save_session_state($session_id, $state)) {
+            wp_delete_file($filepath);
+            return ['success' => false, 'message' => 'Could not save the backup checkpoint.', 'error' => 'backup_checkpoint_failed'];
+        }
         update_option(self::OPTION_ACTIVE_SESSION, $session_id, false);
 
         // Schedule / dispatch initial background worker pulse
@@ -629,60 +640,42 @@ class DatabaseBackup {
         }
         $state = $fresh_state;
 
-        // Open in append mode
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Low-memory progressive streaming append
-        $fp = $use_gzip ? @gzopen($filepath, 'a9') : @fopen($filepath, 'a');
-        if (!$fp) {
-            @flock($lock_fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($lock_fp);
-            $error_details = [
-                'title'                    => 'Vault Write Failure',
-                'technical_message'        => 'Could not append to backup archive in vault. Check storage permissions and disk space.',
-                'file_and_line'            => __FILE__ . ':' . __LINE__,
-                'failed_at_table'          => $state['current_table_name'],
-                'failed_at_row_offset'     => $state['current_row_offset'],
-                'resource_state_at_failure' => [
-                    'php_memory_mb'  => round(memory_get_usage(true) / (1024 * 1024), 2),
-                    'free_disk_mb'   => round(@disk_free_space($this->backup_dir) / (1024 * 1024), 1),
-                ],
-                'recommended_action'       => 'Ensure the web server user has write permissions to ' . $this->backup_dir . ' and free disk space is available.',
-            ];
-
-            $state['status'] = 'failed';
-            $state['stop_time'] = current_time('mysql');
-            $state['total_time_seconds'] = round(microtime(true) - $state['start_micro'], 2);
-            $state['error_details'] = $error_details;
-            delete_option(self::OPTION_ACTIVE_SESSION);
-            wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
-            $this->save_session_state($session_id, $state);
-
-            return [
-                'success'   => false,
-                'status'    => 'failed',
-                'state'     => $state,
-                'telemetry' => $this->collect_telemetry($state, $step_start, $step_ru_start),
-                'error'     => $error_details,
-            ];
-        }
-
-        $write_fn = function (string $str) use ($fp, $use_gzip): void {
-            $expected = strlen($str);
-            if ($expected === 0) {
-                return;
-            }
-            if ($use_gzip) {
-                $written = @gzwrite($fp, $str);
-            } else {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                $written = @fwrite($fp, $str);
-            }
-            if ($written === false || $written !== $expected) {
-                throw new \RuntimeException('Short or failed write to database backup archive. Disk quota or I/O error.');
-            }
-        };
-
+        $fp = null;
         try {
+            if (!empty($state['archive_ready'])) {
+                $this->publish_archive($session_id, $state);
+                return [
+                    'success' => true, 'status' => 'completed', 'state' => $state,
+                    'telemetry' => $this->collect_telemetry($state, $step_start, $step_ru_start),
+                ];
+            }
+
+            if (!isset($state['committed_bytes']) || $this->sync_archive($filepath, (int) $state['committed_bytes']) === false) {
+                throw new \RuntimeException('The backup archive does not match its last committed checkpoint.');
+            }
+
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Progressive streaming append.
+            $fp = $use_gzip ? @gzopen($filepath, 'a9') : @fopen($filepath, 'ab');
+            if (!$fp) {
+                throw new \RuntimeException('Unable to append to the backup archive.');
+            }
+
+            $write_fn = function (string $str) use ($fp, $use_gzip): void {
+                $expected = strlen($str);
+                if ($expected === 0) {
+                    return;
+                }
+                if ($use_gzip) {
+                    $written = @gzwrite($fp, $str);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                    $written = @fwrite($fp, $str);
+                }
+                if ($written === false || $written !== $expected) {
+                    throw new \RuntimeException('Short or failed write to database backup archive. Disk quota or I/O error.');
+                }
+            };
+
             $max_step_seconds = 1.9; // Bounded time per step for high-frequency live UI feedback and zero web timeouts
             $tables = $state['tables'];
             $total_tables = count($tables);
@@ -797,89 +790,44 @@ class DatabaseBackup {
                 }
             }
 
-            // Check if all tables finished
-            if ($state['current_table_index'] >= $total_tables) {
+            $ready = $state['current_table_index'] >= $total_tables;
+            if ($ready) {
                 $write_fn("SET FOREIGN_KEY_CHECKS = 1;\n");
                 $write_fn("-- Dump fully completed on " . current_time('mysql') . "\n");
-
-                if ($use_gzip) {
-                    if (!@gzclose($fp)) {
-                        throw new \RuntimeException('Failed to flush and close compressed backup stream.');
-                    }
-                } else {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    if (!@fflush($fp) || !@fclose($fp)) {
-                        throw new \RuntimeException('Failed to flush and close backup stream.');
-                    }
-                }
-                clearstatcache(true, $filepath);
-                if (!file_exists($filepath) || (@filesize($filepath) ?: 0) <= 0) {
-                    throw new \RuntimeException('Completed backup archive is missing or zero bytes.');
-                }
-
-                // Finalize restrictive 0600 file permissions on completed backup archive
-                global $wp_filesystem;
-                if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {
-                    $wp_filesystem->chmod($filepath, 0600);
-                } else {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                    @chmod($filepath, 0600);
-                }
-
-                $state['status'] = 'completed';
-                $state['stop_time'] = current_time('mysql');
-                $state['total_time_seconds'] = round(microtime(true) - $state['start_micro'], 2);
-                $final_size = @filesize($filepath) ?: 0;
-                $state['final_size_mb'] = round($final_size / (1024 * 1024), 2);
-                delete_option(self::OPTION_ACTIVE_SESSION);
-                wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
-
-                if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                    \WebCareProScanner\Notifications\NotificationDispatcher::trigger('backup_db_completed', [
-                        'severity' => 'info',
-                        'message'  => sprintf(
-                            /* translators: 1: size in MB, 2: number of tables, 3: duration in seconds */
-                            __('Database backup completed successfully (%1$s MB, %2$d tables in %3$s seconds).', 'webcare-pro-security'),
-                            $state['final_size_mb'],
-                            $state['tables_completed'],
-                            $state['total_time_seconds']
-                        ),
-                        'details'  => [
-                            'filename'      => basename($filepath),
-                            'size_mb'       => $state['final_size_mb'],
-                            'tables'        => $state['tables_completed'],
-                            'duration_sec'  => $state['total_time_seconds'],
-                        ],
-                    ]);
-                }
-            } else {
-                if ($use_gzip) {
-                    if (!@gzclose($fp)) {
-                        throw new \RuntimeException('Failed to flush and close compressed backup chunk.');
-                    }
-                } else {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    if (!@fflush($fp) || !@fclose($fp)) {
-                        throw new \RuntimeException('Failed to flush and close backup chunk.');
-                    }
-                }
-
-                // Finalize restrictive 0600 file permissions on completed backup archive
-                global $wp_filesystem;
-                if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {
-                    $wp_filesystem->chmod($filepath, 0600);
-                } else {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                    @chmod($filepath, 0600);
-                }
             }
 
+            $closed = $use_gzip ? @gzclose($fp) : @fclose($fp);
+            $fp = null;
+            $committed_bytes = $closed ? $this->sync_archive($filepath) : false;
+            if ($committed_bytes === false || $committed_bytes < $state['committed_bytes']
+                || ($ready && $committed_bytes === $state['committed_bytes'])) {
+                throw new \RuntimeException('Failed to flush and sync the backup chunk.');
+            }
+            $state['committed_bytes'] = $committed_bytes;
+            $state['committed_chunks']++;
+            $state['archive_ready'] = $ready;
+            if (!$this->save_session_state($session_id, $state)) {
+                return [
+                    'success' => false, 'status' => 'running', 'error' => 'backup_checkpoint_failed',
+                    'message' => 'Could not commit the backup checkpoint. The next step will retry from the previous checkpoint.',
+                ];
+            }
+            if ($ready) {
+                $this->publish_archive($session_id, $state);
+            }
         } catch (\Throwable $e) {
             if ($use_gzip && is_resource($fp)) {
                 @gzclose($fp);
             } elseif (is_resource($fp)) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 @fclose($fp);
+            }
+
+            if (!empty($state['archive_ready'])) {
+                return [
+                    'success' => false, 'status' => 'running', 'error' => 'backup_publication_failed',
+                    'message' => 'The backup is committed and publication can be retried.',
+                ];
             }
 
             $error_details = [
@@ -901,6 +849,12 @@ class DatabaseBackup {
             $state['stop_time'] = current_time('mysql');
             $state['total_time_seconds'] = round(microtime(true) - $state['start_micro'], 2);
             $state['error_details'] = $error_details;
+            if (!$this->save_session_state($session_id, $state)) {
+                return [
+                    'success' => false, 'status' => 'running', 'error' => 'backup_checkpoint_failed',
+                    'message' => 'Could not record the failed step. The backup remains at its previous checkpoint.',
+                ];
+            }
 
             if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
                 \WebCareProScanner\Notifications\NotificationDispatcher::trigger('backup_db_failed', [
@@ -918,7 +872,6 @@ class DatabaseBackup {
                 ]);
             }
 
-            $this->save_session_state($session_id, $state);
             delete_option(self::OPTION_ACTIVE_SESSION);
             wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
 
@@ -935,12 +888,7 @@ class DatabaseBackup {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 @fclose($lock_fp);
             }
-            if (($state['status'] ?? '') !== 'running' && file_exists($lock_path)) {
-                wp_delete_file($lock_path);
-            }
         }
-
-        $this->save_session_state($session_id, $state);
 
         // Keep background worker primed if still running
         if ($state['status'] === 'running') {
@@ -965,11 +913,32 @@ class DatabaseBackup {
      */
     public function cancel_session(string $session_id): array {
         $state = $this->get_session_state($session_id);
-        if ($state) {
+        if (!$state || $state['status'] !== 'running') {
+            return ['success' => true, 'status' => $state['status'] ?? 'cancelled'];
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Share the writer's stable lock.
+        $lock = @fopen($state['filepath'] . '.lock', 'c');
+        if (!$lock) {
+            return ['success' => false, 'message' => 'Unable to lock the backup for cancellation.'];
+        }
+        try {
+            if (!@flock($lock, LOCK_EX | LOCK_NB)) {
+                return ['success' => false, 'message' => 'A backup step is in progress. Retry cancellation shortly.'];
+            }
+            $state = $this->get_session_state($session_id);
+            if (!$state || $state['status'] !== 'running') {
+                return ['success' => true, 'status' => $state['status'] ?? 'cancelled'];
+            }
+            if (!empty($state['archive_ready'])) {
+                return ['success' => false, 'message' => 'The backup archive is committed and is awaiting publication.'];
+            }
             $state['status'] = 'cancelled';
             $state['stop_time'] = current_time('mysql');
             $state['total_time_seconds'] = round(microtime(true) - $state['start_micro'], 2);
-            $this->save_session_state($session_id, $state);
+            if (!$this->save_session_state($session_id, $state)) {
+                return ['success' => false, 'message' => 'Could not commit the cancellation.'];
+            }
             delete_option(self::OPTION_ACTIVE_SESSION);
             wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
 
@@ -977,6 +946,9 @@ class DatabaseBackup {
             if (!empty($state['filepath']) && file_exists($state['filepath'])) {
                 wp_delete_file($state['filepath']);
             }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing releases the writer lock.
+            fclose($lock);
         }
 
         return [
@@ -1072,10 +1044,8 @@ class DatabaseBackup {
      * @return array|null
      */
     public function get_session_state(string $session_id): ?array {
-        $transient_key = "webcareproscan_bak_sess_{$session_id}";
-        $state = get_transient($transient_key);
-        if (is_array($state)) {
-            return $state;
+        if (!preg_match('/^webcareproscan_bak_[a-zA-Z0-9]{12}$/D', $session_id)) {
+            return null;
         }
 
         $state_file = $this->backup_dir . "/.state_{$session_id}.json";
@@ -1161,7 +1131,7 @@ class DatabaseBackup {
         }
 
         // If still running after this slice, schedule fallback and spawn next tick AFTER CronControlCenter lock releases
-        if (!empty($res['success']) && ($res['status'] ?? '') === 'running') {
+        if (($res['status'] ?? '') === 'running') {
             self::dispatch_background_worker($session_id);
         }
     }
@@ -1197,18 +1167,82 @@ class DatabaseBackup {
         }
     }
 
-    /**
-     * Save session state to transient and disk state file.
-     *
-     * @param string $session_id
-     * @param array $state
-     */
-    private function save_session_state(string $session_id, array $state) {
-        $transient_key = "webcareproscan_bak_sess_{$session_id}";
-        set_transient($transient_key, $state, 6 * HOUR_IN_SECONDS);
-
+    private function save_session_state(string $session_id, array $state): bool {
         $state_file = $this->backup_dir . "/.state_{$session_id}.json";
-        @file_put_contents($state_file, wp_json_encode($state));
+        $temporary = $state_file . '.tmp';
+        $json = wp_json_encode($state);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Stage a private checkpoint before replacing it.
+        if (!is_string($json) || @file_put_contents($temporary, $json) !== strlen($json)
+            || $this->sync_archive($temporary) !== strlen($json)) {
+            wp_delete_file($temporary);
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Same-directory atomic checkpoint replacement.
+        if (!@rename($temporary, $state_file)) {
+            wp_delete_file($temporary);
+            return false;
+        }
+        return true;
+    }
+
+    private function sync_archive(string $path, ?int $committed_bytes = null): int|false {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Sync or truncate the original file without buffering.
+        $stream = @fopen($path, 'r+b');
+        if (!$stream) {
+            return false;
+        }
+        try {
+            $stat = fstat($stream);
+            if ($stat === false || ($committed_bytes !== null && ($committed_bytes <= 0 || $stat['size'] < $committed_bytes))) {
+                return false;
+            }
+            if ($committed_bytes !== null && $stat['size'] > $committed_bytes && !@ftruncate($stream, $committed_bytes)) {
+                return false;
+            }
+            return @fsync($stream) ? ($committed_bytes ?? $stat['size']) : false;
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            fclose($stream);
+        }
+    }
+
+    private function publish_archive(string $session_id, array &$state): void {
+        $partial = $state['filepath'];
+        $published = $this->backup_dir . '/' . $state['filename'];
+        $committed_bytes = (int) $state['committed_bytes'];
+        clearstatcache(true, $partial);
+        clearstatcache(true, $published);
+        if (is_file($partial)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Publish the committed archive atomically.
+            if (@filesize($partial) !== $committed_bytes || is_file($published) || !@rename($partial, $published)) {
+                throw new \RuntimeException('Could not publish the committed backup archive.');
+            }
+        } elseif (@filesize($published) !== $committed_bytes) {
+            throw new \RuntimeException('The committed backup archive is missing or has an unexpected size.');
+        }
+
+        $state['status'] = 'completed';
+        $state['stop_time'] = current_time('mysql');
+        $state['total_time_seconds'] = round(microtime(true) - $state['start_micro'], 2);
+        $state['final_size_mb'] = round($committed_bytes / (1024 * 1024), 2);
+        $state['validation_status'] = 'created';
+        if (!$this->save_session_state($session_id, $state)) {
+            throw new \RuntimeException('Could not record backup completion.');
+        }
+        delete_option(self::OPTION_ACTIVE_SESSION);
+        wp_clear_scheduled_hook(self::CRON_STEP_HOOK);
+        if (class_exists('\WebCareProScanner\Notifications\NotificationDispatcher')) {
+            \WebCareProScanner\Notifications\NotificationDispatcher::trigger('backup_db_completed', [
+                'severity' => 'info',
+                'message' => __('Database backup created successfully.', 'webcare-pro-security'),
+                'details' => [
+                    'filename' => $state['filename'],
+                    'size_mb' => $state['final_size_mb'],
+                    'tables' => $state['tables_completed'],
+                    'duration_sec' => $state['total_time_seconds'],
+                ],
+            ]);
+        }
     }
 
     /**

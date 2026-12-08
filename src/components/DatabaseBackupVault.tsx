@@ -346,6 +346,10 @@ export default function DatabaseBackupVault() {
         });
 
         if (!stepRes?.success) {
+          if (stepRes?.status === 'running') {
+            await new Promise((resolve) => setTimeout(resolve, 1500));
+            continue;
+          }
           finished = true;
           setIsRunning(false);
           if (stepRes?.state) {
@@ -362,6 +366,9 @@ export default function DatabaseBackupVault() {
         }
         if (stepRes.telemetry) {
           setTelemetry(stepRes.telemetry);
+        }
+        if (stepRes.busy) {
+          await new Promise((resolve) => setTimeout(resolve, 500));
         }
 
         if (stepRes.status === 'completed') {
@@ -443,12 +450,16 @@ export default function DatabaseBackupVault() {
     }
 
     try {
-      setIsRunning(false);
-      await callApi('/backup/session/cancel', {
+      const result: any = await callApi('/backup/session/cancel', {
         method: 'POST',
         body: JSON.stringify({ session_id: activeSession.session_id }),
       });
-      setActiveSession((prev) => (prev ? { ...prev, status: 'cancelled' } : null));
+      if (!result?.success) {
+        await showAlert(result?.message || 'Could not cancel the backup.', 'Backup Cancellation');
+        return;
+      }
+      setIsRunning(false);
+      setActiveSession((prev) => (prev ? { ...prev, status: result.status } : null));
       await loadBackups();
     } catch (e) {
       console.error('Failed to cancel session', e);
@@ -884,7 +895,7 @@ export default function DatabaseBackupVault() {
                     fontWeight: 700,
                   }}
                 >
-                  <CheckCircle2 size={16} /> BACKUP COMPLETED
+                  <CheckCircle2 size={16} /> BACKUP CREATED
                 </div>
               ) : activeSession?.status === 'failed' ? (
                 <div
