@@ -321,9 +321,13 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
 
     /**
      * Maximum depth and node limits for safe recursive DLP inspection.
+     * Discovery/schema responses (/wp-json/, namespace indexes, OPTIONS schemas) use a higher
+     * bounded traversal ceiling while still inspecting and redacting every string node.
      */
-    public const MAX_RECURSION_DEPTH = 25;
-    public const MAX_RECURSION_NODES = 25000;
+    public const MAX_RECURSION_DEPTH           = 25;
+    public const MAX_RECURSION_NODES           = 25000;
+    public const MAX_DISCOVERY_RECURSION_DEPTH = 40;
+    public const MAX_DISCOVERY_RECURSION_NODES = 250000;
 
     /**
      * Recursively inspect and redact strings inside nested arrays or objects (for REST responses).
@@ -335,6 +339,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
      * @param int                $nodes
      * @param array<int, bool>   $visited
      * @param int                $max_depth_seen
+     * @param int                $max_depth
+     * @param int                $max_nodes
      * @return mixed Normalized array/primitive with secrets redacted.
      * @throws \RuntimeException If recursion depth, node budget, or circular reference detected.
      */
@@ -345,7 +351,9 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         int $depth = 0,
         int &$nodes = 0,
         array &$visited = [],
-        int &$max_depth_seen = 0
+        int &$max_depth_seen = 0,
+        int $max_depth = self::MAX_RECURSION_DEPTH,
+        int $max_nodes = self::MAX_RECURSION_NODES
     ) {
         if (self::$throw_mock_exception) {
             throw new \RuntimeException('Mock DLP exception for fail-closed testing.');
@@ -356,20 +364,20 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             $max_depth_seen = $depth;
         }
 
-        if ($depth > self::MAX_RECURSION_DEPTH) {
+        if ($depth > $max_depth) {
             // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
             throw new \RuntimeException(
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                sprintf('DLP recursion limit exceeded (depth %d > %d); failing closed.', $depth, self::MAX_RECURSION_DEPTH),
+                sprintf('DLP recursion limit exceeded (depth %d > %d); failing closed.', $depth, $max_depth),
                 1001
             );
         }
 
-        if ($nodes > self::MAX_RECURSION_NODES) {
+        if ($nodes > $max_nodes) {
             // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
             throw new \RuntimeException(
                 // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped
-                sprintf('DLP node budget exceeded (nodes %d > %d); failing closed.', $nodes, self::MAX_RECURSION_NODES),
+                sprintf('DLP node budget exceeded (nodes %d > %d); failing closed.', $nodes, $max_nodes),
                 1002
             );
         }
@@ -389,7 +397,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         if (is_array($data)) {
             $cleaned = [];
             foreach ($data as $key => $val) {
-                $cleaned[$key] = self::redact_data_recursive($val, $has_leak, $matched_pattern, $depth + 1, $nodes, $visited, $max_depth_seen);
+                $cleaned[$key] = self::redact_data_recursive($val, $has_leak, $matched_pattern, $depth + 1, $nodes, $visited, $max_depth_seen, $max_depth, $max_nodes);
             }
             return $cleaned;
         }
@@ -404,7 +412,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             $vars = get_object_vars($data);
             $cleaned_obj = [];
             foreach ($vars as $prop => $val) {
-                $cleaned_obj[$prop] = self::redact_data_recursive($val, $has_leak, $matched_pattern, $depth + 1, $nodes, $visited, $max_depth_seen);
+                $cleaned_obj[$prop] = self::redact_data_recursive($val, $has_leak, $matched_pattern, $depth + 1, $nodes, $visited, $max_depth_seen, $max_depth, $max_nodes);
             }
             unset($visited[$oid]);
             return $cleaned_obj;
@@ -817,6 +825,56 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     }
 
     /**
+     * Identify WordPress REST discovery and route JSON Schema requests (/wp-json/,
+     * registered namespace indexes, and OPTIONS schema probes) that legitimately contain
+     * large schema trees on multi-plugin sites while still requiring full DLP redaction.
+     */
+    private static function is_rest_discovery_schema_request(mixed $request, mixed $server, mixed $data): bool {
+        $method = (is_object($request) && method_exists($request, 'get_method'))
+            ? strtoupper((string) $request->get_method())
+            : 'GET';
+        $route = (is_object($request) && method_exists($request, 'get_route'))
+            ? (string) $request->get_route()
+            : '';
+
+        if ($method === 'OPTIONS') {
+            return true;
+        }
+
+        if ($method !== 'GET' && $method !== 'HEAD') {
+            return false;
+        }
+
+        if ($route === '/') {
+            return true;
+        }
+
+        $trimmed = trim($route, '/');
+        if ($trimmed === '') {
+            return false;
+        }
+
+        if (is_object($server) && method_exists($server, 'get_namespaces')) {
+            if (in_array($trimmed, (array) $server->get_namespaces(), true)) {
+                return true;
+            }
+        }
+
+        if (
+            is_array($data)
+            && isset($data['namespace'], $data['routes'])
+            && is_string($data['namespace'])
+            && trim($data['namespace'], '/') === $trimmed
+            && is_array($data['routes'])
+            && array_diff(array_keys($data), ['namespace', 'routes', '_links']) === []
+        ) {
+            return true;
+        }
+
+        return false;
+    }
+
+    /**
      * Filter REST API responses for unauthenticated callers.
      * Scans and redacts object properties recursively while preserving JSON response format.
      *
@@ -835,6 +893,9 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 return $result;
             }
             $data            = $result->get_data();
+            $is_discovery    = self::is_rest_discovery_schema_request($request, $server, $data);
+            $max_depth       = $is_discovery ? self::MAX_DISCOVERY_RECURSION_DEPTH : self::MAX_RECURSION_DEPTH;
+            $max_nodes       = $is_discovery ? self::MAX_DISCOVERY_RECURSION_NODES : self::MAX_RECURSION_NODES;
             $has_leak        = false;
             $matched_pattern = '';
             $nodes           = 0;
@@ -842,7 +903,17 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             $max_depth_seen  = 0;
 
             try {
-                $clean_data = self::redact_data_recursive($data, $has_leak, $matched_pattern, 0, $nodes, $visited, $max_depth_seen);
+                $clean_data = self::redact_data_recursive(
+                    $data,
+                    $has_leak,
+                    $matched_pattern,
+                    0,
+                    $nodes,
+                    $visited,
+                    $max_depth_seen,
+                    $max_depth,
+                    $max_nodes
+                );
                 if ($has_leak) {
                     self::handle_dlp_breach($matched_pattern);
                     $result->set_data($clean_data);
