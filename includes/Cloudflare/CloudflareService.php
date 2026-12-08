@@ -396,8 +396,7 @@ class CloudflareService {
                 $is_proxied = true;
                 $detection_method = 'server_headers';
                 $details = __('Active web requests are arriving via Cloudflare Edge (CF-Ray / CF-Connecting-IP verified).', 'webcare-pro-security');
-            } else {
-                // Check resolved A records of site_host
+            } elseif (\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')) {
                 $records = @dns_get_record($site_host, DNS_A);
                 $found_cf_ip = false;
                 if (!empty($records) && is_array($records)) {
@@ -418,6 +417,9 @@ class CloudflareService {
                     $detection_method = 'resolved_ip_range';
                     $details = __('Domain DNS resolves directly to origin server (Grey Cloud / Not Proxied). Cloudflare Edge WAF rules will not intercept traffic until proxying is enabled.', 'webcare-pro-security');
                 }
+            } else {
+                $detection_method = 'skipped_by_privacy';
+                $details = __('DNS was skipped by the site privacy settings. Proxy status could not be confirmed.', 'webcare-pro-security');
             }
         }
 

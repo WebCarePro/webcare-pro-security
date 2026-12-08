@@ -843,6 +843,9 @@ class BotReconDefense {
      * @return bool True if entry is persisted in the background queue, false if lock/cap/write failed.
      */
     private static function enqueue_background_dns_lookup(string $ip, string $bot_key, array $custom_domains = []): bool {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
+            return false;
+        }
         $lock_token = self::acquire_dns_queue_lock();
         if ($lock_token === null) {
             return false;
@@ -907,7 +910,7 @@ class BotReconDefense {
             self::release_dns_queue_lock($lock_token);
         }
 
-        if (empty($claimed)) {
+        if (empty($claimed) || !\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS, 'dns')) {
             return;
         }
 
@@ -1385,6 +1388,9 @@ class BotReconDefense {
             return false;
         }
 
+        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
+            return false;
+        }
         $allowed_domains = self::MONITORING_BOTS[$matched_key] ?? [];
         $is_genuine = false;
 

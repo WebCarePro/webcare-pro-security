@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Identity;
 
 use WebCareProScanner\System\AuditLogger;
@@ -182,8 +184,9 @@ class HIBPBreachAuditor {
             ];
         }
 
-        // 1. Revoke all active session tokens immediately
-        SessionForensicsEngine::revoke_all_sessions($user_id);
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_EMAIL, 'wp-mail')) {
+            return ['success' => false, 'message' => __('Plugin email delivery is disabled. Enable it before sending a password reset.', 'webcare-pro-security')];
+        }
 
         // 2. Generate WordPress native password reset key
         $key = get_password_reset_key($user);
@@ -207,7 +210,10 @@ class HIBPBreachAuditor {
             $reset_url
         );
 
-        wp_mail($user->user_email, $subject, $message);
+        if (!wp_mail($user->user_email, $subject, $message)) {
+            return ['success' => false, 'message' => __('The password reset email could not be sent.', 'webcare-pro-security')];
+        }
+        SessionForensicsEngine::revoke_all_sessions($user_id);
 
         AuditLogger::log(
             'force_password_reset_initiated',

@@ -506,6 +506,9 @@ final class AllowlistManager {
         }
 
         $is_valid = false;
+        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
+            return false;
+        }
         $hostname = @gethostbyaddr($ip);
         if (!empty($hostname) && $hostname !== $ip) {
             $hostname_lower = strtolower($hostname);
@@ -545,7 +548,7 @@ final class AllowlistManager {
 
         // 3. Reverse DNS check against Team Cymru ASN mapping DNS service (origin.asn.cymru.com)
         // Suppressed under Strict Local Mode so visitor IPv4 addresses never leave the server via DNS (PR1)
-        if (class_exists(\WebCareProScanner\Core\PrivacyGate::class) && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()) {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
             return '';
         }
         $asn = '';

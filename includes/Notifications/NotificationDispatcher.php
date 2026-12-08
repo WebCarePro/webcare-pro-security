@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Notifications;
 
 use WebCareProScanner\System\SettingsManager;
@@ -939,12 +941,7 @@ class NotificationDispatcher {
 
         $html .= '</table></td></tr></table></body></html>';
 
-        // Suppress external wp_mail() transport under Strict Local Mode unless explicitly opted in (PR1)
-        if (
-            class_exists(\WebCareProScanner\Core\PrivacyGate::class)
-            && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
-            && empty(SettingsManager::get_settings()['privacy_allow_strict_local_mail'])
-        ) {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_EMAIL, 'wp-mail')) {
             return false;
         }
 

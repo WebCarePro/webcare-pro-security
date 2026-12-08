@@ -2750,7 +2750,7 @@ class FirewallEngine {
 
         $host_transient = 'webcare_ptr_' . md5($ip);
         $hostname = get_transient($host_transient);
-        if ($hostname === false) {
+        if ($hostname === false && \WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
             $hostname = @gethostbyaddr($ip);
             set_transient($host_transient, $hostname ?: $ip, DAY_IN_SECONDS);
         }

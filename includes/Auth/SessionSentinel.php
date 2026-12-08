@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Auth;
 
 use WebCareProScanner\System\SettingsManager;
@@ -2113,7 +2115,7 @@ class SessionSentinel {
                     'user_login'               => $admin->user_login,
                     'display_name'             => $admin->display_name ?: $admin->user_login,
                     'user_email'               => $admin->user_email,
-                    'avatar_url'               => get_avatar_url($admin->ID, ['size' => 48]),
+                    'avatar_url'               => '',
                     'is_current'               => $is_current,
                     'is_active'                => $is_active,
                     'is_pre_install'           => $is_pre_install,

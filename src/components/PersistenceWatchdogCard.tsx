@@ -222,6 +222,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
 
   // Reputation State
   const [reputation, setReputation] = useState<DomainReputationReport | null>(null);
+  const [reputationUnavailable, setReputationUnavailable] = useState('');
 
   const [bannerMessage, setBannerMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
@@ -272,6 +273,10 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       const res = await apiRequest({ path, method });
       if (res && res.success) {
         setReputation(res);
+        setReputationUnavailable('');
+      } else if (res?.status === 'skipped_by_privacy') {
+        setReputation(null);
+        setReputationUnavailable(res.message);
       }
     } catch (e) {
       console.error(e);
@@ -1000,7 +1005,9 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       {/* TAB 4: Domain Reputation & SSL */}
       {activeTab === 'reputation' && (
         <div style={{ padding: '20px' }}>
-          {reputation ? (
+          {reputationUnavailable ? (
+            <p role="status">{reputationUnavailable}</p>
+          ) : reputation ? (
             <div>
               {/* Score Header Strip */}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '16px', marginBottom: '20px' }}>

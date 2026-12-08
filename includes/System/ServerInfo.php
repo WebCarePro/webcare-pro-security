@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System;
 
 if (!defined('ABSPATH')) {
@@ -290,7 +292,7 @@ class ServerInfo {
             || (filter_var($site_host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false && filter_var($site_host, FILTER_VALIDATE_IP));
 
         // Skip DNS resolution and external IPv6 AAAA record lookups completely on Docker / Localhost
-        if (!$is_docker && !$is_local_host) {
+        if (!$is_docker && !$is_local_host && \WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')) {
             // 3. Resolve hostnames via DNS / local resolver for live production environments
             $host_candidates = [];
             if (function_exists('gethostname')) {

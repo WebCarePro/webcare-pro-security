@@ -1,4 +1,5 @@
 v:0.0.3 - 2026-12-08
+- Gate site DNS and TLS diagnostics, visitor DNS verification, and plugin email delivery behind separate privacy opt-ins. Use local account avatars and report reputation checks skipped by privacy settings.
 - Update and remove manual, visual, and rate-limit Cloudflare rules by owned reference. Keep visual allow rules local to avoid skipping independently managed edge rules.
 - Synchronize Cloudflare compound rules through individual owned-rule operations. Preserve other rules and their order, and reconcile retries through stable rule references.
 - Add an opt-in signed advisory download from a common feed URL. Inventory stays local, and failed or older downloads preserve the current snapshot.

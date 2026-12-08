@@ -38,7 +38,7 @@ import {
   Monitor,
   FileText
 } from 'lucide-react';
-import UserSessionForensicsModal from './UserSessionForensicsModal';
+import UserSessionForensicsModal, { DEFAULT_AVATAR_URI } from './UserSessionForensicsModal';
 import IdentityForensicsCard from './components/IdentityForensicsCard';
 import { WebAuthnPasskeyCard } from './components/WebAuthnPasskeyCard';
 import { AppPasswordSentinelCard } from './components/AppPasswordSentinelCard';
@@ -1946,7 +1946,7 @@ export const AuthSecurityPage = ({
                         <td>
                           <div className="webcare-admin-user-cell">
                             <img
-                              src={adm.avatar_url}
+                              src={adm.avatar_url || DEFAULT_AVATAR_URI}
                               alt=""
                               className="webcare-admin-user-avatar"
                             />
@@ -2489,7 +2489,7 @@ export const AuthSecurityPage = ({
                       <div className="webcare-session-account-user-info">
                         <div className="webcare-session-avatar-wrap">
                           <img
-                            src={account.avatar_url}
+                            src={account.avatar_url || DEFAULT_AVATAR_URI}
                             alt={account.user_login}
                             className="webcare-session-account-avatar"
                           />

@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Database;
 
 use WebCareProScanner\Findings\Finding;
@@ -312,7 +314,7 @@ class RogueAdminAnomalyDetector {
                 'user_registered' => $admin->user_registered,
                 'user_level'      => $user_level,
                 'has_2fa'         => $has_2fa,
-                'avatar_url'      => get_avatar_url($admin->ID, ['size' => 48]),
+                'avatar_url'      => '',
             ];
         }
 

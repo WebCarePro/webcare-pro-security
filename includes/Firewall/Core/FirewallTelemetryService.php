@@ -414,7 +414,7 @@ final class FirewallTelemetryService {
 
         // Resolve DNS records (both A and AAAA) for site hostname to capture edge IPv4 and IPv6
         $resolved_ips = [];
-        if (!$is_local_host) {
+        if (!$is_local_host && \WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')) {
             // Method A: dns_get_record for A and AAAA
             if (function_exists('dns_get_record')) {
                 $dns_a = @dns_get_record($site_host, DNS_A);

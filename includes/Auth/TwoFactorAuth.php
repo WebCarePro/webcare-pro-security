@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Auth;
 
 use WebCareProScanner\Firewall\AdaptiveRateLimiter;
@@ -801,7 +803,7 @@ class TwoFactorAuth {
                 'user_login'       => $user->user_login,
                 'display_name'     => $user->display_name ?: $user->user_login,
                 'user_email'       => $user->user_email,
-                'avatar_url'       => get_avatar_url($user->user_email, ['size' => 64]),
+                'avatar_url'       => '',
                 'is_current_user'  => ($uid === $current_user_id),
                 'is_2fa_enabled'   => self::is_user_enabled($uid),
                 'two_fa_algorithm' => self::get_user_algorithm($uid),

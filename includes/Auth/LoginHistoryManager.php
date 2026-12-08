@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Auth;
 
 use WebCareProScanner\Security\SecretVault;
@@ -814,7 +816,7 @@ class LoginHistoryManager {
                 'login'        => $user->user_login,
                 'display_name' => $user->display_name ?: $user->user_login,
                 'email'        => $user->user_email,
-                'avatar_url'   => get_avatar_url($user->ID, ['size' => 96]),
+                'avatar_url'   => '',
                 'roles'        => (array) $user->roles,
                 'registered'   => $user->user_registered,
             ],

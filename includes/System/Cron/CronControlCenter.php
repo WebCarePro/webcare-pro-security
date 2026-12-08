@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System\Cron;
 
 if (!defined('ABSPATH')) {
@@ -806,6 +808,9 @@ class CronControlCenter {
                     case 'webcareproscan_domain_reputation_daily_check':
                         $force = ($trigger_source === 'manual_admin');
                         $res   = DomainReputationMonitor::run_reputation_audit($force);
+                        if (($res['status'] ?? '') === 'skipped_by_privacy') {
+                            return ['status' => 'skipped', 'summary' => $res['message']];
+                        }
                         $issues = is_array($res['issues'] ?? null) ? count($res['issues']) : 0;
                         return [
                             'status'  => 'success',

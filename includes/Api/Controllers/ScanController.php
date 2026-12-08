@@ -6160,6 +6160,14 @@ final class ScanController extends AbstractApiController {
         array &$engine_diagnostics,
         ?callable $error_inspector = null
     ): void {
+        if ($engine_key === 'reputation' && !\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS)) {
+            \WebCareProScanner\Core\PrivacyGate::record_outbound_event(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns', false, 'skipped_by_privacy');
+            $engine_diagnostics[$engine_key] = [
+                'engine' => $engine_key, 'label' => $engine_label, 'status' => 'skipped_by_privacy',
+                'findings_count' => 0, 'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
+            ];
+            return;
+        }
         try {
             $result = $runner();
             if (is_array($result) && !empty($result)) {
@@ -6683,12 +6691,7 @@ final class ScanController extends AbstractApiController {
      */
     public static function audit_reputation_checks(string $scan_id, array $opts): array {
         $findings = [];
-        // Enforce Strict Local Mode before any external DNSBL / Spamhaus resolution (PR1)
-        if (
-            empty($opts['test_domain'])
-            && class_exists(\WebCareProScanner\Core\PrivacyGate::class)
-            && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
-        ) {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')) {
             return $findings;
         }
         $site_url = get_bloginfo('url');

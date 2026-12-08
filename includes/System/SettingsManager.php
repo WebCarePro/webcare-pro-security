@@ -1185,6 +1185,9 @@ class SettingsManager {
             'privacy_allow_cloudflare_edge'       => false, // Cloudflare API & Anycast IP list sync
             'privacy_allow_ai_byok'               => false, // Bring-Your-Own-Key AI provider calls
             'privacy_allow_user_webhooks'         => false, // Owner-configured HTTPS alert webhooks
+            'privacy_allow_site_diagnostics'      => false,
+            'privacy_allow_visitor_dns'           => false,
+            'privacy_allow_plugin_email'          => false,
 
             // 5. Exclusions & Ignore Rules
             'excluded_paths'           => ".git/*\n.svn/*\n.hg/*\n.vault/*\n.backups/*\n.logs/*\n*.log\n*.tar.gz\n*.zip",
@@ -2195,6 +2198,9 @@ class SettingsManager {
         $clean['privacy_allow_cloudflare_edge']       = !empty($merged['privacy_allow_cloudflare_edge']);
         $clean['privacy_allow_ai_byok']               = !empty($merged['privacy_allow_ai_byok']);
         $clean['privacy_allow_user_webhooks']         = !empty($merged['privacy_allow_user_webhooks']);
+        $clean['privacy_allow_site_diagnostics']      = !empty($merged['privacy_allow_site_diagnostics']);
+        $clean['privacy_allow_visitor_dns']           = !empty($merged['privacy_allow_visitor_dns']);
+        $clean['privacy_allow_plugin_email']          = !empty($merged['privacy_allow_plugin_email']);
 
         // 5. Exclusions & Ignore Rules
         $clean['excluded_paths']           = sanitize_textarea_field($merged['excluded_paths'] ?? $defaults['excluded_paths']);

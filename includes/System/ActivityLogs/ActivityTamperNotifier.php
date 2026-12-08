@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System\ActivityLogs;
 
 if (!defined('ABSPATH')) {
@@ -78,6 +80,9 @@ class ActivityTamperNotifier {
      * @param array  $details
      */
     private static function send_emergency_email(string $status, array $details): void {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_EMAIL, 'wp-mail')) {
+            return;
+        }
         $admin_email = get_option('admin_email');
         if (empty($admin_email)) {
             return;

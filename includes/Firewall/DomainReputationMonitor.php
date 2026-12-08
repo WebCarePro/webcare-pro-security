@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall;
 
 use WebCareProScanner\System\AuditLogger;
@@ -78,14 +80,13 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function run_reputation_audit(bool $force_refresh = false): array {
-        if (class_exists('\\WebCareProScanner\\Core\\PrivacyGate') && \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()) {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
             return [
-                'score'             => 100,
+                'status'            => 'skipped_by_privacy',
                 'scanned_timestamp' => time(),
                 'domain'            => (string) (wp_parse_url(home_url('/'), PHP_URL_HOST) ?? 'localhost'),
                 'issues'            => [],
-                'strict_local_mode' => true,
-                'message'           => __('External DNSBL and TLS reputation probes are suppressed while Strict Local Mode is active.', 'webcare-pro-security'),
+                'message'           => __('DNS and TLS reputation checks were skipped by the site privacy settings.', 'webcare-pro-security'),
             ];
         }
 

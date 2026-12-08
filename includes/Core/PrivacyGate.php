@@ -31,6 +31,9 @@ final readonly class PrivacyGate {
     public const string CHANNEL_CLOUDFLARE_EDGE       = 'cloudflare_edge';
     public const string CHANNEL_AI_BYOK               = 'ai_byok';
     public const string CHANNEL_USER_WEBHOOKS         = 'user_webhooks';
+    public const string CHANNEL_SITE_DIAGNOSTICS       = 'site_diagnostics';
+    public const string CHANNEL_VISITOR_DNS           = 'visitor_dns';
+    public const string CHANNEL_EMAIL                = 'email';
 
     private const int MAX_LEDGER_ENTRIES = 100;
     private const string LEDGER_FILENAME = 'privacy-outbound-ledger.json';
@@ -51,6 +54,33 @@ final readonly class PrivacyGate {
      */
     public static function get_channel_catalog(): array {
         return [
+            self::CHANNEL_SITE_DIAGNOSTICS => [
+                'id' => self::CHANNEL_SITE_DIAGNOSTICS,
+                'label' => __('Site DNS and TLS Diagnostics', 'webcare-pro-security'),
+                'setting_key' => 'privacy_allow_site_diagnostics',
+                'fallback_setting_keys' => [], 'hosts' => ['System DNS resolver', 'Configured site'],
+                'allow_custom_https_host' => false,
+                'disclosure' => __('Site diagnostics may send the site hostname or server IP to the system resolver and DNS reputation services. TLS checks connect to the configured site.', 'webcare-pro-security'),
+                'risk_level' => 'moderate',
+            ],
+            self::CHANNEL_VISITOR_DNS => [
+                'id' => self::CHANNEL_VISITOR_DNS,
+                'label' => __('Visitor DNS Verification', 'webcare-pro-security'),
+                'setting_key' => 'privacy_allow_visitor_dns',
+                'fallback_setting_keys' => [], 'hosts' => ['System DNS resolver', 'origin.asn.cymru.com'],
+                'allow_custom_https_host' => false,
+                'disclosure' => __('Crawler and allowlist verification may disclose visitor IP addresses and resolved hostnames to DNS resolvers and ASN lookup services.', 'webcare-pro-security'),
+                'risk_level' => 'elevated',
+            ],
+            self::CHANNEL_EMAIL => [
+                'id' => self::CHANNEL_EMAIL,
+                'label' => __('Plugin Email Delivery', 'webcare-pro-security'),
+                'setting_key' => 'privacy_allow_plugin_email',
+                'fallback_setting_keys' => [], 'hosts' => ['WordPress mail transport'],
+                'allow_custom_https_host' => false,
+                'disclosure' => __('Sends selected alerts and administrator-initiated reset notices through the site mail service. The service receives the recipient and message contents.', 'webcare-pro-security'),
+                'risk_level' => 'elevated',
+            ],
             self::CHANNEL_WP_ORG_CHECKSUMS => [
                 'id'                      => self::CHANNEL_WP_ORG_CHECKSUMS,
                 'label'                   => __('WordPress.org Checksums & Core/Plugin Verification', 'webcare-pro-security'),
@@ -222,6 +252,12 @@ final readonly class PrivacyGate {
         }
 
         return !empty($resolved['privacy_strict_local_mode']);
+    }
+
+    public static function is_transport_allowed(string $channel, string $transport): bool {
+        $allowed = self::is_channel_allowed($channel);
+        self::record_outbound_event($channel, $transport, $allowed, $allowed ? 'allowed' : 'skipped_by_privacy');
+        return $allowed;
     }
 
     /**
