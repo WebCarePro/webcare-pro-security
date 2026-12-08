@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T04:29:30.215Z",
+  "generated_at": "2026-12-08T05:00:31.276Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -637,8 +637,8 @@
       "size": 48781
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "fd250a08fef4f99ee800a1962493728a5774fa7fb59e8df534bc04108862be99",
-      "size": 168996
+      "sha256": "20e9b601347a296bd7ab21405a372899251836a9b68b46c2aa18a1a1d5436f86",
+      "size": 166100
     },
     "includes/Firewall/Core/FastLocalStore.php": {
       "sha256": "608eaf495f175b44403fd4c81397e5451f80772f38e0dfb0f3430041395add36",

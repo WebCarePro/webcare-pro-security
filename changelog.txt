@@ -36,6 +36,7 @@ v:0.0.3 - 2026-12-08
 - Allow authenticated administrator plugin, theme, and media multipart uploads up to 64–256 MB in `ExploitSignatureEngine` (while keeping `$_POST` text fields strictly bounded) so uploading plugin ZIP archives via `/wp-admin/update.php` never triggers `WAF-BODY-INSPECTION-LIMIT-EXCEEDED`.
 - Surface clear Strict Local Mode / Cloudflare Edge privacy channel error messages in `CloudflareService::request()` (`errors[0].message`) with a direct hyperlink to `/wp-admin/admin.php?page=webcare-pro-settings&tab=privacy` in `SettingsPage` and a "Back to Step 7: Allow Cloudflare API" button in Setup Wizard Step 9 (`Step08CloudflareEdge`).
 - Mount `ConfirmModalHost` in the Setup Wizard entry point (`src/entries/wizard.tsx`) so confirmation dialogs such as Cloudflare "Disconnect / Clear" render and resolve properly.
+- Normalize line endings in `includes/Firewall/Core/ExploitSignatureEngine.php` to LF to resolve the Plugin Check `Internal.LineEndings.Mixed` warning.
 
 v:0.0.3 - 2026-12-07
 - Preserve native WordPress login sessions when Query Monitor forwards the original core database write.
