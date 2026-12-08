@@ -456,8 +456,10 @@ final class McpController extends AbstractApiController {
      * Attach standard Streamable HTTP Mcp-Session-Id response header when initializing or echoing session.
      */
     private static function with_mcp_session_header(\WP_REST_Response $response, \WP_REST_Request $request): \WP_REST_Response {
-        $incoming_sid = sanitize_text_field((string) $request->get_header('Mcp-Session-Id'));
-        $session_id   = $incoming_sid !== '' ? substr($incoming_sid, 0, 128) : bin2hex(random_bytes(16));
+        $incoming_sid = trim(sanitize_text_field((string) $request->get_header('Mcp-Session-Id')));
+        $session_id   = preg_match('/\A[A-Za-z0-9._:-]{8,128}\z/', $incoming_sid) === 1
+            ? $incoming_sid
+            : bin2hex(random_bytes(16));
         $response->header('Mcp-Session-Id', $session_id);
         return $response;
     }

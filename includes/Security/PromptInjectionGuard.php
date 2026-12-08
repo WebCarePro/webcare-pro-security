@@ -151,21 +151,53 @@ class PromptInjectionGuard {
 
         $params = method_exists($request, 'get_params') ? (array) $request->get_params() : [];
         $flat_fields = [];
-        foreach ($params as $k => $v) {
-            if (is_string($v) && $v !== '') {
-                $flat_fields[(string) $k] = $v;
+        $leaf_paths  = [];
+        $sensitive_keys = ['password', 'pwd', 'user_pass', 'pass1', 'pass2', 'api_key', 'token', 'secret'];
+        $collect_leaves = static function (mixed $node, array $path, int $depth) use (&$collect_leaves, &$flat_fields, &$leaf_paths, $sensitive_keys): void {
+            if ($depth > 6 || count($flat_fields) >= 128) {
+                return;
             }
-        }
+            if (is_string($node)) {
+                if ($node !== '') {
+                    $idx = 'f_' . count($flat_fields);
+                    $flat_fields[$idx] = $node;
+                    $leaf_paths[$idx]  = $path;
+                }
+                return;
+            }
+            if (!is_array($node)) {
+                return;
+            }
+            foreach ($node as $k => $v) {
+                if (count($flat_fields) >= 128) {
+                    break;
+                }
+                if (is_string($k) && in_array(strtolower($k), $sensitive_keys, true)) {
+                    continue;
+                }
+                $collect_leaves($v, array_merge($path, [$k]), $depth + 1);
+            }
+        };
+        $collect_leaves($params, [], 0);
         if (empty($flat_fields)) {
             return $result;
         }
 
         $inspection = self::inspect_form_or_rest_fields($flat_fields, 'rest_pre_dispatch');
-        if (empty($inspection['flagged'])) {
+        if (empty($inspection['flagged_fields'])) {
             return $result;
         }
 
-        if (($inspection['action'] ?? 'sanitize') === 'block') {
+        $settings = self::get_settings();
+        $action   = (string) ($settings['action'] ?? 'sanitize');
+        self::record_catch(
+            'rest_pre_dispatch',
+            [sprintf('Prompt-injection payload detected in REST write route %s (%d field(s)).', $route !== '' ? $route : '/', count((array) $inspection['flagged_fields']))],
+            (int) ($inspection['max_risk_score'] ?? 80),
+            $action
+        );
+
+        if ($action === 'block') {
             return new \WP_Error(
                 'webcare_prompt_injection_blocked',
                 __('Request blocked: suspicious prompt-injection payload detected in REST write request.', 'webcare-pro-security'),
@@ -174,8 +206,36 @@ class PromptInjectionGuard {
         }
 
         if (method_exists($request, 'set_param')) {
-            foreach (($inspection['sanitized'] ?? []) as $k => $clean_val) {
-                $request->set_param((string) $k, $clean_val);
+            $touched_top = [];
+            foreach (($inspection['fields'] ?? []) as $leaf_id => $clean_val) {
+                $path = $leaf_paths[$leaf_id] ?? null;
+                if (!is_array($path) || empty($path)) {
+                    continue;
+                }
+                if (($flat_fields[$leaf_id] ?? null) === $clean_val) {
+                    continue;
+                }
+                $ref = &$params;
+                $last_idx = count($path) - 1;
+                $valid_path = true;
+                for ($pi = 0; $pi < $last_idx; $pi++) {
+                    $seg = $path[$pi];
+                    if (!is_array($ref) || !array_key_exists($seg, $ref)) {
+                        $valid_path = false;
+                        break;
+                    }
+                    $ref = &$ref[$seg];
+                }
+                if ($valid_path && is_array($ref) && array_key_exists($path[$last_idx], $ref)) {
+                    $ref[$path[$last_idx]] = $clean_val;
+                    $touched_top[(string) $path[0]] = true;
+                }
+                unset($ref);
+            }
+            foreach (array_keys($touched_top) as $top_key) {
+                if (array_key_exists($top_key, $params)) {
+                    $request->set_param($top_key, $params[$top_key]);
+                }
             }
         }
 

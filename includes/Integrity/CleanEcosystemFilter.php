@@ -229,8 +229,17 @@ final class CleanEcosystemFilter {
             return self::$validated_index_cache[$cache_key] = ['valid' => false, 'count' => 0];
         }
 
-        // Fail-closed Ed25519 signature verification when a trusted public key is configured
-        if ($pub_hex !== '') {
+        // Fail-closed Ed25519 signature verification: production runtime NEVER trusts an unsigned binary index.
+        // Only explicit unit-test fixtures with a custom test index path may skip signature verification.
+        if ($pub_hex === '') {
+            $allow_unsigned_test = defined('WEBCAREPROSCAN_TESTING')
+                && WEBCAREPROSCAN_TESTING
+                && self::$custom_index_path !== null
+                && self::$custom_index_path !== '';
+            if (!$allow_unsigned_test) {
+                return self::$validated_index_cache[$cache_key] = ['valid' => false, 'count' => 0];
+            }
+        } else {
             if (!function_exists('sodium_crypto_sign_verify_detached')) {
                 return self::$validated_index_cache[$cache_key] = ['valid' => false, 'count' => 0];
             }

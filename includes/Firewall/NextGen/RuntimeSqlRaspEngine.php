@@ -686,8 +686,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 continue;
             }
 
-            if ($ch === '-' && ($i + 2) < $len && $sql[$i + 1] === '-' && in_array($sql[$i + 2], [' ', "\t", "\r", "\n"], true)) {
-                $end = strpos($sql, "\n", $i + 2);
+            if ($ch === '-' && ($i + 1) < $len && $sql[$i + 1] === '-' && (($i + 2) === $len || in_array($sql[$i + 2], [' ', "\t", "\r", "\n", "\x0b", "\x0c"], true))) {
+                $end = strpos($sql, "\n", min($len, $i + 2));
                 $i   = ($end === false) ? $len : ($end + 1);
                 $out .= ' ';
                 continue;
@@ -742,8 +742,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $skeleton    = self::normalize_sql_skeleton($trimmed, true);
         $uncommented = self::normalize_sql_skeleton($trimmed, false);
 
-        // 1. Cross-table UNION SELECT touching credential, options, or WooCommerce sensitive tables
-        if (preg_match('/\bUNION\s+(?:(?:ALL|DISTINCT)\s+)?SELECT\b/i', $skeleton)
+        // 1. Cross-table UNION SELECT / UNION (SELECT) / UNION TABLE (MySQL 8+) touching credential, options, or WooCommerce sensitive tables
+        if (preg_match('/(?:^|[^a-z_]|[\d.eE])UNION(?:\s+|\()+(?:(?:ALL|DISTINCT)(?:\s+|\()+)?(?:SELECT|TABLE)\b/i', $skeleton)
             && preg_match('/\b(?:' . $users_tbl . '|' . $usermeta_tbl . '|' . $options_tbl . '|' . $wc_orders . '|' . $wc_keys . ')\b/i', $skeleton)
         ) {
             return 'UNION_SELECT_CREDENTIAL_TABLE';
@@ -772,12 +772,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         // Stacked queries execution attempt (e.g., ; DROP TABLE ... or ; UPDATE ...)
-        if (preg_match('/;\s*(?:DROP\s+TABLE|ALTER\s+TABLE|UPDATE\s+|INSERT\s+INTO|DELETE\s+FROM)\b/i', $skeleton)) {
+        if (preg_match('/;\s*(?:DROP\s+(?:TABLE|DATABASE)|ALTER\s+TABLE|TRUNCATE\s+TABLE|UPDATE\s+|INSERT\s+INTO|REPLACE\s+INTO|DELETE\s+FROM|CREATE\s+USER|GRANT\s+)\b/i', $skeleton)) {
             return 'STACKED_QUERY_ATTEMPT';
         }
 
-        // Error-based SQL injection extraction primitives (e.g. EXTRACTVALUE, UPDATEXML, FLOOR(RAND()))
-        if (preg_match('/\b(?:EXTRACTVALUE|UPDATEXML)\s*\(/i', $skeleton)
+        // Error-based SQL injection extraction primitives (EXTRACTVALUE, UPDATEXML, MySQL 8 GTID/Geo/EXP, FLOOR(RAND()))
+        if (preg_match('/\b(?:EXTRACTVALUE|UPDATEXML|GTID_SUBSET|GTID_SUBTRACT|ST_LatFromGeoHash|ST_LongFromGeoHash|ST_PointFromGeoHash)\s*\(/i', $skeleton)
+            || preg_match('/\bEXP\s*\(\s*~\s*\(\s*SELECT\b/i', $skeleton)
             || (preg_match('/\bFLOOR\s*\(\s*RAND\s*\(/i', $skeleton) && preg_match('/\bCOUNT\s*\(/i', $skeleton))
         ) {
             return 'ERROR_BASED_SQLI_PRIMITIVE';
@@ -850,6 +851,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         if ($cache_key !== '') {
+            if (count(self::$query_shape_cache) >= 512) {
+                self::$query_shape_cache = [];
+            }
             self::$query_shape_cache[$cache_key] = null;
         }
 

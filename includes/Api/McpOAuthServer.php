@@ -655,6 +655,12 @@ final class McpOAuthServer {
             return self::oauth_error_response('server_disabled', 'MCP Server is disabled.', 403);
         }
 
+        $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
+        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_token_rl', hash('sha256', $client_ip), 300);
+        if ($rl_state['count'] > 30) {
+            return self::oauth_error_response('too_many_requests', 'Too many OAuth token requests. Please retry later.', 429);
+        }
+
         $params = self::extract_token_request_params($request);
         [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
 
@@ -801,7 +807,15 @@ final class McpOAuthServer {
         $record = get_transient($tkey);
 
         if (!is_array($record) || (int) ($record['expires_at'] ?? 0) <= time()) {
+            if ($record !== false) {
+                delete_transient($tkey);
+            }
             return self::oauth_error_response('invalid_grant', 'Authorization code is invalid or has expired.', 400);
+        }
+
+        // Consume authorization code immediately on first exchange attempt (RFC 6749 §4.1.2 single-use enforcement)
+        if (!delete_transient($tkey)) {
+            return self::oauth_error_response('invalid_grant', 'Authorization code is no longer available.', 400);
         }
 
         if ($client_id === '' || !hash_equals((string) ($record['client_id'] ?? ''), $client_id)) {
@@ -832,9 +846,6 @@ final class McpOAuthServer {
             return self::oauth_error_response('access_denied', 'Authorizing administrator account no longer holds manage_options capability.', 403);
         }
 
-        if (!delete_transient($tkey)) {
-            return self::oauth_error_response('invalid_grant', 'Authorization code is no longer available.', 400);
-        }
         return self::issue_token_pair($client_id, $uid, (string) ($record['scope'] ?? 'mcp'));
     }
 

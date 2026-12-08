@@ -172,9 +172,13 @@ class UpdateGatekeeperEngine {
 
         $folder_name = basename(untrailingslashit($source));
 
-        // Self-Exclusion: Never intercept or flag WebCare Pro Security itself
-        // (Internal attack simulation test suites, virtual patch synthesizers, and quarantine engines contain controlled exploit strings)
+        // Cryptographically verified self-exclusion for WebCare Pro Security updates:
+        // Never trust an unverified folder name alone (prevents malicious ZIPs named 'webcare-pro-security/' from bypassing gatekeeper).
         if ($folder_name === 'webcare-pro-security') {
+            $self_check = self::verify_self_package_integrity(untrailingslashit((string) $source));
+            if (is_wp_error($self_check)) {
+                return $self_check;
+            }
             return $source;
         }
 
@@ -674,6 +678,167 @@ class UpdateGatekeeperEngine {
             }
         }
         closedir($dir);
+    }
+
+    /**
+     * Cryptographically verify an incoming package claiming to be 'webcare-pro-security'
+     * against its bundled ReleaseManifest (and signature when release keys are pinned)
+     * before granting self-exclusion from Supply-Chain Gatekeeper heuristics.
+     *
+     * @param string $source_dir Unpacked package root directory.
+     * @return true|\WP_Error
+     */
+    private static function verify_self_package_integrity(string $source_dir): bool|\WP_Error {
+        if ($source_dir === '' || !is_dir($source_dir) || is_link($source_dir)) {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked invalid WebCare Pro update package directory.', 'webcare-pro-security')
+            );
+        }
+
+        $real_source = realpath($source_dir);
+        if (!is_string($real_source) || $real_source === '') {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper could not resolve WebCare Pro update package root.', 'webcare-pro-security')
+            );
+        }
+        $norm_source = rtrim(str_replace('\\', '/', $real_source), '/') . '/';
+
+        $main_file = $real_source . '/webcare-pro-security.php';
+        if (!is_file($main_file) || is_link($main_file)) {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked spoofed "webcare-pro-security" package missing main plugin header.', 'webcare-pro-security')
+            );
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded header read of unpacked plugin bootstrap
+        $header_blob = (string) @file_get_contents($main_file, false, null, 0, 8192);
+        if (preg_match('/^\s*\*\s*Version:\s*([0-9A-Za-z._+-]+)/mi', $header_blob, $vm) !== 1) {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked "webcare-pro-security" package with missing Version header.', 'webcare-pro-security')
+            );
+        }
+        $pkg_version = trim((string) $vm[1]);
+
+        $manifest_rel  = \WebCareProScanner\Security\ReleaseManifest::PATH;
+        $manifest_path = $real_source . '/' . $manifest_rel;
+        if (!is_file($manifest_path) || is_link($manifest_path)) {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked spoofed "webcare-pro-security" package missing cryptographic release manifest.', 'webcare-pro-security')
+            );
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded manifest read
+        $raw_manifest = @file_get_contents($manifest_path, false, null, 0, \WebCareProScanner\Security\ReleaseManifest::MAX_BYTES + 1);
+        if (!is_string($raw_manifest) || $raw_manifest === '') {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked unreadable WebCare Pro release manifest.', 'webcare-pro-security')
+            );
+        }
+
+        $trusted_keys = \WebCareProScanner\Security\ReleaseManifest::trusted_keys();
+        if (!empty($trusted_keys)) {
+            $sig_path = $real_source . '/' . \WebCareProScanner\Security\ReleaseManifest::SIGNATURE_PATH;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded signature read
+            $raw_sig  = (is_file($sig_path) && !is_link($sig_path))
+                ? (string) @file_get_contents($sig_path, false, null, 0, \WebCareProScanner\Security\ReleaseManifest::MAX_SIGNATURE_BYTES + 1)
+                : '';
+            $manifest = \WebCareProScanner\Security\ReleaseManifest::verify($raw_manifest, $raw_sig, $pkg_version, $trusted_keys);
+        } else {
+            $manifest = \WebCareProScanner\Security\ReleaseManifest::parse($raw_manifest, $pkg_version);
+            if ($manifest !== null && ($manifest['plugin'] ?? '') !== 'webcare-pro-security') {
+                $manifest = null;
+            }
+        }
+
+        if ($manifest === null || empty($manifest['files']) || !is_array($manifest['files'])) {
+            return new \WP_Error(
+                'webcare_gatekeeper_tampered_self_package',
+                __('Supply-Chain Gatekeeper blocked tampered or unauthenticated "webcare-pro-security" release manifest.', 'webcare-pro-security')
+            );
+        }
+
+        $manifest_files = $manifest['files'];
+        foreach ($manifest_files as $rel_path => $entry) {
+            $target = $real_source . '/' . $rel_path;
+            if (!is_file($target) || is_link($target)) {
+                return new \WP_Error(
+                    'webcare_gatekeeper_tampered_self_package',
+                    sprintf(
+                        /* translators: %s: relative file path */
+                        __('Supply-Chain Gatekeeper blocked "webcare-pro-security" package with missing manifest file: %s', 'webcare-pro-security'),
+                        $rel_path
+                    )
+                );
+            }
+            $real_target = realpath($target);
+            if (!is_string($real_target) || !str_starts_with(str_replace('\\', '/', $real_target), $norm_source)) {
+                return new \WP_Error(
+                    'webcare_gatekeeper_tampered_self_package',
+                    __('Supply-Chain Gatekeeper blocked path-escaping file in WebCare Pro package.', 'webcare-pro-security')
+                );
+            }
+            $live_size = @filesize($target);
+            $live_hash = @hash_file('sha256', $target);
+            if (!is_int($live_size) || $live_size !== (int) $entry['size'] || !is_string($live_hash) || !hash_equals((string) $entry['sha256'], $live_hash)) {
+                return new \WP_Error(
+                    'webcare_gatekeeper_tampered_self_package',
+                    sprintf(
+                        /* translators: %s: relative file path */
+                        __('Supply-Chain Gatekeeper blocked tampered file inside "webcare-pro-security" package: %s', 'webcare-pro-security'),
+                        $rel_path
+                    )
+                );
+            }
+        }
+
+        // Reject symlinks or untracked executable scripts injected outside the release manifest
+        $it = new \RecursiveIteratorIterator(
+            new \RecursiveDirectoryIterator($real_source, \FilesystemIterator::SKIP_DOTS),
+            \RecursiveIteratorIterator::SELF_FIRST
+        );
+        $allowed_meta = [
+            \WebCareProScanner\Security\ReleaseManifest::PATH           => true,
+            \WebCareProScanner\Security\ReleaseManifest::SIGNATURE_PATH => true,
+        ];
+        foreach ($it as $entry_info) {
+            /** @var \SplFileInfo $entry_info */
+            if ($entry_info->isLink()) {
+                return new \WP_Error(
+                    'webcare_gatekeeper_tampered_self_package',
+                    __('Supply-Chain Gatekeeper blocked symlink inside "webcare-pro-security" package.', 'webcare-pro-security')
+                );
+            }
+            if (!$entry_info->isFile()) {
+                continue;
+            }
+            $entry_norm = str_replace('\\', '/', $entry_info->getPathname());
+            if (!str_starts_with($entry_norm, $norm_source)) {
+                continue;
+            }
+            $rel = substr($entry_norm, strlen($norm_source));
+            if (isset($manifest_files[$rel]) || isset($allowed_meta[$rel])) {
+                continue;
+            }
+            $ext = strtolower((string) pathinfo($rel, PATHINFO_EXTENSION));
+            if (in_array($ext, ['php', 'phtml', 'phar', 'inc', 'php3', 'php4', 'php5', 'php7', 'php8'], true)) {
+                return new \WP_Error(
+                    'webcare_gatekeeper_tampered_self_package',
+                    sprintf(
+                        /* translators: %s: relative file path */
+                        __('Supply-Chain Gatekeeper blocked untracked executable file inside "webcare-pro-security" package: %s', 'webcare-pro-security'),
+                        $rel
+                    )
+                );
+            }
+        }
+
+        return true;
     }
 
     /**

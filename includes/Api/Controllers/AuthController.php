@@ -857,13 +857,11 @@ final class AuthController extends AbstractApiController {
             return new \WP_Error('unauthorized', __('Unauthorized', 'webcare-pro-security'), ['status' => 401]);
         }
 
-        // Rate-limiting: Max 5 submissions per user per 60 seconds to prevent telemetry flooding
-        $transient_key = 'webcareproscan_telemetry_rate_' . $user_id;
-        $hit_count = (int) get_transient($transient_key);
-        if ($hit_count >= 5) {
+        // Zero-SQL atomic rate-limiting: Max 5 submissions per user per 60 seconds to prevent telemetry flooding
+        $rl_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('auth_telemetry_rl', (string) $user_id, 60);
+        if ($rl_state['count'] > 5) {
             return new \WP_Error('too_many_requests', __('Telemetry submission rate limit exceeded. Please wait a minute.', 'webcare-pro-security'), ['status' => 429]);
         }
-        set_transient($transient_key, $hit_count + 1, 60);
 
         $params = $request->get_json_params();
         if (!is_array($params)) {

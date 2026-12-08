@@ -775,28 +775,36 @@ class ServerSecurityEngine {
             'user-agent'  => 'WEBCARE-Server-Verifier/1.0',
         ];
 
-        // Probe 1: Uploads Executable Probe with real temporary probe file
+        // Probe 1: Uploads Executable Probe with randomized temporary probe file and guaranteed try/finally cleanup
         $upload_dir = wp_upload_dir();
-        $test_probe_file = !empty($upload_dir['basedir']) ? untrailingslashit($upload_dir['basedir']) . '/webcare_server_enforcement_test.php' : '';
-        if (!empty($test_probe_file)) {
-            @file_put_contents($test_probe_file, "<?php echo 'PROBE_FAILED_UNBLOCKED';");
-        }
+        $probe_filename = '.webcare_probe_' . bin2hex(random_bytes(8)) . '.php';
+        $test_probe_file = !empty($upload_dir['basedir']) ? untrailingslashit($upload_dir['basedir']) . '/' . $probe_filename : '';
         $args['redirection'] = 0;
-        $uploads_probe_url = home_url('/wp-content/uploads/webcare_server_enforcement_test.php');
-        $uploads_res = \WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($uploads_probe_url)
-            ? (function_exists('wp_safe_remote_get') ? wp_safe_remote_get($uploads_probe_url, $args) : wp_remote_get($uploads_probe_url, $args))
-            : new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.');
-        $uploads_code = !is_wp_error($uploads_res) ? (int) wp_remote_retrieve_response_code($uploads_res) : 0;
-        $uploads_body = !is_wp_error($uploads_res) ? wp_remote_retrieve_body($uploads_res) : '';
-        $uploads_blocked = ($uploads_code === 403 || $uploads_code === 401 || strpos($uploads_body, 'PROBE_FAILED_UNBLOCKED') === false);
-        if (!empty($test_probe_file) && file_exists($test_probe_file)) {
-            wp_delete_file($test_probe_file);
+        $uploads_probe_url = home_url('/wp-content/uploads/' . $probe_filename);
+        $uploads_code = 0;
+        $uploads_body = '';
+        $uploads_blocked = true;
+        try {
+            if ($test_probe_file !== '') {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+                @file_put_contents($test_probe_file, "<?php echo 'PROBE_FAILED_UNBLOCKED';", LOCK_EX);
+            }
+            $uploads_res = \WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($uploads_probe_url)
+                ? wp_safe_remote_get($uploads_probe_url, $args)
+                : new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.');
+            $uploads_code = !is_wp_error($uploads_res) ? (int) wp_remote_retrieve_response_code($uploads_res) : 0;
+            $uploads_body = !is_wp_error($uploads_res) ? wp_remote_retrieve_body($uploads_res) : '';
+            $uploads_blocked = ($uploads_code === 403 || $uploads_code === 401 || strpos($uploads_body, 'PROBE_FAILED_UNBLOCKED') === false);
+        } finally {
+            if ($test_probe_file !== '' && file_exists($test_probe_file)) {
+                wp_delete_file($test_probe_file);
+            }
         }
 
         // Probe 2: Sensitive Dotfile (.env) Probe
         $env_url = home_url('/.env');
         $env_res = \WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($env_url)
-            ? (function_exists('wp_safe_remote_get') ? wp_safe_remote_get($env_url, $args) : wp_remote_get($env_url, $args))
+            ? wp_safe_remote_get($env_url, $args)
             : new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.');
         $env_code = !is_wp_error($env_res) ? (int) wp_remote_retrieve_response_code($env_res) : 0;
         $env_blocked = ($env_code === 403 || $env_code === 401 || $env_code === 404);
@@ -821,7 +829,7 @@ class ServerSecurityEngine {
             $rel_path = ltrim(substr($active_log_dir_normalized, strlen($site_abspath)), '/\\');
             $webcare_vault_url = home_url('/' . $rel_path . '/');
             $webcare_vault_res = \WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($webcare_vault_url)
-                ? (function_exists('wp_safe_remote_get') ? wp_safe_remote_get($webcare_vault_url, $args) : wp_remote_get($webcare_vault_url, $args))
+                ? wp_safe_remote_get($webcare_vault_url, $args)
                 : new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.');
             $webcare_vault_code = !is_wp_error($webcare_vault_res) ? (int) wp_remote_retrieve_response_code($webcare_vault_res) : 0;
             $webcare_vault_blocked = ($webcare_vault_code === 403 || $webcare_vault_code === 401 || $webcare_vault_code === 404);

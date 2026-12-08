@@ -165,9 +165,9 @@ class AIService {
         }
 
         // Generate cryptographic random boundary delimiter to prevent Indirect Prompt Injection
-        $boundary = 'untrusted_code_sample_' . wp_generate_password(10, false, false);
-        // Strip closing/opening boundary tokens from ALL untrusted inputs (code + path + threat metadata)
-        $strip_tags_fn = static fn(string $v): string => str_replace(['<' . $boundary . '>', '</' . $boundary . '>'], '', $v);
+        $boundary = 'untrusted_code_sample_' . bin2hex(random_bytes(12));
+        // Strip closing/opening boundary tokens (case-insensitive) from ALL untrusted inputs
+        $strip_tags_fn = static fn(string $v): string => (string) preg_replace('/<\/?untrusted_code_sample_[a-z0-9_-]*[^>]*>/i', '[stripped-boundary]', $v);
         $sanitized_code = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text($code));
         $file_path      = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text(basename(str_replace('\\', '/', $file_path))));
         $threat_type    = $strip_tags_fn(\WebCareProScanner\Security\EvidenceRedactor::text($threat_type));
@@ -1070,9 +1070,10 @@ class AIService {
                 if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_AI_BYOK)) {
                     $resp = new \WP_Error('webcare_privacy_blocked', __('Blocked by Privacy Gate.', 'webcare-pro-security'));
                 } else {
-                    $resp = wp_remote_get($url, [
-                        'timeout' => 15,
-                        'headers' => ['Authorization' => 'Bearer ' . $openai_key],
+                    $resp = wp_safe_remote_get($url, [
+                        'timeout'     => 15,
+                        'redirection' => 0,
+                        'headers'     => ['Authorization' => 'Bearer ' . $openai_key],
                     ]);
                 }
                 if (!is_wp_error($resp) && wp_remote_retrieve_response_code($resp) === 200) {

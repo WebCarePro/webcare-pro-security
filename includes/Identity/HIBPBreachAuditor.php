@@ -47,10 +47,12 @@ class HIBPBreachAuditor {
             if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_HIBP_RANGE)) {
                 return ['breached' => false, 'is_breached' => false, 'count' => 0, 'pwned_count' => 0, 'skipped_privacy' => true];
             }
-            $response = wp_remote_get($url, [
-                'timeout'    => 3,
-                'user-agent' => 'WEBCARE-Security-Scanner/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.25.0'),
-                'headers'    => [
+            $response = wp_safe_remote_get($url, [
+                'timeout'     => 3,
+                'redirection' => 0,
+                'sslverify'   => true,
+                'user-agent'  => 'WEBCARE-Security-Scanner/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.25.0'),
+                'headers'     => [
                     'Add-Padding' => 'true', // Mitigates response size side-channel leakage
                 ],
             ]);

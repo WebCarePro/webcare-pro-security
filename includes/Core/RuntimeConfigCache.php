@@ -69,11 +69,10 @@ final class RuntimeConfigCache {
 
         $watched_options = [
             'webcareproscan_settings',
-            'webcareproscan_velocity_shield_settings',
-            'webcareproscan_form_spam_settings',
-            'webcareproscan_egress_firewall_settings',
-            'webcareproscan_ghost_route_settings',
-            'webcareproscan_prompt_injection_settings',
+            'webcareproscan_distributed_shield_settings',
+            'webcareproscan_egress_settings',
+            'webcareproscan_ghost_trap_settings',
+            'webcareproscan_prompt_guard_settings',
             'webcareproscan_waf_rescue_paused_until',
         ];
 
@@ -147,11 +146,10 @@ final class RuntimeConfigCache {
 
         $settings = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
 
-        $velocity_opt = function_exists('get_option') ? get_option('webcareproscan_velocity_shield_settings', []) : [];
-        $form_opt     = function_exists('get_option') ? get_option('webcareproscan_form_spam_settings', []) : [];
-        $egress_opt   = function_exists('get_option') ? get_option('webcareproscan_egress_firewall_settings', []) : [];
-        $ghost_opt    = function_exists('get_option') ? get_option('webcareproscan_ghost_route_settings', []) : [];
-        $prompt_opt   = function_exists('get_option') ? get_option('webcareproscan_prompt_injection_settings', []) : [];
+        $velocity_opt = function_exists('get_option') ? get_option('webcareproscan_distributed_shield_settings', []) : [];
+        $egress_opt   = function_exists('get_option') ? get_option('webcareproscan_egress_settings', []) : [];
+        $ghost_opt    = function_exists('get_option') ? get_option('webcareproscan_ghost_trap_settings', []) : [];
+        $prompt_opt   = function_exists('get_option') ? get_option('webcareproscan_prompt_guard_settings', []) : [];
         $paused_until = function_exists('get_option') ? (int) get_option('webcareproscan_waf_rescue_paused_until', 0) : 0;
 
         $snapshot = [
@@ -162,7 +160,7 @@ final class RuntimeConfigCache {
                 ? (string) ($settings['waf_mode'] ?? 'enabled')
                 : 'enabled',
             'velocity_shield_enabled'  => is_array($velocity_opt) && array_key_exists('enabled', $velocity_opt) ? !empty($velocity_opt['enabled']) : true,
-            'form_spam_enabled'        => is_array($form_opt) && array_key_exists('enabled', $form_opt) ? !empty($form_opt['enabled']) : true,
+            'form_spam_enabled'        => !array_key_exists('form_spam_protection_enabled', $settings) || !empty($settings['form_spam_protection_enabled']),
             'egress_firewall_enabled'  => is_array($egress_opt) && array_key_exists('enabled', $egress_opt) ? !empty($egress_opt['enabled']) : true,
             'ghost_trap_enabled'       => is_array($ghost_opt) && array_key_exists('enabled', $ghost_opt) ? !empty($ghost_opt['enabled']) : true,
             'prompt_guard_enabled'     => is_array($prompt_opt) && array_key_exists('enabled', $prompt_opt) ? !empty($prompt_opt['enabled']) : true,

@@ -557,6 +557,16 @@ class ChecksumProvider {
             return true;
         }
 
+        // Never auto-exempt server-side executable scripts dropped into /wp-content/uploads/ or /wp-content/mu-plugins/
+        // via KnownVendorManifest or CleanEcosystemFilter (only non-executable SCORM/JS/CSS assets may match there).
+        $norm_path = strtolower(str_replace('\\', '/', $file_path));
+        if (str_contains($norm_path, '/wp-content/uploads/') || str_contains($norm_path, '/wp-content/mu-plugins/')) {
+            $ext = strtolower((string) pathinfo($norm_path, PATHINFO_EXTENSION));
+            if (!in_array($ext, ['js', 'mjs', 'cjs', 'css', 'html', 'htm', 'map'], true)) {
+                return false;
+            }
+        }
+
         // 2. Single-pass bounded streaming SHA-256 (raw + LF-normalized) — zero full-file RAM spikes (S5)
         // Exact cryptographic digests only; resemblance heuristics never establish verified provenance (S4)
         $hashes = class_exists('\WebCareProScanner\Integrity\KnownVendorManifest')

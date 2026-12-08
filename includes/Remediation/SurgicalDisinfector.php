@@ -52,6 +52,18 @@ final readonly class SurgicalDisinfector {
             return null;
         }
 
+        // Never permit disinfecting files inside WebCare Pro Security's own plugin directory
+        if (defined('WEBCAREPROSCAN_PATH')) {
+            $real_plugin = realpath((string) WEBCAREPROSCAN_PATH);
+            $norm_plugin = rtrim(str_replace('\\', '/', $real_plugin !== false ? $real_plugin : (string) WEBCAREPROSCAN_PATH), '/') . '/';
+            if ($norm_plugin !== '/' && str_starts_with($norm_file, $norm_plugin)) {
+                return null;
+            }
+        }
+        if (str_contains(strtolower($norm_file), '/plugins/webcare-pro-security/')) {
+            return null;
+        }
+
         // Never permit disinfecting files inside the isolated WAF vault storage directory
         $vault_root = PrivacyGate::resolve_storage_root();
         if ($vault_root !== '') {
@@ -188,8 +200,9 @@ final readonly class SurgicalDisinfector {
             ];
         }
 
-        // 2. Atomically write disinfected content to disk (write temp + verify exact bytes + rename)
-        if (!self::atomic_write_file($file_path, $cleaned)) {
+        // 2. Re-verify target is not a symlink (TOCTOU guard) and atomically write disinfected content to disk
+        clearstatcache(true, $file_path);
+        if (is_link($file_path) || !self::atomic_write_file($file_path, $cleaned)) {
             return [
                 'success'       => false,
                 'snapshot_path' => $snapshot_path,
