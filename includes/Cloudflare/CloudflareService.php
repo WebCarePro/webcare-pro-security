@@ -89,10 +89,14 @@ class CloudflareService {
         }
 
         if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)) {
+            $privacy_msg = __('Cloudflare API request blocked by Strict Local Mode. Enable the Cloudflare Edge privacy channel in Settings → Privacy & Outbound Channels (or disable Strict Local Mode) to connect Cloudflare.', 'webcare-pro-security');
             return [
-                'success' => false,
-                'status'  => 0,
-                'error'   => __('Cloudflare API sync blocked by Strict Local Mode.', 'webcare-pro-security'),
+                'success'         => false,
+                'status'          => 0,
+                'privacy_blocked' => true,
+                'error'           => $privacy_msg,
+                'message'         => $privacy_msg,
+                'errors'          => [['message' => $privacy_msg]],
             ];
         }
 

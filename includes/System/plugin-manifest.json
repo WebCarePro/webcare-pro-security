@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T01:41:07.942Z",
+  "generated_at": "2026-12-08T01:54:05.223Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -332,8 +332,8 @@
       "size": 29914
     },
     "includes/Cloudflare/CloudflareService.php": {
-      "sha256": "5facec8e0074b24391445bf28988db71602ef726a44a6ab9fddb30d032d8176e",
-      "size": 100574
+      "sha256": "a4f1c7c26bd205bbe6c0655b41aa408afe848cde349c2c8310f06299ab734387",
+      "size": 100945
     },
     "includes/Content/BlockDirectiveSanitizer.php": {
       "sha256": "1ad065ded5d977f09adc0e1cbd769701b3611599db4f14a0134d719508ad36b4",
