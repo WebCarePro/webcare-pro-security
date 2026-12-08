@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T03:43:43.216Z",
+  "generated_at": "2026-12-08T03:46:59.425Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -965,8 +965,8 @@
       "size": 1192
     },
     "includes/Quarantine/QuarantineManager.php": {
-      "sha256": "16b235ae29ea34b24005bdd99b69f46acb2cc4ad2f454d20ca1be4da6add7720",
-      "size": 42113
+      "sha256": "ead1bf230a7da46df97bf8ae267ebb4465b3ac655b2abaf9da6187139484087c",
+      "size": 46104
     },
     "includes/Quarantine/ReinfectionWatchdog.php": {
       "sha256": "15a66c5701f26bbf4aef407442f347aa315049f27c8c82d566c6353afcf31cbb",

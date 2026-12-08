@@ -319,7 +319,7 @@ class QuarantineManager {
         global $wpdb;
         $table = $wpdb->prefix . 'webcareproscan_quarantine';
 
-        $rec_sql = "SELECT * FROM {$table} WHERE id = %d AND status = 'quarantined'";
+        $rec_sql = "SELECT * FROM {$table} WHERE id = %d";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $record = $wpdb->get_row(
             // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
@@ -354,6 +354,30 @@ class QuarantineManager {
                 return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
             }
             $journal_path = $this->quarantine_dir . '/.restore-' . hash('sha256', wp_normalize_path($lock_key)) . '.json';
+            if ($record['status'] === 'restored') {
+                if (is_file($journal_path)) {
+                    $journal = $this->read_overwrite_journal($journal_path);
+                    if (($journal === null || $journal['id'] === (int) $quarantine_id)
+                        && !$this->finish_committed_overwrite($record, $journal_path)) {
+                        return ['success' => false, 'message' => __('The restore committed, but its recovery files could not be reconciled. They have been preserved.', 'webcare-pro-security')];
+                    }
+                }
+                return ['success' => true, 'message' => __('The file was already restored.', 'webcare-pro-security')];
+            }
+            if ($record['status'] !== 'quarantined') {
+                return ['success' => false, 'message' => __('The quarantine record is unavailable for restore.', 'webcare-pro-security')];
+            }
+            if (is_file($journal_path)) {
+                $journal = $this->read_overwrite_journal($journal_path);
+                if ($journal !== null && $journal['id'] !== (int) $quarantine_id) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+                    $prior = $wpdb->get_row($wpdb->prepare($rec_sql, $journal['id']), ARRAY_A);
+                    if (!$prior || $prior['status'] !== 'restored' || $prior['original_path'] !== $record['original_path']
+                        || !$this->finish_committed_overwrite($prior, $journal_path)) {
+                        return ['success' => false, 'message' => __('An earlier restore for this destination needs reconciliation.', 'webcare-pro-security')];
+                    }
+                }
+            }
             return $this->restore_locked_record($record, (int) $quarantine_id, $overwrite, $allow_legacy_unverified, $journal_path);
         } finally {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing the handle releases the advisory lock.
@@ -568,7 +592,17 @@ class QuarantineManager {
             'restored_at_gmt' => gmdate('Y-m-d H:i:s'),
         ], ['id' => $quarantine_id, 'status' => 'quarantined']);
 
-        if ($db_updated === false || (int) $db_updated === 0) {
+        if ($db_updated !== 1) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $observed_status = $wpdb->get_var($wpdb->prepare('SELECT status FROM %i WHERE id = %d', $table, $quarantine_id));
+            if ($observed_status !== 'restored' && $observed_status !== 'quarantined') {
+                return ['success' => false, 'message' => __('The database result is uncertain. Retry the restore to reconcile it.', 'webcare-pro-security')];
+            }
+        } else {
+            $observed_status = 'restored';
+        }
+
+        if ($observed_status === 'quarantined') {
             // Roll back restored file without destroying a pre-existing overwritten live file (R1)
             $rollback_ok = true;
             if ($prior_live_backup !== null) {
@@ -593,22 +627,14 @@ class QuarantineManager {
             ];
         }
 
-        // Only once database commit is confirmed, safely unlink prior-live safety backup and vault storage file
-        if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
-            wp_delete_file($prior_live_backup);
-            wp_delete_file($journal_path);
+        if ($prior_live_backup !== null && !$this->finish_committed_overwrite($record, $journal_path)) {
+            return ['success' => false, 'message' => __('The restore committed. Retry to finish recovery-file cleanup.', 'webcare-pro-security')];
         }
-        wp_delete_file($source_path);
-
-        // If issue exists, set status back to open
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        if (!empty($record['issue_id'])) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($issues_table, ['status' => 'open'], ['id' => (int) $record['issue_id']]);
+        if ($prior_live_backup === null) {
+            $this->reopen_restored_issues($record);
         }
-        if (!empty($record['original_path'])) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($issues_table, ['status' => 'open'], ['file_path' => $record['original_path']]);
+        if (is_file($source_path)) {
+            wp_delete_file($source_path);
         }
 
         if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
@@ -630,15 +656,63 @@ class QuarantineManager {
         return ['success' => true, 'message' => 'File successfully restored to original location.'];
     }
 
-    private function rollback_interrupted_overwrite(string $journal_path, string $destination, int $quarantine_id): bool {
+    private function read_overwrite_journal(string $journal_path): ?array {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- A bounded private transaction record.
         $raw = @file_get_contents($journal_path, false, null, 0, 4096);
         $journal = is_string($raw) ? json_decode($raw, true) : null;
-        if (!is_array($journal) || ($journal['id'] ?? null) !== $quarantine_id
+        if (!is_array($journal) || !is_int($journal['id'] ?? null)
             || !preg_match('/^\.webcare-prior-live-[a-f0-9]{16}\.tmp$/D', (string) ($journal['backup'] ?? ''))
             || !preg_match('/^[a-f0-9]{64}$/D', (string) ($journal['before'] ?? ''))
-            || !preg_match('/^[a-f0-9]{64}$/D', (string) ($journal['after'] ?? ''))
-            || is_link($destination)) {
+            || !preg_match('/^[a-f0-9]{64}$/D', (string) ($journal['after'] ?? ''))) {
+            return null;
+        }
+        return $journal;
+    }
+
+    private function finish_committed_overwrite(array $record, string $journal_path): bool {
+        $journal = $this->read_overwrite_journal($journal_path);
+        $destination = $record['original_path'];
+        if ($journal === null || $journal['id'] !== (int) $record['id'] || is_link($destination)
+            || @hash_file('sha256', $destination) !== $journal['after']) {
+            return false;
+        }
+        $filename = (string) $record['quarantine_filename'];
+        if ($filename === '' || basename($filename) !== $filename || str_contains($filename, '\\')) {
+            return false;
+        }
+        $backup = dirname($destination) . '/' . $journal['backup'];
+        $vault_file = $this->quarantine_dir . '/' . $filename;
+        if (is_link($backup) || is_link($vault_file)
+            || (is_file($backup) && @hash_file('sha256', $backup) !== $journal['before'])) {
+            return false;
+        }
+
+        $this->reopen_restored_issues($record);
+        foreach ([$vault_file, $backup, $journal_path] as $file) {
+            if (is_file($file)) {
+                wp_delete_file($file);
+                if (is_file($file)) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    private function reopen_restored_issues(array $record): void {
+        global $wpdb;
+        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
+        if (!empty($record['issue_id'])) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $wpdb->update($issues_table, ['status' => 'open'], ['id' => (int) $record['issue_id']]);
+        }
+        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+        $wpdb->update($issues_table, ['status' => 'open'], ['file_path' => $record['original_path']]);
+    }
+
+    private function rollback_interrupted_overwrite(string $journal_path, string $destination, int $quarantine_id): bool {
+        $journal = $this->read_overwrite_journal($journal_path);
+        if ($journal === null || $journal['id'] !== $quarantine_id || is_link($destination)) {
             return false;
         }
 
