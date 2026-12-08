@@ -1,4 +1,6 @@
 v:0.0.3 - 2026-12-08
+- Reduce peak memory for PHP comment and backtick inspection on large, token-dense files.
+- Restore individual plugin files from an administrator-supplied signed release ZIP, with local signature and file hash verification before replacement.
 - Prepare quarantine record identifiers through WordPress and clarify the static checks for database backup streaming and advisory data downloads.
 - Report advisory coverage as unknown for components with no active record in the signed snapshot.
 - Store active scan progress in the private queue journal, update intermediate issue counts incrementally, and halt the queue if file coverage cannot be saved.

@@ -581,17 +581,20 @@ final class IntegrityController extends AbstractApiController {
             }
         }
 
-        $params = $request->get_json_params();
-        $path = sanitize_text_field($params['path'] ?? '');
-
-        if (empty($path)) {
+        $path = $request->get_param('path');
+        if (!is_string($path) || $path === '') {
             return rest_ensure_response([
                 'success' => false,
                 'message' => __('Path parameter is required for file restoration.', 'webcare-pro-security'),
             ]);
         }
 
-        $res = \WebCareProScanner\Security\PluginSelfDefense::restore_file_from_github($path);
+        $archive = $request->get_file_params()['release'] ?? [];
+        $temporary = $archive['tmp_name'] ?? null;
+        if (($archive['error'] ?? null) !== UPLOAD_ERR_OK || !is_string($temporary) || !is_uploaded_file($temporary)) {
+            return new \WP_Error('invalid_release_upload', __('Upload a signed WebCare Pro release ZIP.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        $res = \WebCareProScanner\Security\PluginSelfDefense::restore_file_from_release($path, $temporary);
         return rest_ensure_response($res);
     }
 

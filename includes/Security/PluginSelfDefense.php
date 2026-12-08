@@ -401,11 +401,11 @@ class PluginSelfDefense {
             }
         }
 
-        $raw = self::fetch_release_file(ReleaseManifest::PATH, ReleaseManifest::MAX_BYTES);
+        $raw = self::fetch_release_metadata(ReleaseManifest::PATH, ReleaseManifest::MAX_BYTES);
         if ($raw === null) {
             return null;
         }
-        $signature = self::fetch_release_file(ReleaseManifest::SIGNATURE_PATH, ReleaseManifest::MAX_SIGNATURE_BYTES);
+        $signature = self::fetch_release_metadata(ReleaseManifest::SIGNATURE_PATH, ReleaseManifest::MAX_SIGNATURE_BYTES);
         $manifest = $signature === null ? null : ReleaseManifest::verify($raw, $signature, $version, $keys);
         if ($manifest !== null) {
             set_transient($cache_key, ['manifest' => $raw, 'signature' => $signature], 6 * HOUR_IN_SECONDS);
@@ -413,8 +413,9 @@ class PluginSelfDefense {
         return $manifest;
     }
 
-    private static function fetch_release_file(string $relative, int $max_bytes): ?string {
+    private static function fetch_release_metadata(string $relative, int $max_bytes): ?string {
         $tag = rawurlencode('v' . WEBCAREPROSCAN_VERSION);
+        // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Downloads only the manifest and its detached JSON signature for attestation.
         $url = 'https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/refs/tags/' . $tag . '/' . $relative;
         if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_SELF_DEFENSE_MANIFEST)) {
             return null;
@@ -514,57 +515,99 @@ class PluginSelfDefense {
     }
 
     /**
-     * Restore a tampered or missing plugin file directly from GitHub
-     *
-     * @param string $rel_path Relative path to file (e.g. includes/Api/ScannerRoutes.php)
-     * @return array
+     * Restore one file from an administrator-supplied, signed release ZIP.
      */
-    public static function restore_file_from_github(string $rel_path): array {
-        if (!current_user_can('manage_options')) {
-            return ['success' => false, 'message' => __('Permission denied: manage_options required.', 'webcare-pro-security')];
+    public static function restore_file_from_release(string $rel_path, string $archive_path): array {
+        if (!current_user_can('manage_options') || !current_user_can('update_plugins') || !wp_is_file_mod_allowed('webcare_release_restore')) {
+            return ['success' => false, 'message' => __('Plugin file changes are unavailable for this administrator or site.', 'webcare-pro-security')];
         }
 
         if (!ReleaseManifest::is_relative_path($rel_path)) {
             return ['success' => false, 'message' => __('Invalid plugin file path.', 'webcare-pro-security')];
         }
-        $clean_path = $rel_path;
-
-        // Verify against remote manifest
-        $remote_manifest = self::get_remote_github_manifest(false);
-        $expected_meta = $remote_manifest['files'][$clean_path] ?? null;
-
-        if ($remote_manifest === null) {
-            return ['success' => false, 'message' => __('Remote restoration requires a signed manifest verified against a pinned release key.', 'webcare-pro-security')];
+        $archive_size = @filesize($archive_path);
+        if (!class_exists(\ZipArchive::class) || $archive_size === false || $archive_size <= 0 || $archive_size > 32 * 1024 * 1024) {
+            return ['success' => false, 'message' => __('Choose a signed WebCare Pro release ZIP up to 32 MB. ZIP support is required.', 'webcare-pro-security')];
         }
-        if (!$expected_meta) {
-            return ['success' => false, 'message' => __('File is not part of official GitHub plugin distribution.', 'webcare-pro-security')];
+        $zip = new \ZipArchive();
+        if ($zip->open($archive_path, \ZipArchive::RDONLY) !== true) {
+            return ['success' => false, 'message' => __('The release ZIP could not be opened.', 'webcare-pro-security')];
         }
+        $prefix = 'webcare-pro-security/';
+        try {
+            $raw = (string) $zip->getFromName($prefix . ReleaseManifest::PATH, ReleaseManifest::MAX_BYTES + 1);
+            $signature = (string) $zip->getFromName($prefix . ReleaseManifest::SIGNATURE_PATH, ReleaseManifest::MAX_SIGNATURE_BYTES + 1);
+            $manifest = ReleaseManifest::verify($raw, $signature, WEBCAREPROSCAN_VERSION, ReleaseManifest::trusted_keys());
+            if ($manifest === null) {
+                return ['success' => false, 'message' => __('The ZIP must contain a manifest for this version signed by a pinned release key.', 'webcare-pro-security')];
+            }
+            $expected = $manifest['files'][$rel_path] ?? null;
+            $entry = $zip->statName($prefix . $rel_path);
+            if ($expected === null || $expected['size'] > 16 * 1024 * 1024 || $entry === false || $entry['size'] !== $expected['size']) {
+                return ['success' => false, 'message' => __('The requested file is missing from the signed release or its size is invalid.', 'webcare-pro-security')];
+            }
+            $source = $zip->getStream($prefix . $rel_path);
+            if (!is_resource($source)) {
+                return ['success' => false, 'message' => __('The requested file could not be read from the release ZIP.', 'webcare-pro-security')];
+            }
+            try {
+                return self::replace_verified_file($rel_path, $source, $expected);
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the ZIP entry stream.
+                fclose($source);
+            }
+        } finally {
+            $zip->close();
+        }
+    }
 
-        $expected_size = $expected_meta['size'];
-        if ($expected_size > 16 * 1024 * 1024) {
-            return ['success' => false, 'message' => __('This release file exceeds the remote restore size limit.', 'webcare-pro-security')];
-        }
-        $encoded_path = implode('/', array_map('rawurlencode', explode('/', $clean_path)));
-        $content = self::fetch_release_file($encoded_path, $expected_size);
-        if ($content === null || strlen($content) !== $expected_size || !hash_equals($expected_meta['sha256'], hash('sha256', $content))) {
-            return ['success' => false, 'message' => __('The release file could not be downloaded and verified.', 'webcare-pro-security')];
-        }
-
+    /** @param resource $source */
+    private static function replace_verified_file(string $path, $source, array $expected): array {
         $plugin_dir = rtrim(WEBCAREPROSCAN_PATH, '/\\') . DIRECTORY_SEPARATOR;
-        $fs_path = $plugin_dir . str_replace('/', DIRECTORY_SEPARATOR, $clean_path);
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($fs_path, $plugin_dir)) {
+        $fs_path = $plugin_dir . str_replace('/', DIRECTORY_SEPARATOR, $path);
+        $parent_dir = dirname($fs_path);
+        if (!\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($fs_path, $plugin_dir)
+            || (!is_dir($parent_dir) && !wp_mkdir_p($parent_dir))) {
             return ['success' => false, 'message' => __('The plugin destination is unavailable for a safe restore.', 'webcare-pro-security')];
         }
-        $parent_dir = dirname($fs_path);
-        if (!is_dir($parent_dir) && !wp_mkdir_p($parent_dir)) {
-            return ['success' => false, 'message' => __('The plugin destination directory could not be created.', 'webcare-pro-security')];
-        }
 
-        $temporary = $parent_dir . DIRECTORY_SEPARATOR . '.webcare-restore-' . bin2hex(random_bytes(8)) . '.tmp';
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.rename_rename -- Stage and replace the verified file atomically.
-        if (@file_put_contents($temporary, $content) !== $expected_size || !@rename($temporary, $fs_path)) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_tempnam -- Create an exclusive temporary file on the destination filesystem.
+        $temporary = @tempnam($parent_dir, '.webcare-restore-');
+        if ($temporary === false || dirname($temporary) !== realpath($parent_dir)) {
+            if ($temporary !== false) {
+                wp_delete_file($temporary);
+            }
+            return ['success' => false, 'message' => __('The destination filesystem could not stage the replacement.', 'webcare-pro-security')];
+        }
+        try {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Stream the bounded ZIP entry to disk for verification.
+            $target = @fopen($temporary, 'wb');
+            if ($target === false) {
+                return ['success' => false, 'message' => __('The destination filesystem could not stage the replacement.', 'webcare-pro-security')];
+            }
+            $written = @stream_copy_to_stream($source, $target, $expected['size'] + 1);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Flush the staged replacement before hashing.
+            $closed = fclose($target);
+            $digest = $closed && $written === $expected['size'] ? hash_file('sha256', $temporary) : false;
+            if ($digest === false || !hash_equals($expected['sha256'], $digest)) {
+                return ['success' => false, 'message' => __('The release file failed verification. The installed file was preserved.', 'webcare-pro-security')];
+            }
+            $mode = @fileperms($fs_path);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Preserve normal plugin-file access before the atomic rename.
+            if (!@chmod($temporary, $mode === false ? 0644 : $mode & 0777)
+                || !\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($fs_path, $plugin_dir)) {
+                return ['success' => false, 'message' => __('The verified replacement could not be prepared for installation.', 'webcare-pro-security')];
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomically replace the installed file with the verified staged copy.
+            if (!@rename($temporary, $fs_path)) {
+                return ['success' => false, 'message' => __('Filesystem write failure. Check folder permissions.', 'webcare-pro-security')];
+            }
+        } finally {
             wp_delete_file($temporary);
-            return ['success' => false, 'message' => __('Filesystem write failure. Check folder permissions.', 'webcare-pro-security')];
+        }
+        clearstatcache(true, $fs_path);
+        if (function_exists('opcache_invalidate')) {
+            @opcache_invalidate($fs_path, true);
         }
 
         // Run local audit to refresh state
@@ -572,9 +615,9 @@ class PluginSelfDefense {
 
         return [
             'success' => true,
-            'path'    => $clean_path,
+            'path'    => $path,
             /* translators: %s: file path */
-            'message' => sprintf(__('Successfully restored %s from official GitHub release with verified SHA256 integrity.', 'webcare-pro-security'), $clean_path),
+            'message' => sprintf(__('Restored %s from the verified signed release ZIP.', 'webcare-pro-security'), $path),
         ];
     }
 }

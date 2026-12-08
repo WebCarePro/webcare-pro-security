@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { showConfirm } from '../utils/dialog';
+import { apiRequest as uploadRelease } from '../utils/api';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -11,7 +12,7 @@ import {
   FileQuestion,
   CheckCircle2,
   Lock,
-  Download,
+  Upload,
   Mail,
   Bell,
   Cpu,
@@ -120,10 +121,10 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
     }
   };
 
-  const handleRestoreFile = async (filePath: string) => {
+  const handleRestoreFile = async (filePath: string, archive: File) => {
     const confirmed = await showConfirm({
-      title: 'Restore File from GitHub',
-      message: `Are you sure you want to restore "${filePath}" directly from the official GitHub repository? This will overwrite the local file with the pristine author copy.`,
+      title: 'Restore File From Signed Release',
+      message: `Replace "${filePath}" using the selected release ZIP? The plugin checks the publisher signature and the file hash before replacing it.`,
       confirmLabel: 'Restore File',
       variant: 'warning',
     });
@@ -133,10 +134,13 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
     setRestoringPath(filePath);
     setStatusMessage('');
     try {
-      const res = await apiRequest({
+      const body = new FormData();
+      body.set('path', filePath);
+      body.set('release', archive);
+      const res: any = await uploadRelease({
         path: '/webcare-pro-security/v1/self-defense/restore-file',
         method: 'POST',
-        data: { path: filePath }
+        body,
       });
       if (res && res.success) {
         setStatusMessage(res.message);
@@ -146,10 +150,21 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
       }
     } catch (err: any) {
       console.error('File restoration failed:', err);
-      setStatusMessage('File restoration failed. Check server logs and folder permissions.');
+      setStatusMessage(err?.message || 'File restoration failed. Check the release ZIP and folder permissions.');
     } finally {
       setRestoringPath(null);
     }
+  };
+
+  const selectRelease = (filePath: string) => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = '.zip,application/zip';
+    input.onchange = () => {
+      const archive = input.files?.[0];
+      if (archive) void handleRestoreFile(filePath, archive);
+    };
+    input.click();
   };
 
   useEffect(() => {
@@ -589,7 +604,7 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
                         {(isMissing || isMod) ? (
                           <button
                             type="button"
-                            onClick={() => handleRestoreFile(item.path)}
+                            onClick={() => selectRelease(item.path)}
                             disabled={isRestoring}
                             className="webcare-btn"
                             style={{
@@ -607,8 +622,8 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
                               whiteSpace: 'nowrap',
                             }}
                           >
-                            <Download size={11} className={isRestoring ? 'webcare-spin' : ''} />
-                            {isRestoring ? 'Restoring...' : 'Restore from GitHub'}
+                            <Upload size={11} className={isRestoring ? 'webcare-spin' : ''} />
+                            {isRestoring ? 'Restoring...' : 'Restore from Release ZIP'}
                           </button>
                         ) : (
                           <span style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)' }}>-</span>

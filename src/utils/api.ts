@@ -1,6 +1,6 @@
 import apiFetch from '@wordpress/api-fetch';
 
-export const apiRequest = async (options: { path: string; method?: string; data?: any }) => {
+export const apiRequest = async (options: { path: string; method?: string; data?: any; body?: FormData }) => {
   const root = (window as any).webcareScannerSettings?.root;
   const nonce = (window as any).webcareScannerSettings?.nonce;
 
@@ -29,6 +29,7 @@ export const apiRequest = async (options: { path: string; method?: string; data?
       url,
       method: options.method || 'GET',
       data: options.data,
+      body: options.body,
       headers: nonce ? { 'X-WP-Nonce': nonce } : undefined,
     });
   }
