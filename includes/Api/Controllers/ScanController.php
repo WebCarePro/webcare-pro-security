@@ -554,6 +554,24 @@ final class ScanController extends AbstractApiController {
         ]);
     }
 
+    /**
+     * Map per-file findings + FileScanner coverage status to the canonical recorded file status
+     * used in scan history, vault manifests, and exports (S2).
+     *
+     * @param array<int, mixed> $findings
+     * @param string            $coverage_status
+     * @return string
+     */
+    public static function resolve_recorded_file_status(array $findings, string $coverage_status): string {
+        if (!empty($findings)) {
+            return 'threat';
+        }
+        if (in_array($coverage_status, ['engine_error', 'unreadable', 'partial', 'skipped_by_policy'], true)) {
+            return $coverage_status;
+        }
+        return 'clean';
+    }
+
     public static function process_batch(\WP_REST_Request $request) {
         global $wpdb;
 
@@ -813,13 +831,7 @@ final class ScanController extends AbstractApiController {
                 $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
                 $rel_path = ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
                 $file_size = @filesize($filepath) ?: 0;
-                if (!empty($findings)) {
-                    $file_status = 'threat';
-                } elseif (in_array($coverage_status, ['engine_error', 'unreadable', 'partial', 'skipped_policy'], true)) {
-                    $file_status = $coverage_status;
-                } else {
-                    $file_status = 'clean';
-                }
+                $file_status = self::resolve_recorded_file_status($findings, $coverage_status);
 
                 $batch_files_records[] = [
                     'file_path'       => $rel_path,
