@@ -28,6 +28,10 @@ final readonly class ConfidenceQuorumEvaluator {
         '/vendor/',
         '/vendor-prefixed/',
         '/vendor_prefixed/',
+        '/freemius/',
+        '/action-scheduler/',
+        '/lib/vendor/',
+        '/node_modules/',
         '/wp-content/cache/',
         '/wp-content/plugins/elementor/',
         '/wp-content/plugins/elementor-pro/',
@@ -37,12 +41,31 @@ final readonly class ConfidenceQuorumEvaluator {
         '/wp-content/plugins/w3-total-cache/',
         '/wp-content/plugins/beaver-builder-lite-version/',
         '/wp-content/plugins/bb-plugin/',
+        '/wp-content/themes/divi/',
+        '/wp-content/themes/bricks/',
+        '/wp-content/plugins/js_composer/',
+        '/wp-content/plugins/woocommerce/',
+        '/wp-content/plugins/jetpack/',
+        '/wp-content/plugins/wordpress-seo/',
+        '/wp-content/plugins/seo-by-rank-math/',
+        '/wp-content/plugins/wpforms/',
+        '/wp-content/plugins/wpforms-lite/',
+        '/wp-content/plugins/gravityforms/',
+        '/wp-content/plugins/sitepress-multilingual-cms/',
     ];
 
     private const array HIGH_RISK_PATH_MARKERS = [
         '/wp-content/uploads/',
+        '/wp-content/mu-plugins/',
         '.suspected',
         '/.user.ini',
+        '/.htaccess',
+    ];
+
+    private const array MINIFIED_BUNDLE_SUFFIXES = [
+        '.min.js',
+        '.bundle.js',
+        '.chunk.js',
     ];
 
     /**
@@ -57,9 +80,12 @@ final readonly class ConfidenceQuorumEvaluator {
             return $findings;
         }
 
-        $norm_path       = strtolower(str_replace('\\', '/', $file_path));
-        $is_high_risk    = self::matches_any($norm_path, self::HIGH_RISK_PATH_MARKERS);
-        $is_vendor_cache = !$is_high_risk && self::matches_any($norm_path, self::VENDOR_BUILDER_CACHE_MARKERS);
+        $norm_path          = strtolower(str_replace('\\', '/', $file_path));
+        $is_high_risk       = self::matches_any($norm_path, self::HIGH_RISK_PATH_MARKERS);
+        $is_vendor_cache    = !$is_high_risk && self::matches_any($norm_path, self::VENDOR_BUILDER_CACHE_MARKERS);
+        $is_minified_bundle = !$is_high_risk
+            && (str_contains($norm_path, '/wp-content/plugins/') || str_contains($norm_path, '/wp-content/themes/'))
+            && self::ends_with_any($norm_path, self::MINIFIED_BUNDLE_SUFFIXES);
 
         $axes = [
             'proof'       => false,
@@ -113,6 +139,15 @@ final readonly class ConfidenceQuorumEvaluator {
                     continue;
                 }
 
+                // Rule 1b: Single-signal heuristic on minified plugin/theme JS bundle without skimmer/webshell/taint proof -> downgrade to info
+                if ($is_minified_bundle && !$axes['proof'] && $signal_count <= 1 && in_array($sev, ['critical', 'high', 'medium'], true)) {
+                    $f->severity   = 'info';
+                    $f->confidence = min((int) $f->confidence, 40);
+                    $f->evidence   = trim((string) $f->evidence . ' [Quorum Downgraded: single-signal heuristic on minified plugin/theme asset — review or 1-click allowlist]');
+                    $downgraded    = true;
+                    continue;
+                }
+
                 // Rule 2: Critical requires concrete proof OR >=2 independent signals
                 if ($sev === 'critical' && !$axes['proof'] && $signal_count < 2) {
                     $f->severity   = 'medium';
@@ -124,10 +159,11 @@ final readonly class ConfidenceQuorumEvaluator {
         }
 
         $quorum_meta = [
-            'signal_count'    => $signal_count,
-            'axes'            => $axes,
-            'is_vendor_cache' => $is_vendor_cache,
-            'downgraded'      => $downgraded,
+            'signal_count'       => $signal_count,
+            'axes'               => $axes,
+            'is_vendor_cache'    => $is_vendor_cache,
+            'is_minified_bundle' => $is_minified_bundle,
+            'downgraded'         => $downgraded,
         ];
 
         if (function_exists('apply_filters')) {
@@ -146,6 +182,18 @@ final readonly class ConfidenceQuorumEvaluator {
     private static function matches_any(string $haystack, array $needles): bool {
         foreach ($needles as $needle) {
             if (str_contains($haystack, $needle)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * @param list<string> $suffixes
+     */
+    private static function ends_with_any(string $haystack, array $suffixes): bool {
+        foreach ($suffixes as $suffix) {
+            if (str_ends_with($haystack, $suffix)) {
                 return true;
             }
         }

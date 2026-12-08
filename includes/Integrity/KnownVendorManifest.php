@@ -127,6 +127,12 @@ class KnownVendorManifest {
             if (isset(self::$known_good_hashes[$lf_prefix])) {
                 return self::$known_good_hashes[$lf_prefix];
             }
+            if (
+                class_exists(CleanEcosystemFilter::class)
+                && (CleanEcosystemFilter::contains_hex_prefix($raw_prefix) || CleanEcosystemFilter::contains_hex_prefix($lf_prefix))
+            ) {
+                return ['library' => 'verified-clean-ecosystem', 'file' => basename($file_path)];
+            }
             return null;
         }
 
@@ -143,6 +149,13 @@ class KnownVendorManifest {
         $lf_prefix128 = substr($hashes['lf'], 0, 32);
         if (isset(self::$known_good_hashes[$lf_prefix128])) {
             return self::$known_good_hashes[$lf_prefix128];
+        }
+
+        if (
+            class_exists(CleanEcosystemFilter::class)
+            && (CleanEcosystemFilter::contains_hex_prefix($prefix128) || CleanEcosystemFilter::contains_hex_prefix($lf_prefix128))
+        ) {
+            return ['library' => 'verified-clean-ecosystem', 'file' => basename($file_path)];
         }
 
         return null;
