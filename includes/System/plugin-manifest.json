@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T05:52:08.106Z",
+  "generated_at": "2026-12-08T05:57:34.079Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -221,8 +221,8 @@
       "size": 58243
     },
     "includes/Api/Controllers/CloudflareController.php": {
-      "sha256": "6f2a55cfb88de10981d98228702983687c30271a5fe6f62dfa03e6834181303e",
-      "size": 45767
+      "sha256": "0f3bc3b5239eb3964293eff78190de237ca4e65bbbe4f4009c1274c305acfadf",
+      "size": 46495
     },
     "includes/Api/Controllers/CrawlerController.php": {
       "sha256": "65e6b100b67a5101e731bcde6803f0342629d506fb698613e984fe13c0307746",
@@ -333,8 +333,8 @@
       "size": 30488
     },
     "includes/Cloudflare/CloudflareService.php": {
-      "sha256": "5b7d40b4f197c6f0d26da2c0da227a15c335e07bce4f10556e46d6951ed3b8a0",
-      "size": 88232
+      "sha256": "3458505c8192cf2ee4ddd1984b70ae62e04d6df8f99bdcb5089c5f51e459002e",
+      "size": 94509
     },
     "includes/Cloudflare/OwnedRulesetWriter.php": {
       "sha256": "68c0428b95ee87eb447d7acba2e54198bdc70478145bad54d5b0b82bd0edc44c",

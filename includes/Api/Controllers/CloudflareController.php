@@ -74,6 +74,12 @@ final class CloudflareController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/cloudflare/origin-lock-audit', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_origin_lock_audit'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/cloudflare/verify', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'verify_cloudflare_credentials'],
@@ -235,6 +241,15 @@ final class CloudflareController extends AbstractApiController {
     /**
      * Cloudflare Edge Defense Handlers
      */
+    public static function get_origin_lock_audit(\WP_REST_Request $request) {
+        if (!self::ensure_cloudflare_service()) {
+            return new \WP_Error('service_unavailable', __('Cloudflare service file is missing on this installation.', 'webcare-pro-security'), ['status' => 500]);
+        }
+        return rest_ensure_response(
+            ['success' => true] + \WebCareProScanner\Cloudflare\CloudflareService::build_free_offload_summary()
+        );
+    }
+
     public static function get_cloudflare_status(\WP_REST_Request $request) {
         if (!self::ensure_cloudflare_service()) {
             return new \WP_Error('service_unavailable', __('Cloudflare service file is missing on this installation.', 'webcare-pro-security'), ['status' => 500]);

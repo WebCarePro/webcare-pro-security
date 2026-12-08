@@ -1006,17 +1006,30 @@ class CloudflareService {
             return ['success' => false, 'message' => __('Cloudflare Zone ID is missing.', 'webcare-pro-security')];
         }
 
-        // Validate and sanitize customized options (Default: 5 requests / 10 seconds / 10s timeout for Cloudflare Free tier)
-        $requests = isset($custom_config['requests']) ? max(2, min(500, (int) $custom_config['requests'])) : 5;
-        $period = isset($custom_config['period']) && in_array((int) $custom_config['period'], [10, 60], true) ? (int) $custom_config['period'] : 10;
-        $timeout = isset($custom_config['mitigation_timeout']) ? max(10, min(86400, (int) $custom_config['mitigation_timeout'])) : 10;
-        
+        $is_origin_saver = (($custom_config['preset'] ?? '') === 'origin_saver');
+
+        // Validate and sanitize customized options (Default: 5 requests / 10 seconds / 10s timeout for Cloudflare Free tier;
+        // 'origin_saver' preset protects wp-login.php + xmlrpc.php at 10 req / 10s with managed_challenge)
+        $requests = isset($custom_config['requests'])
+            ? max(2, min(500, (int) $custom_config['requests']))
+            : ($is_origin_saver ? 10 : 5);
+        $period = isset($custom_config['period']) && in_array((int) $custom_config['period'], [10, 60], true)
+            ? (int) $custom_config['period']
+            : 10;
+        $timeout = isset($custom_config['mitigation_timeout'])
+            ? max(10, min(86400, (int) $custom_config['mitigation_timeout']))
+            : 10;
+
         $allowed_actions = ['block', 'managed_challenge', 'js_challenge', 'challenge'];
-        $action = isset($custom_config['action']) && in_array($custom_config['action'], $allowed_actions, true) ? $custom_config['action'] : 'block';
-        
-        $raw_path = isset($custom_config['path']) ? trim($custom_config['path']) : 'wp-login.php';
+        $action = isset($custom_config['action']) && in_array($custom_config['action'], $allowed_actions, true)
+            ? $custom_config['action']
+            : ($is_origin_saver ? 'managed_challenge' : 'block');
+
+        $raw_path = isset($custom_config['path'])
+            ? trim((string) $custom_config['path'])
+            : ($is_origin_saver ? 'wp-login.php, xmlrpc.php' : 'wp-login.php');
         if (empty($raw_path)) {
-            $raw_path = 'wp-login.php';
+            $raw_path = $is_origin_saver ? 'wp-login.php, xmlrpc.php' : 'wp-login.php';
         }
 
         // Support comma-separated multiple paths without leading slashes (e.g. wp-login.php, xmlrpc.php)
@@ -1056,11 +1069,22 @@ class CloudflareService {
             $expression = $path_expr;
 
             if (!empty($bypass_ips)) {
-                $raw_ips = array_filter(array_map('trim', explode(',', $bypass_ips)));
+                $raw_ips   = array_filter(array_map('trim', explode(',', $bypass_ips)));
                 $valid_ips = [];
                 foreach ($raw_ips as $raw_ip) {
                     if (filter_var($raw_ip, FILTER_VALIDATE_IP)) {
-                        $valid_ips[] = '"' . $raw_ip . '"';
+                        $valid_ips[] = $raw_ip;
+                    } elseif (str_contains($raw_ip, '/')) {
+                        [$cidr_ip, $cidr_bits] = explode('/', $raw_ip, 2);
+                        if (ctype_digit($cidr_bits)) {
+                            $bits = (int) $cidr_bits;
+                            if (
+                                (filter_var($cidr_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && $bits >= 0 && $bits <= 32)
+                                || (filter_var($cidr_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) && $bits >= 0 && $bits <= 128)
+                            ) {
+                                $valid_ips[] = $cidr_ip . '/' . $bits;
+                            }
+                        }
                     }
                 }
                 if (!empty($valid_ips)) {
@@ -1963,6 +1987,116 @@ class CloudflareService {
             'last_synced'  => $data_to_store['last_synced'],
             'zone_name'    => $zone_name,
             'events'       => $all_events,
+        ];
+    }
+
+    /**
+     * Evaluate local Origin Lock & Cloudflare Free offload posture with zero outbound network calls
+     * (100% safe and instant in Strict Local Mode).
+     *
+     * @return array<string, mixed>
+     */
+    public static function get_origin_lock_audit(): array {
+        $settings = SettingsManager::get_settings();
+        $rl_cfg   = get_option('webcareproscan_cloudflare_rate_limit_config', []);
+        if (!is_array($rl_cfg)) {
+            $rl_cfg = [];
+        }
+
+        $cf_connected         = self::is_configured();
+        $cf_trust_mode        = (string) ($settings['waf_cloudflare_proxy_trust_mode'] ?? 'disabled');
+        $cf_trust_configured  = in_array($cf_trust_mode, ['enabled', 'auto_detected'], true);
+        $origin_secret_locked = trim((string) ($settings['waf_cloudflare_origin_secret'] ?? '')) !== '';
+        $edge_rl_enabled      = !empty($rl_cfg['enabled']);
+        $preload_waf_active   = class_exists(\WebCareProScanner\Firewall\MicroWafCompiler::class)
+            && \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime();
+
+        $checks = [
+            'cf_connected' => [
+                'passed' => $cf_connected,
+                'points' => 20,
+                'label'  => __('Cloudflare API & Zone Connected', 'webcare-pro-security'),
+            ],
+            'cf_trust_configured' => [
+                'passed' => $cf_trust_configured,
+                'points' => 20,
+                'label'  => __('Cloudflare Visitor IP Trust Enabled', 'webcare-pro-security'),
+            ],
+            'origin_secret_locked' => [
+                'passed' => $origin_secret_locked,
+                'points' => 25,
+                'label'  => __('Origin Secret Header Verified', 'webcare-pro-security'),
+            ],
+            'edge_rate_limit_enabled' => [
+                'passed' => $edge_rl_enabled,
+                'points' => 20,
+                'label'  => __('Cloudflare Free Edge Rate Limiting Active', 'webcare-pro-security'),
+            ],
+            'preload_waf_active' => [
+                'passed' => $preload_waf_active,
+                'points' => 15,
+                'label'  => __('0ms Preload Micro-WAF Active', 'webcare-pro-security'),
+            ],
+        ];
+
+        $score = 0;
+        $recommendations = [];
+        foreach ($checks as $key => $item) {
+            if ($item['passed']) {
+                $score += $item['points'];
+            } else {
+                $recommendations[] = match ($key) {
+                    'cf_connected' => __('Connect your Cloudflare Zone ID and API Token to offload malicious traffic at the edge.', 'webcare-pro-security'),
+                    'cf_trust_configured' => __('Enable Cloudflare Visitor IP Trust so rate limiters and IP blocklists inspect real visitors instead of Cloudflare edge IPs.', 'webcare-pro-security'),
+                    'origin_secret_locked' => __('Configure a Cloudflare Origin Secret header (Transform Rule + waf_cloudflare_origin_secret) to block direct-to-IP origin bypasses.', 'webcare-pro-security'),
+                    'edge_rate_limit_enabled' => __('Enable the Origin-Saver Cloudflare Free Rate Limiting rule on wp-login.php and xmlrpc.php.', 'webcare-pro-security'),
+                    'preload_waf_active' => __('Install the 0ms Preload Micro-WAF so blocked IPs and exploit signatures terminate before WordPress boots.', 'webcare-pro-security'),
+                };
+            }
+        }
+
+        $grade = $score >= 85 ? 'A' : ($score >= 70 ? 'B' : ($score >= 50 ? 'C' : 'D'));
+
+        return [
+            'score'           => $score,
+            'grade'           => $grade,
+            'checks'          => $checks,
+            'recommendations' => $recommendations,
+        ];
+    }
+
+    /**
+     * Build structured Cloudflare Free Plan quota & origin-offload summary with zero external HTTP calls.
+     *
+     * @return array<string, mixed>
+     */
+    public static function build_free_offload_summary(): array {
+        $managed_ids = get_option('webcareproscan_cf_managed_rule_ids', []);
+        $rl_cfg      = get_option('webcareproscan_cloudflare_rate_limit_config', []);
+        if (!is_array($rl_cfg)) {
+            $rl_cfg = [];
+        }
+
+        $origin_survival = ['active' => false];
+        if (class_exists(\WebCareProScanner\Firewall\CAF\OriginLoadCircuitBreaker::class)) {
+            $cb = new \WebCareProScanner\Firewall\CAF\OriginLoadCircuitBreaker();
+            $origin_survival = $cb->get_state();
+        }
+
+        return [
+            'custom_rules_quota' => [
+                'max_free_total'       => 5,
+                'max_webcare_slots'    => 4,
+                'owner_reserved_slots' => 1,
+                'managed_rule_count'   => is_array($managed_ids) ? count($managed_ids) : 0,
+            ],
+            'rate_limit_quota' => [
+                'max_free_total' => 1,
+                'enabled'        => !empty($rl_cfg['enabled']),
+                'config'         => $rl_cfg,
+            ],
+            'origin_survival'   => $origin_survival,
+            'origin_lock_audit' => self::get_origin_lock_audit(),
         ];
     }
 }
