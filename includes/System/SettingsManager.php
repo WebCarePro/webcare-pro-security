@@ -1390,7 +1390,7 @@ class SettingsManager {
             'cloudflare_enabled'                 => false,
             'cloudflare_api_token'               => '',
             'cloudflare_zone_id'                 => '',
-            'cloudflare_auto_sync_bans'          => true,
+            'cloudflare_auto_sync_bans'          => false,
 
             // 13. False-Positive Tuning & Confidence Thresholds
             'confidence_threshold_filesystem'    => 50,
@@ -2550,7 +2550,7 @@ class SettingsManager {
             } elseif (isset($merged['cloudflare_auto_sync_bans'])) {
                 $clean['cloudflare_auto_sync_bans'] = !empty($merged['cloudflare_auto_sync_bans']);
             } else {
-                $clean['cloudflare_auto_sync_bans'] = true;
+                $clean['cloudflare_auto_sync_bans'] = false;
             }
         } else {
             $clean['cloudflare_auto_sync_bans'] = false;

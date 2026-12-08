@@ -172,6 +172,58 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     coreModified: 0,
   });
 
+  // Phase 6: Unified 3-Decision Operational Status + Token-Free Cloudflare Free Policy Preview
+  const [opsSummary, setOpsSummary] = useState<any>(null);
+  const [opsSummaryError, setOpsSummaryError] = useState<boolean>(false);
+  const [opsLastFetchedAt, setOpsLastFetchedAt] = useState<number>(0);
+  const [cfPreviewOpen, setCfPreviewOpen] = useState<boolean>(false);
+  const [cfPreviewLoading, setCfPreviewLoading] = useState<boolean>(false);
+  const [cfPreviewData, setCfPreviewData] = useState<any>(null);
+  const [copiedRuleSlot, setCopiedRuleSlot] = useState<number | null>(null);
+
+  const loadOpsSummary = async () => {
+    try {
+      const res: any = await apiRequest({ path: '/webcare-pro-security/v1/status/summary', method: 'GET' });
+      if (res?.success) {
+        setOpsSummary(res);
+        setOpsSummaryError(false);
+        setOpsLastFetchedAt(Date.now());
+      }
+    } catch (_) {
+      setOpsSummaryError(true);
+    }
+  };
+
+  useEffect(() => {
+    loadOpsSummary();
+  }, []);
+
+  const handleToggleCfPreview = async () => {
+    const nextOpen = !cfPreviewOpen;
+    setCfPreviewOpen(nextOpen);
+    if (nextOpen && !cfPreviewData && !cfPreviewLoading) {
+      setCfPreviewLoading(true);
+      try {
+        const res: any = await apiRequest({ path: '/webcare-pro-security/v1/cloudflare/free-policy-preview', method: 'GET' });
+        if (res?.success) {
+          setCfPreviewData(res);
+        }
+      } catch (_) {
+        // Keep drawer open with fallback message
+      } finally {
+        setCfPreviewLoading(false);
+      }
+    }
+  };
+
+  const handleCopyRuleExpression = (slot: number, expr: string) => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard) {
+      navigator.clipboard.writeText(expr).catch(() => {});
+      setCopiedRuleSlot(slot);
+      setTimeout(() => setCopiedRuleSlot((prev) => (prev === slot ? null : prev)), 2000);
+    }
+  };
+
   useEffect(() => {
     setInternalPaused(isRescuePaused);
   }, [isRescuePaused]);
@@ -707,6 +759,179 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           </a>
         </div>
       </div>
+
+      {/* =========================================================================
+          0. 3-Decision Operational Status Strip (Section 6 + Section 4 Edge State)
+         ========================================================================= */}
+      {opsSummary && (() => {
+        const prot = opsSummary.protection || {};
+        const lastScan = opsSummary.last_scan || {};
+        const storage = opsSummary.storage_health || {};
+        const advisory = opsSummary.advisory || {};
+        const cfEdge = opsSummary.cloudflare || {};
+
+        const protectionActive = Boolean(prot.active);
+        const scanComplete = Boolean(lastScan.has_scan && lastScan.coverage_complete);
+        const scanPartialOrError = Boolean(
+          lastScan.has_scan && (
+            !lastScan.coverage_complete
+            || Number(lastScan.partial_files || 0) > 0
+            || Number(lastScan.error_files || 0) > 0
+          )
+        );
+        const pendingUnbans = Number(cfEdge.pending_unban_count || 0);
+        const actionItemsCount =
+          (Array.isArray(uniqueIssues) ? uniqueIssues.length : 0)
+          + pendingUnbans
+          + (storage.degraded ? 1 : 0);
+
+        const cfStateKey = String(cfEdge.status || 'disconnected');
+        const cfStateLabel =
+          cfStateKey === 'applied'
+            ? 'Edge Applied'
+            : cfStateKey === 'pending'
+            ? `Edge Pending (${pendingUnbans})`
+            : cfStateKey === 'connected'
+            ? 'Edge Connected'
+            : 'Edge Disconnected';
+
+        const freshnessText = opsLastFetchedAt > 0
+          ? new Date(opsLastFetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          : '—';
+
+        const advisoryText = advisory.last_sync_at > 0
+          ? formatRelativeTime(new Date(advisory.last_sync_at * 1000).toISOString())
+          : 'Bundled / Never synced';
+
+        return (
+          <section className="wcp-dash-triage-strip" aria-label="Operational security status summary">
+            <div className="wcp-dash-triage-grid">
+              {/* Decision 1: Is protection active? */}
+              <div className={`wcp-dash-triage-card is-${protectionActive ? 'safe' : 'warn'}`}>
+                <div className="wcp-dash-triage-head">
+                  <span className="wcp-dash-triage-q">1. Is protection active?</span>
+                  <span className={`wcp-dash-triage-badge is-${protectionActive ? 'safe' : 'warn'}`}>
+                    {prot.paused ? 'Paused (Safe Mode)' : protectionActive ? 'Active' : 'Disabled'}
+                  </span>
+                </div>
+                <div className="wcp-dash-triage-meta">
+                  <span>Mode: <strong>{String(prot.waf_mode || 'protect')}</strong></span>
+                  <span>Preload: <strong>{prot.preload_active ? 'On' : 'Off'}</strong></span>
+                  <span>Privacy: <strong>{prot.strict_local_mode ? 'Strict Local' : 'Standard'}</strong></span>
+                </div>
+                <div className="wcp-dash-triage-foot">
+                  <span>Checked {freshnessText}{opsSummaryError ? ' (stale)' : ''}</span>
+                  <button
+                    type="button"
+                    className="wcp-dash-triage-link-btn"
+                    onClick={loadOpsSummary}
+                    aria-label="Refresh operational status"
+                  >
+                    <RefreshCw size={12} /> Refresh
+                  </button>
+                </div>
+              </div>
+
+              {/* Decision 2: Did the last scan cover what it promised? */}
+              <div className={`wcp-dash-triage-card is-${scanComplete ? 'safe' : scanPartialOrError ? 'warn' : 'muted'}`}>
+                <div className="wcp-dash-triage-head">
+                  <span className="wcp-dash-triage-q">2. Did the last scan cover all files?</span>
+                  <span className={`wcp-dash-triage-badge is-${scanComplete ? 'safe' : scanPartialOrError ? 'warn' : 'muted'}`}>
+                    {!lastScan.has_scan ? 'No Scan Yet' : scanComplete ? 'Complete' : 'Partial / Incomplete'}
+                  </span>
+                </div>
+                <div className="wcp-dash-triage-meta">
+                  <span>Scanned: <strong className="wcp-dash-tabular">{Number(lastScan.scanned_files || 0).toLocaleString()}</strong> / {Number(lastScan.total_files || 0).toLocaleString()}</span>
+                  {Number(lastScan.partial_files || 0) > 0 && <span>Partial: <strong>{lastScan.partial_files}</strong></span>}
+                  {Number(lastScan.skipped_files || 0) > 0 && <span>Skipped: <strong>{lastScan.skipped_files}</strong></span>}
+                  {Number(lastScan.error_files || 0) > 0 && <span>Errors: <strong>{lastScan.error_files}</strong></span>}
+                </div>
+                <div className="wcp-dash-triage-foot">
+                  <span>Storage: <strong>{String(storage.tier || 'file')}</strong> ({storage.degraded ? 'degraded' : 'healthy'})</span>
+                  <span>Advisories: <strong>{advisoryText}</strong></span>
+                </div>
+              </div>
+
+              {/* Decision 3: Does anything need action now? */}
+              <div className={`wcp-dash-triage-card is-${actionItemsCount > 0 ? 'warn' : 'safe'}`}>
+                <div className="wcp-dash-triage-head">
+                  <span className="wcp-dash-triage-q">3. Does anything need action now?</span>
+                  <span className={`wcp-dash-triage-badge is-${actionItemsCount > 0 ? 'warn' : 'safe'}`}>
+                    {actionItemsCount > 0 ? `${actionItemsCount} Item${actionItemsCount === 1 ? '' : 's'}` : 'All Clear'}
+                  </span>
+                </div>
+                <div className="wcp-dash-triage-meta">
+                  <span className={`wcp-dash-cf-pill is-${cfStateKey}`}>
+                    <Cloud size={12} /> {cfStateLabel}
+                  </span>
+                  {pendingUnbans > 0 && (
+                    <span>Pending unbans: <strong>{pendingUnbans}</strong></span>
+                  )}
+                </div>
+                <div className="wcp-dash-triage-foot">
+                  <button
+                    type="button"
+                    className="wcp-dash-triage-link-btn"
+                    onClick={handleToggleCfPreview}
+                    aria-expanded={cfPreviewOpen}
+                  >
+                    <Cloud size={12} />
+                    {cfPreviewOpen ? 'Hide Cloudflare Free Preview' : 'Cloudflare Free Policy Preview (No Token)'}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Token-free Manual Cloudflare Free Policy Preview Drawer */}
+            {cfPreviewOpen && (
+              <div className="wcp-dash-cf-preview-drawer" role="region" aria-label="Manual Cloudflare Free Policy Preview">
+                <div className="wcp-dash-cf-preview-header">
+                  <div>
+                    <strong>Manual Cloudflare Free Plan Policy Preview (Zero API Token Required)</strong>
+                    <p>
+                      Generic, site-independent Wirefilter expressions safe to paste into Cloudflare Free (5 custom rules max, 1 rate-limit rule on a 10s window). No site inventory or visitor data leaves your server.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    className="wcp-dash-triage-link-btn"
+                    onClick={() => setCfPreviewOpen(false)}
+                  >
+                    Close
+                  </button>
+                </div>
+
+                {cfPreviewLoading && (
+                  <p className="wcp-dash-cf-preview-loading">Compiling generic Cloudflare Free policy preview…</p>
+                )}
+
+                {!cfPreviewLoading && cfPreviewData?.rules && (
+                  <div className="wcp-dash-cf-preview-list">
+                    {cfPreviewData.rules.map((r: any) => (
+                      <div key={r.slot} className="wcp-dash-cf-preview-item">
+                        <div className="wcp-dash-cf-preview-item-head">
+                          <span>
+                            <strong>Slot {r.slot}: {r.name}</strong> ({String(r.action || 'block').toUpperCase()} · {r.bytes} bytes)
+                          </span>
+                          <button
+                            type="button"
+                            className="wcp-dash-triage-link-btn"
+                            onClick={() => handleCopyRuleExpression(r.slot, String(r.expression || ''))}
+                          >
+                            {copiedRuleSlot === r.slot ? 'Copied!' : 'Copy Expression'}
+                          </button>
+                        </div>
+                        <p className="wcp-dash-cf-preview-notes">{r.notes}</p>
+                        <pre className="wcp-dash-cf-preview-code"><code>{r.expression}</code></pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        );
+      })()}
 
       {/* =========================================================================
           1. Serene Sanctuary Hero Card (.wcp-dash-hero)

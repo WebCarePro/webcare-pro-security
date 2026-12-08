@@ -59,6 +59,12 @@ final class SystemController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/status/summary', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_status_summary'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/privacy/audit', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_privacy_audit'],
@@ -2905,6 +2911,171 @@ final class SystemController extends AbstractApiController {
             : (\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::load_cached() ?? \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true));
 
         return rest_ensure_response($graph);
+    }
+
+    /**
+     * Unified lightweight status summary endpoint for WebCareShell and DashboardOverview (U1 / Section 6).
+     * Combines active scan, active backup, Safe Mode pause, protection status, last scan coverage,
+     * local storage health, advisory freshness, and Cloudflare 4-state edge status into one small response.
+     */
+    public static function get_status_summary(\WP_REST_Request $request) {
+        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        $now = time();
+
+        // 1. Active Scan (only invokes full ScanController lookup when lock is held or running row exists)
+        $scan_payload = [
+            'is_running' => false,
+        ];
+        if (ScanLock::get_locked_scan_id() > 0) {
+            $active_scan_resp = ScanController::get_active_scan($request);
+            $active_scan_data = ($active_scan_resp instanceof \WP_REST_Response) ? $active_scan_resp->get_data() : $active_scan_resp;
+            if (is_array($active_scan_data)) {
+                $scan_payload = $active_scan_data;
+            }
+        }
+
+        // 2. Active Backup (lightweight option/session check)
+        $db_backup = new DatabaseBackup();
+        $active_backup = $db_backup->get_active_session();
+        $backup_payload = [
+            'is_running' => !empty($active_backup) && ($active_backup['status'] ?? '') === 'running',
+            'session'    => !empty($active_backup) ? $active_backup : null,
+        ];
+
+        // 3. Safe Mode (15-min pause) — direct option read without heavy log parsing
+        $pause_status = class_exists('\\WebCareProScanner\\Firewall\\RescueAssistantManager')
+            ? \WebCareProScanner\Firewall\RescueAssistantManager::get_pause_status()
+            : ['paused' => false, 'seconds_remaining' => 0];
+
+        // 4. Protection & Privacy state
+        $waf_enabled  = !empty($settings['waf_enabled']);
+        $waf_mode     = (string) ($settings['waf_mode'] ?? 'protect');
+        $strict_local = class_exists('\\WebCareProScanner\\Core\\PrivacyGate')
+            ? \WebCareProScanner\Core\PrivacyGate::is_strict_local_mode()
+            : !empty($settings['privacy_strict_local_mode']);
+        $preload_active = defined('WEBCARE_MICRO_WAF_PRELOAD_LOADED') || !empty($settings['waf_preload_enabled']);
+
+        // 5. Last completed scan coverage summary (verified / partial / skipped / error)
+        $last_scan_summary = self::get_last_scan_coverage_summary();
+
+        // 6. Local storage health
+        $storage_tier = 'file';
+        if (function_exists('wp_using_ext_object_cache') && wp_using_ext_object_cache()) {
+            $storage_tier = 'object_cache';
+        } elseif (function_exists('apcu_enabled') && apcu_enabled()) {
+            $storage_tier = 'apcu';
+        }
+        $vault_writable = true;
+        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+            $state_dir = \WebCareProScanner\Firewall\Core\FastLocalStore::get_state_directory();
+            $vault_writable = is_string($state_dir) && $state_dir !== '' && is_dir($state_dir) && wp_is_writable($state_dir);
+        }
+
+        // 7. Advisory intelligence freshness
+        $last_cve_sync = (int) get_option('webcareproscan_nist_cve_last_sync', 0);
+        if ($last_cve_sync <= 0) {
+            $last_cve_sync = (int) get_option('webcareproscan_cve_last_sync', 0);
+        }
+        $advisory_stale = ($last_cve_sync <= 0) || (($now - $last_cve_sync) > (7 * DAY_IN_SECONDS));
+
+        // 8. Cloudflare 4-state edge status (connected | pending | applied | disconnected)
+        $cloudflare_state = CloudflareController::build_edge_connection_state();
+
+        return rest_ensure_response([
+            'success'        => true,
+            'timestamp'      => $now,
+            'scan'           => $scan_payload,
+            'backup'         => $backup_payload,
+            'safe_mode'      => $pause_status,
+            'protection'     => [
+                'active'            => $waf_enabled && empty($pause_status['paused']),
+                'waf_enabled'       => $waf_enabled,
+                'waf_mode'          => $waf_mode,
+                'paused'            => !empty($pause_status['paused']),
+                'preload_active'    => $preload_active,
+                'strict_local_mode' => $strict_local,
+            ],
+            'last_scan'      => $last_scan_summary,
+            'storage_health' => [
+                'tier'           => $storage_tier,
+                'vault_writable' => $vault_writable,
+                'degraded'       => !$vault_writable,
+            ],
+            'advisory'       => [
+                'last_sync_at' => $last_cve_sync,
+                'stale'        => $advisory_stale,
+            ],
+            'cloudflare'     => $cloudflare_state,
+        ]);
+    }
+
+    /**
+     * Read the latest completed or partial scan row to report honest coverage counts.
+     *
+     * @return array<string, mixed>
+     */
+    private static function get_last_scan_coverage_summary(): array {
+        global $wpdb;
+        $empty = [
+            'has_scan'          => false,
+            'scan_id'           => 0,
+            'status'            => 'none',
+            'completed_at'      => '',
+            'total_files'       => 0,
+            'scanned_files'     => 0,
+            'issues_found'      => 0,
+            'coverage_complete' => false,
+            'partial_files'     => 0,
+            'skipped_files'     => 0,
+            'error_files'       => 0,
+        ];
+
+        if (!isset($wpdb) || !is_object($wpdb) || !method_exists($wpdb, 'get_row')) {
+            return $empty;
+        }
+
+        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $row = $wpdb->get_row(
+            $wpdb->prepare(
+                "SELECT id, status, completed_at, total_files, scanned_files, issues_found, summary_json FROM `{$table_scans}` WHERE status != %s ORDER BY id DESC LIMIT 1",
+                'running'
+            ),
+            ARRAY_A
+        );
+        // phpcs:enable
+
+        if (!is_array($row) || empty($row['id'])) {
+            return $empty;
+        }
+
+        $summary = [];
+        if (!empty($row['summary_json']) && is_string($row['summary_json']) && json_validate($row['summary_json'])) {
+            $decoded = json_decode($row['summary_json'], true);
+            if (is_array($decoded)) {
+                $summary = $decoded;
+            }
+        }
+
+        $coverage = is_array($summary['coverage'] ?? null) ? $summary['coverage'] : [];
+        $partial  = (int) ($coverage['partial'] ?? ($summary['partial_files'] ?? 0));
+        $skipped  = (int) ($coverage['skipped'] ?? ($summary['skipped_files'] ?? 0));
+        $errors   = (int) ($coverage['error'] ?? ($coverage['errors'] ?? ($summary['error_files'] ?? 0)));
+        $status   = (string) ($row['status'] ?? 'completed');
+
+        return [
+            'has_scan'          => true,
+            'scan_id'           => (int) $row['id'],
+            'status'            => $status,
+            'completed_at'      => (string) ($row['completed_at'] ?? ''),
+            'total_files'       => (int) ($row['total_files'] ?? 0),
+            'scanned_files'     => (int) ($row['scanned_files'] ?? 0),
+            'issues_found'      => (int) ($row['issues_found'] ?? 0),
+            'coverage_complete' => ($status === 'completed' && $partial === 0 && $errors === 0),
+            'partial_files'     => $partial,
+            'skipped_files'     => $skipped,
+            'error_files'       => $errors,
+        ];
     }
 
     /**

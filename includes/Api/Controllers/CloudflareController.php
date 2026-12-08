@@ -50,6 +50,12 @@ final class CloudflareController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/cloudflare/free-policy-preview', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_cloudflare_free_policy_preview'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/cloudflare/verify', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'verify_cloudflare_credentials'],
@@ -711,6 +717,162 @@ final class CloudflareController extends AbstractApiController {
 
     public static function check_domain_reputation_now() {
         return rest_ensure_response(\WebCareProScanner\Firewall\DomainReputationMonitor::run_reputation_audit(true));
+    }
+
+    /**
+     * Compute deterministic 4-state Cloudflare Edge connection status from local options
+     * without making any outbound API calls.
+     *
+     * States: 'disconnected' | 'connected' | 'pending' | 'applied'
+     *
+     * @return array<string, mixed>
+     */
+    public static function build_edge_connection_state(): array {
+        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        $enabled  = !empty($settings['cloudflare_enabled']);
+        $has_token = trim((string) ($settings['cloudflare_api_token'] ?? '')) !== '';
+        $has_zone  = trim((string) ($settings['cloudflare_zone_id'] ?? '')) !== '';
+        $configured = $enabled && $has_token && $has_zone;
+
+        $active_bans = get_option(\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_ACTIVE_EDGE_BANS, []);
+        if (!is_array($active_bans)) {
+            $active_bans = [];
+        }
+
+        $pending_unban_count = 0;
+        $active_edge_count   = 0;
+        foreach ($active_bans as $meta) {
+            if (!is_array($meta)) {
+                continue;
+            }
+            $entry_state = (string) ($meta['state'] ?? 'active');
+            $unban_status = (string) ($meta['unban_status'] ?? '');
+            if ($entry_state === 'pending_unban' || $unban_status === 'pending_credentials' || $unban_status === 'unban_retry') {
+                $pending_unban_count++;
+            } else {
+                $active_edge_count++;
+            }
+        }
+
+        $last_sync = get_option('webcareproscan_caf_last_cf_slot_sync', []);
+        if (!is_array($last_sync)) {
+            $last_sync = [];
+        }
+        $confirmed_at    = (int) ($last_sync['confirmed_at'] ?? ($last_sync['timestamp'] ?? 0));
+        $confirmed_state = (string) ($last_sync['confirmed_state'] ?? '');
+        $ruleset_version = (string) ($last_sync['ruleset_version'] ?? '');
+        $omitted_clauses = is_array($last_sync['omitted_clauses'] ?? null) ? $last_sync['omitted_clauses'] : [];
+
+        if (!$configured) {
+            $status = 'disconnected';
+        } elseif ($pending_unban_count > 0 || $confirmed_state === 'readback_mismatch') {
+            $status = 'pending';
+        } elseif ($confirmed_at > 0 && ($confirmed_state === '' || $confirmed_state === 'applied')) {
+            $status = 'applied';
+        } else {
+            $status = 'connected';
+        }
+
+        return [
+            'status'                  => $status,
+            'configured'              => $configured,
+            'enabled'                 => $enabled,
+            'auto_sync_bans'          => !empty($settings['cloudflare_auto_sync_bans']),
+            'pending_unban_count'     => $pending_unban_count,
+            'active_edge_bans'        => $active_edge_count,
+            'confirmed_at'            => $confirmed_at,
+            'confirmed_state'         => $confirmed_state !== '' ? $confirmed_state : ($confirmed_at > 0 ? 'applied' : 'unapplied'),
+            'ruleset_version'         => $ruleset_version,
+            'omitted_clauses'         => $omitted_clauses,
+            'has_outstanding_changes' => $pending_unban_count > 0,
+        ];
+    }
+
+    /**
+     * Token-free Manual Cloudflare Free Plan Policy Preview.
+     * Generates generic, site-independent copy-ready Wirefilter rules without requiring
+     * an API token or transmitting any inventory/evidence off the origin.
+     */
+    public static function get_cloudflare_free_policy_preview(\WP_REST_Request $request) {
+        $optimizer = new \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer();
+        // Use a strictly generic empty snapshot so zero site-specific plugin slugs are included
+        $generic_snapshot = new \WebCareProScanner\Firewall\CAF\StackSnapshot(
+            '7.0',
+            PHP_VERSION,
+            [],
+            [],
+            [],
+            [],
+            [],
+            [],
+            time(),
+            'generic-preview'
+        );
+
+        $omitted = [];
+        $rule1 = $optimizer->compile_rule1_perimeter_expression(false, $omitted);
+        $rule3 = $optimizer->compile_rule3_bot_challenge_expression(false, $omitted);
+        $rule4 = $optimizer->compile_rule4_sqli_lfi_expression(false, $omitted);
+
+        $preview_rules = [
+            [
+                'slot'        => 1,
+                'name'        => 'Sensitive Files, Uploads Executables & Backup Archives',
+                'action'      => 'block',
+                'recommended' => true,
+                'expression'  => $rule1,
+                'bytes'       => strlen($rule1),
+                'valid'       => $optimizer->validate_wirefilter_expression($rule1),
+                'notes'       => __('Start with this single narrowly scoped rule. Leaves 4 of 5 Free-plan custom rule slots open for your own rules.', 'webcare-pro-security'),
+            ],
+            [
+                'slot'        => 2,
+                'name'        => 'Automated Login & Scanner Challenge',
+                'action'      => 'managed_challenge',
+                'recommended' => false,
+                'expression'  => $rule3,
+                'bytes'       => strlen($rule3),
+                'valid'       => $optimizer->validate_wirefilter_expression($rule3),
+                'notes'       => __('Optional slot. Preserves HTTP/1.1 logins, API integrations, and webhooks while challenging automated scanners.', 'webcare-pro-security'),
+            ],
+            [
+                'slot'        => 3,
+                'name'        => 'SQLi, LFI & User Enumeration Shield',
+                'action'      => 'block',
+                'recommended' => false,
+                'expression'  => $rule4,
+                'bytes'       => strlen($rule4),
+                'valid'       => $optimizer->validate_wirefilter_expression($rule4),
+                'notes'       => __('Optional slot. Blocks common SQL injection, path traversal, and author enumeration probes at the edge.', 'webcare-pro-security'),
+            ],
+        ];
+
+        $rate_limit_preview = [
+            'name'          => 'Optional Login Burst Rate Limit (10s window)',
+            'action'        => 'managed_challenge',
+            'period_secs'   => 10,
+            'requests_max'  => 20,
+            'expression'    => '(http.request.uri.path eq "/wp-login.php" and http.request.method eq "POST")',
+            'notes'         => __('Cloudflare Free includes 1 IP-based rate-limiting rule (10-second counting window). Keep per-account lockouts at the WordPress origin so shared NAT users are not locked out.', 'webcare-pro-security'),
+        ];
+
+        return rest_ensure_response([
+            'success'            => true,
+            'requires_api_token' => false,
+            'generated_at'       => time(),
+            'quotas'             => [
+                'custom_rules_max'        => 5,
+                'owner_reserved_slots'    => 1,
+                'rate_limit_rules_max'    => 1,
+                'rate_limit_window_secs'  => 10,
+                'max_expression_bytes'    => \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer::MAX_EXPRESSION_BYTES,
+                'supports_custom_log'     => false,
+                'supports_regex'          => false,
+            ],
+            'edge_state'         => self::build_edge_connection_state(),
+            'rules'              => $preview_rules,
+            'rate_limit_preview' => $rate_limit_preview,
+        ]);
     }
 
     /**

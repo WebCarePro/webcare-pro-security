@@ -97,7 +97,10 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
   } | null>(null);
   const [abortingScan, setAbortingScan] = useState(false);
 
-  // Poll for active background or resumed security scan across all plugin pages
+  // Unified adaptive status poller (U1 / Section 6):
+  // Combines active scan, active backup, and 15-minute Safe Mode into one lightweight
+  // GET /status/summary call: 3s while scan/backup active, 5s during Safe Mode countdown,
+  // 30s when idle (<= 2 calls/min per visible tab, 0 while hidden, never overlapping).
   useEffect(() => {
     let isMounted = true;
     const TARGETED_TARGETS = new Set([
@@ -105,13 +108,30 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
       'seo_spam', 'persistence', 'fim_only', 'filesystem_only'
     ]);
 
-    const fetchActiveScan = async () => {
-      if (document.hidden) return;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let inFlight = false;
+    let nextDelayMs = 30000;
+
+    const pollStatusSummary = async () => {
+      if (!isMounted || document.hidden || inFlight) {
+        if (isMounted && !document.hidden) {
+          timerId = setTimeout(pollStatusSummary, nextDelayMs);
+        }
+        return;
+      }
+
+      inFlight = true;
+      let hasFastJob = false;
+      let isPaused = false;
+
       try {
-        const res: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' });
+        const summary: any = await apiRequest({ path: '/webcare-pro-security/v1/status/summary', method: 'GET' });
         if (!isMounted) return;
 
+        // 1. Scan state
+        const res = summary?.scan;
         if (res?.is_running && res?.scan_id) {
+          hasFastJob = true;
           const total = Math.max(1, Number(res.total_files || 0));
           const scanned = Number(res.scanned_files || 0);
           const remaining = Number(res.remaining ?? Math.max(0, total - scanned));
@@ -139,52 +159,64 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
             telemetry: res.telemetry || null,
             percent,
           });
-          return true;
         } else {
           setActiveScanSession(null);
-          return false;
+        }
+
+        // 2. Backup state
+        const backup = summary?.backup;
+        if (backup?.is_running && backup?.session?.state) {
+          hasFastJob = true;
+          const st = backup.session.state;
+          const tel = backup.session.telemetry;
+          setActiveBackupSession({
+            isRunning: true,
+            tablesCompleted: st.tables_completed || 0,
+            totalTables: st.total_tables || 1,
+            percent: tel?.overall_percent || 0,
+          });
+        } else {
+          setActiveBackupSession(null);
+        }
+
+        // 3. Safe Mode state
+        const safeMode = summary?.safe_mode;
+        if (safeMode && typeof safeMode === 'object') {
+          isPaused = Boolean(safeMode.paused);
+          setRescuePaused(isPaused);
+          setSafeModeSecondsLeft(Number(safeMode.seconds_remaining || 0));
         }
       } catch (_) {
-        return false;
-      }
-    };
-
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let inFlight = false;
-
-    const scheduleNext = (isRunning: boolean) => {
-      if (!isMounted) return;
-      if (timerId) clearTimeout(timerId);
-      // Adaptive polling: 3s while scan is active, 30s when idle (U1)
-      timerId = setTimeout(pollScan, isRunning ? 3000 : 30000);
-    };
-
-    const pollScan = async () => {
-      if (!isMounted || document.hidden || inFlight) {
-        scheduleNext(false);
-        return;
-      }
-      inFlight = true;
-      let running = false;
-      try {
-        running = Boolean(await fetchActiveScan());
+        // Keep last known UI state on transient poll failure; retry on normal cadence
       } finally {
         inFlight = false;
-        scheduleNext(running);
+        nextDelayMs = hasFastJob ? 3000 : (isPaused ? 5000 : 30000);
+        if (isMounted && !document.hidden) {
+          if (timerId) clearTimeout(timerId);
+          timerId = setTimeout(pollStatusSummary, nextDelayMs);
+        }
       }
     };
 
-    pollScan();
-    const handleScanVisibility = () => {
-      if (!document.hidden && !inFlight) {
-        pollScan();
+    pollStatusSummary();
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        if (timerId) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+      } else if (!inFlight) {
+        if (timerId) clearTimeout(timerId);
+        pollStatusSummary();
       }
     };
-    document.addEventListener('visibilitychange', handleScanVisibility);
+    document.addEventListener('visibilitychange', handleVisibility);
+
     return () => {
       isMounted = false;
       if (timerId) clearTimeout(timerId);
-      document.removeEventListener('visibilitychange', handleScanVisibility);
+      document.removeEventListener('visibilitychange', handleVisibility);
     };
   }, []);
 
@@ -250,109 +282,6 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
       setAbortingScan(false);
     }
   };
-
-  // Poll for background database backup status
-  useEffect(() => {
-    let isMounted = true;
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let inFlight = false;
-    let lastRunning = false;
-
-    const pollBackup = async () => {
-      if (!isMounted || document.hidden || inFlight) {
-        if (isMounted) timerId = setTimeout(pollBackup, lastRunning ? 3000 : 30000);
-        return;
-      }
-      inFlight = true;
-      try {
-        const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
-        const nonce = (window as any).webcareScannerSettings?.nonce || '';
-        const res = await fetch(`${root}/backup/active`, {
-          headers: { 'X-WP-Nonce': nonce, 'Content-Type': 'application/json' },
-        });
-        const data = await res.json();
-        if (isMounted) {
-          if (data?.success && data?.is_running && data?.session?.state) {
-            lastRunning = true;
-            const st = data.session.state;
-            const tel = data.session.telemetry;
-            setActiveBackupSession({
-              isRunning: true,
-              tablesCompleted: st.tables_completed || 0,
-              totalTables: st.total_tables || 1,
-              percent: tel?.overall_percent || 0,
-            });
-          } else {
-            lastRunning = false;
-            setActiveBackupSession(null);
-          }
-        }
-      } catch (_) {
-        lastRunning = false;
-      } finally {
-        inFlight = false;
-        if (isMounted) {
-          // Adaptive polling: 3s while backup is running, 30s when idle (U1)
-          timerId = setTimeout(pollBackup, lastRunning ? 3000 : 30000);
-        }
-      }
-    };
-
-    pollBackup();
-    return () => {
-      isMounted = false;
-      if (timerId) clearTimeout(timerId);
-    };
-  }, []);
-
-  // Poll and sync 15-minute Safe Mode status (pauses when document is hidden)
-  useEffect(() => {
-    let isMounted = true;
-
-    let timerId: ReturnType<typeof setTimeout> | null = null;
-    let inFlight = false;
-    let lastPaused = false;
-
-    const checkSafeMode = async () => {
-      if (!isMounted || document.hidden || inFlight) {
-        if (isMounted) timerId = setTimeout(checkSafeMode, lastPaused ? 5000 : 30000);
-        return;
-      }
-      inFlight = true;
-      try {
-        const res = await apiRequest({ path: '/rescue/status?minutes=15', method: 'GET' });
-        if (isMounted && res?.success) {
-          const isPaused = Boolean(res?.pause_status?.paused);
-          lastPaused = isPaused;
-          setRescuePaused(isPaused);
-          setSafeModeSecondsLeft(res?.pause_status?.seconds_remaining || 0);
-        }
-      } catch (_) {
-      } finally {
-        inFlight = false;
-        if (isMounted) {
-          // Adaptive polling: 5s during active Safe Mode countdown, 30s when idle (U1)
-          timerId = setTimeout(checkSafeMode, lastPaused ? 5000 : 30000);
-        }
-      }
-    };
-
-    checkSafeMode();
-
-    const handleVisibility = () => {
-      if (!document.hidden && !inFlight) {
-        if (timerId) clearTimeout(timerId);
-        checkSafeMode();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      isMounted = false;
-      if (timerId) clearTimeout(timerId);
-      document.removeEventListener('visibilitychange', handleVisibility);
-    };
-  }, []);
 
   // Safe Mode local countdown ticker
   useEffect(() => {
