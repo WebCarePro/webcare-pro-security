@@ -44,6 +44,18 @@ final class CloudflareController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/threat-intel/advisory-snapshot/status', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_advisory_snapshot_status'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/threat-intel/advisory-snapshot/import', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'import_advisory_snapshot'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/cloudflare/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_cloudflare_status'],
@@ -872,6 +884,50 @@ final class CloudflareController extends AbstractApiController {
             'edge_state'         => self::build_edge_connection_state(),
             'rules'              => $preview_rules,
             'rate_limit_preview' => $rate_limit_preview,
+        ]);
+    }
+
+    /**
+     * Return local signed advisory snapshot status and freshness metadata (Section 3 / PR2).
+     */
+    public static function get_advisory_snapshot_status(\WP_REST_Request $request) {
+        $status = \WebCareProScanner\Firewall\AdvisorySnapshotStore::get_status();
+        return rest_ensure_response([
+            'success'  => true,
+            'snapshot' => $status,
+        ]);
+    }
+
+    /**
+     * Import an offline signed compact advisory snapshot JSON payload (Section 3 / PR2).
+     * Fails closed on invalid signature, revoked key, or malformed schema while preserving
+     * the last known-good snapshot.
+     */
+    public static function import_advisory_snapshot(\WP_REST_Request $request) {
+        $params = $request->get_json_params();
+        $raw_json = '';
+        $allow_unsigned = false;
+
+        if (is_array($params) && isset($params['snapshot_json']) && is_string($params['snapshot_json'])) {
+            $raw_json = $params['snapshot_json'];
+            $allow_unsigned = !empty($params['allow_unsigned']);
+        } else {
+            $raw_json = (string) $request->get_body();
+            $allow_unsigned = !empty($request->get_param('allow_unsigned'));
+        }
+
+        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw_json, $allow_unsigned);
+        if (empty($res['success'])) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => (string) ($res['error'] ?? __('Advisory snapshot import failed.', 'webcare-pro-security')),
+            ], 400);
+        }
+
+        return rest_ensure_response([
+            'success'  => true,
+            'meta'     => $res['meta'] ?? [],
+            'snapshot' => \WebCareProScanner\Firewall\AdvisorySnapshotStore::get_status(),
         ]);
     }
 

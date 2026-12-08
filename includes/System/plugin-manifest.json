@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T00:58:28.609Z",
+  "generated_at": "2026-12-08T01:03:25.710Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -220,8 +220,8 @@
       "size": 58267
     },
     "includes/Api/Controllers/CloudflareController.php": {
-      "sha256": "6dd083acd65b4a848fff5f8d58a02f95b1bd13a0da7c65c66d0f3a4eb372dc41",
-      "size": 42834
+      "sha256": "513fcb1a7ab21344d077033232d428e62e2d6f52c582e5fafda40379f9733e07",
+      "size": 45198
     },
     "includes/Api/Controllers/CrawlerController.php": {
       "sha256": "65e6b100b67a5101e731bcde6803f0342629d506fb698613e984fe13c0307746",
@@ -252,8 +252,8 @@
       "size": 377043
     },
     "includes/Api/Controllers/SystemController.php": {
-      "sha256": "3282503f2c2ac477351e265a062149124118306d9e3afb2e51fc79786fe79d8a",
-      "size": 153224
+      "sha256": "046a302f15ff2bc588d0331d8bb6323d1ddf0b04f384f043853f78833eb1aca7",
+      "size": 154382
     },
     "includes/Api/CronRoutes.php": {
       "sha256": "6235e1c35a4a7eb1193b3bafb04dbab636661dcf5094ab9245a694fa367dbc60",
@@ -328,8 +328,8 @@
       "size": 59996
     },
     "includes/Cli/WafCliCommand.php": {
-      "sha256": "5797279fd51bd394b0a9e80159fc633f9a69df7e387b7931f539b7922650ff59",
-      "size": 27183
+      "sha256": "45590b9e9af6e6f8f1c882d420d0a42e98bf76d5dd694da264787f4936e5f5e8",
+      "size": 29914
     },
     "includes/Cloudflare/CloudflareService.php": {
       "sha256": "5facec8e0074b24391445bf28988db71602ef726a44a6ab9fddb30d032d8176e",
@@ -542,6 +542,10 @@
     "includes/Firewall/AdaptiveRateLimiter.php": {
       "sha256": "59bcf333a664d6fcd8e37b94618fee3e657916d869f1e1c6d22e4122fe203b98",
       "size": 95215
+    },
+    "includes/Firewall/AdvisorySnapshotStore.php": {
+      "sha256": "c2eb79406ad29fa4b5e5438f040c6b770f822b29f7d4f1c4c03a7e1528308c52",
+      "size": 24289
     },
     "includes/Firewall/BotReconDefense.php": {
       "sha256": "32fedb8db5f42d6e94f8b9740e6ddbf7685829edaa00be42c0477c36ebf861b9",

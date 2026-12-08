@@ -2971,12 +2971,27 @@ final class SystemController extends AbstractApiController {
             $vault_writable = is_string($state_dir) && $state_dir !== '' && is_dir($state_dir) && wp_is_writable($state_dir);
         }
 
-        // 7. Advisory intelligence freshness
-        $last_cve_sync = (int) get_option('webcareproscan_nist_cve_last_sync', 0);
-        if ($last_cve_sync <= 0) {
-            $last_cve_sync = (int) get_option('webcareproscan_cve_last_sync', 0);
-        }
+        // 7. Advisory intelligence freshness (prefers verified local signed snapshot when present)
+        $snapshot_status = class_exists('\\WebCareProScanner\\Firewall\\AdvisorySnapshotStore')
+            ? \WebCareProScanner\Firewall\AdvisorySnapshotStore::get_status()
+            : [
+                'has_snapshot'       => false,
+                'snapshot_version'   => '',
+                'generated_at'       => 0,
+                'entry_count'        => 0,
+                'verified_signature' => false,
+                'stale'              => true,
+                'coverage_status'    => 'unknown',
+            ];
+        $last_cve_sync = max(
+            (int) ($snapshot_status['generated_at'] ?? 0),
+            (int) get_option('webcareproscan_nist_cve_last_sync', 0),
+            (int) get_option('webcareproscan_cve_last_sync', 0)
+        );
         $advisory_stale = ($last_cve_sync <= 0) || (($now - $last_cve_sync) > (7 * DAY_IN_SECONDS));
+        $advisory_coverage = ($last_cve_sync <= 0)
+            ? 'unknown'
+            : ($advisory_stale ? 'stale' : 'verified');
 
         // 8. Cloudflare 4-state edge status (connected | pending | applied | disconnected)
         $cloudflare_state = CloudflareController::build_edge_connection_state();
@@ -3002,8 +3017,13 @@ final class SystemController extends AbstractApiController {
                 'degraded'       => !$vault_writable,
             ],
             'advisory'       => [
-                'last_sync_at' => $last_cve_sync,
-                'stale'        => $advisory_stale,
+                'last_sync_at'       => $last_cve_sync,
+                'stale'              => $advisory_stale,
+                'coverage_status'    => $advisory_coverage,
+                'has_snapshot'       => !empty($snapshot_status['has_snapshot']),
+                'snapshot_version'   => (string) ($snapshot_status['snapshot_version'] ?? ''),
+                'entry_count'        => (int) ($snapshot_status['entry_count'] ?? 0),
+                'verified_signature' => !empty($snapshot_status['verified_signature']),
             ],
             'cloudflare'     => $cloudflare_state,
         ]);

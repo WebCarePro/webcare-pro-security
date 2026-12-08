@@ -45,6 +45,8 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare policy import', [self::class, 'cmd_policy_import']);
         \WP_CLI::add_command('webcare scan', [self::class, 'cmd_scan']);
         \WP_CLI::add_command('webcare baseline create', [self::class, 'cmd_baseline_create']);
+        \WP_CLI::add_command('webcare cve status', [self::class, 'cmd_cve_status']);
+        \WP_CLI::add_command('webcare cve import-snapshot', [self::class, 'cmd_cve_import_snapshot']);
     }
 
     /**
@@ -625,6 +627,67 @@ final class WafCliCommand {
             \WP_CLI::success(sprintf('Baselined %d files for %s "%s".', (int) ($res['files_hashed'] ?? 0), $type, $slug));
         } else {
             \WP_CLI::error((string) ($res['message'] ?? 'Failed to create baseline.'));
+        }
+    }
+
+    /**
+     * Display local signed advisory snapshot status and freshness.
+     *
+     * ## EXAMPLES
+     *   wp webcare cve status
+     *   wp webcare cve status --format=json
+     *
+     * @param array<int, string> $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_cve_status(array $args = [], array $assoc_args = []): void {
+        $status = \WebCareProScanner\Firewall\AdvisorySnapshotStore::get_status();
+        if (($assoc_args['format'] ?? '') === 'json') {
+            \WP_CLI::line((string) wp_json_encode($status, JSON_PRETTY_PRINT));
+            return;
+        }
+        foreach ($status as $k => $v) {
+            $rendered = is_bool($v) ? ($v ? 'yes' : 'no') : (is_array($v) ? implode(', ', $v) : (string) $v);
+            \WP_CLI::line(sprintf('%-20s : %s', $k, $rendered));
+        }
+    }
+
+    /**
+     * Import an offline signed compact advisory snapshot JSON file.
+     *
+     * ## EXAMPLES
+     *   wp webcare cve import-snapshot /path/to/advisory-snapshot.json
+     *
+     * @param array<int, string> $args
+     * @param array<string, mixed> $assoc_args
+     */
+    public static function cmd_cve_import_snapshot(array $args = [], array $assoc_args = []): void {
+        $file = (string) ($args[0] ?? '');
+        if ($file === '' || !is_file($file) || !is_readable($file)) {
+            \WP_CLI::error('Please provide a readable path to an advisory snapshot JSON file.');
+            return;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $raw = @file_get_contents($file);
+        if (!is_string($raw) || $raw === '') {
+            \WP_CLI::error('Failed to read advisory snapshot file.');
+            return;
+        }
+
+        $allow_unsigned = isset($assoc_args['allow-unsigned']);
+        $res = \WebCareProScanner\Firewall\AdvisorySnapshotStore::import_snapshot_json($raw, $allow_unsigned);
+        if (!empty($res['success'])) {
+            $meta = is_array($res['meta'] ?? null) ? $res['meta'] : [];
+            \WP_CLI::success(sprintf(
+                'Imported advisory snapshot %s (%d entries, key=%s, verified=%s).',
+                (string) ($meta['snapshot_version'] ?? 'unknown'),
+                (int) ($meta['entry_count'] ?? 0),
+                (string) ($meta['key_id'] ?? 'none'),
+                !empty($meta['verified_signature']) ? 'yes' : 'no'
+            ));
+        } else {
+            \WP_CLI::error((string) ($res['error'] ?? 'Advisory snapshot import failed.'));
         }
     }
 
