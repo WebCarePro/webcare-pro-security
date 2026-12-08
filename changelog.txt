@@ -1,4 +1,5 @@
 v:0.0.3 - 2026-12-08
+- Wire `ConfidenceQuorumEvaluator::apply_quorum()` into `FileScanner::scan_file()` with idempotent quorum tagging and integrity/uploads/persistence proof preservation, harden `URLScanner` to ignore wildcard/oEmbed patterns, CGNAT (`100.64.0.0/10`), and placeholder DNS/example IPs, and upgrade `WebshellDetector` to use PHP tokenizer inspection for non-PHP include droppers and direct superglobal variable-function invocations while scoping `FFI`/`Fiber` checks in `vendor/` libraries.
 - Reduce peak memory for PHP comment and backtick inspection on large, token-dense files.
 - Restore individual plugin files from an administrator-supplied signed release ZIP, with local signature and file hash verification before replacement.
 - Prepare quarantine record identifiers through WordPress and clarify the static checks for database backup streaming and advisory data downloads.

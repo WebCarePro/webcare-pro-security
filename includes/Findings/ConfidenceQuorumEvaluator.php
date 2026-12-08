@@ -108,8 +108,11 @@ final readonly class ConfidenceQuorumEvaluator {
                 str_contains($engine, 'taint')
                 || str_contains($engine, 'deobfuscator')
                 || str_contains($engine, 'webshell')
+                || str_contains($engine, 'integrity')
                 || str_contains($type, 'webshell')
                 || str_contains($type, 'taint')
+                || str_contains($type, 'rogue_user_ini')
+                || str_contains($type, 'executable_in_uploads')
             ) {
                 $axes['proof'] = true;
             } else {
@@ -134,8 +137,10 @@ final readonly class ConfidenceQuorumEvaluator {
                 if ($is_vendor_cache && !$axes['proof'] && $signal_count <= 1 && in_array($sev, ['critical', 'high', 'medium'], true)) {
                     $f->severity   = 'info';
                     $f->confidence = min((int) $f->confidence, 45);
-                    $f->evidence   = trim((string) $f->evidence . ' [Quorum Downgraded: single-signal heuristic in known builder/cache/vendor path — review or 1-click allowlist]');
-                    $downgraded    = true;
+                    if (!str_contains((string) $f->evidence, '[Quorum ')) {
+                        $f->evidence = trim((string) $f->evidence . ' [Quorum Downgraded: single-signal heuristic in known builder/cache/vendor path — review or 1-click allowlist]');
+                    }
+                    $downgraded = true;
                     continue;
                 }
 
@@ -143,8 +148,10 @@ final readonly class ConfidenceQuorumEvaluator {
                 if ($is_minified_bundle && !$axes['proof'] && $signal_count <= 1 && in_array($sev, ['critical', 'high', 'medium'], true)) {
                     $f->severity   = 'info';
                     $f->confidence = min((int) $f->confidence, 40);
-                    $f->evidence   = trim((string) $f->evidence . ' [Quorum Downgraded: single-signal heuristic on minified plugin/theme asset — review or 1-click allowlist]');
-                    $downgraded    = true;
+                    if (!str_contains((string) $f->evidence, '[Quorum ')) {
+                        $f->evidence = trim((string) $f->evidence . ' [Quorum Downgraded: single-signal heuristic on minified plugin/theme asset — review or 1-click allowlist]');
+                    }
+                    $downgraded = true;
                     continue;
                 }
 
@@ -152,8 +159,10 @@ final readonly class ConfidenceQuorumEvaluator {
                 if ($sev === 'critical' && !$axes['proof'] && $signal_count < 2) {
                     $f->severity   = 'medium';
                     $f->confidence = min((int) $f->confidence, 65);
-                    $f->evidence   = trim((string) $f->evidence . ' [Quorum Capped: single-signal heuristic requires corroboration for critical severity]');
-                    $downgraded    = true;
+                    if (!str_contains((string) $f->evidence, '[Quorum ')) {
+                        $f->evidence = trim((string) $f->evidence . ' [Quorum Capped: single-signal heuristic requires corroboration for critical severity]');
+                    }
+                    $downgraded = true;
                 }
             }
         }

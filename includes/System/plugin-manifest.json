@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T06:07:01.975Z",
+  "generated_at": "2026-12-08T10:00:00.708Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -377,8 +377,8 @@
       "size": 3631
     },
     "includes/Content/URLScanner.php": {
-      "sha256": "3a97cba331d4cf6abadf00acd51344447eca06ff04349d03cf226673ffbbc637",
-      "size": 5332
+      "sha256": "5aae8e9a90b1109eadce3ce535cb78aa791669fb46e926b5e421e88f7639aa9c",
+      "size": 6077
     },
     "includes/Contracts/EvaluatorFailurePolicy.php": {
       "sha256": "992d8bfa70f071be46af6475085cf4f3fe0326f3a09873bba49b6bc9b3155bd8",
@@ -509,8 +509,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "d45ad96f17fcd50f77f02a29b73eb9bdaab1b717234b99755f02609e446fb0e1",
-      "size": 33093
+      "sha256": "002f9c97672d461065e62a99ec5d35eeddd4f8b8c09fb7f7437dc737a08f4339",
+      "size": 33569
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "10eec591e0d9f16019927d5befd6905d364014726d2914b0a0c616aeb24aab01",
@@ -529,8 +529,8 @@
       "size": 33174
     },
     "includes/Findings/ConfidenceQuorumEvaluator.php": {
-      "sha256": "eeada7b4da37158af7f970e622f926cb8ec01f10f025d877be5bb1219ab4aa84",
-      "size": 7718
+      "sha256": "e426dca97a78eaa0e1f69c889715f7b0854dec517326ddbee6e690c6e378ea1f",
+      "size": 8184
     },
     "includes/Findings/CorrelationEngine.php": {
       "sha256": "f3e3ebe27cf4672d5307865c4cc8909c0e275e409fc8a6a444ea93fb31b6d023",
@@ -961,8 +961,8 @@
       "size": 157049
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "7be3b660f3455b6f6399cf26aec5293eac5165acfe9e3a9a122919ceb5c58f0b",
-      "size": 24135
+      "sha256": "bc52ecc3486ff7016e3773fe551d2aecd08c1d681593735215b4bcfe19326b8e",
+      "size": 30042
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "7f88bd97a186a873a1dd22c6071d718837d7f23b9f11d7efdd9bd11237d760d1",

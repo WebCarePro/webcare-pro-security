@@ -46,10 +46,13 @@ class URLScanner {
                 continue;
             }
             $host = strtolower($parsed['host']);
+            if (str_contains($host, '*')) {
+                continue;
+            }
             if (!preg_match('/^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/', $host)) {
                 continue;
             }
-            if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            if (self::is_benign_or_non_routable_ip($host)) {
                 continue;
             }
             $url_path = $parsed['path'] ?? '';
@@ -66,14 +69,19 @@ class URLScanner {
 
             $host = strtolower($parsed['host']);
 
+            // Skip wildcard/template domains (e.g. oEmbed regex patterns like https://*.builder.pikasso.xyz)
+            if (str_contains($host, '*')) {
+                continue;
+            }
+
             // Ignore local site domain
             if ($this->site_host && ($host === $this->site_host || substr($host, -(strlen($this->site_host) + 1)) === '.' . $this->site_host)) {
                 continue;
             }
 
-            // 1. Raw IP address in external URL (ignore loopback, private RFC1918, and link-local metadata ranges such as 169.254.169.254 or doc examples)
+            // 1. Raw IP address in external URL (ignore loopback, RFC1918, CGNAT, doc examples, and public DNS resolvers)
             if (preg_match('/^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}$/', $host)) {
-                if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+                if (self::is_benign_or_non_routable_ip($host)) {
                     continue;
                 }
                 $url_path = isset($parsed['path']) ? $parsed['path'] : '';
@@ -125,5 +133,22 @@ class URLScanner {
         }
 
         return $findings;
+    }
+
+    /**
+     * Skip loopback, RFC1918, reserved, CGNAT (100.64.0.0/10), and documentation placeholder IPs.
+     */
+    private static function is_benign_or_non_routable_ip(string $host): bool {
+        if (filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return true;
+        }
+        if (in_array($host, ['1.2.3.4', '1.1.1.1'], true)) {
+            return true;
+        }
+        $ip_long = ip2long($host);
+        if ($ip_long !== false && (($ip_long & 0xFFC00000) === 0x64400000)) {
+            return true;
+        }
+        return false;
     }
 }

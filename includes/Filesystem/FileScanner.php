@@ -431,6 +431,10 @@ class FileScanner {
             }
         }
 
+        if (!empty($findings) && class_exists(\WebCareProScanner\Findings\ConfidenceQuorumEvaluator::class)) {
+            $findings = \WebCareProScanner\Findings\ConfidenceQuorumEvaluator::apply_quorum($findings, $file_path);
+        }
+
         return $findings;
     }
 
@@ -551,6 +555,10 @@ class FileScanner {
                     'evidence'    => "File '{$theme_check['rel_file']}' is not part of the official WordPress.org release manifest for theme {$theme_check['slug']}."
                 ]);
             }
+        }
+
+        if (!empty($findings) && class_exists(\WebCareProScanner\Findings\ConfidenceQuorumEvaluator::class)) {
+            $findings = \WebCareProScanner\Findings\ConfidenceQuorumEvaluator::apply_quorum($findings, $file_path);
         }
 
         return $findings;
