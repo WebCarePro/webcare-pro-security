@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T01:38:16.725Z",
+  "generated_at": "2026-12-08T01:41:07.942Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -628,8 +628,8 @@
       "size": 48781
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "58414747fb2f227f5fbbad4a53e5f27071ea5d054ad8f42779dfcd06bd87f51e",
-      "size": 168146
+      "sha256": "69c5b67401fea1aae811e4247e0f9014e7a0d5eed8d2356fe8b8a84182794ac1",
+      "size": 168761
     },
     "includes/Firewall/Core/FastLocalStore.php": {
       "sha256": "608eaf495f175b44403fd4c81397e5451f80772f38e0dfb0f3430041395add36",
