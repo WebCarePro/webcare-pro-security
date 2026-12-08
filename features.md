@@ -525,6 +525,8 @@ The WebCare Vault Console is a centralized emergency center that brings together
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 Before making major updates or cleaning up malware, you should always back up your database. This feature gives you a 1-click button to create an instant, compressed database backup file (`.sql.gz`). It is stored securely on your server where strangers cannot download it, and you can download a copy to your computer whenever you want.
 
+Backup preflight lists the tables included in the export. By default it includes tables registered with WordPress and WebCare Pro tables. A server owner can add named plugin tables by setting the `WEBCAREPROSCAN_BACKUP_EXTRA_TABLES` array in `wp-config.php`, or explicitly enable exports of all base tables in the database by setting `WEBCAREPROSCAN_BACKUP_ALL_SCHEMA_TABLES` to `true`. For a consistent export across tables, pause writes for the duration of the backup.
+
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **1-Click Compressed Database Vault:** Creates instant on-demand database dumps with automatic `.sql.gz` Gzip compression.
 - **Secure File Storage:** Stored in protected vault directory guarded by `.htaccess` and `index.php` with direct secure browser streaming downloads.

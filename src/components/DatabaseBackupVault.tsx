@@ -63,8 +63,7 @@ interface PreflightInfo {
     scale_tier: 'normal' | 'moderate' | 'large' | 'massive';
     is_large: boolean;
     is_massive: boolean;
-    top_tables: TableBreakdown[];
-    all_tables_count: number;
+    included_tables: TableBreakdown[];
   };
   storage: {
     backup_dir: string;
@@ -789,7 +788,7 @@ export default function DatabaseBackupVault() {
       </div>
 
       {/* 2. TABLE BREAKDOWN DRAWER (IF OPEN) */}
-      {showTablesDrawer && preflight?.database.top_tables && (
+      {showTablesDrawer && preflight?.database.included_tables && (
         <div
           className="webcare-db-table-drawer"
           style={{
@@ -800,10 +799,10 @@ export default function DatabaseBackupVault() {
         >
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '14px' }}>
             <h4 className="webcare-db-drawer-title" style={{ margin: 0, fontSize: '15px', display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <Layers size={16} color="#3b82f6" /> Largest Tables Inventory (Pre-Backup Inspection)
+              <Layers size={16} /> Tables included in the backup
             </h4>
             <span className="webcare-db-drawer-count" style={{ fontSize: '12px' }}>
-              Showing top {preflight.database.top_tables.length} of {preflight.database.total_tables} tables
+              {preflight.database.total_tables} tables
             </span>
           </div>
 
@@ -820,14 +819,14 @@ export default function DatabaseBackupVault() {
                 </tr>
               </thead>
               <tbody>
-                {preflight.database.top_tables.map((t) => (
+                {preflight.database.included_tables.map((t) => (
                   <tr key={t.name}>
-                    <td style={{ fontFamily: 'monospace', fontWeight: 600, color: '#1e293b' }}>{t.name}</td>
+                    <td style={{ fontFamily: 'monospace', fontWeight: 600 }}>{t.name}</td>
                     <td>{t.engine}</td>
                     <td>{t.rows.toLocaleString()}</td>
                     <td>{t.data_size_mb} MB</td>
                     <td>{t.index_size_mb} MB</td>
-                    <td style={{ fontWeight: 600, color: t.size_mb > 100 ? '#ea580c' : '#0f172a' }}>{t.size_mb} MB</td>
+                    <td style={{ fontWeight: 600 }}>{t.size_mb} MB</td>
                   </tr>
                 ))}
               </tbody>

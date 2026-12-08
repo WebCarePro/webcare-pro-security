@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Backup;
 
 if (!defined('ABSPATH')) {
@@ -11,6 +13,18 @@ class DatabaseBackup {
     const CRON_STEP_HOOK = 'webcareproscan_backup_step_worker';
 
     private $backup_dir;
+
+    private static function table_is_in_backup_scope(string $table, string $site_prefix, array $site_tables): bool {
+        $approved_tables = defined('WEBCAREPROSCAN_BACKUP_EXTRA_TABLES') ? WEBCAREPROSCAN_BACKUP_EXTRA_TABLES : [];
+        return (defined('WEBCAREPROSCAN_BACKUP_ALL_SCHEMA_TABLES') && WEBCAREPROSCAN_BACKUP_ALL_SCHEMA_TABLES === true)
+            || in_array($table, $site_tables, true)
+            || ($site_prefix !== '' && str_starts_with($table, $site_prefix . 'webcareproscan_'))
+            || (is_array($approved_tables) && in_array($table, $approved_tables, true));
+    }
+
+    private static function quote_identifier(string $identifier): string {
+        return '`' . str_replace('`', '``', $identifier) . '`';
+    }
 
     public static function init() {
         if (class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')) {
@@ -198,7 +212,7 @@ class DatabaseBackup {
             $wpdb->prepare(
                 "SELECT TABLE_NAME, ENGINE, TABLE_ROWS, DATA_LENGTH, INDEX_LENGTH, (DATA_LENGTH + INDEX_LENGTH) AS TOTAL_BYTES 
                  FROM information_schema.TABLES 
-                 WHERE TABLE_SCHEMA = %s 
+                 WHERE TABLE_SCHEMA = %s AND TABLE_TYPE = 'BASE TABLE'
                  ORDER BY TOTAL_BYTES DESC",
                 $db_name
             ),
@@ -208,9 +222,13 @@ class DatabaseBackup {
         $total_size_bytes = 0;
         $total_rows = 0;
         $tables_breakdown = [];
+        $site_tables = array_values($wpdb->tables());
 
         if (is_array($tables_raw)) {
             foreach ($tables_raw as $t) {
+                if (!self::table_is_in_backup_scope((string) $t['TABLE_NAME'], (string) $wpdb->prefix, $site_tables)) {
+                    continue;
+                }
                 $size = (int) ($t['TOTAL_BYTES'] ?? 0);
                 $rows = (int) ($t['TABLE_ROWS'] ?? 0);
                 $total_size_bytes += $size;
@@ -299,8 +317,7 @@ class DatabaseBackup {
                 'scale_tier'         => $scale_tier,
                 'is_large'           => $scale_tier === 'large' || $scale_tier === 'massive',
                 'is_massive'         => $scale_tier === 'massive',
-                'top_tables'         => array_slice($tables_breakdown, 0, 15),
-                'all_tables_count'   => $total_tables,
+                'included_tables'    => $tables_breakdown,
             ],
             'storage' => [
                 'backup_dir'          => $this->backup_dir,
@@ -375,15 +392,12 @@ class DatabaseBackup {
         $batch_size = isset($options['batch_size']) ? max(100, min(2500, (int) $options['batch_size'])) : 1000;
 
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $all_tables = $wpdb->get_col("SHOW TABLES");
-        $include_all_schema = !empty($options['include_all_schema_tables']);
+        $all_tables = $wpdb->get_col("SHOW FULL TABLES WHERE Table_type = 'BASE TABLE'");
         $site_prefix = (string) ($wpdb->prefix ?? '');
-        if (!$include_all_schema && $site_prefix !== '' && is_array($all_tables)) {
-            // Default to this WordPress site's prefixed tables so multi-site shared DBs never leak sibling sites (R4)
-            $tables = array_values(array_filter($all_tables, static fn($t) => is_string($t) && str_starts_with($t, $site_prefix)));
-        } else {
-            $tables = is_array($all_tables) ? $all_tables : [];
-        }
+        $site_tables = array_values($wpdb->tables());
+        $tables = array_values(array_filter((array) $all_tables, static fn($table) =>
+            is_string($table) && self::table_is_in_backup_scope($table, $site_prefix, $site_tables)
+        ));
         if (empty($tables)) {
             return [
                 'success' => false,
@@ -405,7 +419,12 @@ class DatabaseBackup {
         foreach ($tables as $t) {
             $pk_col = null;
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $keys = $wpdb->get_results("SHOW KEYS FROM `{$t}` WHERE Key_name = 'PRIMARY'", ARRAY_A);
+            $keys = $wpdb->get_results($wpdb->prepare("SHOW KEYS FROM %i WHERE Key_name = 'PRIMARY'", $t), ARRAY_A);
+            if ($wpdb->last_error !== '' || !is_array($keys)) {
+                return ['success' => false, 'message' => 'Unable to inspect the primary key of a backup table.', 'error' => 'table_key_metadata_failed'];
+            }
+            usort($keys, static fn(array $a, array $b): int => (int) $a['Seq_in_index'] <=> (int) $b['Seq_in_index']);
+            $primary_columns = array_column($keys, 'Column_name');
             if (!empty($keys) && count($keys) === 1 && !empty($keys[0]['Column_name'])) {
                 // Verify column is numeric
                 $col_name = $keys[0]['Column_name'];
@@ -416,14 +435,30 @@ class DatabaseBackup {
                 }
             }
 
+            $order_by = array_map(self::quote_identifier(...), $primary_columns);
+            if ($order_by === []) {
+                // Binary ordering distinguishes distinct values even under case-insensitive collations.
+                // Exact duplicate rows are interchangeable in an unchanged table.
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $columns = $wpdb->get_col($wpdb->prepare('SHOW FULL COLUMNS FROM %i', $t));
+                if ($wpdb->last_error !== '' || empty($columns)) {
+                    return ['success' => false, 'message' => 'Unable to inspect the columns of a backup table.', 'error' => 'table_column_metadata_failed'];
+                }
+                $order_by = array_map(static fn(string $column): string => 'CAST(' . self::quote_identifier($column) . ' AS BINARY)', $columns);
+            }
+
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-            $count = (int) $wpdb->get_var("SELECT COUNT(*) FROM `{$t}`");
+            $count = (int) $wpdb->get_var($wpdb->prepare('SELECT COUNT(*) FROM %i', $t));
+            if ($wpdb->last_error !== '') {
+                return ['success' => false, 'message' => 'Unable to count the rows of a backup table.', 'error' => 'table_count_failed'];
+            }
             $total_est_rows += $count;
 
             $table_metadata[] = [
                 'name'        => $t,
                 'total_rows'  => $count,
                 'pk_column'   => $pk_col,
+                'order_by'    => implode(', ', $order_by),
             ];
         }
 
@@ -488,7 +523,7 @@ class DatabaseBackup {
             'current_table_index'   => 0,
             'current_table_name'    => $table_metadata[0]['name'] ?? '',
             'current_row_offset'    => 0,
-            'last_primary_id'       => 0,
+            'last_primary_id'       => null,
             'table_rows_processed'  => 0,
             'total_rows_processed'  => 0,
             'total_estimated_rows'  => max(1, $total_est_rows),
@@ -656,16 +691,17 @@ class DatabaseBackup {
                 $t_idx = $state['current_table_index'];
                 $table_meta = $tables[$t_idx];
                 $table_name = $table_meta['name'];
+                $quoted_table = self::quote_identifier($table_name);
                 $state['current_table_name'] = $table_name;
                 $pk_col = $table_meta['pk_column'];
 
                 // 1. If starting this table: write DROP TABLE IF EXISTS and CREATE TABLE schema
-                if ($state['current_row_offset'] === 0 && ($state['last_primary_id'] === null || $state['last_primary_id'] === 0 && (int) ($state['table_rows_processed'] ?? 0) === 0)) {
+                if ($state['current_row_offset'] === 0) {
                     $write_fn("-- --------------------------------------------------------\n");
                     $write_fn("-- Structure for table `{$table_name}`\n");
-                    $write_fn("DROP TABLE IF EXISTS `{$table_name}`;\n");
+                    $write_fn("DROP TABLE IF EXISTS {$quoted_table};\n");
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
-                    $create_res = $wpdb->get_row("SHOW CREATE TABLE `{$table_name}`", ARRAY_A);
+                    $create_res = $wpdb->get_row($wpdb->prepare('SHOW CREATE TABLE %i', $table_name), ARRAY_A);
                     if ($wpdb->last_error !== '' || empty($create_res['Create Table'])) {
                         throw new \RuntimeException('Unable to read the table definition during backup.');
                     }
@@ -674,18 +710,20 @@ class DatabaseBackup {
                 }
 
                 // 2. Fetch rows in chunks (unset cursor on first page preserves valid 0 and negative integer PKs) (R4)
+                $order_by = $table_meta['order_by'];
                 if ($pk_col) {
-                    if ($state['last_primary_id'] === null || ((int) ($state['table_rows_processed'] ?? 0) === 0 && $state['last_primary_id'] === 0)) {
-                        $raw_query = "SELECT * FROM `{$table_name}` ORDER BY `{$pk_col}` ASC LIMIT %d";
+                    if ($state['last_primary_id'] === null) {
+                        $raw_query = "SELECT * FROM {$quoted_table} ORDER BY {$order_by} LIMIT %d";
                         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
                         $query = $wpdb->prepare($raw_query, $batch_size);
                     } else {
-                        $raw_query = "SELECT * FROM `{$table_name}` WHERE `{$pk_col}` > %d ORDER BY `{$pk_col}` ASC LIMIT %d";
+                        // Keep the full integer range, including unsigned BIGINT values above PHP_INT_MAX.
+                        $raw_query = "SELECT * FROM {$quoted_table} WHERE {$order_by} > CAST(%s AS DECIMAL(65,0)) ORDER BY {$order_by} LIMIT %d";
                         // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
                         $query = $wpdb->prepare($raw_query, $state['last_primary_id'], $batch_size);
                     }
                 } else {
-                    $raw_query = "SELECT * FROM `{$table_name}` LIMIT %d OFFSET %d";
+                    $raw_query = "SELECT * FROM {$quoted_table} ORDER BY {$order_by} LIMIT %d OFFSET %d";
                     // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
                     $query = $wpdb->prepare($raw_query, $batch_size, $state['current_row_offset']);
                 }
@@ -704,7 +742,7 @@ class DatabaseBackup {
                     $sub_batches = array_chunk($rows, 50);
                     foreach ($sub_batches as $chunk) {
                         $first_row = $chunk[0];
-                        $cols = array_map(function ($c) { return "`{$c}`"; }, array_keys($first_row));
+                        $cols = array_map(self::quote_identifier(...), array_keys($first_row));
                         $cols_str = implode(', ', $cols);
 
                         $val_lines = [];
@@ -719,13 +757,14 @@ class DatabaseBackup {
                             }, array_values($row));
                             $val_lines[] = "(" . implode(', ', $vals) . ")";
 
-                            if ($pk_col && isset($row[$pk_col])) {
-                                $state['last_primary_id'] = max($state['last_primary_id'], (int) $row[$pk_col]);
-                            }
                         }
 
-                        $sql = "INSERT INTO `{$table_name}` ({$cols_str}) VALUES \n" . implode(",\n", $val_lines) . ";\n";
+                        $sql = "INSERT INTO {$quoted_table} ({$cols_str}) VALUES \n" . implode(",\n", $val_lines) . ";\n";
                         $write_fn($sql);
+                    }
+
+                    if ($pk_col) {
+                        $state['last_primary_id'] = (string) $rows[$batch_count - 1][$pk_col];
                     }
 
                     $state['current_row_offset'] += $batch_count;
@@ -748,7 +787,7 @@ class DatabaseBackup {
 
                     $state['current_table_index']++;
                     $state['current_row_offset'] = 0;
-                    $state['last_primary_id'] = 0;
+                    $state['last_primary_id'] = null;
                     $state['table_rows_processed'] = 0;
                     $state['tables_completed']++;
 
