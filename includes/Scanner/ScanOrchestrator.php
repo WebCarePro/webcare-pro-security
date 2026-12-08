@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
  *   1. `ScanIndex` (`WCPSCAN3` 64-byte sorted binary baseline with Level-1 `lstat()` fast-skip,
  *      5% rolling anti-timestomp SHA-256 canary, Level-2 content-hash fast-skip, and constant-RAM
  *      external K-way merge queue).
- *   2. `CleanHashFilter` (WordPress.org checksums + Ed25519-signed `clean-ecosystem.bin`).
+ *   2. `CleanHashFilter` (WordPress.org checksums + Ed25519-signed `clean-ecosystem.dat`).
  *   3. Single-pass `ParsedFileContext` -> `FileScanner` / Detectors -> `QuorumScorer`.
  *
  * Author: Mir Alamin (WebCare Pro)

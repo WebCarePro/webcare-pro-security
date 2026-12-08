@@ -19,7 +19,7 @@ if (!defined('ABSPATH')) {
  *
  * 100% local, zero-egress offline CVE semver matcher and anonymous conditional feed client.
  * - Matches installed WordPress Core, plugins, and themes in under 5 ms strictly in local RAM
- *   against Ed25519-verified `advisories-live.bin` (private Vault) or bundled `intelligence/advisories-seed.bin`.
+ *   against Ed25519-verified `advisories-live.json` (private Vault) or bundled `intelligence/advisories-seed.json`.
  * - Optional anonymous feed pull uses `PrivacyGateway::httpRequest(CHANNEL_CVE_BULK_FEED)` with
  *   `If-None-Match` HTTP `304`, transmitting ZERO plugin slugs, site URLs, or identifiers, and
  *   verifying Ed25519 signatures before atomic `0600` persistence.
@@ -28,8 +28,8 @@ if (!defined('ABSPATH')) {
  */
 final class AdvisoryMatcher {
 
-    public const string LIVE_FILENAME     = 'advisories-live.bin';
-    public const string SEED_REL_PATH     = 'intelligence/advisories-seed.bin';
+    public const string LIVE_FILENAME     = 'advisories-live.json';
+    public const string SEED_REL_PATH     = 'intelligence/advisories-seed.json';
     public const string STATE_NAMESPACE   = 'advisory_matcher';
     public const string ETAG_STATE_KEY    = 'http_etag';
     public const int MAX_FEED_BYTES       = 4194304; // 4 MB ceiling

@@ -15,7 +15,7 @@ if (!defined('ABSPATH')) {
  * CleanHashFilter
  *
  * Unified clean-file verifier combining WordPress.org official checksums, KnownVendorManifest,
- * and O(log N) binary search over the Ed25519-signed `intelligence/clean-ecosystem.bin`
+ * and O(log N) binary search over the Ed25519-signed `intelligence/clean-ecosystem.dat`
  * (`WCPECO1\0`) hash filter, while strictly forbidding fast-skips or hash exemptions inside
  * Mandatory Deep-Scan Zones (`wp-config.php`, root `index.php`, `.htaccess`, `.user.ini`,
  * `php.ini`, `/wp-content/mu-plugins/*`, `.suspected`, and executable files in `/uploads/`).
@@ -26,7 +26,7 @@ final class CleanHashFilter {
 
     /**
      * Pinned Ed25519 public key (64 hex chars / 32 bytes) verifying bundled
-     * `intelligence/clean-ecosystem.bin` and `intelligence/quorum-weights.php`.
+     * `intelligence/clean-ecosystem.dat` and `intelligence/quorum-weights.php`.
      * Overridable via `WEBCARE_ECOSYSTEM_PUBKEY` constant or `setTestPublicKeyHex()`.
      */
     public const string DEFAULT_PUBKEY_HEX = 'c78efd053cfdafd5429599a73d170e301b26a4b00b9fc53daffa0e4f8880822b';

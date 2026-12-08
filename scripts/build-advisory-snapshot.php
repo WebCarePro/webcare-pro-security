@@ -6,14 +6,14 @@ declare(strict_types=1);
  * WebCare Pro Security & Firewall (v0.0.1) — Signed Offline Advisory Snapshot Compiler
  *
  * Compiles a compact, canonically sorted CVE + declarative virtual-patch snapshot
- * (`advisories-seed.bin` / `advisories-live.bin`) from curated WordPress advisories,
+ * (`advisories-seed.json` / `advisories-live.json`) from curated WordPress advisories,
  * CISA KEV, and optional local Wordfence/NVD JSON feeds, signs it with an offline
  * Ed25519 key (both embedded envelope for AdvisorySnapshotStore and detached `<out>.sig`
  * 128-hex signature for CleanHashFilter / AdvisoryMatcher), and verifies signatures.
  *
  * Usage:
- *   php scripts/build-advisory-snapshot.php --out=intelligence/advisories-seed.bin --sign-key-file=/opt/wcp-lab/keys/ecosystem-ed25519.secret [--cisa-file=kev.json] [--seed-file=extra.json] [--key-id=wcp-ecosystem-ed25519]
- *   php scripts/build-advisory-snapshot.php --verify --in=intelligence/advisories-seed.bin --pubkey-file=/opt/wcp-lab/keys/ecosystem-ed25519.pub
+ *   php scripts/build-advisory-snapshot.php --out=intelligence/advisories-seed.json --sign-key-file=/opt/wcp-lab/keys/ecosystem-ed25519.secret [--cisa-file=kev.json] [--seed-file=extra.json] [--key-id=wcp-ecosystem-ed25519]
+ *   php scripts/build-advisory-snapshot.php --verify --in=intelligence/advisories-seed.json --pubkey-file=/opt/wcp-lab/keys/ecosystem-ed25519.pub
  *
  * Author: Mir Alamin (WebCare Pro)
  */
@@ -103,7 +103,7 @@ $keyId       = isset($opts['key-id']) && trim((string) $opts['key-id']) !== '' ?
 $noNetwork   = array_key_exists('no-network', $opts);
 
 if ($out === '') {
-    fwrite(STDERR, "Usage: php scripts/build-advisory-snapshot.php --out=<advisories-seed.bin> [--sign-key-file=<secret>] [--cisa-file=<kev.json>] [--seed-file=<extra.json>] [--key-id=<key_id>]\n");
+    fwrite(STDERR, "Usage: php scripts/build-advisory-snapshot.php --out=<advisories-seed.json> [--sign-key-file=<secret>] [--cisa-file=<kev.json>] [--seed-file=<extra.json>] [--key-id=<key_id>]\n");
     exit(1);
 }
 

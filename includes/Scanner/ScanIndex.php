@@ -97,7 +97,7 @@ final class ScanIndex {
     }
 
     /**
-     * Compute unsigned 32-bit engine epoch reflecting rule version + clean-ecosystem.bin + quorum-weights.php digests.
+     * Compute unsigned 32-bit engine epoch reflecting rule version + clean-ecosystem.dat + quorum-weights.php digests.
      */
     public static function computeEngineEpoch(): int {
         $parts = [

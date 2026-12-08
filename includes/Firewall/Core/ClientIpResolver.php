@@ -573,7 +573,7 @@ class ClientIpResolver {
      * @return bool True if CIDRs were refreshed, false otherwise.
      */
     public static function refresh_cloudflare_cidrs(): bool {
-        // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
+        // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoints, not offloaded frontend assets.
         $v4_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
             \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE,
             'https://www.cloudflare.com/ips-v4',
@@ -582,12 +582,12 @@ class ClientIpResolver {
         if (is_wp_error($v4_res)) {
             return false;
         }
-        // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
         $v6_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
             \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE,
             'https://www.cloudflare.com/ips-v6',
             ['method' => 'GET', 'timeout' => 5]
         );
+        // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
 
         if (is_wp_error($v4_res) || is_wp_error($v6_res)) {
             return false;

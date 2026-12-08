@@ -62,7 +62,7 @@ final class CleanEcosystemFilter {
         if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
             $vault_dir = rtrim(str_replace('\\', '/', \WebCareProScanner\Vault\VaultLocator::getIntelligenceDir()), '/');
             if ($vault_dir !== '') {
-                $vault_eco = $vault_dir . '/clean-ecosystem.bin';
+                $vault_eco = $vault_dir . '/clean-ecosystem.dat';
                 if (is_file($vault_eco) && is_readable($vault_eco)) {
                     return $vault_eco;
                 }
@@ -72,7 +72,7 @@ final class CleanEcosystemFilter {
         if (class_exists(PrivacyGate::class)) {
             $root = PrivacyGate::resolve_storage_root();
             if ($root !== '') {
-                $vault_index = rtrim(str_replace('\\', '/', $root), '/') . '/intelligence/clean-ecosystem.bin';
+                $vault_index = rtrim(str_replace('\\', '/', $root), '/') . '/intelligence/clean-ecosystem.dat';
                 if (is_file($vault_index) && is_readable($vault_index)) {
                     return $vault_index;
                 }
@@ -81,10 +81,9 @@ final class CleanEcosystemFilter {
 
         if (defined('WEBCAREPROSCAN_PATH')) {
             $plugin_base = rtrim(str_replace('\\', '/', (string) WEBCAREPROSCAN_PATH), '/');
-            foreach ([$plugin_base . '/intelligence/clean-ecosystem.bin', $plugin_base . '/includes/Integrity/clean-ecosystem.bin'] as $bundled) {
-                if (is_file($bundled) && is_readable($bundled)) {
-                    return $bundled;
-                }
+            $bundled = $plugin_base . '/intelligence/clean-ecosystem.dat';
+            if (is_file($bundled) && is_readable($bundled)) {
+                return $bundled;
             }
         }
 

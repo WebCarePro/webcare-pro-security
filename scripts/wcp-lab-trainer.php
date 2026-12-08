@@ -8,7 +8,7 @@ declare(strict_types=1);
  * Offline CLI tool executed on the Ubuntu lab VM (12 vCPUs) to:
  *   1. Generate an offline Ed25519 signing keypair (`keygen`, private key kept outside webroot & Git).
  *   2. Build family-grouped 70/30 calibration/validation splits across all 6,055 packages.
- *   3. Parallel-stream dual SHA-256 hashes across 12 workers using `/dev/shm` into `clean-ecosystem.bin` (`WCPECO1\0`).
+ *   3. Parallel-stream dual SHA-256 hashes across 12 workers using `/dev/shm` into `clean-ecosystem.dat` (`WCPECO1\0`).
  *   4. Fit sign-clamped 18-axis asymmetric-penalty (25x FP penalty) Adam logistic weights into `quorum-weights.php`.
  *   5. Sign both artifacts with detached Ed25519 `.sig` files and verify them cryptographically (`verify`).
  *
@@ -60,7 +60,7 @@ switch ($subcmd) {
         fwrite(STDERR, "Usage:\n"
             . "  php scripts/wcp-lab-trainer.php keygen --out-dir=/opt/wcp-lab/keys [--force]\n"
             . "  php scripts/wcp-lab-trainer.php all --corpus=/opt/wcp-lab/corpus [--extra-corpus=/opt/wcp-lab/corpus-premium-gpl] --positives=/opt/wcp-lab/benchmark/fixtures/positive --work-dir=/opt/wcp-lab/out --sign-key-file=/opt/wcp-lab/keys/ecosystem-ed25519.secret --workers=12\n"
-            . "  php scripts/wcp-lab-trainer.php verify --eco-bin=/opt/wcp-lab/out/clean-ecosystem.bin [--weights=/opt/wcp-lab/out/quorum-weights.php] --pubkey-file=/opt/wcp-lab/keys/ecosystem-ed25519.pub\n");
+            . "  php scripts/wcp-lab-trainer.php verify --eco-bin=/opt/wcp-lab/out/clean-ecosystem.dat [--weights=/opt/wcp-lab/out/quorum-weights.php] --pubkey-file=/opt/wcp-lab/keys/ecosystem-ed25519.pub\n");
         exit(2);
 }
 
@@ -810,7 +810,7 @@ function cmdAll(array $opts): int {
     }
     unset($tier2Singles, $acceptedMulti);
 
-    $ecoBinPath = $workDir . '/clean-ecosystem.bin';
+    $ecoBinPath = $workDir . '/clean-ecosystem.dat';
     $ecoMeta    = writeSignedEcosystemBin($accepted, $ecoBinPath, $secretHex);
 
     // 4. Calibrate 18-feature asymmetric-penalty QuorumScorer weights and sign
@@ -885,7 +885,7 @@ function cmdVerify(array $opts): int {
     }
     $pubBin = (string) hex2bin($pubHex);
 
-    // Verify clean-ecosystem.bin
+    // Verify clean-ecosystem.dat
     $ecoSigPath = $ecoBin . '.sig';
     if (!is_file($ecoSigPath)) {
         fwrite(STDERR, "Missing signature file: {$ecoSigPath}\n");
@@ -920,7 +920,7 @@ function cmdVerify(array $opts): int {
         $prev = $rec;
     }
 
-    fwrite(STDOUT, sprintf("VERIFIED clean-ecosystem.bin: %d hashes (%d bytes) Ed25519=OK\n", $count, strlen($ecoRaw)));
+    fwrite(STDOUT, sprintf("VERIFIED clean-ecosystem.dat: %d hashes (%d bytes) Ed25519=OK\n", $count, strlen($ecoRaw)));
 
     if ($weightsPath !== '' && is_file($weightsPath)) {
         $wSigPath = $weightsPath . '.sig';

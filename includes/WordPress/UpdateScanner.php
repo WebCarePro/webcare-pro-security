@@ -832,8 +832,8 @@ class UpdateScanner {
     }
 
     /**
-     * Merge offline Ed25519-verified advisories from bundled `intelligence/advisories-seed.bin`
-     * (and Vault `advisories-live.bin`) via AdvisoryMatcher with zero outbound network calls.
+     * Merge offline Ed25519-verified advisories from bundled `intelligence/advisories-seed.json`
+     * (and Vault `advisories-live.json`) via AdvisoryMatcher with zero outbound network calls.
      */
     private static function merge_signed_advisory_matcher_cves(array &$cves, string $componentType, string $slug, string $installedVersion): void {
         if ($slug === '' || $installedVersion === '' || !class_exists(\WebCareProScanner\Scanner\AdvisoryMatcher::class)) {

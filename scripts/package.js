@@ -358,6 +358,7 @@ const forbiddenPatterns = [
   /\/\.agents\//i,
   /composer\.json/i,
   /package\.json/i,
+  /\.(?:a|bin|bpk|deploy|dist|distz|dmg|dms|dump|elc|exe|iso|lha|lrf|lzh|o|obj|phar|pkg|sh|so|zip|gz|tgz|rar|tar|7z)$/i,
 ];
 
 for (const entry of verifyZip.getEntries()) {
