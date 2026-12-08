@@ -96,6 +96,7 @@ class CloudflareSlotOptimizer {
                 'version'      => '',
                 'last_updated' => '',
                 'ruleset_id'   => '',
+                'missing_entrypoint' => true,
                 'error'        => '',
             ];
         }
@@ -134,49 +135,24 @@ class CloudflareSlotOptimizer {
      * @param array<string>|null $managed_rule_ids Persisted IDs of WebCare managed rules
      * @return int Number of available slots for WebCare (0 to 4)
      */
-    public function calculate_webcare_slot_budget(array $existing_rules, ?array $managed_rule_ids = null): int {
-        $raw_managed_ids = $managed_rule_ids;
-        if ($raw_managed_ids === null) {
-            $stored = get_option(self::OPTION_MANAGED_RULE_IDS, []);
-            $raw_managed_ids = is_array($stored) ? $stored : [];
-        }
-        $stored_visual = get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
-        $raw_visual_ids = is_array($stored_visual) ? $stored_visual : [];
+    public function calculate_webcare_slot_budget(array $existing_rules, ?array $managed_rule_ids = null, string $zone_id = ''): int {
+        $owned = $this->get_owned_compound_rules($existing_rules, $zone_id, $managed_rule_ids);
+        return min(self::MAX_WEBCARE_SLOTS, max(0, 4 - (count($existing_rules) - count($owned))));
+    }
 
-        $live_ids = array_values(array_filter(array_map(static fn($r) => (string) ($r['id'] ?? ''), $existing_rules)));
-        $active_managed_ids = array_values(array_intersect($raw_managed_ids, $live_ids));
-        $active_visual_ids  = array_values(array_intersect($raw_visual_ids, $live_ids));
-        $allow_casual_desc  = empty($raw_managed_ids);
-
-        $non_webcare_rules = [];
-
-        foreach ($existing_rules as $rule) {
-            $rule_id = (string) ($rule['id'] ?? '');
-            $desc = (string) ($rule['description'] ?? '');
-
-            $is_owned_visual = $this->is_visual_custom_rule_entry($rule_id, $desc, $active_visual_ids);
-            $is_owned_webcare = $this->is_webcare_rule_entry(
-                $rule_id,
-                $desc,
-                $active_managed_ids,
-                $active_visual_ids,
-                $allow_casual_desc
-            );
-
-            // Visual custom rules still occupy phase slots (they count against the 4-slot budget);
-            // only pure WebCare compound rules ($is_owned_webcare && !$is_owned_visual) are replaced.
-            if ($is_owned_visual || !$is_owned_webcare) {
-                $dedup_key = !empty($rule_id) ? $rule_id : $desc;
-                $non_webcare_rules[$dedup_key] = true;
+    public function get_owned_compound_rules(array $rules, string $zone_id, ?array $managed_ids = null): array {
+        $managed_ids ??= (array) get_option(self::OPTION_MANAGED_RULE_IDS, []);
+        $visual_ids = (array) get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
+        $prefix = $zone_id === '' ? null : $this->managed_ref_prefix($zone_id, false);
+        $owned = [];
+        foreach ($rules as $rule) {
+            $id = (string) ($rule['id'] ?? '');
+            if ($id !== '' && !in_array($id, $visual_ids, true)
+                && (in_array($id, $managed_ids, true) || ($prefix !== null && $this->managed_ref_slot($rule, $prefix) !== null))) {
+                $owned[$id] = $rule;
             }
         }
-
-        $all_non_webcare_phase_rules = array_keys($non_webcare_rules);
-
-        return (int) min(
-            self::MAX_WEBCARE_SLOTS,
-            max(0, 5 - 1 - count($all_non_webcare_phase_rules))
-        );
+        return $owned;
     }
 
     /**
@@ -658,63 +634,33 @@ class CloudflareSlotOptimizer {
         }
 
         $existing_rules = $fetch['rules'];
-        $managed_ids    = get_option(self::OPTION_MANAGED_RULE_IDS, []);
-        $managed_ids    = is_array($managed_ids) ? $managed_ids : [];
-        $visual_ids     = get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
-        $visual_ids     = is_array($visual_ids) ? $visual_ids : [];
+        $ref_prefix = $this->managed_ref_prefix($zone_id);
+        if ($ref_prefix === null) {
+            return ['success' => false, 'message' => __('Unable to establish ownership for Cloudflare rule synchronization.', 'webcare-pro-security')];
+        }
 
-        // Intersect stored IDs against live Cloudflare rule IDs so stale IDs from
-        // earlier syncs, DB restores, or ruleset updates never lock out self-healing.
-        $live_ids           = array_values(array_filter(array_map(static fn($r) => (string) ($r['id'] ?? ''), $existing_rules)));
-        $active_managed_ids = array_values(array_intersect($managed_ids, $live_ids));
-        $active_visual_ids  = array_values(array_intersect($visual_ids, $live_ids));
-        $allow_casual_desc  = empty($managed_ids);
-
-        $visual_rules   = [];
-        $user_rules     = [];
-        $stale_webcare  = [];
-
+        $owned = $this->get_owned_compound_rules($existing_rules, $zone_id);
+        $foreign = [];
         foreach ($existing_rules as $rule) {
-            $rule_id = (string) ($rule['id'] ?? '');
-            $desc    = (string) ($rule['description'] ?? '');
-
-            if ($this->is_visual_custom_rule_entry($rule_id, $desc, $active_visual_ids)) {
-                $visual_rules[] = $rule;
-            } elseif ($this->is_webcare_rule_entry($rule_id, $desc, $active_managed_ids, $active_visual_ids, $allow_casual_desc)) {
-                $stale_webcare[] = $rule;
-            } else {
-                $user_rules[] = $rule;
+            $id = (string) ($rule['id'] ?? '');
+            if ($id === '' || !preg_match('/^[a-zA-Z0-9_-]+$/D', $id)) {
+                return ['success' => false, 'message' => __('The Cloudflare ruleset contained a rule without a valid ID.', 'webcare-pro-security')];
+            }
+            if (!isset($owned[$id])) {
+                $foreign[] = $rule;
             }
         }
 
-        // 2. Calculate slot budget reserving 1 slot for owner across the phase (Finding 1.1)
-        // WebCare claims at most min(4, max(0, 5 - 1 - non_webcare_rules))
-        $slot_budget = (int) min(
-            self::MAX_WEBCARE_SLOTS,
-            max(0, 5 - 1 - count($user_rules) - count($visual_rules))
-        );
+        $slot_budget = min(self::MAX_WEBCARE_SLOTS, max(0, 4 - count($foreign)));
         if ($slot_budget === 0) {
-            // If stale WebCare rules exist in the ruleset, deploy a cleaned ruleset containing
-            // only non-WebCare rules to free the owner's reserved slot rather than leaving stale rules behind
-            if (!empty($stale_webcare)) {
-                $cleaned_rules = array_merge($user_rules, $visual_rules);
-                CloudflareService::request(
-                    "zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
-                    'PUT',
-                    ['rules' => $cleaned_rules]
-                );
-                delete_option(self::OPTION_MANAGED_RULE_IDS);
-                if (empty($visual_rules)) {
-                    delete_option(self::OPTION_VISUAL_MANAGED_RULE_IDS);
-                }
-            }
-
+            $applied = $this->apply_owned_rules($zone_id, $fetch, $owned, $foreign, [], $ref_prefix);
+            $this->record_unapplied_sync($applied['success'] ? 'no_available_slots' : 'reconciliation_required');
             return [
-                'success'            => false,
-                'message'            => __('All available Cloudflare Free Plan custom rules are occupied by Visual or user-defined rules. 1 slot is guaranteed reserved for the site owner.', 'webcare-pro-security'),
-                'user_rules'         => count($user_rules),
-                'visual_rules'       => count($visual_rules),
-                'slot_budget'        => 0,
+                'success' => false,
+                'message' => $applied['success']
+                    ? __('The current ruleset has no slots available for WebCare Pro rules.', 'webcare-pro-security')
+                    : $applied['message'],
+                'slot_budget' => 0,
                 'included_patch_ids' => [],
             ];
         }
@@ -760,227 +706,225 @@ class CloudflareSlotOptimizer {
             }
         }
 
-        // Preserve existing Cloudflare rule IDs when updating matched WebCare Rule 1..4 slots
-        if (!empty($stale_webcare)) {
-            $stale_ids_by_slot = [];
-            foreach ($stale_webcare as $existing_wc) {
-                $ex_id   = (string) ($existing_wc['id'] ?? '');
-                $ex_desc = (string) ($existing_wc['description'] ?? '');
-                if ($ex_id !== '' && preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+([1-4]):/i', trim($ex_desc), $sm)) {
-                    $stale_ids_by_slot[(int) $sm[1]] = $ex_id;
-                }
-            }
-            foreach ($webcare_rules as &$wc_rule) {
-                $wc_desc = (string) ($wc_rule['description'] ?? '');
-                if (preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+([1-4]):/i', trim($wc_desc), $sm)) {
-                    $slot_num = (int) $sm[1];
-                    if (isset($stale_ids_by_slot[$slot_num])) {
-                        $wc_rule['id'] = $stale_ids_by_slot[$slot_num];
-                    }
-                }
-            }
-            unset($wc_rule);
+        $applied = $this->apply_owned_rules($zone_id, $fetch, $owned, $foreign, $webcare_rules, $ref_prefix);
+        if (!$applied['success']) {
+            $this->record_unapplied_sync('reconciliation_required');
+            return $applied + ['included_patch_ids' => [], 'omitted_clauses' => $omitted_clause_ids];
         }
 
-        // 5b. Concurrent drift detection: if the ruleset reported a version on initial read,
-        // re-verify immediately before PUT so another administrator's concurrent edit is never overwritten.
-        $initial_version = (string) ($fetch['version'] ?? '');
-        $expected_user_fp = $this->compute_rules_fingerprint($user_rules);
-        if ($initial_version !== '') {
-            $recheck = $this->get_zone_rules_safe($zone_id);
-            if (empty($recheck['ok'])) {
-                return [
-                    'success'            => false,
-                    'drift_detected'     => false,
-                    'message'            => __('Aborted Cloudflare ruleset sync: pre-commit ruleset verification failed. Customer rules were left untouched.', 'webcare-pro-security'),
-                    'included_patch_ids' => [],
-                    'omitted_clauses'    => $omitted_clause_ids,
-                ];
-            }
+        $reserved_owner_slots = max(0, 5 - count($applied['rules']));
+        update_option('webcareproscan_caf_last_cf_slot_sync', [
+            'timestamp' => time(),
+            'slot_budget' => $slot_budget,
+            'webcare_rules' => count($webcare_rules),
+            'user_rules' => count($foreign),
+            'total_rules' => count($applied['rules']),
+            'reserved_owner_slots' => $reserved_owner_slots,
+            'origin_survival' => $origin_survival_active,
+            'ruleset_version' => $applied['version'],
+            'user_rules_fingerprint' => $this->compute_rules_fingerprint($foreign),
+            'confirmed_state' => 'applied',
+            'confirmed_at' => time(),
+            'omitted_clauses' => $omitted_clause_ids,
+        ], false);
 
-            $recheck_version = (string) ($recheck['version'] ?? '');
-            $recheck_user_rules = [];
-            foreach ($recheck['rules'] as $rr) {
-                $rr_id   = (string) ($rr['id'] ?? '');
-                $rr_desc = (string) ($rr['description'] ?? '');
-                if (
-                    !$this->is_visual_custom_rule_entry($rr_id, $rr_desc, $active_visual_ids)
-                    && !$this->is_webcare_rule_entry($rr_id, $rr_desc, $active_managed_ids, $active_visual_ids, $allow_casual_desc)
-                ) {
-                    $recheck_user_rules[] = $rr;
-                }
-            }
-            $recheck_user_fp = $this->compute_rules_fingerprint($recheck_user_rules);
-
-            if (
-                ($recheck_version !== '' && $recheck_version !== $initial_version)
-                || $recheck_user_fp !== $expected_user_fp
-            ) {
-                return [
-                    'success'            => false,
-                    'drift_detected'     => true,
-                    'message'            => __('Aborted Cloudflare ruleset sync: concurrent ruleset modification detected. Re-run sync to merge safely without overwriting external changes.', 'webcare-pro-security'),
-                    'included_patch_ids' => [],
-                    'omitted_clauses'    => $omitted_clause_ids,
-                ];
-            }
-        }
-
-        // 6. Merge rules with strict Cloudflare `skip` semantics and owner precedence (Finding 1.2):
-        // True Owner Rule Precedence:
-        // 1. Owner custom rules ($user_rules evaluate FIRST so visual skip never skips owner rules)
-        // 2. Visual `skip` rules (scoped strictly to `current` ruleset)
-        // 3. WebCare managed compound rules (capped at $slot_budget)
-        // 4. Visual `block` rules
-        $visual_skip_rules  = [];
-        $visual_block_rules = [];
-
-        foreach ($visual_rules as $vr) {
-            $action = (string) ($vr['action'] ?? '');
-            if ($action === 'skip' || $action === 'allow') {
-                // Ensure skip action is used instead of allow, and strictly scoped to current ruleset
-                $vr['action'] = 'skip';
-                $vr['action_parameters'] = [
-                    'ruleset' => 'current',
-                ];
-                $visual_skip_rules[] = $vr;
-            } else {
-                $visual_block_rules[] = $vr;
-            }
-        }
-
-        $final_rules = array_merge(
-            $user_rules,
-            $visual_skip_rules,
-            $webcare_rules,
-            $visual_block_rules
-        );
-
-        $payload = [
-            'rules' => $final_rules,
-        ];
-
-        $res = CloudflareService::request(
-            "zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
-            'PUT',
-            $payload
-        );
-
-        if (!empty($res['success'])) {
-            $reserved_owner_slots = max(0, 5 - count($final_rules));
-
-            // Persist managed rule IDs from Cloudflare response (Finding 1.3)
-            $returned_rules = (!empty($res['result']['rules']) && is_array($res['result']['rules']))
-                ? $res['result']['rules']
-                : [];
-            $new_managed_ids = [];
-            $new_visual_ids  = [];
-            foreach ($returned_rules as $ret_r) {
-                $r_desc = (string) ($ret_r['description'] ?? '');
-                $r_id   = (string) ($ret_r['id'] ?? '');
-                if (!empty($r_id)) {
-                    if ($this->is_visual_custom_rule($r_desc)) {
-                        $new_visual_ids[] = $r_id;
-                    } elseif ($this->is_webcare_rule($r_desc)) {
-                        $new_managed_ids[] = $r_id;
-                    }
-                }
-            }
-            if (!empty($new_managed_ids)) {
-                update_option(self::OPTION_MANAGED_RULE_IDS, $new_managed_ids, false);
-            } else {
-                delete_option(self::OPTION_MANAGED_RULE_IDS);
-            }
-            if (!empty($new_visual_ids)) {
-                update_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, $new_visual_ids, false);
-            } else {
-                delete_option(self::OPTION_VISUAL_MANAGED_RULE_IDS);
-            }
-
-            $returned_version = (string) ($res['result']['version'] ?? '');
-            $readback_verified = true;
-            if (!empty($user_rules) && !empty($returned_rules)) {
-                $returned_user_rules = [];
-                foreach ($returned_rules as $ret_r) {
-                    $r_desc = (string) ($ret_r['description'] ?? '');
-                    if (!$this->is_visual_custom_rule($r_desc) && !$this->is_webcare_rule($r_desc)) {
-                        $returned_user_rules[] = $ret_r;
-                    }
-                }
-                if (count($returned_user_rules) !== count($user_rules)) {
-                    $readback_verified = false;
-                } else {
-                    foreach ($user_rules as $idx => $orig_u) {
-                        $ret_u = $returned_user_rules[$idx] ?? [];
-                        if (
-                            (string) ($orig_u['description'] ?? '') !== (string) ($ret_u['description'] ?? '')
-                            || (string) ($orig_u['action'] ?? '') !== (string) ($ret_u['action'] ?? '')
-                            || (string) ($orig_u['expression'] ?? '') !== (string) ($ret_u['expression'] ?? '')
-                        ) {
-                            $readback_verified = false;
-                            break;
-                        }
-                    }
-                }
-            }
-
-            update_option('webcareproscan_caf_last_cf_slot_sync', [
-                'timestamp'             => time(),
-                'slot_budget'           => $slot_budget,
-                'webcare_rules'         => count($webcare_rules),
-                'user_rules'            => count($user_rules),
-                'total_rules'           => count($final_rules),
-                'reserved_owner_slots'  => $reserved_owner_slots,
-                'origin_survival'       => $origin_survival_active,
-                'ruleset_version'       => $returned_version,
-                'user_rules_fingerprint' => $expected_user_fp,
-                'confirmed_state'       => $readback_verified ? 'applied' : 'readback_mismatch',
-                'confirmed_at'          => time(),
-                'omitted_clauses'       => $omitted_clause_ids,
-            ], false);
-
-            // Synchronize deployed edge rules cache for the Cloudflare settings tab
-            $deployed_cache = [];
-            foreach ($webcare_rules as $idx => $r) {
-                $keys = ['compound_perimeter', 'compound_stackguard', 'compound_login_bot', 'compound_sqli_lfi'];
-                $k = $keys[$idx] ?? ('rule_' . ($idx + 1));
-                $deployed_cache[$k] = [
-                    'id'          => $r['description'],
-                    'enabled'     => true,
-                    'action'      => $r['action'],
-                    'description' => $r['description'],
-                    'last_synced' => current_time('mysql'),
-                ];
-            }
-            update_option(CloudflareService::DEPLOYED_RULES_OPTION, $deployed_cache, false);
-
-            return [
-                'success'     => true,
-                'message'     => sprintf(
-                    /* translators: %1$d: WebCare Rule count, %2$d: preserved user rule count, %3$d: free owner slots reserved */
-                    __('Successfully synchronized %1$d WebCare Master Compound Rules to Cloudflare Edge (%2$d user rule(s) preserved, %3$d slot(s) guaranteed free for site owner).', 'webcare-pro-security'),
-                    count($webcare_rules),
-                    count($user_rules),
-                    $reserved_owner_slots
-                ),
-                'slot_budget'          => $slot_budget,
-                'webcare_rules'        => $webcare_rules,
-                'user_rules'           => $user_rules,
-                'reserved_owner_slots' => $reserved_owner_slots,
-                'included_patch_ids'   => $included_patch_ids,
-                'omitted_clauses'      => $omitted_clause_ids,
-                'readback_verified'    => $readback_verified,
-                'ruleset_version'      => $returned_version,
+        $deployed_cache = [];
+        $keys = ['compound_perimeter', 'compound_stackguard', 'compound_login_bot', 'compound_sqli_lfi'];
+        foreach ($applied['managed'] as $index => $rule) {
+            $deployed_cache[$keys[$index]] = [
+                'id' => $rule['id'],
+                'enabled' => (bool) $rule['enabled'],
+                'action' => $rule['action'],
+                'description' => $rule['description'],
+                'last_synced' => current_time('mysql'),
             ];
         }
+        update_option(CloudflareService::DEPLOYED_RULES_OPTION, $deployed_cache, false);
 
-        $error_msg = !empty($res['errors'][0]['message']) ? $res['errors'][0]['message'] : __('Cloudflare API ruleset update rejected.', 'webcare-pro-security');
         return [
-            'success'            => false,
-            'message'            => $error_msg,
-            'errors'             => $res['errors'] ?? [],
-            'included_patch_ids' => [],
+            'success' => true,
+            'message' => __('Verified the WebCare Pro rules in the Cloudflare ruleset.', 'webcare-pro-security'),
+            'slot_budget' => $slot_budget,
+            'webcare_rules' => $applied['managed'],
+            'user_rules' => $foreign,
+            'reserved_owner_slots' => $reserved_owner_slots,
+            'included_patch_ids' => $included_patch_ids,
+            'omitted_clauses' => $omitted_clause_ids,
+            'readback_verified' => true,
+            'ruleset_version' => $applied['version'],
         ];
+    }
+
+    private function managed_ref_prefix(string $zone_id, bool $create = true): ?string {
+        $option = 'webcareproscan_cf_rule_owner';
+        $owner = get_option($option, '');
+        if ($owner === '' && $create) {
+            add_option($option, bin2hex(random_bytes(16)), '', false);
+            $owner = get_option($option, '');
+        }
+        if (!is_string($owner) || !preg_match('/^[a-f0-9]{32}$/D', $owner)) {
+            return null;
+        }
+        return 'webcareproscan_' . substr(hash_hmac('sha256', $zone_id, $owner), 0, 24) . '_';
+    }
+
+    private function record_unapplied_sync(string $status): void {
+        $previous = (array) get_option('webcareproscan_caf_last_cf_slot_sync', []);
+        $previous['confirmed_state'] = $status;
+        $previous['timestamp'] = time();
+        unset($previous['confirmed_at']);
+        update_option('webcareproscan_caf_last_cf_slot_sync', $previous, false);
+    }
+
+    private function managed_ref_slot(array $rule, string $prefix): ?int {
+        $ref = (string) ($rule['ref'] ?? '');
+        if (str_starts_with($ref, $prefix) && preg_match('/^[1-4]$/D', substr($ref, strlen($prefix)))) {
+            return (int) substr($ref, -1);
+        }
+        return null;
+    }
+
+    private function apply_owned_rules(string $zone_id, array $initial, array $owned, array $foreign, array $desired, string $prefix): array {
+        $failure = [
+            'success' => false,
+            'message' => __('Cloudflare rule synchronization could not be confirmed. Refresh the rules and retry to reconcile changes.', 'webcare-pro-security'),
+        ];
+        $drift = [
+            'success' => false, 'drift_detected' => true,
+            'message' => __('Cloudflare rules changed during synchronization. Refresh to review the current policy.', 'webcare-pro-security'),
+        ];
+        $live = $this->get_zone_rules_safe($zone_id);
+        if (!$live['ok']) {
+            return $failure;
+        }
+        if ($live['ruleset_id'] !== $initial['ruleset_id'] || $live['version'] !== $initial['version']
+            || $live['rules'] !== $initial['rules']) {
+            return $drift;
+        }
+        $base = 'zones/' . rawurlencode($zone_id) . '/rulesets';
+        $ruleset_id = $live['ruleset_id'];
+        if ($ruleset_id === '' && empty($live['missing_entrypoint'])) {
+            return $failure;
+        }
+        foreach ($desired as $index => &$rule) {
+            $rule['ref'] = $prefix . ($index + 1);
+        }
+        unset($rule);
+        if ($ruleset_id === '' && $desired !== []) {
+            if ($live['rules'] !== []) {
+                return $failure;
+            }
+            $created = CloudflareService::request($base, 'POST', [
+                'name' => 'zone',
+                'kind' => 'zone',
+                'phase' => 'http_request_firewall_custom',
+                'rules' => [],
+            ]);
+            if (empty($created['success']) || empty($created['result']['id'])) {
+                return $failure;
+            }
+            $ruleset_id = (string) $created['result']['id'];
+        }
+
+        $ordered_owned = array_values($owned);
+        $ordered_refs = array_column($desired, 'ref');
+        $without_owned = static fn(array $rules): array => array_values(array_filter($rules, static fn(array $rule): bool =>
+            !isset($owned[(string) ($rule['id'] ?? '')]) && !in_array($rule['ref'] ?? '', $ordered_refs, true)
+        ));
+        $check_mutation = function (array $result) use ($zone_id, $ruleset_id, $without_owned, $foreign, $failure, $drift): ?array {
+            if (empty($result['success'])) {
+                return $failure;
+            }
+            $rules = $result['result']['rules'] ?? null;
+            if (!is_array($rules)) {
+                $readback = $this->get_zone_rules_safe($zone_id);
+                if (!$readback['ok'] || $readback['ruleset_id'] !== $ruleset_id) {
+                    return $failure;
+                }
+                $rules = $readback['rules'];
+            }
+            return $without_owned($rules) === $foreign ? null : $drift;
+        };
+        // A confirmed deployment is already in the intended order and needs no writes.
+        $compatible = $this->managed_rules_match($ordered_owned, $desired)
+            && $live['rules'] === array_merge($foreign, $ordered_owned);
+        if (!$compatible) {
+            $path = $base . '/' . rawurlencode($ruleset_id) . '/rules';
+            $slot_ids = [];
+            foreach ($owned as $id => $rule) {
+                $slot = $this->managed_ref_slot($rule, $prefix);
+                if ($slot === null && preg_match('/^\[WebCare Pro(?: Security)?\]\s+Rule\s+([1-4]):/i', (string) ($rule['description'] ?? ''), $match)) {
+                    $slot = (int) $match[1];
+                }
+                if ($slot !== null && isset($desired[$slot - 1]) && !isset($slot_ids[$slot])) {
+                    $slot_ids[$slot] = $id;
+                    continue;
+                }
+                $error = $check_mutation(CloudflareService::request($path . '/' . rawurlencode((string) $id), 'DELETE'));
+                if ($error !== null) {
+                    return $error;
+                }
+            }
+            foreach ($desired as $index => $rule) {
+                $id = $slot_ids[$index + 1] ?? null;
+                // Move only a managed rule. Appending in slot order preserves the order of every other rule.
+                $result = $id === null
+                    ? CloudflareService::request($path, 'POST', $rule)
+                    : CloudflareService::request($path . '/' . rawurlencode((string) $id), 'PATCH', $rule + ['position' => ['after' => '']]);
+                $error = $check_mutation($result);
+                if ($error !== null) {
+                    return $error;
+                }
+            }
+        }
+
+        $confirmed = $this->get_zone_rules_safe($zone_id);
+        if (!$confirmed['ok'] || $confirmed['ruleset_id'] !== $ruleset_id) {
+            return $failure;
+        }
+        $confirmed_managed = [];
+        $confirmed_foreign = [];
+        foreach ($confirmed['rules'] as $rule) {
+            if (in_array($rule['ref'] ?? '', $ordered_refs, true)) {
+                $confirmed_managed[] = $rule;
+            } else {
+                $confirmed_foreign[] = $rule;
+            }
+        }
+        if (!$this->managed_rules_match($confirmed_managed, $desired)) {
+            return $failure;
+        }
+        $ids = array_column($confirmed_managed, 'id');
+        if (count($ids) !== count($confirmed_managed)) {
+            return $failure;
+        }
+        if ($ids === []) {
+            delete_option(self::OPTION_MANAGED_RULE_IDS);
+            delete_option(CloudflareService::DEPLOYED_RULES_OPTION);
+        } else {
+            update_option(self::OPTION_MANAGED_RULE_IDS, $ids, false);
+        }
+        if ($confirmed_foreign !== $foreign || $confirmed['rules'] !== array_merge($confirmed_foreign, $confirmed_managed)) {
+            return $drift;
+        }
+        return [
+            'success' => true, 'rules' => $confirmed['rules'],
+            'managed' => $confirmed_managed, 'version' => $confirmed['version'],
+        ];
+    }
+
+    private function managed_rules_match(array $live, array $desired): bool {
+        if (count($live) !== count($desired)) {
+            return false;
+        }
+        foreach ($desired as $index => $rule) {
+            foreach ($rule as $field => $value) {
+                if (($live[$index][$field] ?? null) !== $value) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     /**

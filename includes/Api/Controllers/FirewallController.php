@@ -2139,16 +2139,9 @@ final class FirewallController extends AbstractApiController {
 
         if ($configured && $optimizer) {
             $existing_rules = $optimizer->get_zone_rules($zone_id);
-            $slot_budget = $optimizer->calculate_webcare_slot_budget($existing_rules);
-
-            foreach ($existing_rules as $r) {
-                $desc = (string) ($r['description'] ?? '');
-                if ($optimizer->is_webcare_rule($desc)) {
-                    $webcare_rules_count++;
-                } else {
-                    $user_rules_count++;
-                }
-            }
+            $slot_budget = $optimizer->calculate_webcare_slot_budget($existing_rules, zone_id: $zone_id);
+            $webcare_rules_count = count($optimizer->get_owned_compound_rules($existing_rules, $zone_id));
+            $user_rules_count = count($existing_rules) - $webcare_rules_count;
         }
 
         $token_scope = $synchronizer ? $synchronizer->detect_api_scope() : 'none';

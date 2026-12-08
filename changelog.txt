@@ -1,4 +1,5 @@
 v:0.0.3 - 2026-12-08
+- Synchronize Cloudflare compound rules through individual owned-rule operations. Preserve other rules and their order, and reconcile retries through stable rule references.
 - Add an opt-in signed advisory download from a common feed URL. Inventory stays local, and failed or older downloads preserve the current snapshot.
 - Verify release manifests against independently pinned signing keys, distinguish manifest trust from file matches, and require verified signatures for GitHub file restores.
 - Commit backup archive bytes and session checkpoints under one writer lock, discard interrupted append data on retry, and publish only completed archives. Cancellation uses the same lock as backup steps.

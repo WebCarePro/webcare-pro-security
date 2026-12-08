@@ -778,12 +778,13 @@ final class CloudflareController extends AbstractApiController {
         }
         $confirmed_at    = (int) ($last_sync['confirmed_at'] ?? ($last_sync['timestamp'] ?? 0));
         $confirmed_state = (string) ($last_sync['confirmed_state'] ?? '');
+        $needs_reconciliation = $confirmed_state === 'reconciliation_required';
         $ruleset_version = (string) ($last_sync['ruleset_version'] ?? '');
         $omitted_clauses = is_array($last_sync['omitted_clauses'] ?? null) ? $last_sync['omitted_clauses'] : [];
 
         if (!$configured) {
             $status = 'disconnected';
-        } elseif ($pending_unban_count > 0 || $confirmed_state === 'readback_mismatch') {
+        } elseif ($pending_unban_count > 0 || $needs_reconciliation) {
             $status = 'pending';
         } elseif ($confirmed_at > 0 && ($confirmed_state === '' || $confirmed_state === 'applied')) {
             $status = 'applied';
@@ -802,7 +803,7 @@ final class CloudflareController extends AbstractApiController {
             'confirmed_state'         => $confirmed_state !== '' ? $confirmed_state : ($confirmed_at > 0 ? 'applied' : 'unapplied'),
             'ruleset_version'         => $ruleset_version,
             'omitted_clauses'         => $omitted_clauses,
-            'has_outstanding_changes' => $pending_unban_count > 0,
+            'has_outstanding_changes' => $pending_unban_count > 0 || $needs_reconciliation,
         ];
     }
 

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T03:05:15.349Z",
+  "generated_at": "2026-12-08T03:18:40.188Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -221,16 +221,16 @@
       "size": 58267
     },
     "includes/Api/Controllers/CloudflareController.php": {
-      "sha256": "00145d8188523f54285edbee76782c721d817d91c10977abfab97f51ad59d368",
-      "size": 45681
+      "sha256": "6f2a55cfb88de10981d98228702983687c30271a5fe6f62dfa03e6834181303e",
+      "size": 45767
     },
     "includes/Api/Controllers/CrawlerController.php": {
       "sha256": "65e6b100b67a5101e731bcde6803f0342629d506fb698613e984fe13c0307746",
       "size": 9811
     },
     "includes/Api/Controllers/FirewallController.php": {
-      "sha256": "a11b4a163caf5b745e165dee35fa8ec136c66642f2b966484d7ee8e3c05fa217",
-      "size": 120986
+      "sha256": "896994b521f5e108bed8106fbf142c14ba530783cb32547ac3cff3d8b4057e9c",
+      "size": 120884
     },
     "includes/Api/Controllers/IntegrityController.php": {
       "sha256": "7856f85c0aaedf66dc0e406bebe5d1aaf1508feb07cbdb2350ac999a60b43dde",
@@ -565,8 +565,8 @@
       "size": 109232
     },
     "includes/Firewall/CAF/CloudflareSlotOptimizer.php": {
-      "sha256": "1c492f2ff9bde20382f903af1b5a283c18259e8602d407d8d49cfd8e00af9173",
-      "size": 58397
+      "sha256": "5d6edeb1963c0b7a56daa1fc39d6ac3d0d136f58d441494aba1a966eb74d9f4d",
+      "size": 55088
     },
     "includes/Firewall/CAF/ConflictAvoidanceEngine.php": {
       "sha256": "ef0c3adb3cb5a4938a142b9bbde17d7387fa94767994790ee2180935e0b0eb92",
@@ -829,8 +829,8 @@
       "size": 25086
     },
     "includes/Firewall/VirtualPatchManager.php": {
-      "sha256": "6e8961a727720bd1975d5ed53151f1703b00a16a7d30858bd6f51eb701dae498",
-      "size": 57921
+      "sha256": "4728b1ac2c5109faf62a61cc774febc72914dad9644663d06516f2b92b21c756",
+      "size": 54525
     },
     "includes/Firewall/VirtualPatchSynthesizer.php": {
       "sha256": "a32098c22c20af8617a8c550567d842fd4251143dff5af268afb67a6e139a1b9",

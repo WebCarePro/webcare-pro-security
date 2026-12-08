@@ -1,9 +1,10 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall;
 
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
-use WebCareProScanner\Cloudflare\CloudflareService;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -24,7 +25,6 @@ if (!defined('ABSPATH')) {
 class VirtualPatchManager {
 
     const OPTION_PATCHES = 'webcareproscan_virtual_patches';
-    const CF_TAG = '[WebCare Virtual Patch]';
 
     /**
      * Get Curated Catalog of Pre-Built Virtual Patches for Common & High-Impact WordPress CVEs.
@@ -999,62 +999,7 @@ class VirtualPatchManager {
             return $optimizer->deploy_to_cloudflare($zone_id, null, $scoped_patches);
         }
 
-        // Direct fallback when CloudflareSlotOptimizer is unavailable
-        $fetch_safe = CloudflareService::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        if (empty($fetch_safe['success'])) {
-            $err = $fetch_safe['errors'][0]['message'] ?? __('Failed to verify existing Cloudflare ruleset. Aborting sync to prevent overwriting customer rules.', 'webcare-pro-security');
-            return ['success' => false, 'message' => $err];
-        }
-
-        $rules = [];
-        if (!empty($fetch_safe['result']['rules'])) {
-            foreach ($fetch_safe['result']['rules'] as $r) {
-                // Keep other rules
-                $desc = $r['description'] ?? '';
-                if (strpos($desc, self::CF_TAG . ' ' . $patch['patch_id']) === false) {
-                    $rules[] = $r;
-                }
-            }
-        }
-
-        // Direct fallback parity: Only deploy when stage === STAGE_ACTIVE && action === 'block'
-        $patch_stage = (string) ($patch['stage'] ?? DeclarativePatchVerifier::STAGE_ACTIVE);
-        $patch_action = strtolower((string) ($patch['action'] ?? 'block'));
-        $cf_expr = trim((string) ($patch['cf_expression'] ?? ''));
-
-        if ($patch_stage === DeclarativePatchVerifier::STAGE_ACTIVE && $patch_action === 'block' && $cf_expr !== '') {
-            $rule_desc = self::CF_TAG . ' ' . $patch['patch_id'] . ': ' . substr($patch['title'], 0, 60);
-            $rules[] = [
-                'action'      => 'block',
-                'expression'  => $cf_expr,
-                'description' => $rule_desc,
-                'enabled'     => true,
-            ];
-        }
-
-        // Cloudflare Free allows up to 5 custom rules. Check limit
-        if (count($rules) > 10) {
-            // Keep rules within limit
-            $rules = array_slice($rules, -10);
-        }
-
-        $put_res = CloudflareService::request(
-            "zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
-            'PUT',
-            ['rules' => $rules]
-        );
-
-        if (!empty($put_res['success'])) {
-            return [
-                'success'            => true,
-                'rule_id'            => $patch['patch_id'],
-                'included_patch_ids' => ($patch_stage === DeclarativePatchVerifier::STAGE_ACTIVE && $patch_action === 'block' && $cf_expr !== '') ? [(string) $patch['patch_id']] : [],
-                'message'            => __('Cloudflare Edge Rule synced successfully.', 'webcare-pro-security'),
-            ];
-        }
-
-        $err = $put_res['errors'][0]['message'] ?? __('Cloudflare API rejected rule expression.', 'webcare-pro-security');
-        return ['success' => false, 'message' => $err];
+        return ['success' => false, 'message' => __('Managed Cloudflare rule synchronization is unavailable.', 'webcare-pro-security')];
     }
 
     /**
@@ -1094,25 +1039,6 @@ class VirtualPatchManager {
             return !empty($opt_res['success']);
         }
 
-        $res = CloudflareService::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        if (empty($res['success']) || empty($res['result']['rules'])) {
-            return false;
-        }
-
-        $remaining_rules = [];
-        foreach ($res['result']['rules'] as $r) {
-            $desc = $r['description'] ?? '';
-            if (strpos($desc, self::CF_TAG . ' ' . $patch_id) === false) {
-                $remaining_rules[] = $r;
-            }
-        }
-
-        $put_res = CloudflareService::request(
-            "zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
-            'PUT',
-            ['rules' => $remaining_rules]
-        );
-
-        return !empty($put_res['success']);
+        return false;
     }
 }
