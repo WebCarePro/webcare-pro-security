@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T01:03:25.710Z",
+  "generated_at": "2026-12-08T01:38:16.725Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -248,8 +248,8 @@
       "size": 45513
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "473e74c5ffaa9c8f7b12af202687f3f1b1772078f2ca99ad1daefd2652d5815e",
-      "size": 377043
+      "sha256": "5ac81f4cf81d374a08840435b262366af42838269b5450e3a294a874f431d9b6",
+      "size": 378113
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "046a302f15ff2bc588d0331d8bb6323d1ddf0b04f384f043853f78833eb1aca7",
@@ -492,8 +492,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "e58e3a68cef06b14d148c411d84c51778a339faa58a7f8a8a4fa1da2868c9b7b",
-      "size": 28032
+      "sha256": "25c30ad4184d6b6fb549ef92d1510ad41584334f405b8d5fe60944ce61d827c6",
+      "size": 29300
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "10eec591e0d9f16019927d5befd6905d364014726d2914b0a0c616aeb24aab01",
@@ -792,7 +792,7 @@
       "size": 14138
     },
     "includes/Firewall/NistCveVaultSync.php": {
-      "sha256": "8132c7f447c0f648af22a2194c6dc74300037ca0aa6ff8b00798f6b7787e76d9",
+      "sha256": "32e46e9ee4d3a57124417b048b74d5a52411974ee8fda58575c8688dd6f445eb",
       "size": 124119
     },
     "includes/Firewall/OfficialCrawlerRegistry.php": {
@@ -956,8 +956,8 @@
       "size": 1192
     },
     "includes/Quarantine/QuarantineManager.php": {
-      "sha256": "128ca5411f680c05cd3f4a294a548e393fa4367b2634389d1667b674e176f101",
-      "size": 36401
+      "sha256": "9c0765468da46ef8cb6f20abf5eeabd2e6d8ac53b29b9f2d9333a326ed4172a4",
+      "size": 37205
     },
     "includes/Quarantine/ReinfectionWatchdog.php": {
       "sha256": "15a66c5701f26bbf4aef407442f347aa315049f27c8c82d566c6353afcf31cbb",
@@ -1012,8 +1012,8 @@
       "size": 21516
     },
     "includes/Scan/ScanQueueManager.php": {
-      "sha256": "be9113d9b63aef03dbd2308c0c9b2d326544a815e7f38c88051945abe8854bb2",
-      "size": 20577
+      "sha256": "5bbc37fab7f9628f6d368f7c1e3af4501e91fe0f6010aadbadaaee71e36ff6dd",
+      "size": 23377
     },
     "includes/Scan/ScanState.php": {
       "sha256": "0e6453e77ebf5d8510d6fd3003092574c00cb6345908c4408c9c126757e89f76",
@@ -1208,8 +1208,8 @@
       "size": 39419
     },
     "includes/WordPress/UpdateScanner.php": {
-      "sha256": "328478eb36a55cd508db1a22894d0dcb0662beea21f1d58ada961b94c7606ea0",
-      "size": 63310
+      "sha256": "213603345b81aeaeea5aa1b9265124c6a6bf679dcfd4164797317648ec404f38",
+      "size": 64857
     },
     "includes/WordPress/UserRemediationManager.php": {
       "sha256": "02fae800988d41afe9e6e12023c84689672422bdd6bf3cccdae253a12ea3cfaf",
@@ -1228,8 +1228,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "56defbed35f2e744acf6aa97dcd7115e9ebbec62ce5fd16dcf2f6c02375bfea0",
-      "size": 19919
+      "sha256": "3a0b6be1dccb1c37697cc20af23bcd9bdf2eeab047354bcf8383f1ab60175b4a",
+      "size": 19957
     },
     "uninstall.php": {
       "sha256": "1477b4b5be79648930d1222a2b16b8d0b98db219445804945fbfbc084b8eb0b0",

@@ -516,19 +516,36 @@ class QuarantineManager {
         ], ['id' => $quarantine_id, 'status' => 'quarantined']);
 
         if ($db_updated === false || (int) $db_updated === 0) {
-            // Roll back restored file without destroying a pre-existing overwritten live file
+            // Roll back restored file without destroying a pre-existing overwritten live file (R1)
+            $rollback_ok = true;
             if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
                 if (!@rename($prior_live_backup, $dest_path)) {
-                    @copy($prior_live_backup, $dest_path);
-                    wp_delete_file($prior_live_backup);
+                    $copied = @copy($prior_live_backup, $dest_path);
+                    if ($copied) {
+                        wp_delete_file($prior_live_backup);
+                    } else {
+                        // NEVER delete the recovery copy if rollback copy failed!
+                        $rollback_ok = false;
+                    }
                 }
             } else {
                 wp_delete_file($dest_path);
             }
+
+            if (!$rollback_ok) {
+                return [
+                    'success'       => false,
+                    'rollback_ok'   => false,
+                    'recovery_path' => $prior_live_backup,
+                    'message'       => __('Database update failed during restore and automatic rollback could not overwrite the destination. Both the quarantine vault and the prior live file backup have been preserved.', 'webcare-pro-security'),
+                ];
+            }
+
             return [
-                'success' => false,
-                'message' => __('Database update failed during restore. Previous destination state restored and quarantine vault preserved.', 'webcare-pro-security'),
+                'success'     => false,
+                'rollback_ok' => true,
+                'message'     => __('Database update failed during restore. Previous destination state restored and quarantine vault preserved.', 'webcare-pro-security'),
             ];
         }
 

@@ -954,7 +954,26 @@ final class ScanController extends AbstractApiController {
             }
             $checkpointed_count = $processed_count;
             $checkpointed_bytes = $bytes_consumed;
-            $is_finished = ($remaining === 0);
+            $is_finished = false;
+            if ($remaining === 0) {
+                if (\WebCareProScanner\Scan\ScanQueueManager::is_exhausted_with_eof($scan_id)) {
+                    $is_finished = true;
+                } else {
+                    // Queue hit remaining === 0 without a confirmed durable EOF marker: fail closed (S1)
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $wpdb->update(
+                        $table_scans,
+                        ['status' => 'failed'],
+                        ['id' => $scan_id, 'status' => 'running']
+                    );
+                    $batch_finished_cleanly = true;
+                    return new \WP_Error(
+                        'scan_queue_corrupted',
+                        __('Scan queue reached zero remaining without a verified end marker. Halting rather than marking an incomplete scan clean.', 'webcare-pro-security'),
+                        ['status' => 500, 'queue_state' => 'corrupted']
+                    );
+                }
+            }
 
             $tot_sql = "SELECT total_files, status FROM `{$table_scans}` WHERE id = %d";
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter

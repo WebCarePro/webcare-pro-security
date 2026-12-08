@@ -288,6 +288,81 @@ class ScanQueueManager {
     }
 
     /**
+     * Confirm that a queue with remaining === 0 has genuinely reached its durable EOF marker
+     * (never trusting zero remaining alone when a disk queue was truncated or lost) (S1).
+     *
+     * @param int|string $scan_id
+     * @return bool
+     */
+    public static function is_exhausted_with_eof($scan_id): bool {
+        if (get_transient('webcareproscan_queue_eof_verified_' . $scan_id)) {
+            return true;
+        }
+
+        $meta = self::get_meta($scan_id);
+        if (!$meta) {
+            return false;
+        }
+
+        $total     = (int) ($meta['total_files'] ?? 0);
+        $processed = (int) ($meta['processed_count'] ?? 0);
+        if (max(0, $total - $processed) > 0) {
+            return false;
+        }
+
+        if (($meta['storage_mode'] ?? 'disk') !== 'disk') {
+            $queue = get_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id);
+            return $queue === false || (is_array($queue) && empty($queue));
+        }
+
+        $session_dir = self::get_session_dir($scan_id);
+        if (!$session_dir) {
+            return false;
+        }
+
+        $queue_file = $session_dir . '/' . self::QUEUE_FILE_NAME;
+        if (!file_exists($queue_file) || !is_readable($queue_file)) {
+            return false;
+        }
+
+        $cursor = max(0, (int) ($meta['cursor_offset'] ?? 0));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fp = @fopen($queue_file, 'rb');
+        if (!$fp) {
+            return false;
+        }
+
+        if ($cursor > 0) {
+            fseek($fp, $cursor);
+        }
+
+        $found_eof = false;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_feof
+        while (!feof($fp)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fgets
+            $line = fgets($fp);
+            if ($line === false) {
+                break;
+            }
+            $trimmed = trim($line);
+            if ($trimmed === '__WEBCARE_QUEUE_EOF__') {
+                $found_eof = true;
+                break;
+            }
+            if ($trimmed !== '') {
+                // Unexpected unconsumed file entry still exists after byte_offset
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                fclose($fp);
+                return false;
+            }
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+        fclose($fp);
+
+        return $found_eof;
+    }
+
+    /**
      * Advance the queue cursor after processing a batch.
      *
      * @param int|string $scan_id
@@ -328,7 +403,11 @@ class ScanQueueManager {
             }
 
             if ($remaining === 0) {
-                self::cleanup($scan_id);
+                // Confirm the durable __WEBCARE_QUEUE_EOF__ marker BEFORE cleanup (S1)
+                if (self::is_exhausted_with_eof($scan_id)) {
+                    set_transient('webcareproscan_queue_eof_verified_' . $scan_id, 1, HOUR_IN_SECONDS);
+                    self::cleanup($scan_id);
+                }
             }
 
             return $remaining;

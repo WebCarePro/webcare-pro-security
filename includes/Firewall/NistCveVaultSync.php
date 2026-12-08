@@ -2577,7 +2577,7 @@ class NistCveVaultSync {
         }
         // Site-specific component/version queries require explicit per-component lookup permission (PR2)
         $is_site_specific_query = str_contains($url, 'keywordSearch=') || str_contains($url, 'cpeName=');
-        if ($is_site_specific_query && !\WebCareProScanner\Core\PrivacyGate::is_channel_enabled(\WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP)) {
+        if ($is_site_specific_query && !\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP)) {
             return new \WP_Error('webcare_privacy_blocked', __('Site-specific NIST NVD component query skipped: bulk-feed-only mode does not disclose installed plugin or core versions.', 'webcare-pro-security'));
         }
         if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {

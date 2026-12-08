@@ -62,6 +62,16 @@ class FileScanner {
      * @return Finding[] Array of findings
      */
     public function scan_file($file_path, $scan_id, ?array $custom_options = null) {
+        // Reset per-file coverage state BEFORE any early return so a missing/skipped file
+        // can never inherit the previous file's coverage status (S2).
+        $this->last_scan_coverage = [
+            'status'          => 'complete',
+            'reason'          => '',
+            'engines_run'     => [],
+            'engines_partial' => [],
+            'engines_failed'  => [],
+        ];
+
         $findings = [];
         $run_all          = ($custom_options === null);
         $do_known_malware = $run_all || !empty($custom_options['scan_known_malware']);
@@ -74,6 +84,8 @@ class FileScanner {
         $do_themes        = $run_all || !empty($custom_options['scan_theme_integrity']);
         
         if (!file_exists($file_path) && !is_link($file_path)) {
+            $this->last_scan_coverage['status'] = 'unreadable';
+            $this->last_scan_coverage['reason'] = 'file_missing_mid_scan';
             return $findings; // Might have been deleted mid-scan
         }
 
@@ -82,15 +94,21 @@ class FileScanner {
         if (defined('WEBCAREPROSCAN_PATH')) {
             $plugin_root = str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH));
             if ($plugin_root !== '' && ($norm_path === $plugin_root || str_starts_with($norm_path, $plugin_root . '/'))) {
+                $this->last_scan_coverage['status'] = 'skipped_by_policy';
+                $this->last_scan_coverage['reason'] = 'self_excluded';
                 return $findings;
             }
         }
         if (strpos($norm_path, '/plugins/webcare-pro-security/') !== false) {
+            $this->last_scan_coverage['status'] = 'skipped_by_policy';
+            $this->last_scan_coverage['reason'] = 'self_excluded';
             return $findings;
         }
 
         // Respect user-defined excluded paths / patterns
         if (class_exists('\\WebCareProScanner\\System\\SettingsManager') && \WebCareProScanner\System\SettingsManager::is_path_excluded($norm_path)) {
+            $this->last_scan_coverage['status'] = 'skipped_by_policy';
+            $this->last_scan_coverage['reason'] = 'user_excluded';
             return $findings;
         }
 
@@ -98,6 +116,8 @@ class FileScanner {
         // If file resides in wp-content/uploads/ and matches an authentic verified file hash, skip heuristics and threat scans.
         if (strpos($norm_path, '/wp-content/uploads/') !== false) {
             if (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::is_uploads_hash_whitelisted($file_path)) {
+                $this->last_scan_coverage['status'] = 'skipped_by_policy';
+                $this->last_scan_coverage['reason'] = 'uploads_hash_whitelisted';
                 return $findings;
             }
         }
@@ -111,6 +131,8 @@ class FileScanner {
         }
 
         if (!file_exists($file_path)) {
+            $this->last_scan_coverage['status'] = 'unreadable';
+            $this->last_scan_coverage['reason'] = 'dangling_symlink_or_missing';
             return $findings;
         }
 

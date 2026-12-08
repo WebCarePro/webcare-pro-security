@@ -829,21 +829,53 @@ class UpdateScanner {
     }
 
     /**
-     * Merge cached advisories from the encrypted NistCveVaultSync store with strict type & version validation.
+     * Merge cached advisories from the local signed AdvisorySnapshotStore (zero egress)
+     * and the encrypted NistCveVaultSync store with strict type & version validation.
      */
     private static function merge_nist_vault_cves(array &$cves, string $type, string $slug, string $version): void {
-        if ($slug === '' || $version === '' || !class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') || !\WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
+        if ($slug === '' || $version === '') {
             return;
         }
-        $nist_cves = \WebCareProScanner\Firewall\NistCveVaultSync::get_component_cves($slug, $version, $type);
-        if (empty($nist_cves)) {
-            return;
-        }
+
         $seen = [];
         foreach ($cves as $existing) {
             if (!empty($existing['cve_id'])) {
                 $seen[strtoupper((string) $existing['cve_id'])] = true;
             }
+        }
+
+        // 1. Offline local signed advisory snapshot (runs even under Strict Local Mode with zero outbound requests)
+        if (class_exists('\\WebCareProScanner\\Firewall\\AdvisorySnapshotStore')) {
+            $match = \WebCareProScanner\Firewall\AdvisorySnapshotStore::match_component($type, $slug, $version);
+            if (($match['status'] ?? '') === 'affected' && !empty($match['advisories'])) {
+                foreach ($match['advisories'] as $adv) {
+                    $id = strtoupper((string) ($adv['id'] ?? ''));
+                    if ($id === '' || isset($seen[$id])) {
+                        continue;
+                    }
+                    $seen[$id] = true;
+                    $fixed = (string) ($adv['fixed_version'] ?? '');
+                    $cves[] = [
+                        'cve_id'        => $id,
+                        'title'         => sprintf('%s (%s)', $id, $slug),
+                        'severity'      => strtolower((string) ($adv['severity'] ?? 'medium')),
+                        'fixed_version' => $fixed,
+                        'fixed_in'      => $fixed,
+                        'kev'           => !empty($adv['kev']),
+                        'source'        => 'local_advisory_snapshot',
+                        'publisher'     => (string) ($adv['publisher'] ?? 'snapshot'),
+                    ];
+                }
+            }
+        }
+
+        // 2. Encrypted NistCveVaultSync cache
+        if (!class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') || !\WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
+            return;
+        }
+        $nist_cves = \WebCareProScanner\Firewall\NistCveVaultSync::get_component_cves($slug, $version, $type);
+        if (empty($nist_cves)) {
+            return;
         }
         foreach ($nist_cves as $item) {
             $id = strtoupper((string) ($item['cve_id'] ?? ''));

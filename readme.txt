@@ -217,7 +217,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.org, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net, and other configured DNS blocklists).
 * Purpose: Queries domain and host IP reputation against public DNSBL zones to alert administrators if the site domain or server IP has been blacklisted for malware or spam distribution.
 * Data Sent: DNS queries can disclose the site’s domain name or resolved IP address to the resolver and reputation provider.
-* When: During enabled reputation monitoring or scans that run the DNS reputation audit, including full audits. This DNS path is separate from the outbound HTTP privacy channels.
+* When: During enabled reputation monitoring or scans that run the DNS reputation audit, including full audits, only when Strict Local Mode is disabled. Under Strict Local Mode, external DNSBL lookups are suppressed.
 * Spamhaus Terms: https://www.spamhaus.org/terms-of-use/
 * Spamhaus Privacy: https://www.spamhaus.org/privacy-policy/
 * SURBL Terms: https://www.surbl.org/terms-of-use
