@@ -1025,6 +1025,9 @@ final class ViolationResponder {
             );
 
             if ($ban_committed) {
+                if ($rule_sync_cf && class_exists(\WebCareProScanner\Edge\EdgeBanBatcher::class)) {
+                    \WebCareProScanner\Edge\EdgeBanBatcher::enqueueBan($client_ip, $ban_reason, $effective_ban_ttl);
+                }
                 $last_cf = BlocklistRepository::$last_ban_cf_result ?? ['cf_sync_state' => 'disabled', 'operation_id' => null];
                 $rule['cf_operation_id']     = $last_cf['operation_id'];
                 $rule['cf_sync_state']       = $last_cf['cf_sync_state'];

@@ -97,6 +97,58 @@ class Plugin {
                     $wpdb->hide_errors();
                 }
             }, 0);
+
+            // Prevent third-party plugin onboarding/activation redirects hooked to admin_init from hijacking
+            // WordPress core AJAX heartbeat JSON responses with HTML 302 redirects (e.g. Elementor / HFE).
+            add_action('admin_init', static function (): void {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only AJAX action inspection for heartbeat JSON compatibility.
+                $ajax_action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+                if ($ajax_action !== 'heartbeat') {
+                    return;
+                }
+
+                global $wp_filter;
+                if (isset($wp_filter['admin_init']) && is_object($wp_filter['admin_init']) && is_array($wp_filter['admin_init']->callbacks ?? null)) {
+                    foreach ($wp_filter['admin_init']->callbacks as $priority => $callbacks) {
+                        if (!is_array($callbacks)) {
+                            continue;
+                        }
+                        foreach ($callbacks as $key => $cb) {
+                            $fn   = $cb['function'] ?? null;
+                            $name = '';
+                            if (is_string($fn)) {
+                                $name = $fn;
+                            } elseif (is_array($fn) && isset($fn[1]) && is_string($fn[1])) {
+                                $name = $fn[1];
+                            }
+                            if (
+                                $name !== ''
+                                && preg_match('/redirect_to_onboarding|onboarding_redirect|activation_redirect|maybe_redirect_to_getting_started|handle_upgrade_redirect/i', $name) === 1
+                            ) {
+                                unset($wp_filter['admin_init']->callbacks[$priority][$key]);
+                            }
+                        }
+                    }
+                }
+            }, PHP_INT_MIN);
+
+            add_filter('wp_redirect', static function (string $location): string {
+                if (!function_exists('doing_action') || !doing_action('admin_init')) {
+                    return $location;
+                }
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only AJAX action inspection to preserve core heartbeat JSON contract.
+                $ajax_action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+                if ($ajax_action !== 'heartbeat') {
+                    return $location;
+                }
+                if (function_exists('wp_send_json')) {
+                    wp_send_json([
+                        'server_time'   => time(),
+                        'wp-auth-check' => function_exists('is_user_logged_in') && is_user_logged_in(),
+                    ]);
+                }
+                return $location;
+            }, PHP_INT_MAX, 1);
         }
 
         // Suppress premature _load_textdomain_just_in_time debug notices before 'init' fires
@@ -359,6 +411,9 @@ class Plugin {
             \WebCareProScanner\Firewall\DomainReputationMonitor::init();
             \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::register_lifecycle_hooks();
             \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
+            if (class_exists(\WebCareProScanner\Edge\EdgeBanBatcher::class)) {
+                \WebCareProScanner\Edge\EdgeBanBatcher::registerHooks();
+            }
 
             if (function_exists('is_multisite') && is_multisite()) {
                 add_action('wp_delete_site', [self::class, 'cleanup_deleted_multisite_blog'], 10, 1);
@@ -372,6 +427,9 @@ class Plugin {
                     \WebCareProScanner\Quarantine\ReinfectionWatchdog::init();
                     \WebCareProScanner\Firewall\DomainReputationMonitor::init();
                     \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
+                    if (class_exists(\WebCareProScanner\Edge\EdgeBanBatcher::class)) {
+                        \WebCareProScanner\Edge\EdgeBanBatcher::registerHooks();
+                    }
                 }
             }, 5);
         }
@@ -494,7 +552,9 @@ class Plugin {
                 }
             });
 
-            if (class_exists(\WebCareProScanner\Cli\WafCliCommand::class)) {
+            if (class_exists(\WebCareProScanner\Api\CliCommands::class)) {
+                \WebCareProScanner\Api\CliCommands::register();
+            } elseif (class_exists(\WebCareProScanner\Cli\WafCliCommand::class)) {
                 \WebCareProScanner\Cli\WafCliCommand::register();
             }
         }

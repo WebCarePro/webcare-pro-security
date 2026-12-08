@@ -53,7 +53,13 @@ final class AdvisorySnapshotStore {
             return rtrim(self::$testing_dir_override, '/\\');
         }
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
-            return rtrim(WEBCARE_WAF_STORAGE_DIR, '/\\');
+            return rtrim(self::$testing_dir_override ?? WEBCARE_WAF_STORAGE_DIR, '/\\');
+        }
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $intelDir = \WebCareProScanner\Vault\VaultLocator::getIntelligenceDir();
+            if ($intelDir !== '') {
+                return rtrim($intelDir, '/\\');
+            }
         }
         $wp_content = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (ABSPATH . 'wp-content');
         return rtrim($wp_content, '/\\') . DIRECTORY_SEPARATOR . 'webcare-waf';
@@ -82,6 +88,15 @@ final class AdvisorySnapshotStore {
      */
     public static function get_trusted_public_keys(): array {
         $keys = [];
+        if (class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)) {
+            $pinnedHex = \WebCareProScanner\Scanner\CleanHashFilter::getPinnedPublicKeyHex();
+            if ($pinnedHex !== '' && strlen($pinnedHex) === 64) {
+                $bin = @hex2bin($pinnedHex);
+                if (is_string($bin) && strlen($bin) === 32) {
+                    $keys['wcp-ecosystem-ed25519'] = base64_encode($bin);
+                }
+            }
+        }
         if (defined('WEBCARE_ADVISORY_PUBLIC_KEYS') && is_array(WEBCARE_ADVISORY_PUBLIC_KEYS)) {
             foreach (WEBCARE_ADVISORY_PUBLIC_KEYS as $kid => $b64) {
                 if (is_string($kid) && is_string($b64) && $kid !== '' && $b64 !== '') {

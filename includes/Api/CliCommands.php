@@ -1,0 +1,80 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Api;
+
+use WebCareProScanner\Cli\WafCliCommand;
+use WebCareProScanner\Edge\EdgeBanBatcher;
+use WebCareProScanner\Edge\FreePlanOrchestrator;
+use WebCareProScanner\Kernel\EnvironmentGate;
+use WebCareProScanner\Kernel\PrivacyGateway;
+use WebCareProScanner\Scanner\AdvisoryMatcher;
+use WebCareProScanner\Vault\VaultLocator;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+/**
+ * CliCommands
+ *
+ * Clean-slate WP-CLI command surface uniting WAF commands (`WafCliCommand`)
+ * with Sprint 5 Cloudflare Free 4+1 edge commands, local offline CVE matching,
+ * and zero-MySQL Vault status commands.
+ *
+ * Author: Mir Alamin (WebCare Pro)
+ */
+final class CliCommands {
+
+    /**
+     * Register all `wp webcare ...` WP-CLI subcommands when running under WP-CLI.
+     */
+    public static function register(): void {
+        if (!defined('WP_CLI') || !WP_CLI || !class_exists('\\WP_CLI')) {
+            return;
+        }
+
+        if (class_exists(WafCliCommand::class)) {
+            WafCliCommand::register();
+        }
+
+        \WP_CLI::add_command('webcare edge preview', static function (): void {
+            $preview = FreePlanOrchestrator::compilePlanPreview();
+            \WP_CLI::line(wp_json_encode($preview, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare edge deploy', static function (): void {
+            $res = FreePlanOrchestrator::deployFullFreeOffload();
+            if (!empty($res['success'])) {
+                \WP_CLI::success('Cloudflare Free 4+1 edge offload deployed cleanly.');
+            } else {
+                \WP_CLI::error((string) ($res['error'] ?? 'Cloudflare Free offload deployment failed.'));
+            }
+        });
+
+        \WP_CLI::add_command('webcare edge flush-bans', static function (): void {
+            $res = EdgeBanBatcher::flushBatch(true);
+            \WP_CLI::line(wp_json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare cve local-scan', static function (): void {
+            $res = AdvisoryMatcher::scanInstalledInventory();
+            \WP_CLI::line(wp_json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare vault status', static function (): void {
+            $root = VaultLocator::resolveRoot();
+            $iso  = VaultLocator::verifyWebIsolation($root);
+            $env  = EnvironmentGate::evaluate();
+            $out  = [
+                'vault_root'          => $root,
+                'outside_docroot'     => VaultLocator::isOutsideDocroot($root),
+                'web_isolation'       => $iso,
+                'strict_local_mode'   => PrivacyGateway::isStrictLocalMode(),
+                'environment_ok'      => !empty($env['compatible']),
+                'custom_mysql_tables' => 0,
+            ];
+            \WP_CLI::line(wp_json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+    }
+}

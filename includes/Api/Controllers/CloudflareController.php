@@ -92,6 +92,18 @@ final class CloudflareController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/cloudflare/deploy-free-offload', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'deploy_free_offload'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/cloudflare/flush-ban-batch', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'flush_edge_ban_batch'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/cloudflare/deploy-single-rule', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'deploy_single_cloudflare_rule'],
@@ -903,10 +915,31 @@ final class CloudflareController extends AbstractApiController {
                 'supports_custom_log'     => false,
                 'supports_regex'          => false,
             ],
-            'edge_state'         => self::build_edge_connection_state(),
-            'rules'              => $preview_rules,
-            'rate_limit_preview' => $rate_limit_preview,
+            'edge_state'             => self::build_edge_connection_state(),
+            'rules'                  => $preview_rules,
+            'rate_limit_preview'     => $rate_limit_preview,
+            'free_plan_orchestrator' => \WebCareProScanner\Edge\FreePlanOrchestrator::compilePlanPreview(['installed_slugs' => []]),
         ]);
+    }
+
+    /**
+     * Deploy full Cloudflare Free Plan 4+1 WAF + 1 Rate Limit + 1 Origin-Secret Transform offload.
+     */
+    public static function deploy_free_offload(\WP_REST_Request $request): \WP_REST_Response {
+        $params = $request->get_json_params();
+        $zoneId = is_array($params) && isset($params['zone_id']) && is_string($params['zone_id'])
+            ? sanitize_text_field($params['zone_id'])
+            : '';
+        $res = \WebCareProScanner\Edge\FreePlanOrchestrator::deployFullFreeOffload($zoneId);
+        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
+    }
+
+    /**
+     * Flush queued async IP bans to Cloudflare Free Account Custom IP List.
+     */
+    public static function flush_edge_ban_batch(\WP_REST_Request $request): \WP_REST_Response {
+        $res = \WebCareProScanner\Edge\EdgeBanBatcher::flushBatch(true);
+        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
     }
 
     /**
