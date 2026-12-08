@@ -68,14 +68,14 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
 
     #[\Override]
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
-        if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
-            $global = \WebCareProScanner\System\SettingsManager::get_settings();
-            if (
-                (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
-                || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled'
-            ) {
-                return null;
-            }
+        $global = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+        if (
+            (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled'
+        ) {
+            return null;
         }
         $ability_path = self::extract_abilities_path($ctx);
         if ($ability_path === null) {
@@ -83,8 +83,10 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
         }
 
         $ability_name = self::extract_ability_name($ability_path);
+        $ability_low  = strtolower($ability_name);
         $method       = strtoupper($ctx->method);
         $is_mutating  = in_array($method, ['POST', 'PUT', 'PATCH', 'DELETE'], true);
+        $is_run_call  = str_ends_with(rtrim($ability_path, '/'), '/run');
         $is_logged_in = function_exists('is_user_logged_in') && is_user_logged_in();
 
         $policy = [
@@ -100,12 +102,12 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
 
         // 1. Explicit per-ability deny list
         $denied_list = array_map('strtolower', array_map('strval', (array) ($policy['deny'] ?? [])));
-        if ($ability_name !== '' && in_array(strtolower($ability_name), $denied_list, true)) {
+        if ($ability_low !== '' && in_array($ability_low, $denied_list, true)) {
             return WafVerdict::block(
                 'WAF-WP-ABILITIES-DENIED',
                 __('Invocation of this WordPress Ability is blocked by security policy.', 'webcare-pro-security'),
                 [
-                    'category'     => 'WP 7.0 Abilities API Defense',
+                    'category'     => 'WP 7.2 Abilities API Defense',
                     'ability'      => $ability_name,
                     'method'       => $method,
                     'status_code'  => 403,
@@ -116,18 +118,63 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
 
         // 2. Block unauthenticated write/execute ability requests by default
         $allow_public = array_map('strtolower', array_map('strval', (array) ($policy['allow_public'] ?? [])));
-        if ($is_mutating && !$is_logged_in && !in_array(strtolower($ability_name), $allow_public, true)) {
+        if ($is_mutating && !$is_logged_in && !in_array($ability_low, $allow_public, true)) {
             return WafVerdict::block(
                 'WAF-WP-ABILITIES-UNAUTH-EXEC',
-                __('Unauthenticated execution of WordPress 7.0 Abilities is blocked by default.', 'webcare-pro-security'),
+                __('Unauthenticated execution of WordPress Abilities is blocked by default.', 'webcare-pro-security'),
                 [
-                    'category'    => 'WP 7.0 Abilities API Defense',
+                    'category'    => 'WP 7.2 Abilities API Defense',
                     'ability'     => $ability_name ?: $ability_path,
                     'method'      => $method,
                     'status_code' => 403,
                 ],
                 90
             );
+        }
+
+        // 2b. WordPress 7.2 core/users-query user-enumeration lockdown (GET or POST /run)
+        $block_user_enum = array_key_exists('block_user_enumeration', $global)
+            ? !empty($global['block_user_enumeration'])
+            : true;
+        if (
+            $ability_low === 'core/users-query'
+            && $block_user_enum
+            && !in_array('core/users-query', $allow_public, true)
+        ) {
+            $can_list_users = $is_logged_in
+                && function_exists('current_user_can')
+                && (current_user_can('edit_posts') || current_user_can('list_users') || current_user_can('manage_options'));
+            if (!$can_list_users) {
+                return WafVerdict::block(
+                    'WAF-WP-ABILITIES-USER-ENUM',
+                    __('Unauthenticated or unprivileged user enumeration via WordPress 7.2 core/users-query ability is blocked.', 'webcare-pro-security'),
+                    [
+                        'category'    => 'WP 7.2 Abilities API Defense',
+                        'ability'     => $ability_name,
+                        'method'      => $method,
+                        'status_code' => 403,
+                    ],
+                    88
+                );
+            }
+        }
+
+        // 2c. WordPress 7.2 core/settings-get defense-in-depth administrator boundary
+        if ($ability_low === 'core/settings-get') {
+            $is_admin = $is_logged_in && function_exists('current_user_can') && current_user_can('manage_options');
+            if (!$is_admin) {
+                return WafVerdict::block(
+                    'WAF-WP-ABILITIES-SETTINGS-FORBIDDEN',
+                    __('Access to WordPress 7.2 core/settings-get ability requires administrator privileges.', 'webcare-pro-security'),
+                    [
+                        'category'    => 'WP 7.2 Abilities API Defense',
+                        'ability'     => $ability_name,
+                        'method'      => $method,
+                        'status_code' => 403,
+                    ],
+                    92
+                );
+            }
         }
 
         // 3. Zero-DB AI-agent burst rate limit via FastLocalStore
@@ -152,15 +199,15 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
             );
         }
 
-        // 4. Prompt-injection & tool-poisoning inspection on ability input payloads
-        if ($is_mutating && class_exists(PromptInjectionGuard::class)) {
+        // 4. Prompt-injection & tool-poisoning inspection on ability input payloads (POST/PUT/PATCH/DELETE and WP 7.2 GET /run)
+        if (($is_mutating || $is_run_call) && class_exists(PromptInjectionGuard::class)) {
             $payload_text = self::extract_inspectable_payload($ctx);
             if ($payload_text !== '') {
                 $analysis = PromptInjectionGuard::inspect_prompt($payload_text, 'wp_abilities_api');
                 if (empty($analysis['is_safe']) && (int) ($analysis['risk_score'] ?? 0) >= 60) {
                     return WafVerdict::block(
                         'WAF-WP-ABILITIES-PROMPT-INJECTION',
-                        __('Prompt injection or tool-poisoning payload blocked on WordPress 7.0 Abilities API.', 'webcare-pro-security'),
+                        __('Prompt injection or tool-poisoning payload blocked on WordPress Abilities API.', 'webcare-pro-security'),
                         [
                             'category'    => 'AI Threat Defense',
                             'ability'     => $ability_name ?: $ability_path,
@@ -211,15 +258,134 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
     }
 
     /**
-     * Extract bounded inspectable input text from JSON / form / merged request parameters.
+     * Register WordPress 7.2 runtime hooks protecting `register_setting()` secret exposure
+     * and direct PHP / AI-Client `core/users-query` & `core/settings-get` permission checks.
+     */
+    public static function registerRuntimeHooks(): void {
+        if (!function_exists('add_filter')) {
+            return;
+        }
+        add_filter('register_setting_args', [self::class, 'filterRegisterSettingArgs'], 20, 4);
+        add_filter('wp_ability_permission_result', [self::class, 'filterAbilityPermissionResult'], 20, 3);
+    }
+
+    /**
+     * Identify setting/option names likely to hold credentials, API keys, or secrets.
+     */
+    public static function isSecretSettingName(string $optionName): bool {
+        return preg_match(
+            '/(?:^|[_-])(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|private[_-]?key|client[_-]?secret|webhook[_-]?secret|signing[_-]?key)(?:$|[_-])/i',
+            trim($optionName)
+        ) === 1;
+    }
+
+    /**
+     * Prevent third-party plugins from accidentally exposing secret/API-key settings to
+     * WordPress 7.2's `core/settings-get` ability via `show_in_abilities => true`.
+     *
+     * @param array<string, mixed> $args
+     * @param array<string, mixed> $defaults
+     * @return array<string, mixed>
+     */
+    public static function filterRegisterSettingArgs(array $args, array $defaults, string $optionGroup, string $optionName): array {
+        if (empty($args['show_in_abilities']) || !self::isSecretSettingName($optionName)) {
+            return $args;
+        }
+
+        $allowed = function_exists('apply_filters')
+            ? (bool) apply_filters('webcareproscan_allow_secret_in_abilities', false, $optionName, $optionGroup)
+            : false;
+
+        if (!$allowed) {
+            $args['show_in_abilities'] = false;
+        }
+
+        return $args;
+    }
+
+    /**
+     * Defense-in-depth enforcement on WordPress 7.2 `wp_ability_permission_result` covering
+     * both REST and internal `WP_AI_Client_Ability_Function_Resolver` PHP calls.
+     */
+    public static function filterAbilityPermissionResult(mixed $result, mixed $ability, mixed $input = null): mixed {
+        if ($result === false || is_wp_error($result)) {
+            return $result;
+        }
+
+        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+        if (
+            (array_key_exists('waf_enabled', $settings) && empty($settings['waf_enabled']))
+            || strtolower(trim((string) ($settings['waf_mode'] ?? 'enabled'))) === 'disabled'
+        ) {
+            return $result;
+        }
+
+        $name = '';
+        if (is_string($ability)) {
+            $name = strtolower(trim($ability));
+        } elseif (is_object($ability) && method_exists($ability, 'get_name')) {
+            $name = strtolower(trim((string) $ability->get_name()));
+        }
+
+        if ($name === 'core/users-query') {
+            $block_enum = array_key_exists('block_user_enumeration', $settings)
+                ? !empty($settings['block_user_enumeration'])
+                : true;
+            $can_list   = function_exists('is_user_logged_in') && is_user_logged_in()
+                && function_exists('current_user_can')
+                && (current_user_can('edit_posts') || current_user_can('list_users') || current_user_can('manage_options'));
+            if ($block_enum && !$can_list) {
+                return false;
+            }
+        }
+
+        if ($name === 'core/settings-get') {
+            $is_admin = function_exists('is_user_logged_in') && is_user_logged_in()
+                && function_exists('current_user_can') && current_user_can('manage_options');
+            if (!$is_admin) {
+                return false;
+            }
+        }
+
+        return $result;
+    }
+
+    /**
+     * Audit registered WordPress settings for secret-like keys exposed to WordPress 7.2 Abilities.
+     *
+     * @return list<array{option: string, group: string}>
+     */
+    public static function auditExposedSecretSettings(): array {
+        if (!function_exists('get_registered_settings')) {
+            return [];
+        }
+        $exposed = [];
+        foreach (get_registered_settings() as $optionName => $cfg) {
+            if (!is_string($optionName) || !is_array($cfg)) {
+                continue;
+            }
+            if (!empty($cfg['show_in_abilities']) && self::isSecretSettingName($optionName)) {
+                $exposed[] = [
+                    'option' => $optionName,
+                    'group'  => (string) ($cfg['group'] ?? ''),
+                ];
+            }
+        }
+        return $exposed;
+    }
+
+    /**
+     * Extract bounded inspectable input text from JSON / form / query / merged request parameters.
      */
     private static function extract_inspectable_payload(RequestContext $ctx): string {
         $bag = !empty($ctx->jsonParams)
             ? $ctx->jsonParams
-            : (!empty($ctx->formParams) ? $ctx->formParams : $ctx->params);
+            : (!empty($ctx->formParams) ? $ctx->formParams : (!empty($ctx->queryParams) ? $ctx->queryParams : $ctx->params));
 
         if (!empty($bag)) {
-            $encoded = json_encode($bag, JSON_UNESCAPED_SLASHES);
+            $encoded = wp_json_encode($bag, JSON_UNESCAPED_SLASHES);
             return is_string($encoded) ? substr($encoded, 0, 65536) : '';
         }
         return '';

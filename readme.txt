@@ -2,7 +2,7 @@
 Contributors: miralamin
 Tags: security, malware, ai-security, firewall, 2fa
 Requires at least: 7.0
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 8.3
 Stable tag: 0.0.1
 License: GPLv2 or later
@@ -259,21 +259,6 @@ To compile the React admin application from source:
 4. Run `npm run package` to compile and package the release zip.
 
 == Changelog ==
-
-= 0.0.3 =
-* Restore native WordPress application password creation.
-* Keep native REST authentication working with SQL inspection enabled.
-* Preserve crawl capacity for neighboring clients when another address or subnet is throttled, including on IPv6 networks.
-* Reduce false alerts on visible iframe embeds and identify hidden external frames that follow visible ones.
-* Count each crawler request once so legitimate crawls receive their full configured allowance.
-* Prevent browser verification challenges on nested favicon requests while keeping exploit inspection active.
-* Refresh firewall, compatibility, scan coverage, and external-service documentation.
-
-= 0.0.5 =
-* Reduce WAF challenges and use progressive enforcement on shopping and membership requests.
-* Protect scan storage and WAF evidence, and strengthen administrator authentication.
-* Resume deep audits and improve malware scan coverage.
-
-= 0.0.2 =
+= 0.0.1 =
 * Version 0.0.2 release baseline.
 

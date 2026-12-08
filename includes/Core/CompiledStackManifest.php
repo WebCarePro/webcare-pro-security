@@ -273,6 +273,7 @@ final class CompiledStackManifest {
                 'WebCareProScanner\\Firewall\\Evaluators\\ProtocolAndBotEvaluator',
                 'WebCareProScanner\\Firewall\\BotReconDefense',
                 'WebCareProScanner\\Firewall\\Evaluators\\AiAgentBehaviorEvaluator',
+                'WebCareProScanner\\Firewall\\Evaluators\\WordPress72SurfaceEvaluator',
             ],
             RouteClass::PublicMutation->value => [
                 'WebCareProScanner\\Firewall\\Core\\AlwaysOnCoreGuard',
@@ -313,6 +314,7 @@ final class CompiledStackManifest {
                 'WebCareProScanner\\Firewall\\Evaluators\\CommerceAndUploadEvaluator',
                 'WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine',
                 'WebCareProScanner\\Firewall\\NextGen\\ResponseDlpSentinel',
+                'WebCareProScanner\\Firewall\\NextGen\\AbilitiesApiShield',
             ],
             RouteClass::GraphQL->value => [
                 'WebCareProScanner\\Firewall\\Core\\AlwaysOnCoreGuard',

@@ -247,6 +247,35 @@ class BlockDirectiveSanitizer {
     }
 
     /**
+     * Determine whether a WordPress 7.2+ data-wp-html directive value attempts raw HTML injection,
+     * expression execution, or prototype pollution instead of referencing a valid Interactivity store path.
+     */
+    private static function is_hostile_html_directive_value(string $raw_val): bool {
+        $decoded = trim(self::decode_directive_value($raw_val));
+        if ($decoded === '') {
+            return true;
+        }
+        if (
+            str_contains($decoded, '<')
+            || str_contains($decoded, '>')
+            || str_contains($decoded, '(')
+            || str_contains($decoded, ')')
+            || str_contains($decoded, ';')
+            || self::is_hostile_bind_value($raw_val)
+            || self::is_hostile_context_value($raw_val)
+        ) {
+            return true;
+        }
+        foreach (self::DANGEROUS_EXPRESSION_PATTERNS as $pattern) {
+            if (preg_match($pattern, $decoded) === 1) {
+                return true;
+            }
+        }
+        // Valid Interactivity API reference path: optional namespace/sub:: plus dotted identifier path
+        return preg_match('/^(?:[a-zA-Z0-9_\/-]+::)?[a-zA-Z_$][a-zA-Z0-9_$.]*$/', $decoded) !== 1;
+    }
+
+    /**
      * Sanitize content by stripping or neutralizing hostile Interactivity API directives.
      *
      * @param string $content
@@ -339,6 +368,28 @@ class BlockDirectiveSanitizer {
             $content
         );
 
+        // 3b. Sanitize WordPress 7.2+ data-wp-html (Raw HTML Injection & Store Path Integrity Guard)
+        $content = preg_replace_callback(
+            '/\b(data-wp-html)\s*=\s*(?:(["\'])((?:\\\\.|(?!\2).)*)\2|([^\s"\'=<>`]+))/is',
+            function ($matches) use (&$modified, &$threats) {
+                $raw_val = isset($matches[3]) && $matches[3] !== '' ? $matches[3] : ($matches[4] ?? '');
+                if (self::is_hostile_html_directive_value($raw_val)) {
+                    $decoded   = self::decode_directive_value($raw_val);
+                    $modified  = true;
+                    $threats[] = [
+                        'type'    => 'hostile_html_directive',
+                        'attr'    => 'data-wp-html',
+                        'value'   => substr(trim($decoded), 0, 100),
+                        'snippet' => $matches[0],
+                    ];
+                    return 'data-wp-html-neutralized=""';
+                }
+
+                return $matches[0];
+            },
+            $content
+        );
+
         // 4. Sanitize Block Bindings Targeting Sensitive Meta Keys
         if (str_contains($content, '"bindings"') && str_contains($content, '"core/post-meta"')) {
             $content = preg_replace_callback(
@@ -410,6 +461,15 @@ class BlockDirectiveSanitizer {
                             }
                         }
                     }
+                }
+
+                // Guard WordPress 7.2+ data-wp-html via native WP_HTML_Tag_Processor
+                $html_val = $processor->get_attribute('data-wp-html');
+                if (is_string($html_val) && self::is_hostile_html_directive_value($html_val)) {
+                    $processor->remove_attribute('data-wp-html');
+                    $processor->set_attribute('data-wp-html-neutralized', '');
+                    $tag_processor_modified = true;
+                    $modified = true;
                 }
             }
             if ($tag_processor_modified) {
@@ -493,6 +553,22 @@ class BlockDirectiveSanitizer {
             }
         }
 
+        // 3b. Audit WordPress 7.2+ data-wp-html directive
+        if (preg_match_all('/\b(data-wp-html)\s*=\s*(?:(["\'])((?:\\\\.|(?!\2).)*)\2|([^\s"\'=<>`]+))/is', $content, $matches, PREG_SET_ORDER)) {
+            foreach ($matches as $m) {
+                $raw_val = isset($m[3]) && $m[3] !== '' ? $m[3] : ($m[4] ?? '');
+                if (self::is_hostile_html_directive_value($raw_val)) {
+                    $detections[] = [
+                        'type'       => 'interactivity_hostile_html_directive',
+                        'snippet'    => substr($m[0], 0, 140),
+                        'desc'       => 'Hostile raw HTML, expression, or prototype-pollution payload detected inside WordPress 7.2 data-wp-html directive.',
+                        'severity'   => 'critical',
+                        'confidence' => 98,
+                    ];
+                }
+            }
+        }
+
         // 4. Audit Block Bindings targeting sensitive post meta
         if (str_contains($content, '"bindings"') && str_contains($content, '"core/post-meta"')) {
             if (preg_match_all('/<!--\s*wp:[a-zA-Z0-9_\/-]+\s*(\{.*?\})\s*-->/s', $content, $matches)) {
@@ -536,7 +612,7 @@ class BlockDirectiveSanitizer {
             'neutralized_count'     => self::$neutralized_count,
             'core_namespaces'       => self::CORE_INTERACTIVE_NAMESPACES,
             'sensitive_meta_rules'  => count(self::SENSITIVE_META_PATTERNS),
-            'interactivity_version' => '6.5-7.0+',
+            'interactivity_version' => '6.5-7.2+',
             'status'                => 'active_enforcement'
         ];
     }

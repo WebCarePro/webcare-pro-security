@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-08T16:07:48.562Z",
+  "generated_at": "2026-12-08T16:36:02.864Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -313,8 +313,8 @@
       "size": 8179
     },
     "includes/Auth/ApplicationPasswordSentinel.php": {
-      "sha256": "aabce3fbafd56030461e7e510dc64168fe9bce02ac1d9de6013c3670a1692f4e",
-      "size": 38767
+      "sha256": "443d1445969cb9637d7feb6b2fa75fd307c51fd060f328a679923a768d3d3cb1",
+      "size": 39720
     },
     "includes/Auth/LoginHardening.php": {
       "sha256": "a19ac93e005096fdbe91e27d85aa0d26f0e69d1a46755e5f2f922af35d92bdaf",
@@ -361,8 +361,8 @@
       "size": 6759
     },
     "includes/Content/BlockDirectiveSanitizer.php": {
-      "sha256": "1ad065ded5d977f09adc0e1cbd769701b3611599db4f14a0134d719508ad36b4",
-      "size": 23461
+      "sha256": "cc3fbeb06243be81723cc172c331bd7b16feccb33dfe5ab35f1fe2cb0a6018fc",
+      "size": 27114
     },
     "includes/Content/CommentScanner.php": {
       "sha256": "65a40006fddda71656713bf24fe2368817b2d819916de9f1b60ddbfd7280d193",
@@ -433,8 +433,8 @@
       "size": 7786
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "8944876d38ff5e04495e56912e4fee0c4ec874c3a8aa0d862654b516a3d3df94",
-      "size": 38273
+      "sha256": "5cfdfc1b049c66673f23bbecd59f9bcebfdb01eab1336f2f2bcd570c3dac3a08",
+      "size": 38437
     },
     "includes/Core/MemoryGuard.php": {
       "sha256": "8d27e8dffc66d0b05d2783199106f9513bbcbafa5361d489cdefcd8bcf713209",
@@ -673,8 +673,8 @@
       "size": 48781
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "134ac706a831c8c821962fb12231d053577d45df7cf5d844a111b8cdc7fb8af2",
-      "size": 172511
+      "sha256": "56d7c662cefd69ac76ca1d5e0642dba8213870f9859fb7a925a680f3e4bdbe6b",
+      "size": 177212
     },
     "includes/Firewall/Core/FastLocalStore.php": {
       "sha256": "2ee4bd1767cee7c304bbd85dbe1ad819b195194dcef610fede526fae8abd0627",
@@ -776,9 +776,13 @@
       "sha256": "0020dbe62782eb4283fbd6bb4b1bb60d8df7f54cb2680074f6be3090776c4621",
       "size": 59501
     },
+    "includes/Firewall/Evaluators/WordPress72SurfaceEvaluator.php": {
+      "sha256": "d4416c4e6c6769475b3f5186fdbfc9f7f553b4fbf82b82d1d10f019a131055ce",
+      "size": 5075
+    },
     "includes/Firewall/FirewallEngine.php": {
-      "sha256": "454f7d71f0dd8014fc02d02eb82e8ed1998c014f6d689dabee8d2c7c12f0a066",
-      "size": 280318
+      "sha256": "c0fbecf42abc21306f86726cc70f8d7b5dd9f4e22a713cca032ee27c9dd24f7b",
+      "size": 280453
     },
     "includes/Firewall/FirewallPipeline.php": {
       "sha256": "ea3d44a40fc2831345d5bce97551e38a82ed14d0ee3c9ead451e18c402c698b0",
@@ -813,8 +817,8 @@
       "size": 186483
     },
     "includes/Firewall/NextGen/AbilitiesApiShield.php": {
-      "sha256": "1821903fdd4b929a9d9efda780af1d85fe32a5df6a05b47eb596cfada6801b82",
-      "size": 8934
+      "sha256": "20d1e0a294f1af6bc7805efa0be912bb7b55d6a0beb3991f7ec7b977d7cd51bc",
+      "size": 15972
     },
     "includes/Firewall/NextGen/CheckoutSkimmerSentinel.php": {
       "sha256": "3729da421353a1257d63e0454956efa49f58cb92d4c65f9d92c8de7b3919677c",
@@ -909,8 +913,8 @@
       "size": 28833
     },
     "includes/Hardening/SecurityHeadersEngine.php": {
-      "sha256": "fd5baef23819799cbdd7671706d164b55aa9b7bf69dce2f21d2d24b93f938c9b",
-      "size": 16325
+      "sha256": "dc83337f791be4dfe5c337e0553785b0b3252b0f82d7d7832b9c2b12f7a107fb",
+      "size": 16623
     },
     "includes/Identity/HIBPBreachAuditor.php": {
       "sha256": "1a9362c4b85dd0b9e596e6b46ce9f0b76e11ab7bdaa4c87aa571c6ba146d7663",
@@ -1005,8 +1009,8 @@
       "size": 972
     },
     "includes/Kernel/PrivacyGateway.php": {
-      "sha256": "3a3fa275f22b3db960d7887b1371fb0d030b1e9f987c2a0224c01bfc28eb07b5",
-      "size": 9440
+      "sha256": "5abf6bfd8f3f07ad2938b10642a81a4ac1a1024e76b2db61482009dd6f1ecdd9",
+      "size": 9586
     },
     "includes/Kernel/RouteClassifier.php": {
       "sha256": "b31d57edb0eef5f1fbe340dbc5e104b6226dfe262061b3221a5908bede6bfa60",
@@ -1025,8 +1029,8 @@
       "size": 15626
     },
     "includes/Malware/JavaScriptSecurityScanner.php": {
-      "sha256": "c635aa9a70f0c2b0de99a1958cfef0a57f093a83af08d40b9f15de7b6175732b",
-      "size": 22207
+      "sha256": "7eb7689fcd82cd1b6fe51f07c59abdc6fc35f013a963c0d936c74ca65f1c8ec3",
+      "size": 23312
     },
     "includes/Malware/KnownHashDetector.php": {
       "sha256": "b3ab9032a9bfb9079860b50b2bf0a0a23ac82249ea922918c8f148b511ce465c",
@@ -1045,8 +1049,8 @@
       "size": 13225
     },
     "includes/Malware/TaintAnalysisEngine.php": {
-      "sha256": "41365c8c8b0300d68c957a8cafb77e13a52e3a39a6d4ea0df61652724f79a412",
-      "size": 184637
+      "sha256": "2d43ce4babf799ccc6c21a72a136a8d942f9f6a41fba3652e5709d5500cd40f5",
+      "size": 190710
     },
     "includes/Malware/WebshellDetector.php": {
       "sha256": "cf60a7df6c8a2903f1c724457072c07dcd05c8f4669c24b756e4f7e652e80e5c",
@@ -1061,8 +1065,8 @@
       "size": 17566
     },
     "includes/Plugin.php": {
-      "sha256": "b45263cee72b977c0d4dbbd136a283816039cd1c515338f6774d9e46feb53e88",
-      "size": 69213
+      "sha256": "d663eb187ce4c94e098b58690e913803dbc723c4655c2be0e3c71750d5cfd4f8",
+      "size": 69459
     },
     "includes/Quarantine/CoreRepairManager.php": {
       "sha256": "e4b6a6438e72eefdfcc59fe1b4db45caf4cf269c62a1143b0f61ba998a90e3b9",
@@ -1457,8 +1461,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "4c188c176f439424c1ff6397a8366ed626f69f6b1305ad21ac4cee49c0524fe2",
-      "size": 20049
+      "sha256": "43567b6065c7f776faeb25edf96bd27341ff34d5401f2d220010930854390794",
+      "size": 19138
     },
     "uninstall.php": {
       "sha256": "6541d38e31f390a2af1e81475026b5b110417f9e1714258535e9c0de5a14726d",

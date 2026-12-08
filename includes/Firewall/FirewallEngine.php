@@ -77,8 +77,9 @@ class FirewallEngine {
         // Smart 404 Scanner Rate Limiter & Reconnaissance Shield (Priority 999: Allow redirection plugins & template logic to process first)
         add_action('template_redirect', [__CLASS__, 'track_404_request'], 999);
 
-        // Real-Time Malicious File Upload Interceptor
+        // Real-Time Malicious File Upload & WordPress 7.2 Browser Sub-Size Sideload Interceptor
         add_filter('wp_handle_upload_prefilter', [__CLASS__, 'inspect_uploaded_file'], 1);
+        add_filter('wp_handle_sideload_prefilter', [__CLASS__, 'inspect_uploaded_file'], 1);
 
         // Disallow phpMyAdmin & File Manager Plugin Installations (Admin-ajax, REST API, & WP Upgrader)
         add_filter('upgrader_pre_install', [__CLASS__, 'prevent_prohibited_plugin_install'], 10, 2);

@@ -56,6 +56,30 @@ class ApplicationPasswordSentinel {
 
         // 6. Enforce Application Password policy consistently on WordPress core REST routes
         add_filter('rest_pre_dispatch', [__CLASS__, 'enforce_rest_policy'], 10, 3);
+
+        // 7. Coordinate WordPress 7.2 native creation notification email with Strict Local Mode
+        add_filter('wp_send_application_password_created_email', [__CLASS__, 'filter_wp72_created_email'], 10, 3);
+    }
+
+    /**
+     * Suppress WordPress 7.2's outbound Application Password creation email when Strict Local Mode
+     * is enabled so zero unintended external SMTP/mail egress leaves the server.
+     *
+     * @param bool                 $send
+     * @param mixed                $user
+     * @param array<string, mixed> $new_item
+     */
+    public static function filter_wp72_created_email(bool $send, $user = null, array $new_item = []): bool {
+        if (!$send) {
+            return false;
+        }
+        if (
+            class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
+            && \WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()
+        ) {
+            return false;
+        }
+        return $send;
     }
 
     /**

@@ -257,10 +257,13 @@ class Plugin {
             \WebCareProScanner\Auth\WebAuthnManager::init();
         }
 
-        // Application Passwords and REST inventory strictly belong on REST API, XML-RPC, Admin, and CLI
+        // Application Passwords, REST inventory, and WordPress 7.2 Abilities runtime guards strictly belong on REST API, XML-RPC, Admin, and CLI
         if ($route_class === \WebCareProScanner\Contracts\RouteClass::RestApi || $is_xmlrpc || $is_admin || $is_cli) {
             \WebCareProScanner\Auth\ApplicationPasswordSentinel::init();
             \WebCareProScanner\WordPress\RestApiInventory::init();
+            if (class_exists(\WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::class)) {
+                \WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::registerRuntimeHooks();
+            }
         }
 
         // Session binding and forensics protect any logged-in session, REST passkey/auth logins, and custom logins

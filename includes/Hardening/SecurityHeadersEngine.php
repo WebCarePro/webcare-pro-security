@@ -203,12 +203,17 @@ class SecurityHeadersEngine {
             return $endpoints;
         }
 
-        // Hide /wp/v2/users and /wp/v2/users/(?P<id>[\d]+) from unauthorized callers
+        // Hide /wp/v2/users, /wp/v2/users/(?P<id>[\d]+), and WordPress 7.2 core/users-query ability endpoints from unauthorized callers
         if (isset($endpoints['/wp/v2/users'])) {
             unset($endpoints['/wp/v2/users']);
         }
         if (isset($endpoints['/wp/v2/users/(?P<id>[\d]+)'])) {
             unset($endpoints['/wp/v2/users/(?P<id>[\d]+)']);
+        }
+        foreach (array_keys($endpoints) as $ep_key) {
+            if (is_string($ep_key) && str_starts_with(strtolower($ep_key), '/wp-abilities/v1/abilities/core/users-query')) {
+                unset($endpoints[$ep_key]);
+            }
         }
 
         return $endpoints;

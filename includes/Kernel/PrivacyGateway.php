@@ -188,6 +188,10 @@ final class PrivacyGateway {
         return wp_safe_remote_request($cleanUrl, $safeArgs);
     }
 
+    public static function isStrictLocalMode(?array $settings = null): bool {
+        return PrivacyGate::is_strict_local_mode($settings);
+    }
+
     public static function isChannelAllowed(string $channel): bool {
         return PrivacyGate::is_channel_allowed($channel);
     }
