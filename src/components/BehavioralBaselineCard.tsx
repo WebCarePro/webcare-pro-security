@@ -129,9 +129,9 @@ export const BehavioralBaselineCard: React.FC<BehavioralBaselineCardProps> = ({ 
               disabled={auditing}
               className="webcare-btn"
               style={{
-                background: '#f8fafc',
-                color: '#0f172a',
-                border: '1px solid #cbd5e1',
+                background: 'var(--webcare-bg-elevated, #f8fafc)',
+                color: 'var(--webcare-text-primary, #0f172a)',
+                border: '1px solid var(--webcare-border-strong, #cbd5e1)',
                 padding: '7px 14px',
                 borderRadius: '8px',
                 fontSize: '12px',
@@ -247,8 +247,8 @@ export const BehavioralBaselineCard: React.FC<BehavioralBaselineCardProps> = ({ 
             <div
               key={idx}
               style={{
-                background: '#fff1f2',
-                border: '1px solid #fecdd3',
+                background: 'rgba(239, 68, 68, 0.1)',
+                border: '1px solid rgba(239, 68, 68, 0.35)',
                 borderRadius: '8px',
                 padding: '12px 14px',
                 fontSize: '12px',

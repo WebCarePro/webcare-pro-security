@@ -313,7 +313,7 @@ export default function AiForensicReportView({
           if (sub.startsWith('**') && sub.endsWith('**')) {
             const boldText = sub.slice(2, -2);
             return (
-              <strong key={`b-${pIdx}-${sIdx}`} style={{ color: '#0f172a', fontWeight: 700 }}>
+              <strong key={`b-${pIdx}-${sIdx}`} style={{ color: 'var(--webcare-text-primary, #0f172a)', fontWeight: 700 }}>
                 {boldText}
               </strong>
             );
@@ -328,7 +328,7 @@ export default function AiForensicReportView({
           style={{
             fontSize: '13.5px',
             lineHeight: 1.7,
-            color: '#334155',
+            color: 'var(--webcare-text-secondary, #334155)',
             marginBottom: '4px',
             display: isBullet ? 'flex' : 'block',
             alignItems: isBullet ? 'flex-start' : undefined,
@@ -403,8 +403,8 @@ export default function AiForensicReportView({
           alignItems: 'center',
           flexWrap: 'wrap',
           gap: '10px',
-          background: '#f8fafc',
-          border: '1px solid #e2e8f0',
+          background: 'var(--webcare-bg-elevated, #f8fafc)',
+          border: '1px solid var(--webcare-border, #e2e8f0)',
           padding: '10px 14px',
           borderRadius: '10px'
         }}
@@ -414,9 +414,9 @@ export default function AiForensicReportView({
             type="button"
             onClick={() => setViewMode('visual')}
             style={{
-              background: viewMode === 'visual' ? '#7c3aed' : '#fff',
-              color: viewMode === 'visual' ? '#fff' : '#475569',
-              border: '1px solid ' + (viewMode === 'visual' ? '#7c3aed' : '#cbd5e1'),
+              background: viewMode === 'visual' ? '#7c3aed' : 'var(--webcare-bg-panel, #ffffff)',
+              color: viewMode === 'visual' ? '#fff' : 'var(--webcare-text-secondary, #475569)',
+              border: '1px solid ' + (viewMode === 'visual' ? '#7c3aed' : 'var(--webcare-border-strong, #cbd5e1)'),
               padding: '5px 12px',
               borderRadius: '6px',
               fontSize: '12px',
@@ -434,9 +434,9 @@ export default function AiForensicReportView({
             type="button"
             onClick={() => setViewMode('raw')}
             style={{
-              background: viewMode === 'raw' ? '#7c3aed' : '#fff',
-              color: viewMode === 'raw' ? '#fff' : '#475569',
-              border: '1px solid ' + (viewMode === 'raw' ? '#7c3aed' : '#cbd5e1'),
+              background: viewMode === 'raw' ? '#7c3aed' : 'var(--webcare-bg-panel, #ffffff)',
+              color: viewMode === 'raw' ? '#fff' : 'var(--webcare-text-secondary, #475569)',
+              border: '1px solid ' + (viewMode === 'raw' ? '#7c3aed' : 'var(--webcare-border-strong, #cbd5e1)'),
               padding: '5px 12px',
               borderRadius: '6px',
               fontSize: '12px',
@@ -457,9 +457,9 @@ export default function AiForensicReportView({
             type="button"
             onClick={handleCopyFull}
             style={{
-              background: '#fff',
-              color: copiedFull ? '#16a34a' : '#475569',
-              border: '1px solid #cbd5e1',
+              background: 'var(--webcare-bg-panel, #ffffff)',
+              color: copiedFull ? '#16a34a' : 'var(--webcare-text-secondary, #475569)',
+              border: '1px solid var(--webcare-border-strong, #cbd5e1)',
               padding: '5px 12px',
               borderRadius: '6px',
               fontSize: '12px',
@@ -546,8 +546,8 @@ export default function AiForensicReportView({
           {/* Easy Color Guide for Non-Technical Users */}
           <div
             style={{
-              background: '#f8fafc',
-              border: '1px solid #e2e8f0',
+              background: 'var(--webcare-bg-elevated, #f8fafc)',
+              border: '1px solid var(--webcare-border, #e2e8f0)',
               borderRadius: '8px',
               padding: '8px 14px',
               display: 'flex',
@@ -558,7 +558,7 @@ export default function AiForensicReportView({
               fontSize: '12px'
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: '#334155' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontWeight: 600, color: 'var(--webcare-text-secondary, #334155)' }}>
               <HelpCircle size={14} color="#6366f1" />
               <span>Color Guide:</span>
             </div>
@@ -566,18 +566,18 @@ export default function AiForensicReportView({
             <div style={{ display: 'flex', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#16a34a', display: 'inline-block' }} />
-                <span style={{ fontWeight: 600, color: '#166534' }}>Green:</span>
-                <span style={{ color: '#475569' }}>Safe / Normal</span>
+                <span style={{ fontWeight: 600, color: '#10b981' }}>Green:</span>
+                <span style={{ color: 'var(--webcare-text-secondary, #475569)' }}>Safe / Normal</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#eab308', display: 'inline-block' }} />
-                <span style={{ fontWeight: 600, color: '#854d0e' }}>Yellow:</span>
-                <span style={{ color: '#475569' }}>Needs Review</span>
+                <span style={{ fontWeight: 600, color: '#f59e0b' }}>Yellow:</span>
+                <span style={{ color: 'var(--webcare-text-secondary, #475569)' }}>Needs Review</span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                 <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#dc2626', display: 'inline-block' }} />
-                <span style={{ fontWeight: 600, color: '#991b1b' }}>Red:</span>
-                <span style={{ color: '#475569' }}>Detected Code / Threat</span>
+                <span style={{ fontWeight: 600, color: '#ef4444' }}>Red:</span>
+                <span style={{ color: 'var(--webcare-text-secondary, #475569)' }}>Detected Code / Threat</span>
               </div>
             </div>
           </div>
@@ -585,8 +585,8 @@ export default function AiForensicReportView({
           {/* Structured Intelligence Card with Formatted Text */}
           <div
             style={{
-              background: '#ffffff',
-              border: '1px solid #e2e8f0',
+              background: 'var(--webcare-bg-panel, #ffffff)',
+              border: '1px solid var(--webcare-border, #e2e8f0)',
               borderRadius: '12px',
               padding: '24px',
               boxShadow: '0 1px 3px rgba(0,0,0,0.04)'

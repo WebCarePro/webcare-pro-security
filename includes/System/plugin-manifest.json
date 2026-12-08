@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T06:02:24.928Z",
+  "generated_at": "2026-12-08T06:07:01.975Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -33,51 +33,51 @@
       "size": 592076
     },
     "build/activity-logs.asset.php": {
-      "sha256": "6de51c66422a3513fb5096b96fc1108cf4b0b5d51878c78505ca303d667d4486",
+      "sha256": "1e8debc1b3f392dcda0464a5ccdf4351508d7bc31648d25b4794c830c2ffff44",
       "size": 163
     },
     "build/activity-logs.js": {
-      "sha256": "58ffc3c3823fdf2924418848e53a562fcc6535acbc93e1adf007fdc790cd4e74",
-      "size": 245864
+      "sha256": "1c5884d9173e5b5f37e1b0ba46a5e62de417056b510f65b3c57bfc7d4c09d92b",
+      "size": 818
     },
     "build/auth.asset.php": {
-      "sha256": "46523a866fe866c836f1fed51fed217ae9da1136154d278071cb7522066681e9",
+      "sha256": "199debd8adf58e15ba032691fe6c9d6e9a596b01907f4e99b69fd55ad67b9b70",
       "size": 163
     },
     "build/auth.js": {
-      "sha256": "5f131a1b4829b55e79dcef6f82e89380d70c78dca91053d9cc4b6c57ef966caa",
-      "size": 376228
+      "sha256": "427a98d154dd205a644e5c78fb9450d319608b352b23b998429627064435a8c2",
+      "size": 976
     },
     "build/cron-manager.asset.php": {
-      "sha256": "44ddb3d716d8c8cdef23a18930e6650c08941e0ceb661a3f784699fe57bb4c65",
+      "sha256": "5821d2265c13fac56126923ea2a975b8bf3c2931b9df7f027456927d18c864b1",
       "size": 163
     },
     "build/cron-manager.js": {
-      "sha256": "a16b966852221c838ef25e5bdc922a9979a4fd7db668bd2af62faaf3fe7560db",
-      "size": 194970
+      "sha256": "9ab1d9c974a67a15e06af415304c882ed2141266881b23d86006b8f4ba1a5310",
+      "size": 1507
     },
     "build/fim.asset.php": {
-      "sha256": "f7cad54bc656be85c35eeb608f9e462b18822912a1cf9e4829bc1477a5ac24c0",
+      "sha256": "9618936414e94b6963d8589108cbb0180ce02998b7ff8df7ea3dc43425da9e1a",
       "size": 163
     },
     "build/fim.js": {
-      "sha256": "b289a2c8ccc615fe65cc0e413d32509e2ab5e88984f2ae3aed5700f1067c3256",
-      "size": 294783
+      "sha256": "916882c0737896286385612b287b84497f3d17e6faaa1166116839cf791e4c19",
+      "size": 893
     },
     "build/firewall.asset.php": {
-      "sha256": "4ac04d8b3cadcc35b831097e9b1f866e7dd25a934d06420849233f6835b23ab0",
+      "sha256": "54f49b62e5e6fd8fad4934ecbd74bc6440772001618b2a0f22b5c77abb898655",
       "size": 163
     },
     "build/firewall.js": {
-      "sha256": "72b24565cda2b81da7cc1a1176ca71ed3cef66a5c73d8aa54486f19412ac079e",
-      "size": 1290871
+      "sha256": "94a7a12b08540f8ccc01e868e893f8034f8f3fd4612aab3b63af0aa13ac9ca6c",
+      "size": 2136
     },
     "build/global-rtl.css": {
       "sha256": "39b3199a17aa3f845a9bcaa0643d7c867f1dcd242322d62cf07b36947d6e570d",
       "size": 780565
     },
     "build/global.asset.php": {
-      "sha256": "e02f224e8f2ba09b4b65a3b8f68ed28b449edd2e760cd8fdb3aa9c66446fadcc",
+      "sha256": "5300bfc35becec5aef4b42d069a662c3e6bbfabdae0ce4082004bd9e487b827e",
       "size": 126
     },
     "build/global.css": {
@@ -85,100 +85,108 @@
       "size": 780326
     },
     "build/global.js": {
-      "sha256": "480e6f42e3b00b15107ad5c9caa96fcbd72b5283b4f84a243cc6c881d123c29b",
-      "size": 1405
-    },
-    "build/index-rtl.css": {
-      "sha256": "68d5bb89f15530622a276f3983dc071457b51778b92a5dd31281a2b2d888df2c",
-      "size": 33860
+      "sha256": "01e80e36b86a8a17118afef2b210901f828af04d4b156330b9e2650d58a8ab6f",
+      "size": 300
     },
     "build/index.asset.php": {
-      "sha256": "3c46152349fa635cc9c67ffec6250609b8b7536dd8454c7f6d09886515dd851a",
+      "sha256": "89d5f6dbcfa86583672c2effe8bbf76943b2235e3ec9c7672243c6f8df4a6e0b",
       "size": 174
     },
-    "build/index.css": {
-      "sha256": "d8b577cf0a1175e89ad9a37070930031cfa1e41ae5acfede2c6fa875f041bfe9",
-      "size": 33855
-    },
     "build/index.js": {
-      "sha256": "76811d03caf4fc0815ccc731aafa17abec44ba51c6371090d30dbc090a076479",
-      "size": 3241420
+      "sha256": "ccfed92b12ce42ba48f9ea3b0e5802bbfbe9f67866afd87b51248c810b07cec2",
+      "size": 3641
     },
     "build/modular-waf.asset.php": {
-      "sha256": "0c8a62a821998dba4e5e646650a965efcd6bdc6520519d29842646e5c8039352",
+      "sha256": "7e1b0c3d7ae22e581ebe9c01054bbc3574d75e538bdf3a5b3dd13797a56c7530",
       "size": 163
     },
     "build/modular-waf.js": {
-      "sha256": "4ff22c40f1d16921870a3e5c4c28e5b78051a6869d4f87fc4c2f93a47abead6c",
-      "size": 300992
+      "sha256": "e56f506374937de331ba2ddb79c18ca97f6d28109df1bfb434b31f8d3e7447bc",
+      "size": 805
     },
     "build/notifications.asset.php": {
-      "sha256": "237490e1cd147fb1a9df1ef219f75b939cbaadf2a08de0da18800f4021812610",
+      "sha256": "23069945f50f6243ae99af20db3862609a3f3d6ec4355210c6397776e18fa0de",
       "size": 163
     },
     "build/notifications.js": {
-      "sha256": "88c37919961d57c33dcc29f7014a81982a84c2ea24dde7cea3f4cabdb1c8c96b",
-      "size": 181644
+      "sha256": "219220c35ab53c0cc5932b2aa46e31edd1c80b1d7ef9d49ae121728a37ad512b",
+      "size": 917
     },
-    "build/scan-rtl.css": {
-      "sha256": "68d5bb89f15530622a276f3983dc071457b51778b92a5dd31281a2b2d888df2c",
-      "size": 33860
+    "build/runtime.asset.php": {
+      "sha256": "a65581fb09730185a08cf667c7dfb78562612c3da3be414241a8ef39da9519cb",
+      "size": 126
+    },
+    "build/runtime.js": {
+      "sha256": "3d1e3e39aa472f49b6a495c779eadc6cc904c4c2f51ee6ca1f0adbbf3843087c",
+      "size": 1223
     },
     "build/scan.asset.php": {
-      "sha256": "d13a26bc888720fb126d6e6bb78aaaa3f074bbc5479c464f2ac2277e0655bf44",
+      "sha256": "fb136f28f24620a1fada2d275d7abaa55b4b9ab0f08d4a979c6df5c606351297",
       "size": 174
     },
-    "build/scan.css": {
-      "sha256": "d8b577cf0a1175e89ad9a37070930031cfa1e41ae5acfede2c6fa875f041bfe9",
-      "size": 33855
-    },
     "build/scan.js": {
-      "sha256": "cef0772762d5d9900b981eea452660061d297eb057abd16eb952d5daaaf74b87",
-      "size": 3233147
+      "sha256": "2ee36c5f31f342bc92e12021215230dab844d40d04790f195199085bab42e2bd",
+      "size": 3548
     },
     "build/settings.asset.php": {
-      "sha256": "1b7d12bed0b6afacd26e7778dfd8fb587a65ceb0462294b8dd13d1f1ac83c403",
+      "sha256": "a8f2786fcf9d272011e3f5866aa3c326397b1593a939d8388e9706030417567d",
       "size": 163
     },
     "build/settings.js": {
-      "sha256": "7ba61f9dfc774c2f30e951f2bfff3c462b297029258a22d74a7fc54a457bbc6f",
-      "size": 538573
+      "sha256": "6067e6d6242983e6ac0da1ede4b1fd938ce08ec170a498ff04660c76d4a38e52",
+      "size": 2656
     },
     "build/vault.asset.php": {
-      "sha256": "f5fcb970523a68ea81c9da45ab066f4f7fe2eadb10e5ac7a2ffb077ed2285fb9",
+      "sha256": "faa0d53dea524d5f0920801072eb0d0369fbdae92a5640561f5cc7671e54470d",
       "size": 163
     },
     "build/vault.js": {
-      "sha256": "f29a80a16aadec74599db14ced48e391eef51321e49bf89236bc0a5a57110687",
-      "size": 498570
+      "sha256": "b82c75a7c2da0e9ae708930d356e5eb2c9e71145331ac0e05160bb232d27841f",
+      "size": 1327
     },
-    "build/waf-logs-rtl.css": {
+    "build/waf-logs.asset.php": {
+      "sha256": "455b9e17d2ba68ffc0de37965cbe28af5edf22acadcdcfe772bd64c2bb899ac5",
+      "size": 174
+    },
+    "build/waf-logs.js": {
+      "sha256": "36992c62e40efb085bc8203717cb01f77426e9490117711cf1be6e0a7fd7704f",
+      "size": 6349
+    },
+    "build/webcare-common-rtl.css": {
       "sha256": "68d5bb89f15530622a276f3983dc071457b51778b92a5dd31281a2b2d888df2c",
       "size": 33860
     },
-    "build/waf-logs.asset.php": {
-      "sha256": "29fa7a7059baf2ed40855de9e047d38e2e3f650fb053c8a41529099e3a2f901d",
-      "size": 174
+    "build/webcare-common.asset.php": {
+      "sha256": "a3e58fa3c87cd27e3c1a46e06e6b136320ccc174f03f1121dfdac70c9ffaea66",
+      "size": 126
     },
-    "build/waf-logs.css": {
+    "build/webcare-common.css": {
       "sha256": "d8b577cf0a1175e89ad9a37070930031cfa1e41ae5acfede2c6fa875f041bfe9",
       "size": 33855
     },
-    "build/waf-logs.js": {
-      "sha256": "f287ef1e82670d2f10cfc651ff0373dabdcce9ad926a818a7fd40fb6cbf8f6d6",
-      "size": 758916
+    "build/webcare-common.js": {
+      "sha256": "0b060ca074ddbbaf73d3e156c6850b308ea1a7b5e3e8ec51d9aa59eb126574c2",
+      "size": 3260897
+    },
+    "build/webcare-vendor.asset.php": {
+      "sha256": "12794a6896fc67361842d23f19fe349b3e51a8e11756e90aebb1428d044c171f",
+      "size": 126
+    },
+    "build/webcare-vendor.js": {
+      "sha256": "668cdeaf9dc269fce50c17c3fd9b9351327c1fc7ede583a6066ff3ebca77b610",
+      "size": 41141
     },
     "build/wizard.asset.php": {
-      "sha256": "bba0be8c4e7c001b735658b606641930e4562b84399a0df4fe2f4eaf57b0f087",
+      "sha256": "35b001acdf5cd849d46d24dbbab8ddb9bf6b486d957cf4263a0b4e456a0a8173",
       "size": 163
     },
     "build/wizard.js": {
-      "sha256": "070e4c5b81d415109d10c68ecf571bef7fd8a720f0189f3123e98bef77737362",
-      "size": 361779
+      "sha256": "bc07a870c5d247bebea40e7016b06b1a63c11a65faa60e7a96fc0f30ea2e55ab",
+      "size": 292437
     },
     "includes/Admin/AdminMenu.php": {
-      "sha256": "69e7e3d37600f06f0edfacfa2e9a2d2e3d8e38c49c5d24bd51bacf9bd681b6db",
-      "size": 45139
+      "sha256": "fbf789c4fee0c5c90ab249a4be43146472d15f32323101e4b38eb50f869bc68d",
+      "size": 48053
     },
     "includes/Admin/DashboardWidget.php": {
       "sha256": "451f7342edcb43d90bb11ba58fbe5fc49f48defa6e2bbb8f8c0858394acde0fd",

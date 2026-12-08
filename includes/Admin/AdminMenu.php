@@ -222,12 +222,56 @@ class AdminMenu {
         $global_css_ver  = file_exists($global_css_file) ? (string) filemtime($global_css_file) : WEBCAREPROSCAN_VERSION;
         $global_js_ver   = file_exists($global_js_file) ? (string) filemtime($global_js_file) : WEBCAREPROSCAN_VERSION;
 
+        // 0. Enqueue shared Webpack runtime & splitChunks in strict load order
+        $shared_handles   = [];
+        $shared_style_deps = ['wp-components'];
+
+        $runtime_js = WEBCAREPROSCAN_PATH . 'build/runtime.js';
+        if (file_exists($runtime_js)) {
+            $rt_asset = WEBCAREPROSCAN_PATH . 'build/runtime.asset.php';
+            $rt_meta  = file_exists($rt_asset) ? (include $rt_asset) : [];
+            $rt_deps  = is_array($rt_meta['dependencies'] ?? null) ? $rt_meta['dependencies'] : [];
+            $rt_ver   = (string) ($rt_meta['version'] ?? filemtime($runtime_js));
+            wp_enqueue_script('webcare-runtime', WEBCAREPROSCAN_URL . 'build/runtime.js', $rt_deps, $rt_ver, true);
+            $shared_handles[] = 'webcare-runtime';
+        }
+
+        $vendor_js = WEBCAREPROSCAN_PATH . 'build/webcare-vendor.js';
+        if (file_exists($vendor_js)) {
+            $v_asset = WEBCAREPROSCAN_PATH . 'build/webcare-vendor.asset.php';
+            $v_meta  = file_exists($v_asset) ? (include $v_asset) : [];
+            $v_deps  = array_values(array_unique(array_merge($shared_handles, is_array($v_meta['dependencies'] ?? null) ? $v_meta['dependencies'] : [])));
+            $v_ver   = (string) ($v_meta['version'] ?? filemtime($vendor_js));
+            wp_enqueue_script('webcare-vendor', WEBCAREPROSCAN_URL . 'build/webcare-vendor.js', $v_deps, $v_ver, true);
+            $shared_handles[] = 'webcare-vendor';
+        }
+
+        $common_js = WEBCAREPROSCAN_PATH . 'build/webcare-common.js';
+        if (file_exists($common_js)) {
+            $c_asset = WEBCAREPROSCAN_PATH . 'build/webcare-common.asset.php';
+            $c_meta  = file_exists($c_asset) ? (include $c_asset) : [];
+            $c_deps  = array_values(array_unique(array_merge($shared_handles, is_array($c_meta['dependencies'] ?? null) ? $c_meta['dependencies'] : [])));
+            $c_ver   = (string) ($c_meta['version'] ?? filemtime($common_js));
+            wp_enqueue_script('webcare-common', WEBCAREPROSCAN_URL . 'build/webcare-common.js', $c_deps, $c_ver, true);
+            $shared_handles[] = 'webcare-common';
+        }
+
+        $common_css = WEBCAREPROSCAN_PATH . 'build/webcare-common.css';
+        if (file_exists($common_css)) {
+            wp_enqueue_style('webcare-common-style', WEBCAREPROSCAN_URL . 'build/webcare-common.css', $shared_style_deps, (string) filemtime($common_css));
+            $shared_style_deps[] = 'webcare-common-style';
+        }
+
         // 1. Enqueue Global Core Shell Assets (Design tokens, CSS variables & typography)
         if (file_exists($global_css_file)) {
-            wp_enqueue_style('webcare-global-style', WEBCAREPROSCAN_URL . 'build/global.css', ['wp-components'], $global_css_ver);
+            wp_enqueue_style('webcare-global-style', WEBCAREPROSCAN_URL . 'build/global.css', $shared_style_deps, $global_css_ver);
         }
         if (file_exists($global_js_file)) {
-            wp_enqueue_script('webcare-global-script', WEBCAREPROSCAN_URL . 'build/global.js', ['wp-element'], $global_js_ver, true);
+            $g_asset = WEBCAREPROSCAN_PATH . 'build/global.asset.php';
+            $g_meta  = file_exists($g_asset) ? (include $g_asset) : [];
+            $g_deps  = array_values(array_unique(array_merge($shared_handles, ['wp-element'], is_array($g_meta['dependencies'] ?? null) ? $g_meta['dependencies'] : [])));
+            $g_ver   = (string) ($g_meta['version'] ?? $global_js_ver);
+            wp_enqueue_script('webcare-global-script', WEBCAREPROSCAN_URL . 'build/global.js', $g_deps, $g_ver, true);
         }
 
         // 2. Select decoupled per-page bundle (ensures individual page updates never break other pages)
@@ -250,6 +294,7 @@ class AdminMenu {
             $deps = $asset['dependencies'] ?? $deps;
             $version = $asset['version'] ?? $version;
         }
+        $deps = array_values(array_unique(array_merge($shared_handles, $deps)));
 
         $js_url = WEBCAREPROSCAN_URL . $js_rel;
         $css_url = WEBCAREPROSCAN_URL . $css_rel;

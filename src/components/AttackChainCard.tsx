@@ -287,17 +287,17 @@ export function AttackChainCard({ apiRequest, onChainRemediated, onNavigateToSup
         <div style={{
           padding: '50px 30px',
           textAlign: 'center',
-          background: '#ffffff',
+          background: 'var(--webcare-bg-panel, #ffffff)',
           borderRadius: '14px',
-          border: '1px solid #e2e8f0'
+          border: '1px solid var(--webcare-border, #e2e8f0)'
         }}>
-          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: '#ecfdf5', color: '#059669', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px auto' }}>
+          <div style={{ width: '56px', height: '56px', borderRadius: '50%', background: 'rgba(16, 185, 129, 0.14)', color: '#10b981', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 16px auto' }}>
             <ShieldCheck size={32} />
           </div>
-          <h3 style={{ margin: '0 0 6px 0', fontSize: '18px', fontWeight: 800, color: '#0f172a' }}>
+          <h3 style={{ margin: '0 0 6px 0', fontSize: '18px', fontWeight: 800, color: 'var(--webcare-text-primary, #0f172a)' }}>
             Zero Compound Attack Chains Detected
           </h3>
-          <p style={{ margin: '0 auto', fontSize: '13px', color: '#64748b', maxWidth: '520px', lineHeight: 1.6 }}>
+          <p style={{ margin: '0 auto', fontSize: '13px', color: 'var(--webcare-text-muted, #64748b)', maxWidth: '520px', lineHeight: 1.6 }}>
             The correlation engine found no multi-stage kill chains bridging vulnerabilities, webshell droppers, and database persistence. Any single isolated issues can be resolved in the main Findings table.
           </p>
         </div>
@@ -306,17 +306,17 @@ export function AttackChainCard({ apiRequest, onChainRemediated, onNavigateToSup
       {/* Active Attack Chains Display */}
       {!loading && selectedChain && (
         <div style={{
-          background: '#ffffff',
+          background: 'var(--webcare-bg-panel, #ffffff)',
           borderRadius: '14px',
-          border: '1px solid #e2e8f0',
+          border: '1px solid var(--webcare-border, #e2e8f0)',
           boxShadow: '0 2px 8px rgba(0, 0, 0, 0.04)',
           overflow: 'hidden'
         }}>
           {/* Chain Header & Action Bar */}
           <div style={{
             padding: '20px 24px',
-            borderBottom: '1px solid #f1f5f9',
-            background: '#fafafa',
+            borderBottom: '1px solid var(--webcare-border, #f1f5f9)',
+            background: 'var(--webcare-bg-elevated, #f8fafc)',
             display: 'flex',
             justifyContent: 'space-between',
             alignItems: 'center',
@@ -341,7 +341,7 @@ export function AttackChainCard({ apiRequest, onChainRemediated, onNavigateToSup
                   ID: #{selectedChain.chain_id}
                 </span>
               </div>
-              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: '#0f172a' }}>
+              <h3 style={{ margin: 0, fontSize: '18px', fontWeight: 800, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {selectedChain.title}
               </h3>
             </div>
@@ -472,7 +472,7 @@ export function AttackChainCard({ apiRequest, onChainRemediated, onNavigateToSup
                           width: '34px',
                           height: '34px',
                           borderRadius: '8px',
-                          background: '#f1f5f9',
+                          background: 'var(--webcare-bg-elevated, #f1f5f9)',
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center'

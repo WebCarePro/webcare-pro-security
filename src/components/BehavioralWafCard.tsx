@@ -1889,9 +1889,9 @@ export const BehavioralWafCard = ({
                   onClick={() => handleSimulateAttack('carding')}
                   disabled={simulatingAttack}
                   style={{
-                    background: '#ffffff',
-                    color: '#c2410c',
-                    border: '1px solid #fed7aa',
+                    background: 'var(--webcare-bg-panel, #ffffff)',
+                    color: '#ea580c',
+                    border: '1px solid rgba(249, 115, 22, 0.4)',
                     padding: '6px 14px',
                     borderRadius: '6px',
                     fontSize: '12px',
@@ -1911,9 +1911,9 @@ export const BehavioralWafCard = ({
                   onClick={() => handleSimulateAttack('login')}
                   disabled={simulatingAttack}
                   style={{
-                    background: '#ffffff',
-                    color: '#dc2626',
-                    border: '1px solid #fecaca',
+                    background: 'var(--webcare-bg-panel, #ffffff)',
+                    color: '#ef4444',
+                    border: '1px solid rgba(239, 68, 68, 0.4)',
                     padding: '6px 14px',
                     borderRadius: '6px',
                     fontSize: '12px',

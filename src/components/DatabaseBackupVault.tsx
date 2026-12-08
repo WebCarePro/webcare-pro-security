@@ -921,10 +921,10 @@ export default function DatabaseBackupVault() {
                     alignItems: 'center',
                     gap: '8px',
                     padding: '6px 14px',
-                    background: '#fffbeb',
-                    border: '1px solid #fde68a',
+                    background: 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid rgba(245, 158, 11, 0.4)',
                     borderRadius: '20px',
-                    color: '#b45309',
+                    color: '#d97706',
                     fontSize: '13px',
                     fontWeight: 700,
                   }}
@@ -951,7 +951,7 @@ export default function DatabaseBackupVault() {
               <div style={{ display: 'flex', alignItems: 'center', gap: '6px', background: 'var(--webcare-bg-surface, #f8fafc)', padding: '4px 10px', borderRadius: '6px', border: '1px solid #e2e8f0' }}>
                 <Clock size={14} color="#3b82f6" />
                 <span style={{ color: '#94a3b8' }}>Duration: </span>
-                <strong style={{ color: '#0f172a' }}>
+                <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>
                   {isRunning ? formatTime(elapsedTimer) : formatTime(activeSession?.total_time_seconds)}
                 </strong>
               </div>
@@ -963,7 +963,7 @@ export default function DatabaseBackupVault() {
             {/* OVERALL PROGRESS */}
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '6px', fontSize: '13px' }}>
-                <span style={{ fontWeight: 600, color: '#0f172a' }}>
+                <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
                   Overall Database Progress: {telemetry ? `${telemetry.overall_percent}%` : activeSession?.status === 'completed' ? '100%' : '0%'}
                 </span>
                 <span style={{ color: '#64748b' }}>
@@ -1026,7 +1026,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <Activity size={14} color="#3b82f6" /> PHP RAM Usage
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.php_memory_mb || preflight?.server_environment.php_memory_usage_mb || '--'} MB
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
@@ -1039,7 +1039,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <Activity size={14} color="#8b5cf6" /> Peak RAM Usage
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.php_peak_memory_mb || preflight?.server_environment.php_peak_memory_mb || '--'} MB
               </div>
               <div style={{ fontSize: '11px', color: '#10b981', marginTop: '2px', fontWeight: 600 }}>
@@ -1052,7 +1052,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <Server size={14} color="#06b6d4" /> Total Server RAM
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.system_ram.total_ram_mb
                   ? `${(telemetry.system_ram.total_ram_mb / 1024).toFixed(1)} GB`
                   : preflight?.server_environment.system_ram.total_ram_mb
@@ -1071,7 +1071,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <Cpu size={14} color="#f59e0b" /> Process CPU & Load
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.cpu_usage_percent !== null && telemetry?.cpu_usage_percent !== undefined
                   ? `${telemetry.cpu_usage_percent}%`
                   : 'Cool / Normal'}
@@ -1088,7 +1088,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <HardDrive size={14} color="#10b981" /> Spooled Archive
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.archive_size_mb || activeSession?.final_size_mb || '--'} MB
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
@@ -1101,7 +1101,7 @@ export default function DatabaseBackupVault() {
               <div style={{ fontSize: '12px', color: '#64748b', display: 'flex', alignItems: 'center', gap: '6px', marginBottom: '4px' }}>
                 <Zap size={14} color="#ec4899" /> Throughput & Rate
               </div>
-              <div style={{ fontSize: '18px', fontWeight: 700, color: '#0f172a' }}>
+              <div style={{ fontSize: '18px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)' }}>
                 {telemetry?.rows_per_second ? `${telemetry.rows_per_second.toLocaleString()}` : '--'} rows/s
               </div>
               <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>

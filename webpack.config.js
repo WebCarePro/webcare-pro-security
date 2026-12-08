@@ -24,4 +24,28 @@ module.exports = {
     filename: '[name].js',
     path: path.resolve(__dirname, 'build'),
   },
+  optimization: {
+    ...(defaultConfig.optimization || {}),
+    runtimeChunk: 'single',
+    splitChunks: {
+      ...(defaultConfig.optimization?.splitChunks || {}),
+      cacheGroups: {
+        sharedVendor: {
+          test: /[\\/]node_modules[\\/]/,
+          name: 'webcare-vendor',
+          chunks: 'initial',
+          priority: 20,
+          enforce: true,
+        },
+        sharedCommon: {
+          name: 'webcare-common',
+          minChunks: 2,
+          chunks: 'initial',
+          priority: 10,
+          reuseExistingChunk: true,
+          enforce: true,
+        },
+      },
+    },
+  },
 };
