@@ -1404,7 +1404,7 @@ class SettingsManager {
 
             // 14. Model Context Protocol (MCP) Agent Service Surface
             'mcp_enabled'                        => true,
-            'mcp_dcr_enabled'                    => true,
+            'mcp_dcr_enabled'                    => false,
             'mcp_dcr_pairing_until'              => 0,
             'mcp_token'                          => '',
             'mcp_token_created_at'               => 0,
@@ -2573,7 +2573,7 @@ class SettingsManager {
 
         // 14. Model Context Protocol (MCP) Agent Service Surface
         $clean['mcp_enabled']           = !empty($merged['mcp_enabled']);
-        $clean['mcp_dcr_enabled']       = !array_key_exists('mcp_dcr_enabled', $merged) || !empty($merged['mcp_dcr_enabled']);
+        $clean['mcp_dcr_enabled']       = !empty($merged['mcp_dcr_enabled']);
         $clean['mcp_dcr_pairing_until'] = max(0, (int) ($merged['mcp_dcr_pairing_until'] ?? 0));
         $mcp_tok = trim($input['mcp_token'] ?? '');
         $is_masked_mcp = (strpos($mcp_tok, '••••') !== false);

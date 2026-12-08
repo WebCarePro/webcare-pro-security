@@ -161,11 +161,20 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
         return [];
     }
 
+    private static function is_global_waf_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        return (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled';
+    }
+
     /**
      * Evaluate incoming request for kill-chain stage transitions.
      */
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
-        if ($ctx->isLoggedIn) {
+        if ($ctx->isLoggedIn || self::is_global_waf_disabled()) {
             return null;
         }
         if (class_exists(FirewallEngine::class)) {
@@ -276,7 +285,7 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
             'wc_get_cart_totals',
         ];
         if ($is_admin_ajax && $ajax_action !== '') {
-            if ($ajax_action === 'heartbeat' && $ctx->method === 'POST') {
+            if ($ajax_action === 'heartbeat' && in_array($ctx->method, ['GET', 'POST'], true)) {
                 return 0;
             }
             $is_registered_wc_handler = $has_commerce_eco
@@ -323,7 +332,7 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
      * Record 404 probes on suspicious script/config URIs at template_redirect.
      */
     public static function observe_404_stage(): void {
-        if (!function_exists('is_404') || !is_404() || (function_exists('is_user_logged_in') && is_user_logged_in())) {
+        if (self::is_global_waf_disabled() || !function_exists('is_404') || !is_404() || (function_exists('is_user_logged_in') && is_user_logged_in())) {
             return;
         }
         $ctx = RequestContext::from_globals();

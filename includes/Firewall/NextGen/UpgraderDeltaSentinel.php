@@ -121,8 +121,17 @@ class UpgraderDeltaSentinel implements SecurityModuleInterface {
      * @param \WP_Upgrader $upgrader
      * @param array<string, mixed> $hook_extra
      */
+    private static function is_global_waf_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        return (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled';
+    }
+
     public static function on_upgrader_complete($upgrader, $hook_extra): void {
-        if (!is_array($hook_extra)) {
+        if (self::is_global_waf_disabled() || !is_array($hook_extra)) {
             return;
         }
         $type = (string) ($hook_extra['type'] ?? '');
@@ -157,6 +166,9 @@ class UpgraderDeltaSentinel implements SecurityModuleInterface {
      * Hook handler for `activated_plugin`.
      */
     public static function on_plugin_activated(string $plugin): void {
+        if (self::is_global_waf_disabled()) {
+            return;
+        }
         $slug = dirname($plugin);
         if ($slug === '.' || $slug === '') {
             $slug = pathinfo($plugin, PATHINFO_FILENAME);

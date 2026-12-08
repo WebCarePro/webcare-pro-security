@@ -136,6 +136,16 @@ class ModernApiShield implements SecurityModuleInterface, WafEvaluatorInterface 
             return null;
         }
 
+        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+        if (
+            (array_key_exists('waf_enabled', $settings) && empty($settings['waf_enabled']))
+            || strtolower(trim((string) ($settings['waf_mode'] ?? 'enabled'))) === 'disabled'
+        ) {
+            return null;
+        }
+
         // Fast-path check for GraphQL surface
         $is_graphql = (strpos($ctx->cleanUri, '/graphql') !== false)
             || array_key_exists('graphql', $ctx->params)
@@ -144,10 +154,6 @@ class ModernApiShield implements SecurityModuleInterface, WafEvaluatorInterface 
         if (!$is_graphql) {
             return null;
         }
-
-        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
-            ? \WebCareProScanner\System\SettingsManager::get_settings()
-            : [];
 
         $block_intro = !empty($settings['waf_nextgen_graphql_block_introspection']);
         $max_depth   = max(2, min(20, intval($settings['waf_nextgen_graphql_max_depth'] ?? 7)));

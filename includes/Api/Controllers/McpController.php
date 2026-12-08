@@ -168,6 +168,12 @@ final class McpController extends AbstractApiController {
             'permission_callback' => $mcp_admin_only,
         ]);
 
+        register_rest_route($namespace, '/mcp/oauth/dcr-pairing', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'manage_oauth_dcr_pairing'],
+            'permission_callback' => $mcp_admin_only,
+        ]);
+
         register_rest_route($namespace, '/mcp/tools', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_mcp_tools'],
@@ -494,12 +500,36 @@ final class McpController extends AbstractApiController {
 
     public static function get_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
         unset($request);
-        return rest_ensure_response(\WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(false));
+        $summary                = \WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(false);
+        $summary['dcr_pairing'] = \WebCareProScanner\Api\McpGateway::getPairingStatus();
+        return new \WP_REST_Response($summary, 200);
     }
 
     public static function reveal_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
         unset($request);
-        return rest_ensure_response(\WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(true));
+        $summary                = \WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(true);
+        $summary['dcr_pairing'] = \WebCareProScanner\Api\McpGateway::getPairingStatus();
+        return new \WP_REST_Response($summary, 200);
+    }
+
+    public static function manage_oauth_dcr_pairing(\WP_REST_Request $request): \WP_REST_Response {
+        $params   = $request->get_json_params() ?: [];
+        $action   = sanitize_key((string) ($params['action'] ?? $request->get_param('action') ?? 'open'));
+        $duration = (int) ($params['duration_seconds'] ?? $request->get_param('duration_seconds') ?? \WebCareProScanner\Api\McpGateway::DEFAULT_PAIRING_SECONDS);
+
+        if ($action === 'close') {
+            \WebCareProScanner\Api\McpGateway::closePairingWindow();
+            $status = \WebCareProScanner\Api\McpGateway::getPairingStatus();
+            return new \WP_REST_Response(array_merge(['success' => true, 'message' => __('Dynamic Client Registration pairing window closed.', 'webcare-pro-security')], $status), 200);
+        }
+
+        $until  = \WebCareProScanner\Api\McpGateway::openPairingWindow($duration > 0 ? $duration : \WebCareProScanner\Api\McpGateway::DEFAULT_PAIRING_SECONDS);
+        $status = \WebCareProScanner\Api\McpGateway::getPairingStatus();
+        return new \WP_REST_Response(array_merge([
+            'success'       => true,
+            'pairing_until' => $until,
+            'message'       => __('Dynamic Client Registration pairing window opened.', 'webcare-pro-security'),
+        ], $status), 200);
     }
 
     public static function rotate_oauth_credentials(\WP_REST_Request $request): \WP_REST_Response {
@@ -507,18 +537,18 @@ final class McpController extends AbstractApiController {
         \WebCareProScanner\Api\McpOAuthServer::get_or_create_builtin_client(true);
         $summary            = \WebCareProScanner\Api\McpOAuthServer::get_admin_oauth_summary(true);
         $summary['message'] = __('OAuth 2.1 Client ID & Secret rotated cleanly.', 'webcare-pro-security');
-        return rest_ensure_response($summary);
+        return new \WP_REST_Response($summary, 200);
     }
 
     public static function revoke_all_oauth_tokens(\WP_REST_Request $request): \WP_REST_Response {
         unset($request);
         $revoked = \WebCareProScanner\Api\McpOAuthServer::revoke_all_tokens();
-        return rest_ensure_response([
+        return new \WP_REST_Response([
             'success' => true,
             'revoked' => $revoked,
             /* translators: %d: count of revoked OAuth sessions */
             'message' => sprintf(__('Revoked %d active MCP OAuth session(s).', 'webcare-pro-security'), $revoked),
-        ]);
+        ], 200);
     }
 
     public static function get_mcp_staged_actions(\WP_REST_Request $request) {

@@ -145,108 +145,10 @@ class VisualRuleExpressionEngine {
      * closing ~ delimiter), nested quantifiers / quantified alternations, backreferences, and PCRE recursion.
      */
     public static function is_safe_user_regex(string $pattern): bool {
-        if ($pattern === '' || strlen($pattern) > 256) {
-            return false;
+        if (class_exists(\WebCareProScanner\Firewall\PreloadCompiler::class)) {
+            return \WebCareProScanner\Firewall\PreloadCompiler::validateUserRegex($pattern);
         }
-        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $pattern) === 1) {
-            return false;
-        }
-        // An odd number of trailing backslashes escapes the closing ~ delimiter.
-        if (preg_match('/(\\\\+)$/', $pattern, $trail_match) === 1 && (strlen($trail_match[1]) % 2) === 1) {
-            return false;
-        }
-        // Reject backreferences (\1..\9, \g{...}, \k<...>) and PCRE recursion/subroutine calls.
-        if (preg_match('/(?<!\\\\)(?:\\\\\\\\)*\\\\(?:[1-9]|g\{|k[<{`\x27])/', $pattern) === 1) {
-            return false;
-        }
-        if (preg_match('/\(\?(?:R|0|[+-]?\d+|&[A-Za-z_][A-Za-z0-9_]*)\)/', $pattern) === 1) {
-            return false;
-        }
-
-        // Linear token scan rejecting nested quantifiers (e.g. (a+)+, ((a+))+) and quantified alternations ((a|aa)+).
-        $len      = strlen($pattern);
-        $in_class = false;
-        $stack    = [['quant' => false, 'alt' => false]];
-        for ($i = 0; $i < $len; $i++) {
-            $ch = $pattern[$i];
-            if ($ch === '\\') {
-                $i++;
-                continue;
-            }
-            if ($in_class) {
-                if ($ch === ']') {
-                    $in_class = false;
-                }
-                continue;
-            }
-            if ($ch === '[') {
-                $in_class = true;
-                if ($i + 1 < $len && $pattern[$i + 1] === '^') {
-                    $i++;
-                }
-                if ($i + 1 < $len && $pattern[$i + 1] === ']') {
-                    $i++;
-                }
-                continue;
-            }
-            if ($ch === '(') {
-                $stack[] = ['quant' => false, 'alt' => false];
-                continue;
-            }
-            if ($ch === ')') {
-                if (count($stack) <= 1) {
-                    return false;
-                }
-                $inner       = array_pop($stack);
-                $next_pos    = $i + 1;
-                $group_quant = false;
-                if ($next_pos < $len) {
-                    $next_ch = $pattern[$next_pos];
-                    if ($next_ch === '*' || $next_ch === '+') {
-                        $group_quant = true;
-                    } elseif ($next_ch === '{' && preg_match('/^\{(\d+)(?:,(\d*))?\}/', substr($pattern, $next_pos), $qm) === 1) {
-                        $min_rep     = (int) $qm[1];
-                        $has_comma   = str_contains($qm[0], ',');
-                        $max_rep     = isset($qm[2]) && $qm[2] !== '' ? (int) $qm[2] : null;
-                        $group_quant = $has_comma || $min_rep > 1 || ($max_rep !== null && $max_rep > 1);
-                    }
-                }
-                if (($inner['quant'] || $inner['alt']) && $group_quant) {
-                    return false;
-                }
-                $parent_idx = count($stack) - 1;
-                if ($inner['quant'] || $group_quant) {
-                    $stack[$parent_idx]['quant'] = true;
-                }
-                if ($inner['alt']) {
-                    $stack[$parent_idx]['alt'] = true;
-                }
-                continue;
-            }
-            if ($ch === '|') {
-                $stack[count($stack) - 1]['alt'] = true;
-                continue;
-            }
-            if ($ch === '*' || $ch === '+') {
-                $stack[count($stack) - 1]['quant'] = true;
-                continue;
-            }
-            if ($ch === '{' && preg_match('/^\{(\d+)(?:,(\d*))?\}/', substr($pattern, $i), $qm) === 1) {
-                $min_rep   = (int) $qm[1];
-                $has_comma = str_contains($qm[0], ',');
-                $max_rep   = isset($qm[2]) && $qm[2] !== '' ? (int) $qm[2] : null;
-                if ($has_comma || $min_rep > 1 || ($max_rep !== null && $max_rep > 1)) {
-                    $stack[count($stack) - 1]['quant'] = true;
-                }
-                $i += strlen($qm[0]) - 1;
-            }
-        }
-        if ($in_class || count($stack) !== 1) {
-            return false;
-        }
-
-        $delim_safe = self::wrap_regex($pattern);
-        return @preg_match($delim_safe, '') !== false;
+        return false;
     }
 
     /**
@@ -277,6 +179,12 @@ class VisualRuleExpressionEngine {
      * Wrap user-supplied regex cleanly with ~ delimiter, escaping only unescaped ~ characters.
      */
     public static function wrap_regex(string $pattern): string {
+        if (class_exists(\WebCareProScanner\Firewall\PreloadCompiler::class)) {
+            $wrapped = \WebCareProScanner\Firewall\PreloadCompiler::wrapSafeRegex($pattern, 'i');
+            if ($wrapped !== null) {
+                return $wrapped;
+            }
+        }
         $escaped = (string) preg_replace('/(?<!\\\\)((?:\\\\\\\\)*)~/', '$1\\~', $pattern);
         return '~' . $escaped . '~i';
     }

@@ -51,6 +51,13 @@ final class RuntimeConfigCache {
             return self::$custom_cache_path;
         }
 
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $vault_root = \WebCareProScanner\Vault\VaultLocator::resolveRoot();
+            if ($vault_root !== '') {
+                return rtrim(str_replace('\\', '/', $vault_root), '/') . '/' . self::FILENAME;
+            }
+        }
+
         $root = PrivacyGate::resolve_storage_root();
         if ($root === '') {
             return '';

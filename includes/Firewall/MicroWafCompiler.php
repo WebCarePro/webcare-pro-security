@@ -778,7 +778,8 @@ class MicroWafCompiler {
         string $auth_salt = '',
         bool $cf_enabled = false,
         string $cf_trust_mode = 'disabled',
-        string $cf_secret_hmac = ''
+        string $cf_secret_hmac = '',
+        string $rings_dir = ''
     ): string {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling static array representation for OPcache.
         $ips_export = var_export($blocked_ips, true);
@@ -790,6 +791,18 @@ class MicroWafCompiler {
         $sigs_export = var_export($signatures, true);
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling static trusted proxy CIDRs for OPcache.
         $proxies_export = var_export($trusted_proxies, true);
+        $effective_rings_dir = $rings_dir !== ''
+            ? wp_normalize_path($rings_dir)
+            : (class_exists(\WebCareProScanner\Vault\VaultLocator::class)
+                ? \WebCareProScanner\Vault\VaultLocator::getRingsDir()
+                : wp_normalize_path(self::get_compiled_dir() . '/rings'));
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling private Vault rings directory for 8-shard preload logging.
+        $rings_dir_export = var_export($effective_rings_dir, true);
+        $cf_cidrs_list = class_exists(\WebCareProScanner\Firewall\ClientIpTrust::class)
+            ? \WebCareProScanner\Firewall\ClientIpTrust::getCloudflareCidrs()
+            : ['173.245.48.0/20','103.21.244.0/22','103.22.200.0/22','103.31.4.0/22','141.101.64.0/18','108.162.192.0/18','190.93.240.0/20','188.114.96.0/20','197.234.240.0/22','198.41.128.0/17','162.158.0.0/15','104.16.0.0/13','104.24.0.0/14','172.64.0.0/13','131.0.72.0/22','2400:cb00::/32','2606:4700::/32','2803:f800::/32','2405:b500::/32','2405:8100::/32','2a06:98c0::/29','2c0f:f248::/32'];
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling verified local Cloudflare Anycast CIDRs for OPcache.
+        $cf_cidrs_export = var_export($cf_cidrs_list, true);
         $waf_preload_bool_str = $waf_preload_enforced ? 'true' : 'false';
         $wl_req_admin_bool_str = $wl_require_admin ? 'true' : 'false';
         $cf_enabled_bool_str = $cf_enabled ? 'true' : 'false';
@@ -834,6 +847,94 @@ class MicroWafCompiler {
         $out .= "    return;\n";
         $out .= "}\n\n";
 
+        // 8-shard __halt_compiler() GuardedRingBuffer logger inside private Vault (2 MB ceiling per shard = 16 MB max)
+        $out .= "if (!function_exists('webcare_micro_waf_append_ring')) {\n";
+        $out .= "    function webcare_micro_waf_append_ring(string \$rings_dir, string \$ip, string \$rule_id, string \$desc): void {\n";
+        $out .= "        if (\$rings_dir === '') {\n";
+        $out .= "            return;\n";
+        $out .= "        }\n";
+        $out .= "        if (!@is_dir(\$rings_dir) && !@mkdir(\$rings_dir, 0750, true) && !@is_dir(\$rings_dir)) {\n";
+        $out .= "            return;\n";
+        $out .= "        }\n";
+        $out .= "        \$guard = \"<?php http_response_code(403); exit; __halt_compiler(); ?>\\n\";\n";
+        $out .= "        \$guard_len = 59;\n";
+        $out .= "        \$shard = abs((int) @getmypid()) % 8;\n";
+        $out .= "        \$file = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.ring.php';\n";
+        $out .= "        \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
+        $out .= "        \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
+        $out .= "        \$ua = isset(\$_SERVER['HTTP_USER_AGENT']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['HTTP_USER_AGENT'], 0, 180)) : '';\n";
+        $out .= "        \$now_gmt = gmdate('Y-m-d H:i:s');\n";
+        $out .= "        \$row = [\n";
+        $out .= "            'incident_id'      => 'PRE-' . strtoupper(substr(hash('sha256', \$ip . '|' . \$rule_id . '|' . microtime(true)), 0, 10)),\n";
+        $out .= "            'ip_address'       => \$ip,\n";
+        $out .= "            'request_uri'      => \$uri,\n";
+        $out .= "            'request_method'   => \$method,\n";
+        $out .= "            'http_status_code' => 403,\n";
+        $out .= "            'http_referer'     => isset(\$_SERVER['HTTP_REFERER']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['HTTP_REFERER'], 0, 180)) : '',\n";
+        $out .= "            'rule_id'          => \$rule_id,\n";
+        $out .= "            'rule_category'    => 'Preload Micro-WAF',\n";
+        $out .= "            'rule_description' => substr(str_replace([\"\\r\", \"\\n\"], ' ', \$desc), 0, 220),\n";
+        $out .= "            'payload_sample'   => '',\n";
+        $out .= "            'user_agent'       => \$ua,\n";
+        $out .= "            'action_taken'     => 'blocked',\n";
+        $out .= "            'created_at'       => \$now_gmt,\n";
+        $out .= "            'created_at_gmt'   => \$now_gmt,\n";
+        $out .= "        ];\n";
+        $out .= "        \$json = json_encode(\$row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);\n";
+        $out .= "        if (!is_string(\$json) || \$json === '') {\n";
+        $out .= "            return;\n";
+        $out .= "        }\n";
+        $out .= "        \$payload = str_replace([\"\\r\", \"\\n\"], ' ', \$json) . \"\\n\";\n";
+        $out .= "        \$fp = @fopen(\$file, 'cb+');\n";
+        $out .= "        if (\$fp === false) {\n";
+        $out .= "            return;\n";
+        $out .= "        }\n";
+        $out .= "        try {\n";
+        $out .= "            if (!@flock(\$fp, LOCK_EX)) {\n";
+        $out .= "                return;\n";
+        $out .= "            }\n";
+        $out .= "            @chmod(\$file, 0600);\n";
+        $out .= "            \$st = @fstat(\$fp);\n";
+        $out .= "            \$sz = is_array(\$st) ? (int) (\$st['size'] ?? 0) : 0;\n";
+        $out .= "            if (\$sz < \$guard_len) {\n";
+        $out .= "                @ftruncate(\$fp, 0);\n";
+        $out .= "                @rewind(\$fp);\n";
+        $out .= "                @fwrite(\$fp, \$guard);\n";
+        $out .= "                \$sz = \$guard_len;\n";
+        $out .= "            }\n";
+        $out .= "            if ((\$sz + strlen(\$payload)) > 2097152) {\n";
+        $out .= "                \$prev = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.prev.ring.php';\n";
+        $out .= "                @fflush(\$fp);\n";
+        $out .= "                @flock(\$fp, LOCK_UN);\n";
+        $out .= "                @fclose(\$fp);\n";
+        $out .= "                \$fp = null;\n";
+        $out .= "                if (!@rename(\$file, \$prev)) { @unlink(\$prev); @rename(\$file, \$prev); }\n";
+        $out .= "                \$fp2 = @fopen(\$file, 'cb');\n";
+        $out .= "                if (\$fp2 !== false) {\n";
+        $out .= "                    if (@flock(\$fp2, LOCK_EX)) {\n";
+        $out .= "                        @chmod(\$file, 0600);\n";
+        $out .= "                        @ftruncate(\$fp2, 0);\n";
+        $out .= "                        @rewind(\$fp2);\n";
+        $out .= "                        @fwrite(\$fp2, \$guard . \$payload);\n";
+        $out .= "                        @fflush(\$fp2);\n";
+        $out .= "                        @flock(\$fp2, LOCK_UN);\n";
+        $out .= "                    }\n";
+        $out .= "                    @fclose(\$fp2);\n";
+        $out .= "                }\n";
+        $out .= "                return;\n";
+        $out .= "            }\n";
+        $out .= "            @fseek(\$fp, 0, SEEK_END);\n";
+        $out .= "            @fwrite(\$fp, \$payload);\n";
+        $out .= "            @fflush(\$fp);\n";
+        $out .= "        } finally {\n";
+        $out .= "            if (is_resource(\$fp)) {\n";
+        $out .= "                @flock(\$fp, LOCK_UN);\n";
+        $out .= "                @fclose(\$fp);\n";
+        $out .= "            }\n";
+        $out .= "        }\n";
+        $out .= "    }\n";
+        $out .= "}\n\n";
+
         // Bounded 2-file ring logger (10 MB ceiling per file) to prevent L7 flood disk exhaustion
         $out .= "if (!function_exists('webcare_micro_waf_append_log')) {\n";
         $out .= "    function webcare_micro_waf_append_log(string \$fail2ban_log, string \$log_entry): void {\n";
@@ -865,6 +966,7 @@ class MicroWafCompiler {
         $out .= "    \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
         $out .= "    \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
         $out .= "    \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [BLOCKED] IP: %s | Rule: %s | URI: %s | Method: %s\\n\", \$timestamp, \$ip, \$rule_id, \$uri, \$method);\n";
+        $out .= "    webcare_micro_waf_append_ring({$rings_dir_export}, \$ip, \$rule_id, \$desc);\n";
         $out .= "    webcare_micro_waf_append_log(\$fail2ban_log, \$log_entry);\n\n";
 
         $out .= "    \$is_wc_ajax = !empty(\$_GET['wc-ajax']) || str_contains(\$uri, 'wc-ajax=');\n";
@@ -1015,7 +1117,7 @@ class MicroWafCompiler {
         $out .= "            }\n";
         $out .= "        }\n";
         $out .= "        \$ip = \$raw_peer;\n";
-        $out .= "        \$cf_cidrs = ['173.245.48.0/20','103.21.244.0/22','103.22.200.0/22','103.31.4.0/22','141.101.64.0/18','108.162.192.0/18','190.93.240.0/20','188.114.96.0/20','197.234.240.0/22','198.41.128.0/17','162.158.0.0/15','104.16.0.0/13','104.24.0.0/14','172.64.0.0/13','131.0.72.0/22','2400:cb00::/32','2606:4700::/32','2803:f800::/32','2405:b500::/32','2405:8100::/32','2a06:98c0::/29','2c0f:f248::/32'];\n";
+        $out .= "        \$cf_cidrs = {$cf_cidrs_export};\n";
         $out .= "        \$is_cf_ip = \$webcare_match_ip_list(\$raw_peer, \$cf_cidrs);\n";
         $out .= "        \$is_custom_proxy = !\$is_cf_ip && \$webcare_match_ip_list(\$raw_peer, \$trusted_proxies);\n";
         $out .= "        \$is_local_proxy = !\$is_cf_ip && !\$is_custom_proxy && (defined('WEBCARE_TRUST_LOCAL_PROXY') && WEBCARE_TRUST_LOCAL_PROXY && (\$raw_peer === '127.0.0.1' || \$raw_peer === '::1' || filter_var(\$raw_peer, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false));\n";
@@ -1029,7 +1131,7 @@ class MicroWafCompiler {
         $out .= "        }\n";
         $out .= "        if (\$pre_cf_trusted && \$cf_secret_hmac !== '') {\n";
         $out .= "            \$pre_in_secret = '';\n";
-        $out .= "            foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as \$pre_sk) {\n";
+        $out .= "            foreach (['HTTP_X_WEBCARE_ORIGIN_SECRET', 'HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as \$pre_sk) {\n";
         $out .= "                if (isset(\$_SERVER[\$pre_sk]) && is_string(\$_SERVER[\$pre_sk]) && \$_SERVER[\$pre_sk] !== '') {\n";
         $out .= "                    \$pre_in_secret = \$_SERVER[\$pre_sk];\n";
         $out .= "                    break;\n";

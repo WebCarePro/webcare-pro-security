@@ -33,10 +33,22 @@ class GhostRouteTrap {
         'dbdump'    => '/webcare-admin/v1/database-dump',
     ];
 
+    private static function is_global_waf_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        return (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled';
+    }
+
     /**
      * Initialize Ghost Route Trap hooks.
      */
     public static function init() {
+        if (self::is_global_waf_disabled()) {
+            return;
+        }
         $settings = self::get_settings();
         if (empty($settings['enabled'])) {
             return;
@@ -134,6 +146,9 @@ class GhostRouteTrap {
      * Inspect early request probes for canary honey-tokens.
      */
     public static function inspect_canary_probes() {
+        if (self::is_global_waf_disabled()) {
+            return;
+        }
         $raw_uri = isset($_SERVER['REQUEST_URI']) ? esc_url_raw(wp_unslash($_SERVER['REQUEST_URI'])) : '';
         
         // 1. Check query parameter canary probe

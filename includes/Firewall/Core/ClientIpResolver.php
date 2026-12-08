@@ -187,11 +187,14 @@ class ClientIpResolver {
      * Shared constant-time origin secret check reused by get_client_ip() and is_trusted_cloudflare_request().
      */
     public static function verify_cloudflare_origin_secret(string $cf_origin_secret): bool {
+        if (class_exists(\WebCareProScanner\Firewall\ClientIpTrust::class)) {
+            return \WebCareProScanner\Firewall\ClientIpTrust::verifyOriginSecret($cf_origin_secret);
+        }
         if ($cf_origin_secret === '') {
             return true;
         }
         $incoming_secret = '';
-        foreach (['HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
+        foreach (['HTTP_X_WEBCARE_ORIGIN_SECRET', 'HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
             if (isset($_SERVER[$secret_hdr_key]) && is_string($_SERVER[$secret_hdr_key])) {
                 // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Exact secret bytes are length/control-char validated without lossy sanitization before hash_equals()
                 $candidate_secret = (string) wp_unslash($_SERVER[$secret_hdr_key]);
@@ -463,6 +466,10 @@ class ClientIpResolver {
         $cached = get_option(self::OPTION_CF_CIDR_CACHE, []);
         if (is_array($cached) && !empty($cached)) {
             return $cached;
+        }
+
+        if (class_exists(\WebCareProScanner\Firewall\ClientIpTrust::class)) {
+            return \WebCareProScanner\Firewall\ClientIpTrust::getCloudflareCidrs();
         }
 
         return [

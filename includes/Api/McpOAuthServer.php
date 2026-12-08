@@ -29,6 +29,8 @@ final class McpOAuthServer {
 
     public const string OPTION_CLIENTS       = 'webcareproscan_mcp_oauth_clients';
     private const string FAST_STORE_PENDING_NS = 'mcp_oauth_dcr_pending';
+    private const string FAST_STORE_PAIRING_NS = 'mcp_dcr';
+    private const string FAST_STORE_PAIRING_KEY = 'pairing_until';
     private const int PENDING_CLIENT_TTL = 3600;
     public const string OPTION_BUILTIN       = 'webcareproscan_mcp_oauth_builtin_client';
     public const string OPTION_TOKENS        = 'webcareproscan_mcp_oauth_tokens';
@@ -62,6 +64,7 @@ final class McpOAuthServer {
      */
     public static function reset_for_testing(): void {
         self::$hooks_registered = false;
+        self::close_dcr_pairing_window();
     }
 
     /**
@@ -281,27 +284,49 @@ final class McpOAuthServer {
     }
 
     /**
-     * Check whether Dynamic Client Registration is currently open via permanent toggle or active pairing window.
+     * Check whether Dynamic Client Registration is currently open via explicit toggle or active FastStateStore pairing window.
      */
     public static function is_dcr_registration_open(): bool {
         if (!SettingsManager::get('mcp_enabled', false)) {
             return false;
         }
-        if ((bool) SettingsManager::get('mcp_dcr_enabled', true)) {
+        if ((bool) SettingsManager::get('mcp_dcr_enabled', false)) {
             return true;
         }
-        $pairing_until = (int) SettingsManager::get('mcp_dcr_pairing_until', 0);
-        return $pairing_until > time();
+        return self::get_dcr_pairing_window_until() > time();
     }
 
     /**
-     * Open a temporary Dynamic Client Registration pairing window (default: 15 minutes).
+     * Open a temporary Dynamic Client Registration pairing window (default: 15 minutes)
+     * stored strictly in Vault\FastStateStore (zero wp_options writes).
      */
     public static function open_dcr_pairing_window(int $duration_seconds = 900): int {
         $clamped = max(60, min(3600, $duration_seconds));
         $until   = time() + $clamped;
-        SettingsManager::update_setting('mcp_dcr_pairing_until', $until);
+        if (class_exists(\WebCareProScanner\Vault\FastStateStore::class)) {
+            \WebCareProScanner\Vault\FastStateStore::set(self::FAST_STORE_PAIRING_NS, self::FAST_STORE_PAIRING_KEY, $until, $clamped);
+        }
         return $until;
+    }
+
+    /**
+     * Immediately close any active DCR pairing window in Vault\FastStateStore.
+     */
+    public static function close_dcr_pairing_window(): void {
+        if (class_exists(\WebCareProScanner\Vault\FastStateStore::class)) {
+            \WebCareProScanner\Vault\FastStateStore::delete(self::FAST_STORE_PAIRING_NS, self::FAST_STORE_PAIRING_KEY);
+        }
+    }
+
+    /**
+     * Read the active DCR pairing window expiration timestamp from Vault\FastStateStore.
+     */
+    public static function get_dcr_pairing_window_until(): int {
+        if (!class_exists(\WebCareProScanner\Vault\FastStateStore::class)) {
+            return 0;
+        }
+        $until = (int) \WebCareProScanner\Vault\FastStateStore::get(self::FAST_STORE_PAIRING_NS, self::FAST_STORE_PAIRING_KEY, 0);
+        return $until > time() ? $until : 0;
     }
 
     /**

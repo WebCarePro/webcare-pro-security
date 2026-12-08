@@ -68,6 +68,15 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
 
     #[\Override]
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
+        if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            $global = \WebCareProScanner\System\SettingsManager::get_settings();
+            if (
+                (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+                || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled'
+            ) {
+                return null;
+            }
+        }
         $ability_path = self::extract_abilities_path($ctx);
         if ($ability_path === null) {
             return null;

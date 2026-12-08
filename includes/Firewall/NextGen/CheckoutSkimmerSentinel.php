@@ -153,10 +153,25 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
         ];
     }
 
+    private static function is_global_waf_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        return (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled';
+    }
+
     /**
      * Detect whether the active request targets a checkout / payment-method screen.
      */
     public static function is_checkout_surface(): bool {
+        if (self::is_global_waf_disabled()) {
+            return false;
+        }
+        if (class_exists(\WebCareProScanner\Kernel\RouteClassifier::class) && \WebCareProScanner\Kernel\RouteClassifier::isHeartbeatRequest()) {
+            return false;
+        }
         if (function_exists('is_checkout') && is_checkout()) {
             return true;
         }

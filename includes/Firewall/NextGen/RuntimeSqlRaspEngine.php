@@ -837,6 +837,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     strcasecmp($dml_table, $raw_options_tbl) === 0
                     && self::is_critical_options_table_mutation($uncommented, $dml_verb, count($dml_tables))
                     && !self::is_verified_authenticated_editor_core_option_write($uncommented)
+                    && !self::is_verified_authenticated_editorial_plugin_option_cleanup($uncommented, $dml_verb)
                 ) {
                     return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
                 }
@@ -1908,18 +1909,38 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
             $where_skeleton = self::normalize_sql_skeleton($where_part, true);
             if (
-                preg_match('/\b(?:OR|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX|0x[0-9a-f]{4,})\b|!=|<>/i', $where_skeleton)
+                preg_match('/\b(?:REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX|SLEEP|BENCHMARK|0x[0-9a-f]{4,})\b|!=|<>/i', $where_skeleton)
             ) {
                 return true;
             }
-            foreach (self::extract_sql_string_literals($where_part) as $lit) {
+            $where_literals = self::extract_sql_string_literals($where_part);
+            foreach ($where_literals as $lit) {
                 if (self::is_critical_option_name($lit)) {
                     return true;
                 }
             }
+            // Allow compound WordPress transient cache purge:
+            // `DELETE FROM wp_options WHERE option_name LIKE '\_transient\_%' OR option_name LIKE '\_transient\_timeout\_%'`
+            if (
+                !empty($where_literals)
+                && preg_match('/^\s*(?:\(\s*)*`?option_name`?\s+LIKE\s+\'\'(?:\s*\))*\s*(?:\bOR\b\s*(?:\(\s*)*`?option_name`?\s+LIKE\s+\'\'(?:\s*\))*\s*)*;?\s*$/i', $where_skeleton) === 1
+            ) {
+                $all_transients = true;
+                foreach ($where_literals as $lit) {
+                    if (preg_match('/^(?:\\\\?_transient\\\\?_|\\\\?_site_transient\\\\?_)/i', trim($lit)) !== 1) {
+                        $all_transients = false;
+                        break;
+                    }
+                }
+                if ($all_transients) {
+                    return false;
+                }
+            }
+            if (preg_match('/\bOR\b/i', $where_skeleton)) {
+                return true;
+            }
             if (preg_match('/\b`?option_name`?\s+LIKE\s+\'\'/i', $where_skeleton) === 1) {
-                $lits = self::extract_sql_string_literals($where_part);
-                foreach ($lits as $lit) {
+                foreach ($where_literals as $lit) {
                     if (preg_match('/^(?:\\\\?_transient\\\\?_|\\\\?_site_transient\\\\?_)/i', trim($lit)) === 1) {
                         return false;
                     }
@@ -3927,7 +3948,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             !function_exists('is_user_logged_in')
             || !is_user_logged_in()
             || !function_exists('current_user_can')
-            || !current_user_can('edit_posts')
+            || (!current_user_can('edit_posts') && !current_user_can('manage_woocommerce'))
         ) {
             return false;
         }
@@ -3947,17 +3968,84 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $frames    = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 20);
         $wpinc_rel = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
         foreach ($frames as $frame) {
+            $raw_file = (string) ($frame['file'] ?? '');
+            if ($raw_file !== '' && self::matches_core_file_path($raw_file, $wpinc_rel . '/option.php')) {
+                return true;
+            }
             if (self::is_internal_db_wrapper_trace_frame($frame)) {
                 continue;
             }
-            $raw_file = (string) ($frame['file'] ?? '');
             if ($raw_file === '') {
                 continue;
             }
-            return self::matches_core_file_path($raw_file, $wpinc_rel . '/option.php');
+            return false;
         }
 
         return false;
+    }
+
+    /**
+     * Allow verified installed-plugin transient/cache cleanup queries on `{$wpdb->options}`
+     * triggered during authenticated editorial/shop-manager workflows (e.g., Yoast SEO
+     * `WPSEO_Sitemaps_Cache_Validator::cleanup_database()` during Editor draft save/delete),
+     * while strictly blocking unauthenticated guests, Subscribers/Customers, critical options,
+     * and any truthy or injection-tainted predicates.
+     *
+     * @param string                                 $uncommented
+     * @param string                                 $dml_verb
+     * @param array<int, array<string, mixed>>|null  $backtrace_frames
+     */
+    public static function is_verified_authenticated_editorial_plugin_option_cleanup(
+        string $uncommented,
+        string $dml_verb = 'DELETE',
+        ?array $backtrace_frames = null
+    ): bool {
+        if (
+            strtoupper($dml_verb) !== 'DELETE'
+            || !function_exists('is_user_logged_in')
+            || !is_user_logged_in()
+            || !function_exists('current_user_can')
+            || (!current_user_can('edit_posts') && !current_user_can('manage_woocommerce'))
+        ) {
+            return false;
+        }
+
+        $skeleton = self::normalize_sql_skeleton($uncommented, true);
+        if (preg_match('/\b(?:UNION|SELECT|SLEEP|BENCHMARK|LOAD_FILE|INTO\s+(?:OUT|DUMP)FILE|0x[0-9a-f]{4,})\b/i', $skeleton) === 1) {
+            return false;
+        }
+
+        [, $where_part, $has_where] = self::split_top_level_sql_where($uncommented);
+        if (!$has_where || trim($where_part) === '') {
+            return false;
+        }
+
+        $where_literals = self::extract_sql_string_literals($where_part);
+        if (empty($where_literals)) {
+            return false;
+        }
+
+        foreach ($where_literals as $lit) {
+            if (self::is_critical_option_name($lit)) {
+                return false;
+            }
+        }
+
+        $where_skeleton = self::normalize_sql_skeleton($where_part, true);
+        // Handle Yoast SEO `WPSEO_Sitemaps_Cache_Validator::cleanup_database()` prepared literal transient clauses:
+        // `WHERE 'option_name LIKE \'\\_transient\\_yst\\_sm\\_%\'' OR 'option_name LIKE \'\\_transient\\_timeout\\_yst\\_sm\\_%\''`
+        $is_quoted_transient_or = preg_match('/^\s*\'\'(?:\s+\bOR\b\s+\'\')*\s*;?\s*$/i', $where_skeleton) === 1;
+        if (!$is_quoted_transient_or) {
+            return false;
+        }
+
+        foreach ($where_literals as $lit) {
+            if (preg_match('/^option_name\s+LIKE\s+\\\\?\'(?:\\\\?_transient\\\\?_|\\\\?_site_transient\\\\?_)/i', trim($lit)) !== 1) {
+                return false;
+            }
+        }
+
+        return self::is_verified_wp_code_caller($backtrace_frames);
     }
 
     /**
@@ -4112,103 +4200,43 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
-     * Resolve private vault JSON file path for zero-SQL RASP telemetry ring storage.
+     * Resolve active GuardedRingBuffer shard path for zero-SQL RASP telemetry storage.
      */
     public static function get_events_file_path(): string {
-        $root = class_exists('\\WebCareProScanner\\Core\\PrivacyGate')
-            ? \WebCareProScanner\Core\PrivacyGate::resolve_storage_root()
-            : '';
-        if ($root === '') {
-            return '';
+        if (class_exists(\WebCareProScanner\Vault\GuardedRingBuffer::class)) {
+            return \WebCareProScanner\Vault\GuardedRingBuffer::getActiveShardPath('rasp', 4);
         }
-        return rtrim(str_replace('\\', '/', $root), '/') . '/telemetry/sql-rasp-events.json';
+        return '';
     }
 
     /**
-     * Read bounded RASP telemetry history from the private vault JSON ring file.
+     * Read bounded RASP telemetry history from GuardedRingBuffer shards (newest first).
      *
      * @return list<array<string, mixed>>
      */
     public static function get_recorded_events(): array {
-        $path = self::get_events_file_path();
-        if ($path === '' || !is_file($path) || !is_readable($path)) {
-            return [];
+        if (class_exists(\WebCareProScanner\Vault\GuardedRingBuffer::class)) {
+            return \WebCareProScanner\Vault\GuardedRingBuffer::readRecent('rasp', 50);
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Private vault telemetry ring read outside wp_options.
-        $raw = @file_get_contents($path, false, null, 0, 131072);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
-            return [];
-        }
-        $decoded = json_decode($raw, true);
-        return is_array($decoded) ? array_values($decoded) : [];
+        return [];
     }
 
     /**
-     * Record bounded RASP telemetry history into private vault JSON ring storage (zero wp_options SQL writes inside query filter).
+     * Append RASP telemetry event into 4-shard __halt_compiler() GuardedRingBuffer
+     * (O(1) append, 2 MB rotation cap, zero wp_options SQL writes inside query filter).
      */
     private static function record_event(string $ip, string $anomaly, string $caller, string $uri, string $action = 'blocked'): void {
-        $path = self::get_events_file_path();
-        if ($path === '') {
+        if (!class_exists(\WebCareProScanner\Vault\GuardedRingBuffer::class)) {
             return;
         }
 
-        $dir = dirname($path);
-        if (!is_dir($dir)) {
-            if (function_exists('wp_mkdir_p')) {
-                wp_mkdir_p($dir);
-            } else {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-                @mkdir($dir, 0750, true);
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($dir, 0750);
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Atomic flock() update for zero-SQL telemetry ring inside $wpdb query filter.
-        $fp = @fopen($path, 'c+b');
-        if (!is_resource($fp)) {
-            return;
-        }
-
-        try {
-            if (!@flock($fp, LOCK_EX)) {
-                return;
-            }
-            $existing = '';
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-            $chunk = @fread($fp, 131072);
-            if (is_string($chunk)) {
-                $existing = $chunk;
-            }
-            $events = ($existing !== '' && json_validate($existing)) ? json_decode($existing, true) : [];
-            if (!is_array($events)) {
-                $events = [];
-            }
-
-            array_unshift($events, [
-                'timestamp' => time(),
-                'ip'        => sanitize_text_field($ip),
-                'anomaly'   => sanitize_key($anomaly),
-                'action'    => $action === 'monitored' ? 'monitored' : 'blocked',
-                'caller'    => sanitize_text_field($caller),
-                'uri'       => sanitize_text_field(substr($uri, 0, 160)),
-            ]);
-            if (count($events) > 50) {
-                $events = array_slice($events, 0, 50);
-            }
-
-            $encoded = (string) wp_json_encode($events, JSON_UNESCAPED_SLASHES);
-            @ftruncate($fp, 0);
-            @rewind($fp);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            @fwrite($fp, $encoded);
-            @fflush($fp);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($path, 0600);
-        } finally {
-            @flock($fp, LOCK_UN);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($fp);
-        }
+        \WebCareProScanner\Vault\GuardedRingBuffer::append('rasp', [
+            'timestamp' => time(),
+            'ip'        => sanitize_text_field($ip),
+            'anomaly'   => sanitize_key($anomaly),
+            'action'    => $action === 'monitored' ? 'monitored' : 'blocked',
+            'caller'    => sanitize_text_field($caller),
+            'uri'       => sanitize_text_field(substr($uri, 0, 160)),
+        ], 4);
     }
 }

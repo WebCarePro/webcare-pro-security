@@ -2119,7 +2119,8 @@ class CloudflareService {
 
         return [
             'phase'                 => 'http_request_late_transform',
-            'header_name'           => 'X-Origin-Secret',
+            'primary_header'        => 'X-WebCare-Origin-Secret',
+            'header_name'           => 'X-WebCare-Origin-Secret',
             'has_configured_secret' => $has_secret,
             'ruleset_rule'          => [
                 'action'            => 'rewrite',
@@ -2128,6 +2129,10 @@ class CloudflareService {
                 'expression'        => 'true',
                 'action_parameters' => [
                     'headers' => [
+                        'X-WebCare-Origin-Secret' => [
+                            'operation' => 'set',
+                            'value'     => $value_for_spec,
+                        ],
                         'X-Origin-Secret' => [
                             'operation' => 'set',
                             'value'     => $value_for_spec,
@@ -2138,7 +2143,7 @@ class CloudflareService {
             'dashboard_steps' => [
                 __('Open Cloudflare Dashboard -> Rules -> Transform Rules -> Modify Request Header -> Create rule.', 'webcare-pro-security'),
                 __('Match all incoming requests (expression: true).', 'webcare-pro-security'),
-                __('Choose Set static header: Header name = X-Origin-Secret, Value = your WebCare Pro Origin Secret.', 'webcare-pro-security'),
+                __('Choose Set static header: Header name = X-WebCare-Origin-Secret, Value = your WebCare Pro Origin Secret.', 'webcare-pro-security'),
                 __('Save the same secret in WebCare Pro Firewall -> Cloudflare Origin Secret (waf_cloudflare_origin_secret) and recompile the Preload Micro-WAF.', 'webcare-pro-security'),
             ],
         ];

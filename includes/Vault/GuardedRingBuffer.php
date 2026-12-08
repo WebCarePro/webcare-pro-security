@@ -312,6 +312,23 @@ final class GuardedRingBuffer {
     }
 
     /**
+     * Resolve the active PID-hashed shard file path for a stream.
+     */
+    public static function getActiveShardPath(string $stream, int $shards = 8, ?string $ringDir = null): string {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return '';
+        }
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+        $shardCount = max(1, min(32, $shards));
+        $pid        = function_exists('getmypid') ? (int) getmypid() : 0;
+        $shardId    = $shardCount > 1 ? (abs($pid) % $shardCount) : 0;
+        return $dir . '/' . $safeStream . '-' . $shardId . '.ring.php';
+    }
+
+    /**
      * Purge all active, rotated, and draining ring files for a stream.
      */
     public static function purgeStream(string $stream, ?string $ringDir = null): void {

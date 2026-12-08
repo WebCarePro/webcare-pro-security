@@ -81,10 +81,22 @@ class PromptInjectionGuard {
         'etc_passwd'       => '/(?:\/etc\/passwd|\/etc\/shadow|(?<![a-z0-9_])\.env(?:\.(?:local|production|staging|dev))?(?![a-z0-9_]))/i',
     ];
 
+    private static function is_global_waf_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        return (array_key_exists('waf_enabled', $global) && empty($global['waf_enabled']))
+            || strtolower(trim((string) ($global['waf_mode'] ?? 'enabled'))) === 'disabled';
+    }
+
     /**
      * Initialize Prompt Injection Guard hooks.
      */
     public static function init(): void {
+        if (self::is_global_waf_disabled()) {
+            return;
+        }
         $settings = self::get_settings();
         if (empty($settings['enabled'])) {
             return;
@@ -131,7 +143,7 @@ class PromptInjectionGuard {
      * @return mixed
      */
     public static function filter_rest_pre_dispatch($result, $server, $request) {
-        if ($result !== null || !is_object($request) || !method_exists($request, 'get_method')) {
+        if (self::is_global_waf_disabled() || $result !== null || !is_object($request) || !method_exists($request, 'get_method')) {
             return $result;
         }
 
@@ -534,6 +546,9 @@ class PromptInjectionGuard {
      * @return array<string, mixed>
      */
     public static function filter_woocommerce_order_note_data(array $commentdata): array {
+        if (self::is_global_waf_disabled()) {
+            return $commentdata;
+        }
         foreach (['comment_author', 'comment_content'] as $field) {
             if (!empty($commentdata[$field]) && is_string($commentdata[$field])) {
                 $res = self::inspect_prompt($commentdata[$field], 'woocommerce_order_note:' . $field);
@@ -586,6 +601,9 @@ class PromptInjectionGuard {
      * @return array
      */
     public static function inspect_incoming_comment(array $commentdata): array {
+        if (self::is_global_waf_disabled()) {
+            return $commentdata;
+        }
         $text   = (string) ($commentdata['comment_content'] ?? '');
         $author = (string) ($commentdata['comment_author'] ?? '');
 
@@ -635,7 +653,7 @@ class PromptInjectionGuard {
      * @return void
      */
     public static function inspect_woocommerce_order($order, array $data): void {
-        if (!$order instanceof \WC_Order) {
+        if (self::is_global_waf_disabled() || !$order instanceof \WC_Order) {
             return;
         }
 
@@ -677,6 +695,9 @@ class PromptInjectionGuard {
      * @return array
      */
     public static function filter_woocommerce_order_data(array $data): array {
+        if (self::is_global_waf_disabled()) {
+            return $data;
+        }
         if (!empty($data['customer_note'])) {
             $analysis = self::inspect_prompt($data['customer_note'], 'woocommerce_order_note');
             if (!$analysis['is_safe']) {
@@ -697,6 +718,9 @@ class PromptInjectionGuard {
      * @return array
      */
     public static function inspect_incoming_post_data(array $data, array $postarr): array {
+        if (self::is_global_waf_disabled()) {
+            return $data;
+        }
         // Skip administrative users with manage_options to allow legitimate technical writing
         if (current_user_can('manage_options')) {
             return $data;
@@ -758,7 +782,7 @@ class PromptInjectionGuard {
      * @return string
      */
     public static function inspect_user_description(string $description): string {
-        if (empty($description)) {
+        if (self::is_global_waf_disabled() || empty($description)) {
             return $description;
         }
 

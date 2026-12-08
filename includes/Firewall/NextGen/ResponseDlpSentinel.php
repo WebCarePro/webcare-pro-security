@@ -460,8 +460,11 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         }
 
         // Exempt WordPress / Elementor heartbeat AJAX calls from HTML output buffering
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Route-level heartbeat exemption before output buffering
-        if (isset($_REQUEST['action']) && is_string($_REQUEST['action']) && strtolower(trim(sanitize_key(wp_unslash($_REQUEST['action'])))) === 'heartbeat') {
+        if (
+            (class_exists(\WebCareProScanner\Kernel\RouteClassifier::class) && \WebCareProScanner\Kernel\RouteClassifier::isHeartbeatRequest())
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Route-level heartbeat exemption before output buffering
+            || (isset($_REQUEST['action']) && is_string($_REQUEST['action']) && strtolower(trim(sanitize_key(wp_unslash($_REQUEST['action'])))) === 'heartbeat')
+        ) {
             return;
         }
 
