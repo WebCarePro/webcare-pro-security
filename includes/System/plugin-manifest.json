@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T10:00:00.708Z",
+  "generated_at": "2026-12-08T10:11:18.288Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -961,8 +961,8 @@
       "size": 157049
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "bc52ecc3486ff7016e3773fe551d2aecd08c1d681593735215b4bcfe19326b8e",
-      "size": 30042
+      "sha256": "bb0412b32ee44d682096511b91d18e362ad490936d7df8cca72957ce60fc51ba",
+      "size": 31427
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "7f88bd97a186a873a1dd22c6071d718837d7f23b9f11d7efdd9bd11237d760d1",
