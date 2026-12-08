@@ -49,9 +49,12 @@ class CloudflareSlotOptimizer {
     public function get_zone_rules_safe(string $zone_id): array {
         if (empty($zone_id)) {
             return [
-                'ok'    => false,
-                'rules' => [],
-                'error' => __('Cloudflare Zone ID is missing.', 'webcare-pro-security'),
+                'ok'           => false,
+                'rules'        => [],
+                'version'      => '',
+                'last_updated' => '',
+                'ruleset_id'   => '',
+                'error'        => __('Cloudflare Zone ID is missing.', 'webcare-pro-security'),
             ];
         }
 
@@ -62,9 +65,12 @@ class CloudflareSlotOptimizer {
                 ? $res['result']['rules']
                 : [];
             return [
-                'ok'    => true,
-                'rules' => $rules,
-                'error' => '',
+                'ok'           => true,
+                'rules'        => $rules,
+                'version'      => (string) ($res['result']['version'] ?? ''),
+                'last_updated' => (string) ($res['result']['last_updated'] ?? ''),
+                'ruleset_id'   => (string) ($res['result']['id'] ?? ''),
+                'error'        => '',
             ];
         }
 
@@ -85,17 +91,23 @@ class CloudflareSlotOptimizer {
 
         if ($is_fresh_entrypoint) {
             return [
-                'ok'    => true,
-                'rules' => [],
-                'error' => '',
+                'ok'           => true,
+                'rules'        => [],
+                'version'      => '',
+                'last_updated' => '',
+                'ruleset_id'   => '',
+                'error'        => '',
             ];
         }
 
         $err = $res['errors'][0]['message'] ?? __('Failed to fetch zone rules from Cloudflare API.', 'webcare-pro-security');
         return [
-            'ok'    => false,
-            'rules' => [],
-            'error' => $err,
+            'ok'           => false,
+            'rules'        => [],
+            'version'      => '',
+            'last_updated' => '',
+            'ruleset_id'   => '',
+            'error'        => $err,
         ];
     }
 
@@ -284,9 +296,11 @@ class CloudflareSlotOptimizer {
         bool $has_custom_ip_list = false,
         bool $origin_survival_active = false,
         int $slot_budget = self::MAX_WEBCARE_SLOTS,
-        array &$included_patch_ids = []
+        array &$included_patch_ids = [],
+        array &$omitted_clause_ids = []
     ): array {
         $included_patch_ids = [];
+        $omitted_clause_ids = [];
         if (is_int($scoped_patches)) {
             $slot_budget = $scoped_patches;
             $scoped_patches = [];
@@ -307,44 +321,52 @@ class CloudflareSlotOptimizer {
         $webcare_rules = [];
 
         // RULE 1 (BLOCK): Zero-Day Perimeter, Malicious Sinks & Threat List
-        $rule1_expr = $this->compile_rule1_perimeter_expression($has_custom_ip_list);
+        $rule1_omitted = [];
+        $rule1_expr = $this->compile_rule1_perimeter_expression($has_custom_ip_list, $rule1_omitted);
+        $omitted_clause_ids = array_merge($omitted_clause_ids, $rule1_omitted);
         $webcare_rules[] = [
             'action'      => 'block',
             'description' => self::WEBCARE_RULE_PREFIX . ' Rule 1: Zero-Day Perimeter, Malicious Sinks & Threat List',
             'enabled'     => true,
-            'expression'  => $this->truncate_to_byte_budget($rule1_expr, self::MAX_EXPRESSION_BYTES),
+            'expression'  => $rule1_expr,
         ];
 
         // RULE 2 (BLOCK): StackGuard Inactive Plugin Lockdown & Stack-Scoped CVE Virtual Patches
         if ($budget >= 2) {
-            $rule2_expr = $this->compile_rule2_stackguard_expression($snapshot, $scoped_patches, $included_patch_ids);
+            $rule2_omitted = [];
+            $rule2_expr = $this->compile_rule2_stackguard_expression($snapshot, $scoped_patches, $included_patch_ids, $rule2_omitted);
+            $omitted_clause_ids = array_merge($omitted_clause_ids, $rule2_omitted);
             $webcare_rules[] = [
                 'action'      => 'block',
                 'description' => self::WEBCARE_RULE_PREFIX . ' Rule 2: StackGuard Inactive Plugin Lockdown & Virtual Patches',
                 'enabled'     => true,
-                'expression'  => $this->truncate_to_byte_budget($rule2_expr, self::MAX_EXPRESSION_BYTES),
+                'expression'  => $rule2_expr,
             ];
         }
 
         // RULE 3 (MANAGED_CHALLENGE): Adaptive Bot, Brute-Force & Under-Attack Velocity Shield
         if ($budget >= 3) {
-            $rule3_expr = $this->compile_rule3_bot_challenge_expression($origin_survival_active);
+            $rule3_omitted = [];
+            $rule3_expr = $this->compile_rule3_bot_challenge_expression($origin_survival_active, $rule3_omitted);
+            $omitted_clause_ids = array_merge($omitted_clause_ids, $rule3_omitted);
             $webcare_rules[] = [
                 'action'      => 'managed_challenge',
                 'description' => self::WEBCARE_RULE_PREFIX . ' Rule 3: Adaptive Bot, Brute-Force & Under-Attack Velocity Shield',
                 'enabled'     => true,
-                'expression'  => $this->truncate_to_byte_budget($rule3_expr, self::MAX_EXPRESSION_BYTES),
+                'expression'  => $rule3_expr,
             ];
         }
 
         // RULE 4 (BLOCK): Deep SQLi, LFI & Reconnaissance Armor
         if ($budget >= 4) {
-            $rule4_expr = $this->compile_rule4_sqli_lfi_expression();
+            $rule4_omitted = [];
+            $rule4_expr = $this->compile_rule4_sqli_lfi_expression(null, $rule4_omitted);
+            $omitted_clause_ids = array_merge($omitted_clause_ids, $rule4_omitted);
             $webcare_rules[] = [
                 'action'      => 'block',
                 'description' => self::WEBCARE_RULE_PREFIX . ' Rule 4: Deep SQLi, LFI & Reconnaissance Armor',
                 'enabled'     => true,
-                'expression'  => $this->truncate_to_byte_budget($rule4_expr, self::MAX_EXPRESSION_BYTES),
+                'expression'  => $rule4_expr,
             ];
         }
 
@@ -352,29 +374,251 @@ class CloudflareSlotOptimizer {
     }
 
     /**
-     * Evaluate expression string length and truncate lowest-priority clauses safely if approaching max bytes.
+     * Budget complete structured clauses before serialization without ever splitting
+     * a grouped clause or truncating raw bytes.
      *
-     * @param string $expression Raw Wirefilter expression joined by ' or '
+     * @param array<int, string|array{id: string, expression: string}> $clauses
+     * @param int $max_bytes
+     * @return array{expression: string, included_ids: array<int, string>, omitted_ids: array<int, string>, valid: bool}
+     */
+    public function budget_clauses(array $clauses, int $max_bytes = self::MAX_EXPRESSION_BYTES): array {
+        $selected_exprs = [];
+        $included_ids   = [];
+        $omitted_ids    = [];
+
+        foreach ($clauses as $idx => $item) {
+            if (is_array($item)) {
+                $clause_id = (string) ($item['id'] ?? ('clause_' . $idx));
+                $expr      = trim((string) ($item['expression'] ?? ''));
+            } else {
+                $clause_id = 'clause_' . $idx;
+                $expr      = trim((string) $item);
+            }
+
+            if ($expr === '' || !$this->validate_wirefilter_expression($expr, $max_bytes)) {
+                $omitted_ids[] = $clause_id;
+                continue;
+            }
+
+            $candidate = empty($selected_exprs)
+                ? $expr
+                : implode(' or ', array_merge($selected_exprs, [$expr]));
+
+            if (strlen($candidate) > $max_bytes) {
+                $omitted_ids[] = $clause_id;
+                continue;
+            }
+
+            $selected_exprs[] = $expr;
+            $included_ids[]   = $clause_id;
+        }
+
+        $final_expr = implode(' or ', $selected_exprs);
+        $valid = $final_expr !== '' && $this->validate_wirefilter_expression($final_expr, $max_bytes);
+
+        return [
+            'expression'   => $final_expr,
+            'included_ids' => $included_ids,
+            'omitted_ids'  => $omitted_ids,
+            'valid'        => $valid,
+        ];
+    }
+
+    /**
+     * Validate Wirefilter expression structural integrity: non-empty, within byte budget,
+     * balanced quotes, balanced parentheses/braces, and no dangling trailing operators.
+     *
+     * @param string $expression
+     * @param int $max_bytes
+     * @return bool
+     */
+    public function validate_wirefilter_expression(string $expression, int $max_bytes = self::MAX_EXPRESSION_BYTES): bool {
+        $trimmed = trim($expression);
+        if ($trimmed === '' || strlen($trimmed) > $max_bytes) {
+            return false;
+        }
+
+        $len         = strlen($trimmed);
+        $in_quote    = false;
+        $escaped     = false;
+        $paren_depth = 0;
+        $brace_depth = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $trimmed[$i];
+            if ($in_quote) {
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === '"') {
+                    $in_quote = false;
+                }
+                continue;
+            }
+
+            if ($ch === '"') {
+                $in_quote = true;
+            } elseif ($ch === '(') {
+                $paren_depth++;
+            } elseif ($ch === ')') {
+                $paren_depth--;
+                if ($paren_depth < 0) {
+                    return false;
+                }
+            } elseif ($ch === '{') {
+                $brace_depth++;
+            } elseif ($ch === '}') {
+                $brace_depth--;
+                if ($brace_depth < 0) {
+                    return false;
+                }
+            }
+        }
+
+        if ($in_quote || $paren_depth !== 0 || $brace_depth !== 0) {
+            return false;
+        }
+
+        // Reject dangling binary/unary operators at the start or end of the expression
+        if (preg_match('/(?:^|\s)(?:or|and)\s*$/i', $trimmed) === 1) {
+            return false;
+        }
+        if (preg_match('/^\s*(?:or|and)(?:\s|$)/i', $trimmed) === 1) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Split a Wirefilter expression strictly on top-level ` or ` boundaries
+     * (paren depth === 0, brace depth === 0, outside double-quoted strings).
+     *
+     * @param string $expression
+     * @return array<int, string>
+     */
+    public function split_top_level_or_clauses(string $expression): array {
+        $len         = strlen($expression);
+        $clauses     = [];
+        $current     = '';
+        $in_quote    = false;
+        $escaped     = false;
+        $paren_depth = 0;
+        $brace_depth = 0;
+
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $expression[$i];
+            if ($in_quote) {
+                $current .= $ch;
+                if ($escaped) {
+                    $escaped = false;
+                } elseif ($ch === '\\') {
+                    $escaped = true;
+                } elseif ($ch === '"') {
+                    $in_quote = false;
+                }
+                continue;
+            }
+
+            if ($ch === '"') {
+                $in_quote = true;
+                $current .= $ch;
+                continue;
+            }
+
+            if ($ch === '(') {
+                $paren_depth++;
+                $current .= $ch;
+                continue;
+            }
+            if ($ch === ')') {
+                $paren_depth--;
+                $current .= $ch;
+                continue;
+            }
+            if ($ch === '{') {
+                $brace_depth++;
+                $current .= $ch;
+                continue;
+            }
+            if ($ch === '}') {
+                $brace_depth--;
+                $current .= $ch;
+                continue;
+            }
+
+            if (
+                $paren_depth === 0
+                && $brace_depth === 0
+                && $i + 4 <= $len
+                && strtolower(substr($expression, $i, 4)) === ' or '
+            ) {
+                $trimmed = trim($current);
+                if ($trimmed !== '') {
+                    $clauses[] = $trimmed;
+                }
+                $current = '';
+                $i += 3; // loop increments by 1
+                continue;
+            }
+
+            $current .= $ch;
+        }
+
+        $tail = trim($current);
+        if ($tail !== '') {
+            $clauses[] = $tail;
+        }
+
+        return $clauses;
+    }
+
+    /**
+     * Evaluate expression string length and drop lowest-priority top-level clauses safely
+     * without ever cutting nested groups, splitting inside quoted literals, or raw byte-truncating.
+     *
+     * @param string $expression Raw Wirefilter expression joined by top-level ' or '
      * @param int $max_bytes Byte limit (default: 4000)
-     * @return string
+     * @return string Valid Wirefilter expression within byte budget, or empty string if no complete clause fits
      */
     public function truncate_to_byte_budget(string $expression, int $max_bytes = self::MAX_EXPRESSION_BYTES): string {
-        if (strlen($expression) <= $max_bytes) {
-            return $expression;
+        $trimmed = trim($expression);
+        if ($trimmed === '') {
+            return '';
         }
 
-        $clauses = explode(' or ', $expression);
-        $safe_clauses = [];
+        if (strlen($trimmed) <= $max_bytes && $this->validate_wirefilter_expression($trimmed, $max_bytes)) {
+            return $trimmed;
+        }
 
-        foreach ($clauses as $clause) {
-            $candidate = empty($safe_clauses) ? $clause : implode(' or ', array_merge($safe_clauses, [$clause]));
-            if (strlen($candidate) > $max_bytes) {
-                break;
+        $clauses = $this->split_top_level_or_clauses($trimmed);
+        $budgeted = $this->budget_clauses($clauses, $max_bytes);
+        return $budgeted['valid'] ? $budgeted['expression'] : '';
+    }
+
+    /**
+     * Compute a deterministic SHA-256 fingerprint of foreign/user rules (preserving order)
+     * to detect concurrent edits between ruleset read and write.
+     *
+     * @param array<int, array<string, mixed>> $rules
+     * @return string
+     */
+    public function compute_rules_fingerprint(array $rules): string {
+        $normalized = [];
+        foreach ($rules as $r) {
+            if (!is_array($r)) {
+                continue;
             }
-            $safe_clauses[] = $clause;
+            $normalized[] = [
+                'id'          => (string) ($r['id'] ?? ''),
+                'action'      => (string) ($r['action'] ?? ''),
+                'expression'  => (string) ($r['expression'] ?? ''),
+                'description' => (string) ($r['description'] ?? ''),
+                'enabled'     => (bool) ($r['enabled'] ?? true),
+            ];
         }
-
-        return !empty($safe_clauses) ? implode(' or ', $safe_clauses) : substr($expression, 0, $max_bytes);
+        return hash('sha256', (string) wp_json_encode($normalized));
     }
 
     /**
@@ -490,14 +734,31 @@ class CloudflareSlotOptimizer {
 
         // 5. Build packed WebCare Rules (strictly up to $slot_budget, max 4)
         $included_patch_ids = [];
+        $omitted_clause_ids = [];
         $webcare_rules = $this->pack_ruleset_expressions(
             $snapshot,
             $scoped_patches,
             $has_custom_ip_list,
             $origin_survival_active,
             $slot_budget,
-            $included_patch_ids
+            $included_patch_ids,
+            $omitted_clause_ids
         );
+
+        // Validate every compiled Wirefilter expression before touching Cloudflare.
+        // If validation fails, abort and preserve the last confirmed edge policy untouched.
+        foreach ($webcare_rules as $wc_rule) {
+            $expr = (string) ($wc_rule['expression'] ?? '');
+            if (!$this->validate_wirefilter_expression($expr, self::MAX_EXPRESSION_BYTES)) {
+                return [
+                    'success'            => false,
+                    'validation_failed'  => true,
+                    'message'            => __('Aborted Cloudflare ruleset sync: compiled expression failed Wirefilter validation. Existing edge policy was preserved.', 'webcare-pro-security'),
+                    'included_patch_ids' => [],
+                    'omitted_clauses'    => $omitted_clause_ids,
+                ];
+            }
+        }
 
         // Preserve existing Cloudflare rule IDs when updating matched WebCare Rule 1..4 slots
         if (!empty($stale_webcare)) {
@@ -519,6 +780,50 @@ class CloudflareSlotOptimizer {
                 }
             }
             unset($wc_rule);
+        }
+
+        // 5b. Concurrent drift detection: if the ruleset reported a version on initial read,
+        // re-verify immediately before PUT so another administrator's concurrent edit is never overwritten.
+        $initial_version = (string) ($fetch['version'] ?? '');
+        $expected_user_fp = $this->compute_rules_fingerprint($user_rules);
+        if ($initial_version !== '') {
+            $recheck = $this->get_zone_rules_safe($zone_id);
+            if (empty($recheck['ok'])) {
+                return [
+                    'success'            => false,
+                    'drift_detected'     => false,
+                    'message'            => __('Aborted Cloudflare ruleset sync: pre-commit ruleset verification failed. Customer rules were left untouched.', 'webcare-pro-security'),
+                    'included_patch_ids' => [],
+                    'omitted_clauses'    => $omitted_clause_ids,
+                ];
+            }
+
+            $recheck_version = (string) ($recheck['version'] ?? '');
+            $recheck_user_rules = [];
+            foreach ($recheck['rules'] as $rr) {
+                $rr_id   = (string) ($rr['id'] ?? '');
+                $rr_desc = (string) ($rr['description'] ?? '');
+                if (
+                    !$this->is_visual_custom_rule_entry($rr_id, $rr_desc, $active_visual_ids)
+                    && !$this->is_webcare_rule_entry($rr_id, $rr_desc, $active_managed_ids, $active_visual_ids, $allow_casual_desc)
+                ) {
+                    $recheck_user_rules[] = $rr;
+                }
+            }
+            $recheck_user_fp = $this->compute_rules_fingerprint($recheck_user_rules);
+
+            if (
+                ($recheck_version !== '' && $recheck_version !== $initial_version)
+                || $recheck_user_fp !== $expected_user_fp
+            ) {
+                return [
+                    'success'            => false,
+                    'drift_detected'     => true,
+                    'message'            => __('Aborted Cloudflare ruleset sync: concurrent ruleset modification detected. Re-run sync to merge safely without overwriting external changes.', 'webcare-pro-security'),
+                    'included_patch_ids' => [],
+                    'omitted_clauses'    => $omitted_clause_ids,
+                ];
+            }
         }
 
         // 6. Merge rules with strict Cloudflare `skip` semantics and owner precedence (Finding 1.2):
@@ -592,6 +897,33 @@ class CloudflareSlotOptimizer {
                 delete_option(self::OPTION_VISUAL_MANAGED_RULE_IDS);
             }
 
+            $returned_version = (string) ($res['result']['version'] ?? '');
+            $readback_verified = true;
+            if (!empty($user_rules) && !empty($returned_rules)) {
+                $returned_user_rules = [];
+                foreach ($returned_rules as $ret_r) {
+                    $r_desc = (string) ($ret_r['description'] ?? '');
+                    if (!$this->is_visual_custom_rule($r_desc) && !$this->is_webcare_rule($r_desc)) {
+                        $returned_user_rules[] = $ret_r;
+                    }
+                }
+                if (count($returned_user_rules) !== count($user_rules)) {
+                    $readback_verified = false;
+                } else {
+                    foreach ($user_rules as $idx => $orig_u) {
+                        $ret_u = $returned_user_rules[$idx] ?? [];
+                        if (
+                            (string) ($orig_u['description'] ?? '') !== (string) ($ret_u['description'] ?? '')
+                            || (string) ($orig_u['action'] ?? '') !== (string) ($ret_u['action'] ?? '')
+                            || (string) ($orig_u['expression'] ?? '') !== (string) ($ret_u['expression'] ?? '')
+                        ) {
+                            $readback_verified = false;
+                            break;
+                        }
+                    }
+                }
+            }
+
             update_option('webcareproscan_caf_last_cf_slot_sync', [
                 'timestamp'             => time(),
                 'slot_budget'           => $slot_budget,
@@ -600,6 +932,11 @@ class CloudflareSlotOptimizer {
                 'total_rules'           => count($final_rules),
                 'reserved_owner_slots'  => $reserved_owner_slots,
                 'origin_survival'       => $origin_survival_active,
+                'ruleset_version'       => $returned_version,
+                'user_rules_fingerprint' => $expected_user_fp,
+                'confirmed_state'       => $readback_verified ? 'applied' : 'readback_mismatch',
+                'confirmed_at'          => time(),
+                'omitted_clauses'       => $omitted_clause_ids,
             ], false);
 
             // Synchronize deployed edge rules cache for the Cloudflare settings tab
@@ -631,6 +968,9 @@ class CloudflareSlotOptimizer {
                 'user_rules'           => $user_rules,
                 'reserved_owner_slots' => $reserved_owner_slots,
                 'included_patch_ids'   => $included_patch_ids,
+                'omitted_clauses'      => $omitted_clause_ids,
+                'readback_verified'    => $readback_verified,
+                'ruleset_version'      => $returned_version,
             ];
         }
 
@@ -647,27 +987,54 @@ class CloudflareSlotOptimizer {
      * Compile Rule 1 expression: Zero-Day Perimeter, Malicious Sinks & Threat List.
      *
      * @param bool $has_custom_ip_list Whether Account IP list is available
+     * @param array<int, string> $omitted_clauses Populated with any clause IDs omitted due to byte budget
      * @return string
      */
-    public function compile_rule1_perimeter_expression(bool $has_custom_ip_list): string {
-        $clauses = [];
+    public function compile_rule1_perimeter_expression(bool $has_custom_ip_list, array &$omitted_clauses = []): string {
+        $structured = [];
 
         if ($has_custom_ip_list) {
             // Wirefilter Account IP List reference: $list_name
-            $clauses[] = '(ip.src in $' . CloudflareIpListSynchronizer::LIST_NAME . ')';
+            $structured[] = [
+                'id'         => 'rule1:account_ip_list',
+                'expression' => '(ip.src in $' . CloudflareIpListSynchronizer::LIST_NAME . ')',
+            ];
         }
 
-        $clauses[] = '(http.request.uri.path in {"/wp-config.php" "/.env" "/.git/config" "/wp-content/debug.log"})';
-        $clauses[] = '((http.request.uri.path contains "wp-content/uploads" or http.request.uri.path contains "wp-content/upgrade") and http.request.uri.path.extension in {"php" "phtml" "phar" "sh" "bash" "py" "pl" "exe" "cgi"})';
-        $clauses[] = '(http.request.uri.path.extension in {"sql" "bak" "tar" "gz" "ini"})';
-        $clauses[] = '(http.request.method in {"TRACE" "TRACK" "DEBUG"})';
+        $structured[] = [
+            'id'         => 'rule1:sensitive_files',
+            'expression' => '(http.request.uri.path in {"/wp-config.php" "/.env" "/.git/config" "/wp-content/debug.log"})',
+        ];
+        $structured[] = [
+            'id'         => 'rule1:uploads_executables',
+            'expression' => '((http.request.uri.path contains "wp-content/uploads" or http.request.uri.path contains "wp-content/upgrade") and http.request.uri.path.extension in {"php" "phtml" "phar" "sh" "bash" "py" "pl" "exe" "cgi"})',
+        ];
+        // Block exposed config/database artifacts globally, while narrowing compressed archives (.tar/.gz)
+        // strictly to backup/sensitive paths so legitimate compressed public downloads are never blocked.
+        $structured[] = [
+            'id'         => 'rule1:sensitive_extensions',
+            'expression' => '(http.request.uri.path.extension in {"sql" "bak" "ini"})',
+        ];
+        $structured[] = [
+            'id'         => 'rule1:backup_archives',
+            'expression' => '(http.request.uri.path.extension in {"tar" "gz"} and (starts_with(http.request.uri.path, "/wp-content/backups/") or starts_with(http.request.uri.path, "/wp-content/updraft/") or starts_with(http.request.uri.path, "/wp-content/ai1wm-backups/") or lower(http.request.uri.path) contains ".sql.gz" or lower(http.request.uri.path) contains "wp-config"))',
+        ];
+        $structured[] = [
+            'id'         => 'rule1:unsafe_methods',
+            'expression' => '(http.request.method in {"TRACE" "TRACK" "DEBUG"})',
+        ];
         // Strict Read-Only Crawl Jail: Search engines and SEO crawlers are strictly forbidden from non-GET/HEAD methods and auth/mutation endpoints.
         // Legitimate webhook dispatchers and API services (e.g. PayPal AS17012, Stripe, WooCommerce webhooks) which Cloudflare flags as cf.client.bot
         // are strictly safeguarded so legitimate POST webhooks are never dropped.
         $crawler_uas = '(lower(http.user_agent) contains "googlebot" or lower(http.user_agent) contains "bingbot" or lower(http.user_agent) contains "applebot" or lower(http.user_agent) contains "duckduckbot" or lower(http.user_agent) contains "yandexbot" or lower(http.user_agent) contains "baiduspider" or lower(http.user_agent) contains "ahrefsbot" or lower(http.user_agent) contains "semrushbot" or lower(http.user_agent) contains "dotbot" or lower(http.user_agent) contains "rogerbot" or lower(http.user_agent) contains "mj12bot" or lower(http.user_agent) contains "screaming frog")';
-        $clauses[] = '(((' . $crawler_uas . ' and not http.request.method in {"GET" "HEAD" "OPTIONS"}) or ((cf.client.bot or ' . $crawler_uas . ') and (http.request.uri.path in {"/wp-login.php" "/wp-register.php" "/wp-signup.php" "/wp-comments-post.php"} or http.request.uri.query contains "action=register" or http.request.uri.query contains "add-to-cart="))) and not (ip.geoip.asnum in {17012} or starts_with(http.request.uri.path, "/wc-api/") or starts_with(http.request.uri.path, "/wp-json/wc-stripe/") or starts_with(http.request.uri.path, "/wp-json/wc/v3/") or starts_with(http.request.uri.path, "/wp-json/wc/store/")))';
+        $structured[] = [
+            'id'         => 'rule1:crawler_mutation_jail',
+            'expression' => '(((' . $crawler_uas . ' and not http.request.method in {"GET" "HEAD" "OPTIONS"}) or ((cf.client.bot or ' . $crawler_uas . ') and (http.request.uri.path in {"/wp-login.php" "/wp-register.php" "/wp-signup.php" "/wp-comments-post.php"} or http.request.uri.query contains "action=register" or http.request.uri.query contains "add-to-cart="))) and not (ip.geoip.asnum in {17012} or starts_with(http.request.uri.path, "/wc-api/") or starts_with(http.request.uri.path, "/wp-json/wc-stripe/") or starts_with(http.request.uri.path, "/wp-json/wc/v3/") or starts_with(http.request.uri.path, "/wp-json/wc/store/")))',
+        ];
 
-        return implode(' or ', $clauses);
+        $budgeted = $this->budget_clauses($structured, self::MAX_EXPRESSION_BYTES);
+        $omitted_clauses = $budgeted['omitted_ids'];
+        return $budgeted['expression'];
     }
 
     /**
@@ -675,14 +1042,23 @@ class CloudflareSlotOptimizer {
      *
      * @param StackSnapshot $snapshot Current WordPress stack snapshot
      * @param array $scoped_patches Active virtual patches
+     * @param array<int, string> $included_patch_ids Populated with included patch IDs
+     * @param array<int, string> $omitted_clauses Populated with omitted plugin/patch IDs
      * @return string
      */
-    public function compile_rule2_stackguard_expression(StackSnapshot $snapshot, array $scoped_patches = [], array &$included_patch_ids = []): string {
-        $clauses = [];
+    public function compile_rule2_stackguard_expression(
+        StackSnapshot $snapshot,
+        array $scoped_patches = [],
+        array &$included_patch_ids = [],
+        array &$omitted_clauses = []
+    ): string {
+        $structured = [];
         $included_patch_ids = [];
+        $omitted_clauses = [];
 
         // 1. Inactive Plugin Lockdown: Block bot probes targeting dormant/deactivated plugins
         $inactive_plugins = $snapshot->inactive_plugins;
+        $inactive_bytes = 0;
         if (!empty($inactive_plugins) && is_array($inactive_plugins)) {
             foreach ($inactive_plugins as $plugin) {
                 $slug = is_array($plugin) ? (string) ($plugin['slug'] ?? '') : (string) $plugin;
@@ -693,12 +1069,17 @@ class CloudflareSlotOptimizer {
 
                 // Strict Cloudflare Wirefilter syntax: double quotes, forward slashes
                 $candidate = sprintf('(starts_with(http.request.uri.path, "/wp-content/plugins/%s/"))', $slug);
-                $projected = empty($clauses) ? $candidate : implode(' or ', array_merge($clauses, [$candidate]));
-                if (strlen($projected) > 2400) {
+                $added_len = ($inactive_bytes === 0 ? 0 : 4) + strlen($candidate);
+                if ($inactive_bytes + $added_len > 2400) {
                     // Reserve byte budget for CVE virtual patches
-                    break;
+                    $omitted_clauses[] = 'rule2:inactive_plugin:' . $slug;
+                    continue;
                 }
-                $clauses[] = $candidate;
+                $inactive_bytes += $added_len;
+                $structured[] = [
+                    'id'         => 'rule2:inactive_plugin:' . $slug,
+                    'expression' => $candidate,
+                ];
             }
         }
 
@@ -707,12 +1088,13 @@ class CloudflareSlotOptimizer {
             $scoped_patches = \WebCareProScanner\Firewall\VirtualPatchManager::get_active_patches();
         }
 
+        $patch_id_map = [];
         if (!empty($scoped_patches)) {
             usort($scoped_patches, static function (array $a, array $b): int {
                 return ($b['priority'] ?? 0) <=> ($a['priority'] ?? 0);
             });
 
-            foreach ($scoped_patches as $patch) {
+            foreach ($scoped_patches as $p_idx => $patch) {
                 // Strict Stage & Action Parity: Only STAGE_ACTIVE patches with action === 'block'
                 // can ever be compiled into Cloudflare Rule 2 (block) expression
                 $patch_stage = (string) ($patch['stage'] ?? \WebCareProScanner\Firewall\DeclarativePatchVerifier::STAGE_ACTIVE);
@@ -726,24 +1108,33 @@ class CloudflareSlotOptimizer {
                     continue;
                 }
 
-                $candidate = '(' . $expr . ')';
-                $projected = empty($clauses) ? $candidate : implode(' or ', array_merge($clauses, [$candidate]));
-                if (strlen($projected) > self::MAX_EXPRESSION_BYTES) {
-                    break;
-                }
-                $clauses[] = $candidate;
-                if (!empty($patch['patch_id'])) {
-                    $included_patch_ids[] = (string) $patch['patch_id'];
-                }
+                $raw_patch_id = !empty($patch['patch_id']) ? (string) $patch['patch_id'] : ('patch_' . $p_idx);
+                $clause_key = 'rule2:patch:' . $raw_patch_id;
+                $patch_id_map[$clause_key] = !empty($patch['patch_id']) ? (string) $patch['patch_id'] : '';
+                $structured[] = [
+                    'id'         => $clause_key,
+                    'expression' => '(' . $expr . ')',
+                ];
             }
         }
 
-        if (empty($clauses)) {
+        if (empty($structured)) {
             // Default baseline protection if no inactive plugins and no active patches
-            $clauses[] = '((http.request.uri contains "../" or http.request.uri contains "..%2f") and http.request.uri.path contains "wp-content/plugins")';
+            $structured[] = [
+                'id'         => 'rule2:baseline_traversal',
+                'expression' => '((http.request.uri contains "../" or http.request.uri contains "..%2f") and http.request.uri.path contains "wp-content/plugins")',
+            ];
         }
 
-        return implode(' or ', $clauses);
+        $budgeted = $this->budget_clauses($structured, self::MAX_EXPRESSION_BYTES);
+        foreach ($budgeted['included_ids'] as $inc_id) {
+            if (!empty($patch_id_map[$inc_id])) {
+                $included_patch_ids[] = $patch_id_map[$inc_id];
+            }
+        }
+        $omitted_clauses = array_values(array_unique(array_merge($omitted_clauses, $budgeted['omitted_ids'])));
+
+        return $budgeted['expression'];
     }
 
     /**
@@ -760,10 +1151,14 @@ class CloudflareSlotOptimizer {
     /**
      * Compile Rule 3 expression: Adaptive Bot, Brute-Force & Under-Attack Velocity Shield.
      *
+     * Excludes retired `cf.threat_score`, preserves legitimate HTTP/1.1 logins,
+     * and keeps browser challenges off verified machine API / webhook workflows.
+     *
      * @param bool $origin_survival_active Whether Origin Survival Mode is currently active
+     * @param array<int, string> $omitted_clauses Populated with omitted clause IDs
      * @return string
      */
-    public function compile_rule3_bot_challenge_expression(bool $origin_survival_active): string {
+    public function compile_rule3_bot_challenge_expression(bool $origin_survival_active, array &$omitted_clauses = []): string {
         $has_woo = class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')
             ? AdaptiveFirewallAdvisor::has_ecosystem('woocommerce')
             : class_exists('WooCommerce');
@@ -772,33 +1167,59 @@ class CloudflareSlotOptimizer {
             ? '{"/wp-login.php" "/wp-register.php" "/my-account" "/my-account/"}'
             : '{"/wp-login.php" "/wp-register.php"}';
 
-        $clauses = [
-            '((http.request.uri.path in ' . $login_paths . ') and (cf.client.bot or cf.threat_score gt 15 or not http.request.version in {"HTTP/2" "HTTP/3"} or (http.request.method eq "POST" and http.user_agent eq "")))',
-            '((http.request.uri.path eq "/wp-comments-post.php") and http.request.method eq "POST" and (http.referer eq "" or http.request.version eq "HTTP/1.0" or cf.client.bot))',
-            '(lower(http.user_agent) contains "sqlmap" or lower(http.user_agent) contains "wpscan" or lower(http.user_agent) contains "nuclei" or lower(http.user_agent) contains "nikto" or lower(http.user_agent) contains "masscan" or lower(http.user_agent) contains "python-requests")',
+        $machine_exemption = 'not (starts_with(http.request.uri.path, "/wp-json/") or starts_with(http.request.uri.path, "/wc-api/") or http.request.uri.path eq "/wp-cron.php")';
+
+        $structured = [
+            [
+                'id'         => 'rule3:login_bot_guard',
+                'expression' => '((http.request.uri.path in ' . $login_paths . ') and (cf.client.bot or http.request.version eq "HTTP/1.0" or (http.request.method eq "POST" and http.user_agent eq "")))',
+            ],
+            [
+                'id'         => 'rule3:comment_bot_guard',
+                'expression' => '((http.request.uri.path eq "/wp-comments-post.php") and http.request.method eq "POST" and (http.referer eq "" or http.request.version eq "HTTP/1.0" or cf.client.bot))',
+            ],
+            [
+                'id'         => 'rule3:exploit_scanner_uas',
+                'expression' => '((lower(http.user_agent) contains "sqlmap" or lower(http.user_agent) contains "wpscan" or lower(http.user_agent) contains "nuclei" or lower(http.user_agent) contains "nikto" or lower(http.user_agent) contains "masscan") and ' . $machine_exemption . ')',
+            ],
         ];
 
         // Origin Survival Mode dynamic escalation (Carding swarm / brute-force surge / CPU stress)
         if ($origin_survival_active) {
-            $clauses[] = '(http.request.uri.path in ' . $login_paths . ')';
-            $clauses[] = '(http.request.uri.query contains "s=" and not cf.client.bot)';
+            $structured[] = [
+                'id'         => 'rule3:survival_login',
+                'expression' => '(http.request.uri.path in ' . $login_paths . ')',
+            ];
+            $structured[] = [
+                'id'         => 'rule3:survival_search',
+                'expression' => '(http.request.uri.query contains "s=" and not cf.client.bot and ' . $machine_exemption . ')',
+            ];
             if ($has_woo) {
-                $clauses[] = '((http.request.uri.path contains "/checkout" or http.request.uri.path contains "/cart") and cf.threat_score gt 5)';
+                $structured[] = [
+                    'id'         => 'rule3:survival_checkout_bot',
+                    'expression' => '((http.request.uri.path contains "/checkout" or http.request.uri.path contains "/cart") and (cf.client.bot or (http.request.method eq "POST" and http.user_agent eq "")) and ' . $machine_exemption . ')',
+                ];
             }
         }
 
-        return implode(' or ', $clauses);
+        $budgeted = $this->budget_clauses($structured, self::MAX_EXPRESSION_BYTES);
+        $omitted_clauses = $budgeted['omitted_ids'];
+        return $budgeted['expression'];
     }
 
     /**
      * Compile Rule 4 expression: Deep SQLi, LFI & Reconnaissance Armor.
      *
+     * @param bool|null $has_woo_override Optional WooCommerce presence override
+     * @param array<int, string> $omitted_clauses Populated with omitted clause IDs
      * @return string
      */
-    public function compile_rule4_sqli_lfi_expression(): string {
-        $has_woo = class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')
-            ? AdaptiveFirewallAdvisor::has_ecosystem('woocommerce')
-            : class_exists('WooCommerce');
+    public function compile_rule4_sqli_lfi_expression(?bool $has_woo_override = null, array &$omitted_clauses = []): string {
+        $has_woo = $has_woo_override ?? (
+            class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')
+                ? AdaptiveFirewallAdvisor::has_ecosystem('woocommerce')
+                : class_exists('WooCommerce')
+        );
 
         // Balanced, bypass-resistant SQLi / LFI / Path Traversal / Enumeration Wirefilter expression
         // (No spoofable cookie bypasses and no substring path exemptions on /paypal or /wc-api)
@@ -835,10 +1256,19 @@ class CloudflareSlotOptimizer {
             '(lower(http.request.uri.query) contains "wp/v2/users" and not lower(http.request.uri.query) contains "users/me")',
         ];
 
-        $combined = '(' . implode(' or ', $sqli_clauses) . ') or (' . implode(' or ', $lfi_clauses) . ') or (' . implode(' or ', $enum_clauses) . ')';
+        $structured = [
+            ['id' => 'rule4:sqli', 'expression' => '(' . implode(' or ', $sqli_clauses) . ')'],
+            ['id' => 'rule4:lfi', 'expression' => '(' . implode(' or ', $lfi_clauses) . ')'],
+            ['id' => 'rule4:enum', 'expression' => '(' . implode(' or ', $enum_clauses) . ')'],
+        ];
+
+        $wrapper_overhead = $has_woo ? strlen('(not starts_with(http.request.uri.path, "/wp-json/wc/store/")) and ()') : 0;
+        $budgeted = $this->budget_clauses($structured, self::MAX_EXPRESSION_BYTES - $wrapper_overhead);
+        $omitted_clauses = $budgeted['omitted_ids'];
+        $combined = $budgeted['expression'];
 
         // Strict storefront WooCommerce exemption only (never exempt arbitrary /wc-api, /paypal URLs, or entire ASNs from SQLi/LFI protection)
-        if ($has_woo) {
+        if ($has_woo && $combined !== '') {
             return '(not starts_with(http.request.uri.path, "/wp-json/wc/store/")) and (' . $combined . ')';
         }
 

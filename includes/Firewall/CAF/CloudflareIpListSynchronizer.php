@@ -1470,11 +1470,14 @@ class CloudflareIpListSynchronizer {
                 $tip = $t['target'];
                 $synced_targets[] = $tip;
                 $active_bans[$tip] = [
-                    'target'     => $tip,
-                    'mode'       => 'zone',
-                    'item_id'    => $rule_id,
-                    'expires_at' => (int) ($source_entries[$tip]['expires_at'] ?? (time() + 86400)),
-                    'synced_at'  => time(),
+                    'target'               => $tip,
+                    'mode'                 => 'zone',
+                    'zone_id'              => $zone_id,
+                    'item_id'              => $rule_id,
+                    'expires_at'           => (int) ($source_entries[$tip]['expires_at'] ?? (time() + 86400)),
+                    'synced_at'            => time(),
+                    'state'                => 'active',
+                    'last_confirmed_state' => 'active',
                 ];
             } else {
                 $last_error = $res['errors'][0]['message'] ?? 'Failed to create zone access rule';
@@ -1521,26 +1524,48 @@ class CloudflareIpListSynchronizer {
         }
 
         $settings = SettingsManager::get_settings();
-        $zone_id = $settings['cloudflare_zone_id'] ?? '';
+        $api_token = (string) ($settings['cloudflare_api_token'] ?? '');
+        $zone_id = (string) ($settings['cloudflare_zone_id'] ?? '');
         $account_items_to_del = [];
         $account_targets = [];
         $pruned_count = 0;
 
+        // If credentials are absent, do not drop live edge bans from the local ledger;
+        // mark them pending_unban so they reconcile once credentials are reconnected.
+        if ($api_token === '') {
+            foreach ($expired_items as $target => $meta) {
+                $meta['state']                = 'pending_unban';
+                $meta['unban_status']         = 'pending_credentials';
+                $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+                $meta['last_unban_error']     = 'Cloudflare API token missing; expiry removal pending reconnection.';
+                $updated_ledger[$target]      = $meta;
+            }
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $updated_ledger);
+            return 0;
+        }
+
         foreach ($expired_items as $target => $meta) {
             $mode = $meta['mode'] ?? 'zone';
             $item_id = (string) ($meta['item_id'] ?? '');
+            $item_zone_id = (string) ($meta['zone_id'] ?? $zone_id);
 
             if ($mode === 'account' && !empty($item_id)) {
                 $account_items_to_del[] = ['id' => $item_id];
                 $account_targets[$item_id] = [$target, $meta];
             } elseif ($mode === 'zone') {
-                if (empty($item_id) || empty($zone_id)) {
-                    // No valid Cloudflare ID to delete; safely drop from local ledger
-                    $pruned_count++;
+                if (empty($item_id) || empty($item_zone_id)) {
+                    // Retain as pending_unban when zone_id or item_id is missing so we never silently forget a live rule
+                    $meta['state']                = 'pending_unban';
+                    $meta['unban_status']         = empty($item_zone_id) ? 'pending_credentials' : 'unban_retry';
+                    $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+                    $meta['last_unban_error']     = empty($item_zone_id)
+                        ? 'Cloudflare Zone ID missing; expiry removal pending.'
+                        : 'Missing tracked Cloudflare rule ID; manual reconciliation required.';
+                    $updated_ledger[$target]      = $meta;
                     continue;
                 }
 
-                $del_res = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules/{$item_id}", 'DELETE');
+                $del_res = CloudflareService::request("zones/{$item_zone_id}/firewall/access_rules/rules/{$item_id}", 'DELETE');
                 $err_code = (int) ($del_res['errors'][0]['code'] ?? 0);
                 $err_msg = strtolower((string) ($del_res['errors'][0]['message'] ?? ''));
                 $http_code = (int) ($del_res['http_code'] ?? 0);
@@ -1673,17 +1698,21 @@ class CloudflareIpListSynchronizer {
 
         $settings = SettingsManager::get_settings();
         if (empty($settings['cloudflare_api_token'])) {
-            // No API token configured: safe to drop from local ledger immediately
-            if (is_array($active_bans) && isset($active_bans[$ip])) {
-                unset($active_bans[$ip]);
-                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-            }
-            return true;
+            // Missing credentials: NEVER forget a live edge restriction. Mark as pending_unban
+            // so the dashboard surfaces the outstanding removal and retries on reconnection.
+            $meta['state']                = 'pending_unban';
+            $meta['unban_status']         = 'pending_credentials';
+            $meta['unban_generation']     = $unban_gen;
+            $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+            $meta['last_unban_error']     = 'Cloudflare API token missing; removal pending reconnection.';
+            $active_bans[$ip]             = $meta;
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+            return false;
         }
 
         $sync = new self();
         $scope = $sync->detect_api_scope();
-        $zone_id = $settings['cloudflare_zone_id'] ?? '';
+        $zone_id = (string) ($meta['zone_id'] ?? ($settings['cloudflare_zone_id'] ?? ''));
         $mode = (string) ($meta['mode'] ?? '');
 
         // If tracked in Account List
@@ -1805,58 +1834,131 @@ class CloudflareIpListSynchronizer {
         }
 
         // Zone IP Access Rules
-        if (!empty($zone_id)) {
-            $item_id = (string) ($meta['item_id'] ?? '');
-            $mode = (string) ($meta['mode'] ?? '');
-
-            if (!empty($item_id) && $mode === 'zone') {
-                $del_res = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules/{$item_id}", 'DELETE');
-                $http_code = (int) ($del_res['http_code'] ?? 0);
-                $is_already_gone = ($http_code === 404 || ($del_res['errors'][0]['code'] ?? 0) === 10002);
-
-                if (!empty($del_res['success']) || $is_already_gone) {
-                    unset($active_bans[$ip]);
-                    self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-                    return true;
-                }
-
-                $meta['unban_status']     = 'unban_retry';
-                $meta['last_unban_error'] = $del_res['errors'][0]['message'] ?? 'Zone rule DELETE failed';
-                $active_bans[$ip]         = $meta;
-                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-                return false;
-            }
-
-            $search = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules?configuration.value=" . rawurlencode($ip));
-            if (!empty($search['success']) && !empty($search['result']) && is_array($search['result'])) {
-                $all_deleted = true;
-                foreach ($search['result'] as $r) {
-                    if (!empty($r['id'])) {
-                        $dr = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules/{$r['id']}", 'DELETE');
-                        if (empty($dr['success']) && (int) ($dr['http_code'] ?? 0) !== 404) {
-                            $all_deleted = false;
-                        }
-                    }
-                }
-                if ($all_deleted) {
-                    unset($active_bans[$ip]);
-                    self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-                    return true;
-                }
-
-                $meta['unban_status'] = 'unban_retry';
-                $active_bans[$ip] = $meta;
-                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-                return false;
-            }
-
-            // Not found in zone rules
-            unset($active_bans[$ip]);
+        if (empty($zone_id)) {
+            $meta['state']                = 'pending_unban';
+            $meta['unban_status']         = 'pending_credentials';
+            $meta['unban_generation']     = $unban_gen;
+            $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+            $meta['last_unban_error']     = 'Cloudflare Zone ID missing; removal pending reconnection.';
+            $active_bans[$ip]             = $meta;
             self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
-            return true;
+            return false;
         }
 
+        $item_id = (string) ($meta['item_id'] ?? '');
+        $mode = (string) ($meta['mode'] ?? '');
+
+        if (!empty($item_id) && $mode === 'zone') {
+            $del_res = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules/{$item_id}", 'DELETE');
+            $http_code = (int) ($del_res['http_code'] ?? 0);
+            $is_already_gone = ($http_code === 404 || ($del_res['errors'][0]['code'] ?? 0) === 10002);
+
+            if (!empty($del_res['success']) || $is_already_gone) {
+                unset($active_bans[$ip]);
+                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+                return true;
+            }
+
+            $meta['state']                = 'pending_unban';
+            $meta['unban_status']         = 'unban_retry';
+            $meta['unban_generation']     = $unban_gen;
+            $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+            $meta['last_unban_error']     = $del_res['errors'][0]['message'] ?? 'Zone rule DELETE failed';
+            $active_bans[$ip]             = $meta;
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+            return false;
+        }
+
+        // Fallback search: verify search succeeded AND delete ONLY rules confirmed as WebCare-owned.
+        // Independent administrator rules for the same IP must NEVER be modified or deleted.
+        $search = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules?configuration.value=" . rawurlencode($ip));
+        if (empty($search['success'])) {
+            $meta['state']                = 'pending_unban';
+            $meta['unban_status']         = 'unban_retry';
+            $meta['unban_generation']     = $unban_gen;
+            $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+            $meta['last_unban_error']     = $search['errors'][0]['message'] ?? 'Zone rule lookup failed';
+            $active_bans[$ip]             = $meta;
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+            return false;
+        }
+
+        $results = (isset($search['result']) && is_array($search['result'])) ? $search['result'] : [];
+        $owned_rules = array_values(array_filter(
+            $results,
+            static fn($r): bool => is_array($r) && self::is_webcare_owned_zone_access_rule($r, $meta)
+        ));
+
+        if (!empty($owned_rules)) {
+            $all_deleted = true;
+            foreach ($owned_rules as $r) {
+                $r_id = (string) ($r['id'] ?? '');
+                if ($r_id !== '') {
+                    $dr = CloudflareService::request("zones/{$zone_id}/firewall/access_rules/rules/{$r_id}", 'DELETE');
+                    if (empty($dr['success']) && (int) ($dr['http_code'] ?? 0) !== 404 && ($dr['errors'][0]['code'] ?? 0) !== 10002) {
+                        $all_deleted = false;
+                    }
+                }
+            }
+            if ($all_deleted) {
+                unset($active_bans[$ip]);
+                self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+                return true;
+            }
+
+            $meta['state']                = 'pending_unban';
+            $meta['unban_status']         = 'unban_retry';
+            $meta['unban_generation']     = $unban_gen;
+            $meta['last_confirmed_state'] = (string) ($meta['last_confirmed_state'] ?? 'active');
+            $meta['last_unban_error']     = 'One or more owned zone rules failed to delete';
+            $active_bans[$ip]             = $meta;
+            self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
+            return false;
+        }
+
+        // Verified: zero WebCare-owned rules remain on the zone (any foreign rules were left untouched)
+        unset($active_bans[$ip]);
+        self::update_cf_option(self::OPTION_ACTIVE_EDGE_BANS, $active_bans);
         return true;
+    }
+
+    /**
+     * Determine whether a Cloudflare Zone IP Access Rule is strictly owned by WebCare Pro.
+     * Prevents unban fallback searches from ever deleting an administrator's independent rule.
+     *
+     * @param array<string, mixed> $rule Cloudflare access rule object
+     * @param array<string, mixed> $meta Local ledger metadata for the IP
+     * @return bool
+     */
+    public static function is_webcare_owned_zone_access_rule(array $rule, array $meta = []): bool {
+        $rule_id = (string) ($rule['id'] ?? '');
+        $tracked_id = (string) ($meta['item_id'] ?? '');
+        if ($tracked_id !== '' && $rule_id !== '') {
+            return hash_equals($tracked_id, $rule_id);
+        }
+
+        $notes = trim((string) ($rule['notes'] ?? ''));
+        if ($notes === '') {
+            return false;
+        }
+
+        $tag = class_exists(CloudflareService::class) ? CloudflareService::WEBCARE_RULE_TAG : '[WebCare Pro Security]';
+        $owned_prefixes = [
+            $tag,
+            '[WebCare Pro Security]',
+            '[WebCare Pro]',
+            '[WebCare-WAF]',
+            'WebCare Local Ban',
+            'WebCare Aggregated /',
+        ];
+
+        foreach ($owned_prefixes as $prefix) {
+            if ($prefix !== '' && str_starts_with($notes, $prefix)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**

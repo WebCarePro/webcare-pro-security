@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-07T21:14:59.947Z",
+  "generated_at": "2026-12-08T00:23:51.303Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -552,12 +552,12 @@
       "size": 37894
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
-      "sha256": "d30d76b1c858be27ca8019879a77bd7d945ec99e3e5237c330de3f1c27051a44",
-      "size": 103555
+      "sha256": "7255421a39866ba15f8afe6a93a2a1816597e37c02285e497d1fb32cd6876092",
+      "size": 109232
     },
     "includes/Firewall/CAF/CloudflareSlotOptimizer.php": {
-      "sha256": "bce06dec5e842decd604a24d927f9f93c690995a90f5604e144f2ef103e4ae43",
-      "size": 40280
+      "sha256": "1c492f2ff9bde20382f903af1b5a283c18259e8602d407d8d49cfd8e00af9173",
+      "size": 58397
     },
     "includes/Firewall/CAF/ConflictAvoidanceEngine.php": {
       "sha256": "ef0c3adb3cb5a4938a142b9bbde17d7387fa94767994790ee2180935e0b0eb92",
