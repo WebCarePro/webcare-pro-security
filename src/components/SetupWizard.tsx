@@ -1255,6 +1255,7 @@ export const SetupWizard = () => {
             setCfZone={setCfZone}
             wafAdvanced={wafAdvanced}
             setWafAdvanced={setWafAdvanced}
+            onGoToPrivacyStep={() => setStep(7)}
           />
         );
       case 10:
@@ -1633,6 +1634,7 @@ export const SetupWizard = () => {
               setCfZone={setCfZone}
               wafAdvanced={wafAdvanced}
               setWafAdvanced={setWafAdvanced}
+              onGoToPrivacyStep={() => setStep(7)}
             />
           </div>
         );

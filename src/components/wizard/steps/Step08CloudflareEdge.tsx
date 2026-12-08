@@ -27,6 +27,7 @@ interface Step08Props {
   setCfZone: (zone: string) => void;
   wafAdvanced: any;
   setWafAdvanced: React.Dispatch<React.SetStateAction<any>>;
+  onGoToPrivacyStep?: () => void;
 }
 
 export const Step08CloudflareEdge: React.FC<Step08Props> = ({
@@ -37,13 +38,14 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
   setCfZone,
   wafAdvanced,
   setWafAdvanced,
+  onGoToPrivacyStep,
 }) => {
   const [verifying, setVerifying] = useState(false);
   const [saving, setSaving] = useState(false);
   const [disconnecting, setDisconnecting] = useState(false);
   const [showToken, setShowToken] = useState(false);
   const [deployingRules, setDeployingRules] = useState(false);
-  const [verifyMsg, setVerifyMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [verifyMsg, setVerifyMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string; privacyBlocked?: boolean } | null>(null);
   const [deployMsg, setDeployMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const cfStatus = status?.cloudflare_status || {};
@@ -151,9 +153,11 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
           });
         }
       } else {
+        const msgText = res?.message || 'Could not verify token. Ensure permissions: "Zone:Read" & "Zone WAF:Edit".';
         setVerifyMsg({
           type: 'error',
-          text: res?.message || 'Could not verify token. Ensure permissions: "Zone:Read" & "Zone WAF:Edit".'
+          text: msgText,
+          privacyBlocked: Boolean(res?.privacy_blocked || String(msgText).toLowerCase().includes('strict local mode')),
         });
       }
     } catch (e: any) {
@@ -432,12 +436,45 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
             border: `1px solid ${verifyMsg.type === 'success' ? 'rgba(16, 185, 129, 0.3)' : (verifyMsg.type === 'info' ? 'rgba(99, 102, 241, 0.3)' : 'rgba(239, 68, 68, 0.3)')}`,
             display: 'flex',
             alignItems: 'center',
-            gap: '8px',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: '10px',
             fontSize: '12px',
             color: verifyMsg.type === 'success' ? '#059669' : (verifyMsg.type === 'info' ? '#4f46e5' : '#dc2626')
           }}>
-            {verifyMsg.type === 'success' ? <CheckCircle2 size={16} /> : (verifyMsg.type === 'info' ? <Activity size={16} /> : <AlertCircle size={16} />)}
-            {verifyMsg.text}
+            <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: '1 1 260px' }}>
+              {verifyMsg.type === 'success' ? <CheckCircle2 size={16} /> : (verifyMsg.type === 'info' ? <Activity size={16} /> : <AlertCircle size={16} />)}
+              <span>
+                {verifyMsg.text}
+                {verifyMsg.privacyBlocked && (
+                  <a
+                    href="/wp-admin/admin.php?page=webcare-pro-settings&tab=privacy"
+                    style={{ marginLeft: '6px', textDecoration: 'underline', color: 'var(--webcare-primary, #4f46e5)', fontWeight: 700 }}
+                  >
+                    Privacy &amp; Outbound Channels
+                  </a>
+                )}
+              </span>
+            </div>
+            {verifyMsg.privacyBlocked && onGoToPrivacyStep && (
+              <button
+                type="button"
+                className="webcare-btn"
+                onClick={onGoToPrivacyStep}
+                style={{
+                  padding: '6px 12px',
+                  borderRadius: '6px',
+                  fontSize: '12px',
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  background: 'var(--webcare-primary, #4f46e5)',
+                  color: '#ffffff',
+                  border: 'none',
+                }}
+              >
+                ← Back to Step 7: Allow Cloudflare API
+              </button>
+            )}
           </div>
         )}
       </div>

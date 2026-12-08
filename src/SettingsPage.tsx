@@ -3702,7 +3702,21 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
               {cfVerifyResult ? (
                 <div style={{ fontSize: '13px', fontWeight: 600, color: cfVerifyResult.success ? 'var(--webcare-status-clean, #059669)' : 'var(--webcare-status-critical, #dc2626)' }}>
-                  {cfVerifyResult.success ? `✓ Connected to ${cfVerifyResult.zone_name} (${cfVerifyResult.plan} Plan)` : `✗ ${cfVerifyResult.message}`}
+                  {cfVerifyResult.success ? (
+                    `✓ Connected to ${cfVerifyResult.zone_name} (${cfVerifyResult.plan} Plan)`
+                  ) : (
+                    <>
+                      <span>✗ {cfVerifyResult.message}</span>
+                      {(cfVerifyResult.privacy_blocked || String(cfVerifyResult.message || '').toLowerCase().includes('strict local mode')) && (
+                        <a
+                          href="/wp-admin/admin.php?page=webcare-pro-settings&tab=privacy"
+                          style={{ marginLeft: '8px', textDecoration: 'underline', color: 'var(--webcare-primary, #4f46e5)', fontWeight: 700 }}
+                        >
+                          Open Privacy &amp; Outbound Channels →
+                        </a>
+                      )}
+                    </>
+                  )}
                 </div>
               ) : cfStatus?.configured ? (
                 <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-status-clean, #059669)' }}>
