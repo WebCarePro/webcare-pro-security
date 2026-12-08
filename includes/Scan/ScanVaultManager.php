@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Scan;
 
 if (!defined('ABSPATH')) {
@@ -496,11 +498,31 @@ class ScanVaultManager {
                 $lines .= wp_json_encode($entry, JSON_UNESCAPED_SLASHES) . "\n";
             }
 
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            $res = @file_put_contents($temp_file, $lines, FILE_APPEND | LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Hold an exclusive append lock through failure recovery.
+            $stream = @fopen($temp_file, 'c+b');
+            if ($stream === false) {
+                return false;
+            }
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private manifest contains filesystem inventory.
             @chmod($temp_file, 0600);
-            return ($res !== false);
+            try {
+                if (!flock($stream, LOCK_EX) || fseek($stream, 0, SEEK_END) !== 0) {
+                    return false;
+                }
+                $offset = ftell($stream);
+                if ($offset === false) {
+                    return false;
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Append a bounded batch to the private manifest.
+                if (@fwrite($stream, $lines) === strlen($lines) && @fflush($stream)) {
+                    return true;
+                }
+                @ftruncate($stream, $offset);
+                return false;
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Releases the exclusive lock.
+                fclose($stream);
+            }
         } catch (\Throwable $e) {
             return false;
         }

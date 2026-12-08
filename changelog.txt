@@ -1,4 +1,8 @@
 v:0.0.3 - 2026-12-08
+- Prepare quarantine record identifiers through WordPress and clarify the static checks for database backup streaming and advisory data downloads.
+- Report advisory coverage as unknown for components with no active record in the signed snapshot.
+- Store active scan progress in the private queue journal, update intermediate issue counts incrementally, and halt the queue if file coverage cannot be saved.
+- Document WAF forensic fields and retention. Expired lockout-index records can no longer be retrieved by code, incident ID, or IP.
 - Reconcile quarantine overwrite retries with the recorded database outcome, including interruptions after the restore committed.
 - Gate site DNS and TLS diagnostics, visitor DNS verification, and plugin email delivery behind separate privacy opt-ins. Use local account avatars and report reputation checks skipped by privacy settings.
 - Update and remove manual, visual, and rate-limit Cloudflare rules by owned reference. Keep visual allow rules local to avoid skipping independently managed edge rules.

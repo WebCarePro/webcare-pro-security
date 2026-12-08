@@ -106,6 +106,7 @@ final readonly class PrivacyGate {
                     'services.nvd.nist.gov',
                     'www.cisa.gov',
                     'cisa.gov',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in, signed advisory JSON.
                     'raw.githubusercontent.com',
                 ],
                 'allow_custom_https_host' => false,

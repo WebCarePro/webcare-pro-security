@@ -721,8 +721,8 @@ class DatabaseBackup {
                     $query = $wpdb->prepare($raw_query, $batch_size, $state['current_row_offset']);
                 }
 
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                 $wpdb->last_error = '';
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter -- The page query above binds cursor and pagination values and uses the backup table's escaped identifiers.
                 $rows = $wpdb->get_results($query, ARRAY_A);
                 if ($wpdb->last_error !== '' || $rows === null) {
                     throw new \RuntimeException('Database query failed during backup: ' . ($wpdb->last_error !== '' ? $wpdb->last_error : 'null result set'));
@@ -796,6 +796,7 @@ class DatabaseBackup {
                 $write_fn("-- Dump fully completed on " . current_time('mysql') . "\n");
             }
 
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the existing streaming handle and verify the committed archive size.
             $closed = $use_gzip ? @gzclose($fp) : @fclose($fp);
             $fp = null;
             $committed_bytes = $closed ? $this->sync_archive($filepath) : false;

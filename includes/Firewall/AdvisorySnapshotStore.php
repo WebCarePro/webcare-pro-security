@@ -557,7 +557,7 @@ final class AdvisorySnapshotStore {
      * Match a single local WordPress component (`core`, `plugin`, or `theme`) against the
      * local advisory snapshot with zero outbound network requests.
      *
-     * Never turns a missing snapshot or unsupported version range into a silent `unaffected` verdict.
+     * Report unknown coverage when the feed has no active record for this component.
      *
      * @param string $component_type 'core'|'plugin'|'theme'
      * @param string $slug Canonical or raw slug
@@ -597,6 +597,7 @@ final class AdvisorySnapshotStore {
         $affected = [];
         $unknown  = [];
         $withdrawn_count = 0;
+        $has_active_advisory = false;
 
         foreach ($snapshot['advisories'] as $adv) {
             if (!is_array($adv)) {
@@ -617,6 +618,7 @@ final class AdvisorySnapshotStore {
                 continue;
             }
 
+            $has_active_advisory = true;
             $bounds = is_array($adv['version_bounds'] ?? null) ? $adv['version_bounds'] : [];
             if (!empty($bounds['unsupported_range'])) {
                 $unknown[] = $adv;
@@ -655,7 +657,7 @@ final class AdvisorySnapshotStore {
 
         if (!empty($affected)) {
             $overall = 'affected';
-        } elseif (!empty($unknown)) {
+        } elseif (!$has_active_advisory || !empty($unknown)) {
             $overall = 'unknown';
         } else {
             $overall = 'unaffected';
@@ -663,7 +665,7 @@ final class AdvisorySnapshotStore {
 
         return [
             'status'             => $overall,
-            'coverage_status'    => (string) $status_info['coverage_status'],
+            'coverage_status'    => $has_active_advisory ? (string) $status_info['coverage_status'] : 'unknown',
             'advisories'         => $affected,
             'unknown_advisories' => $unknown,
             'withdrawn_count'    => $withdrawn_count,

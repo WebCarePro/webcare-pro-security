@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Scan;
 
 if (!defined('ABSPATH')) {
@@ -80,7 +82,7 @@ class ScanInterruptionForensics {
             }
         }
 
-        $last_file = $extra_context['last_file'] ?? get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '';
+        $last_file = $extra_context['last_file'] ?? (ScanQueueManager::get_active_file((int) $scan_id) ?: (get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: ''));
         $live_telemetry = get_transient("webcareproscan_scan_live_telemetry_{$scan_id}");
 
         $mem_peak_bytes = memory_get_peak_usage(true);
@@ -266,7 +268,7 @@ class ScanInterruptionForensics {
         }
 
         $status = (string) ($scan['status'] ?? 'interrupted');
-        $last_file = get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '';
+        $last_file = ScanQueueManager::get_active_file((int) $scan_id) ?: (get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '');
         $scanned = (int) ($scan['scanned_files'] ?? 0);
         $total = (int) ($scan['total_files'] ?? 0);
         $dur = (int) ($scan['duration'] ?? 0);

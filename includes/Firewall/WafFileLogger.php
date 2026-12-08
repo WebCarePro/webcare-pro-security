@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall;
 
 if (!defined('ABSPATH')) {
@@ -1689,13 +1691,12 @@ class WafFileLogger {
             return null;
         }
 
-        $lookup = strtoupper(trim($key_or_ip));
-        if (isset($map[$lookup]) && is_array($map[$lookup])) {
-            return $map[$lookup];
-        }
-        $ip_hash = 'IP_' . md5(trim($key_or_ip));
-        if (isset($map[$ip_hash]) && is_array($map[$ip_hash])) {
-            return $map[$ip_hash];
+        $trimmed = trim($key_or_ip);
+        foreach ([strtoupper($trimmed), 'IP_' . md5($trimmed)] as $key) {
+            $entry = $map[$key] ?? null;
+            if (is_array($entry) && (int) ($entry['timestamp'] ?? 0) >= time() - 2 * DAY_IN_SECONDS) {
+                return $entry;
+            }
         }
 
         return null;

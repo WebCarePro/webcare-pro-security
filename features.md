@@ -801,6 +801,22 @@ Strict Local Mode is the default. Core firewall and scanner analysis can run loc
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Non-Destructive Operations:** All Auto-Cure, Quarantine, and Remediation operations create automated pre-action safety snapshots in the local backup vault before modifying files on disk.
 - **Zero Vendor Telemetry & Local-Only Forensic Storage:** The plugin never transmits analytics, behavioral tracking, or personal data to WebCare Pro or third parties unless explicitly enabled by the site owner. Security forensic records (client IP, User-Agent, redacted request URI/referrer, rule ID, and acting user ID/login for audit trails) are stored strictly locally on your own server under your retention and purge controls.
+
+### WAF forensic storage and access
+
+The Firewall Logs screen and its export routes require the WordPress `manage_options` capability. Daily incident partitions and their rotated files are stored in the WAF vault’s `logs` directory. When `WEBCARE_WAF_STORAGE_DIR` is configured, the records are stored under its `logs` directory. The default incident retention is 60 days. The retention schedule prunes daily partitions, and the rotation cap can discard older entries from a busy day sooner. The **Keep Forever** setting disables age-based pruning of daily incident files.
+
+| Stored fields | Purpose | Retention and access |
+| --- | --- | --- |
+| Incident and rule IDs, support code, timestamps, route class, method, response status, decision and enforcement outcome | Find an event and understand the firewall decision | Daily incident partitions. Included in administrator log views and exports. |
+| Client IP, user agent and local session hash | Correlate requests and investigate access or rate limiting | Same incident retention. IP addresses are retained in full. The session hash is a local correlation value. |
+| User ID, username, role and authentication status | Identify the account or login attempt involved in a decision | Same incident retention. Availability depends on the request context. |
+| Redacted request URI and referrer, host, authenticated-rule context and redacted payload sample | Inspect what matched without saving a full request body | Same incident retention. Payload samples are limited to 255 bytes after redaction. |
+| Ban reason, source, strike and Cloudflare status or operation ID | Explain local and optional edge enforcement | Same incident retention for the log record. Active ban state and edge removal records are managed separately. |
+| Support-code, incident-ID and IP lookup entries | Find recent lockout support details | Entries are unavailable after two days. Expired records are removed the next time the bounded index is written. |
+| Deduplication keys | Suppress repeated records during bursts | Entries expire in seconds. The file fallback drops expired entries on its next write. |
+
+Administrator exports and hosting backups are separate copies. Deleting local incident partitions does not delete copies already downloaded or retained by a hosting backup system.
 - **Outbound controls.** PrivacyGate applies channel permissions and records outbound decisions locally. Review each provider’s purpose and the data the integration can send in [readme.txt](readme.txt).
 - **Clean 6-Table Database Purge on Uninstall (`uninstall.php`):** When "Auto-Remove All Data on Uninstall" is active (default), deleting the plugin automatically drops all 6 custom database tables (`webcareproscan_scans`, `webcareproscan_scan_issues`, `webcareproscan_scan_files`, `webcareproscan_quarantine`, `webcareproscan_firewall_logs`, `webcareproscan_login_history`), purges user meta, clears transients, deletes options, removes crons, and purges upload storage folders.
 

@@ -7,6 +7,7 @@ use WebCareProScanner\Core\MemoryGuard;
 use WebCareProScanner\Core\PrivacyGate;
 
 final class AdvisorySnapshotRefresh {
+    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Opt-in signed advisory data, parsed as JSON.
     public const string URL = 'https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/refs/heads/advisory-feed/advisory-snapshot.json';
     private const int MAX_DOWNLOAD_BYTES = 2097152;
 

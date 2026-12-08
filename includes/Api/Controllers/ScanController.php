@@ -662,6 +662,11 @@ final class ScanController extends AbstractApiController {
                     $uncommitted_files++;
                     $uncommitted_bytes += $in_progress_bytes;
                     set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Skipped timed-out/heavy file: ' . basename($in_progress_filepath), 120);
+                    $batch_files_records[] = [
+                        'full_path' => $in_progress_filepath,
+                        'status' => 'engine_error',
+                        'threat_count' => 0,
+                    ];
                     if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
                         \WebCareProScanner\System\AuditLogger::log_operational('scan_file_skipped_recovery', [
                             'message'  => sprintf('Skipped heavy/timed-out file during batch recovery (Scan #%d): %s', $scan_id, $in_progress_filepath),
@@ -670,10 +675,13 @@ final class ScanController extends AbstractApiController {
                     }
                 }
 
-                if ($wpdb instanceof \wpdb && ($uncommitted_files > 0 || $uncommitted_bytes > 0)) {
-                    if (!empty($batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                        \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records);
-                    }
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                $owned = $wpdb instanceof \wpdb && $wpdb->get_var($wpdb->prepare(
+                    'SELECT id FROM %i WHERE id = %d AND status = %s AND generation_token = %s', $table_scans, $scan_id, 'running', $lease_token
+                ));
+                if ($owned && !get_transient("webcareproscan_scan_cancelled_{$scan_id}") && $uncommitted_files > 0
+                    && count($batch_files_records) === $uncommitted_files
+                    && \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
                     $rem = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes);
                     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
                     $tot_val = (int) $wpdb->get_var(
@@ -803,7 +811,11 @@ final class ScanController extends AbstractApiController {
             $cached_total_files = (int) $wpdb->get_var(
                 $wpdb->prepare("SELECT total_files FROM `{$table_scans}` WHERE id = %d", $scan_id)
             );
+            $open_issues = (int) $wpdb->get_var(
+                $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
+            );
             // phpcs:enable
+            $last_checkpoint_at = microtime(true);
 
             foreach ($files_to_process as $idx => $filepath) {
                 // Adaptive breathing and resource headroom check before each file (always advance at least 1 file)
@@ -826,6 +838,14 @@ final class ScanController extends AbstractApiController {
                     break;
                 }
 
+                if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
+                    $batch_finished_cleanly = true;
+                    return new \WP_Error('scan_aborted', __('Scan was aborted. Halting file inspection.', 'webcare-pro-security'), ['status' => 409]);
+                }
+                if (!\WebCareProScanner\Scan\ScanQueueManager::record_active_file($scan_id, $filepath)) {
+                    $batch_finished_cleanly = true;
+                    return new \WP_Error('scan_journal_write_failed', __('Could not record scan progress in private storage.', 'webcare-pro-security'), ['status' => 500]);
+                }
                 $findings = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
                 $scan_coverage = $file_scanner->get_last_scan_coverage();
                 $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
@@ -875,7 +895,7 @@ final class ScanController extends AbstractApiController {
                     $status = ($matched_rule !== null) ? 'ignored' : 'open';
 
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->insert($table_issues, [
+                    $inserted = $wpdb->insert($table_issues, [
                         'scan_id'        => $scan_id,
                         'engine'         => $item['engine'],
                         'type'           => $item['type'],
@@ -890,30 +910,44 @@ final class ScanController extends AbstractApiController {
                         'created_at'     => current_time('mysql'),
                         'created_at_gmt' => gmdate('Y-m-d H:i:s'),
                     ]);
+                    if ($inserted === false) {
+                        $batch_finished_cleanly = true;
+                        return new \WP_Error('scan_finding_write_failed', __('Could not save a scan finding. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
+                    }
+                    $open_issues += (int) ($status === 'open');
                 }
 
-                // Batched checkpoint on file #1 and every 25 files (reduces shared-host DB transient writes by >85%) (O3)
-                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 25) {
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", $filepath, 120);
+                // Batch durable progress updates. The current file is recorded in the private queue journal.
+                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 25 || microtime(true) - $last_checkpoint_at >= 2.0) {
                     if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting progress update.', 'webcare-pro-security'), ['status' => 409]);
                     }
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+                    $still_owned = $wpdb->get_var($wpdb->prepare(
+                        'SELECT id FROM %i WHERE id = %d AND status = %s AND generation_token = %s', $table_scans, $scan_id, 'running', $lease_token
+                    ));
+                    if (!$still_owned) {
+                        $batch_finished_cleanly = true;
+                        return new \WP_Error('scan_ownership_lost', __('Scan ownership lost. Halting the checkpoint.', 'webcare-pro-security'), ['status' => 409]);
+                    }
                     $delta_count = $processed_count - $checkpointed_count;
                     $delta_bytes = $bytes_consumed - $checkpointed_bytes;
                     if (!empty($batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                        \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records);
+                        if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
+                            $batch_finished_cleanly = true;
+                            return new \WP_Error('scan_coverage_write_failed', __('Could not save file coverage. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
+                        }
                         $batch_files_records = [];
                     }
                     $cp_remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $delta_count, $delta_bytes);
                     $checkpointed_count = $processed_count;
                     $checkpointed_bytes = $bytes_consumed;
+                    $last_checkpoint_at = microtime(true);
 
                     $cp_scanned = max(0, $cached_total_files - $cp_remaining);
                     // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    $cp_issues = (int) $wpdb->get_var(
-                        $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
-                    );
+                    $cp_issues = $open_issues;
                     $wpdb->query(
                         $wpdb->prepare(
                             "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s",
@@ -953,7 +987,10 @@ final class ScanController extends AbstractApiController {
 
             // Offload remaining scanned file telemetry to WebCare Scan Vault JSON manifest
             if (!empty($batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records);
+                if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
+                    $batch_finished_cleanly = true;
+                    return new \WP_Error('scan_coverage_write_failed', __('Could not save file coverage. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
+                }
                 $batch_files_records = [];
             }
 
@@ -2716,7 +2753,8 @@ final class ScanController extends AbstractApiController {
         if ($remaining === 0 && $total > $scanned) {
             $remaining = max(0, $total - $scanned);
         }
-        $last_file = get_transient("webcareproscan_active_scan_file_{$locked_id}") ?: '';
+        $last_file = \WebCareProScanner\Scan\ScanQueueManager::get_active_file((int) $locked_id)
+            ?: (get_transient("webcareproscan_active_scan_file_{$locked_id}") ?: '');
         $db_progress = get_transient("webcareproscan_scan_db_progress_{$locked_id}");
 
         $live_telemetry = get_transient("webcareproscan_scan_live_telemetry_{$locked_id}");
@@ -2863,7 +2901,8 @@ final class ScanController extends AbstractApiController {
                     $duration_sec = max(1, (int) round($calc_diff));
                 }
             }
-            $last_file = get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '';
+            $last_file = \WebCareProScanner\Scan\ScanQueueManager::get_active_file($scan_id)
+                ?: (get_transient("webcareproscan_active_scan_file_{$scan_id}") ?: '');
             delete_transient("webcareproscan_scan_start_micro_{$scan_id}");
 
             // Record manual abort forensic details including actor context & execution trace

@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Scan;
 
 if (!defined('ABSPATH')) {
@@ -15,6 +17,8 @@ class ScanQueueManager {
     const SESSIONS_DIR_NAME = 'webcare-pro-security/scan-sessions';
     const QUEUE_FILE_NAME = 'queue.txt';
     const META_FILE_NAME = 'meta.json';
+    private const string ACTIVE_FILE_NAME = 'active-file.json';
+    private const int ACTIVE_FILE_MAX_BYTES = 8192;
     const TRANSIENT_QUEUE_PREFIX = 'webcareproscan_scan_queue_';
     const TRANSIENT_META_PREFIX = 'webcareproscan_queue_meta_';
 
@@ -469,6 +473,30 @@ class ScanQueueManager {
         return is_array($queue) && !empty($queue);
     }
 
+    public static function record_active_file(int $scan_id, string $path): bool {
+        $dir = self::get_session_dir($scan_id);
+        $payload = wp_json_encode(['path' => $path]);
+        if (!$dir || !is_string($payload) || strlen($payload) > self::ACTIVE_FILE_MAX_BYTES) {
+            return false;
+        }
+
+        return self::write_session_file_atomic($dir . '/' . self::ACTIVE_FILE_NAME, $payload);
+    }
+
+    public static function get_active_file(int $scan_id): string {
+        $dir = self::get_session_dir($scan_id);
+        if (!$dir) {
+            return '';
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bound the read to one private journal record.
+        $raw = @file_get_contents($dir . '/' . self::ACTIVE_FILE_NAME, false, null, 0, self::ACTIVE_FILE_MAX_BYTES + 1);
+        if (!is_string($raw) || strlen($raw) > self::ACTIVE_FILE_MAX_BYTES) {
+            return '';
+        }
+        $entry = json_decode($raw, true, 4);
+        return is_string($entry['path'] ?? null) ? $entry['path'] : '';
+    }
+
     /**
      * Read metadata for a scan queue.
      *
@@ -597,8 +625,11 @@ class ScanQueueManager {
         if ($payload === '') {
             return false;
         }
-        $meta_file = $session_dir . '/' . self::META_FILE_NAME;
-        $tmp_file  = $meta_file . '.tmp.' . bin2hex(random_bytes(6));
+        return self::write_session_file_atomic($session_dir . '/' . self::META_FILE_NAME, $payload);
+    }
+
+    private static function write_session_file_atomic(string $target, string $payload): bool {
+        $tmp_file = $target . '.tmp.' . bin2hex(random_bytes(6));
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
         $written = @file_put_contents($tmp_file, $payload, LOCK_EX);
         if ($written === false || $written !== strlen($payload)) {
@@ -610,7 +641,7 @@ class ScanQueueManager {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict private scan metadata.
         @chmod($tmp_file, 0600);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic same-directory replacement
-        if (!@rename($tmp_file, $meta_file)) {
+        if (!@rename($tmp_file, $target)) {
             wp_delete_file($tmp_file);
             return false;
         }

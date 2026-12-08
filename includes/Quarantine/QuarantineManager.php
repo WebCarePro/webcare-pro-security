@@ -319,13 +319,8 @@ class QuarantineManager {
         global $wpdb;
         $table = $wpdb->prefix . 'webcareproscan_quarantine';
 
-        $rec_sql = "SELECT * FROM {$table} WHERE id = %d";
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $record = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($rec_sql, $quarantine_id),
-            ARRAY_A
-        );
+        $record = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $quarantine_id), ARRAY_A);
 
         if (!$record) {
             return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
@@ -348,8 +343,8 @@ class QuarantineManager {
             if (!flock($lock, LOCK_EX | LOCK_NB)) {
                 return ['success' => false, 'message' => __('Another restore is in progress. Try again shortly.', 'webcare-pro-security')];
             }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-            $record = $wpdb->get_row($wpdb->prepare($rec_sql, $quarantine_id), ARRAY_A);
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $record = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $quarantine_id), ARRAY_A);
             if (!$record) {
                 return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
             }
@@ -370,8 +365,8 @@ class QuarantineManager {
             if (is_file($journal_path)) {
                 $journal = $this->read_overwrite_journal($journal_path);
                 if ($journal !== null && $journal['id'] !== (int) $quarantine_id) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-                    $prior = $wpdb->get_row($wpdb->prepare($rec_sql, $journal['id']), ARRAY_A);
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                    $prior = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $journal['id']), ARRAY_A);
                     if (!$prior || $prior['status'] !== 'restored' || $prior['original_path'] !== $record['original_path']
                         || !$this->finish_committed_overwrite($prior, $journal_path)) {
                         return ['success' => false, 'message' => __('An earlier restore for this destination needs reconciliation.', 'webcare-pro-security')];
