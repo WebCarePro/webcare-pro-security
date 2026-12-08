@@ -245,6 +245,14 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * When: When the crawler feed channel is enabled and its lists need refreshing.
 * Provider pages: https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot, https://www.bing.com/toolbox/bingbot.json, https://support.apple.com/en-us/119829, https://duckduckgo.com/duckduckgo-help-pages/results/duckduckbot/, https://platform.openai.com/docs/bots, https://docs.perplexity.ai/guides/bots, https://www.mojeek.com/bot.html
 
+22. WebCare Pro Selective Intelligence CDN (Optional)
+* Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcarepro.github.io/webcare-intelligence/v1 and https://intel.webcarepro.dev).
+* Purpose: Downloads offline Ed25519-signed k-anonymous 3-hex prefix stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
+* Data Sent: HTTPS GET requests for public `meta.json` and 3-character hex prefix shard files (`000.dat` through `fff.dat`). Exact plugin or theme slugs and installed version numbers are never transmitted in request URLs.
+* When: Disabled by default under Strict Local Mode. Runs only when the administrator explicitly enables the Selective Stack Hash Intelligence channel in Privacy settings (on manual sync, weekly ETag refresh, or async background delta sync after plugin or theme updates).
+* GitHub Pages Terms of Service: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
+* GitHub Privacy Statement: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
+
 == Source Code & Build ==
 
 This plugin is open-source under GPLv2 or later. Non-minified React and JavaScript source files are included directly in the `src/` directory.
@@ -260,5 +268,5 @@ To compile the React admin application from source:
 
 == Changelog ==
 = 0.0.1 =
-* Version 0.0.2 release baseline.
+* Initial 0.0.1 pre-release baseline for single-site WordPress 7.0-7.2 and PHP 8.3+ (64-bit Linux, OpenSSL 3.0+, libsodium).
 

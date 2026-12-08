@@ -3,4 +3,13 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-return array('dependencies' => array('react', 'wp-api-fetch', 'wp-element'), 'version' => '34c39a9fefbba8052309');
+return array(
+	'dependencies' => array(
+		'react',
+		'react-jsx-runtime',
+		'wp-api-fetch',
+		'wp-element'
+	),
+	'version' => '7c99492b2f593601a8c3',
+	'handle' => 'scripts-vault'
+);

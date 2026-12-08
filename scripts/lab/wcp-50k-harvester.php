@@ -22,13 +22,18 @@ $warehousePath  = (string) ($opts['warehouse'] ?? '/opt/wcp-lab/warehouse/catalo
 $localDirs      = (string) ($opts['local-dirs'] ?? '');
 $commercialZips = (string) ($opts['commercial-zips'] ?? '');
 $crawlWpOrg     = !empty($opts['crawl-wporg']);
-$maxPlugins     = max(0, (int) ($opts['max-plugins'] ?? 40000));
-$maxThemes      = max(0, (int) ($opts['max-themes'] ?? 10000));
-$versionsPerPkg = max(1, min(16, (int) ($opts['versions-per-pkg'] ?? 12)));
-$workers        = max(1, min(24, (int) ($opts['workers'] ?? 12)));
-$featuresOut    = (string) ($opts['features-out'] ?? '/opt/wcp-lab/warehouse/clean-features.ndjson');
-$featuresOnly   = !empty($opts['features-only']);
-$workerMode     = !empty($opts['worker-job']);
+$maxPlugins       = max(0, (int) ($opts['max-plugins'] ?? 40000));
+$maxThemes        = max(0, (int) ($opts['max-themes'] ?? 10000));
+$pluginPageStart  = max(1, (int) ($opts['plugin-page-start'] ?? 1));
+$themePageStart   = max(1, (int) ($opts['theme-page-start'] ?? 1));
+$versionsPerPkg   = max(1, min(16, (int) ($opts['versions-per-pkg'] ?? 12)));
+$workers          = max(1, min(24, (int) ($opts['workers'] ?? 12)));
+$chunkSize        = max(50, min(2000, (int) ($opts['chunk-size'] ?? 300)));
+$featuresOut      = (string) ($opts['features-out'] ?? '/opt/wcp-lab/warehouse/clean-features.ndjson');
+$featuresOnly     = !empty($opts['features-only']);
+$skipFeatures     = !empty($opts['skip-features']) && !$featuresOnly;
+$skipExisting     = !empty($opts['skip-existing']);
+$workerMode       = !empty($opts['worker-job']);
 
 WcpLabCommon::assertMinFreeDisk(dirname($warehousePath));
 
@@ -37,7 +42,7 @@ if ($workerMode) {
     $jobFile = (string) ($opts['worker-job'] ?? '');
     $outFile = (string) ($opts['worker-out'] ?? '');
     $featOut = (string) ($opts['worker-feat'] ?? '');
-    exit(runHarvestWorker($jobFile, $outFile, $featOut, $featuresOnly));
+    exit(runHarvestWorker($jobFile, $outFile, $featOut, $featuresOnly, $skipFeatures));
 }
 
 $t0  = microtime(true);
@@ -102,115 +107,91 @@ if ($commercialZips !== '' && is_dir($commercialZips)) {
 
 // 3. Optional remote WordPress.org Plugin & Theme 1.2 multi-version streaming crawl (/dev/shm ephemeral)
 if ($crawlWpOrg) {
-    $discovered = discoverWpOrgPackages($maxPlugins, $maxThemes, $versionsPerPkg);
+    $discovered = discoverWpOrgPackages($maxPlugins, $maxThemes, $versionsPerPkg, $pluginPageStart, $themePageStart);
     foreach ($discovered as $d) {
         $jobs[] = $d;
     }
 }
 
+// Skip already-ingested (canonical_id, version_norm) pairs when --skip-existing is set
+$skippedExisting = 0;
+if ($skipExisting && $pdo !== null && !empty($jobs)) {
+    $knownVersions = [];
+    $qKnown = $pdo->query('SELECT p.canonical_id, pv.version_norm FROM package_versions pv JOIN packages p ON p.package_id = pv.package_id');
+    if ($qKnown !== false) {
+        foreach ($qKnown as $row) {
+            $knownVersions[strtolower((string) $row['canonical_id']) . '@' . ltrim(trim((string) $row['version_norm']), 'vV')] = true;
+        }
+    }
+    $filtered = [];
+    foreach ($jobs as $job) {
+        if (($job['mode'] ?? '') === 'wporg_url' && !empty($job['slug']) && !empty($job['version'])) {
+            $k = strtolower((string) $job['type'] . ':' . (string) $job['slug']) . '@' . ltrim(trim((string) $job['version']), 'vV');
+            if (isset($knownVersions[$k])) {
+                $skippedExisting++;
+                continue;
+            }
+        }
+        $filtered[] = $job;
+    }
+    $jobs = $filtered;
+}
+
 if (empty($jobs)) {
+    if ($skippedExisting > 0) {
+        fwrite(STDOUT, sprintf("[wcp-50k-harvester] All %d discovered pkg-versions already exist in warehouse (0 new downloads needed).\n", $skippedExisting));
+        exit(0);
+    }
     fwrite(STDERR, "No harvest jobs discovered. Pass --local-dirs, --commercial-zips, or --crawl-wporg.\n");
     exit(1);
 }
 
 $totalJobs = count($jobs);
-fwrite(STDOUT, sprintf("[wcp-50k-harvester] Discovered %d ingestion jobs across %d workers...\n", $totalJobs, $workers));
+$waves     = $featuresOnly ? [$jobs] : array_chunk($jobs, $chunkSize);
+$waveTotal = count($waves);
+fwrite(STDOUT, sprintf(
+    "[wcp-50k-harvester] Discovered %d new ingestion jobs (skipped_existing=%d) across %d wave(s) x %d workers...\n",
+    $totalJobs,
+    $skippedExisting,
+    $waveTotal,
+    $workers
+));
 
 $shmDir = (is_dir('/dev/shm') && is_writable('/dev/shm') ? '/dev/shm' : sys_get_temp_dir()) . '/wcp-harvest-' . getmypid();
 mkdir($shmDir, 0700, true);
 
-// Partition jobs round-robin across workers
-$shards = array_fill(0, $workers, []);
-foreach ($jobs as $idx => $job) {
-    $shards[$idx % $workers][] = $job;
+$featFp = null;
+if (!$skipFeatures) {
+    $featDir = dirname($featuresOut);
+    if (!is_dir($featDir)) {
+        mkdir($featDir, 0755, true);
+    }
+    $featFp = fopen($featuresOut, 'wb');
 }
 
-$procs = [];
-for ($w = 0; $w < $workers; $w++) {
-    if (empty($shards[$w])) {
-        continue;
-    }
-    $jobFile  = $shmDir . "/jobs_{$w}.json";
-    $outFile  = $shmDir . "/out_{$w}.ndjson";
-    $featFile = $shmDir . "/feat_{$w}.ndjson";
-    file_put_contents($jobFile, json_encode($shards[$w], JSON_UNESCAPED_SLASHES));
+$stmtUpsertPkg  = null;
+$stmtFindPkg    = null;
+$stmtFindVer    = null;
+$stmtMaxSlot    = null;
+$stmtInsVer     = null;
+$stmtUpsertFile = null;
 
-    $cmd = sprintf(
-        '%s %s --warehouse=%s --worker-job=%s --worker-out=%s --worker-feat=%s%s',
-        escapeshellarg(PHP_BINARY),
-        escapeshellarg(__FILE__),
-        escapeshellarg($warehousePath),
-        escapeshellarg($jobFile),
-        escapeshellarg($outFile),
-        escapeshellarg($featFile),
-        $featuresOnly ? ' --features-only' : ''
-    );
-    $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => STDOUT, 2 => STDERR], $pipes);
-    if (is_resource($proc)) {
-        fclose($pipes[0]);
-        $procs[$w] = ['proc' => $proc, 'out' => $outFile, 'feat' => $featFile];
-    }
-}
-
-foreach ($procs as $w => $p) {
-    $rc = proc_close($p['proc']);
-    if ($rc !== 0) {
-        fwrite(STDERR, "[wcp-50k-harvester] Worker {$w} exited with status {$rc}\n");
-    }
-}
-
-// Merge worker outputs into SQLite WAL warehouse + clean-features.ndjson
-$featDir = dirname($featuresOut);
-if (!is_dir($featDir)) {
-    mkdir($featDir, 0755, true);
-}
-$featFp = fopen($featuresOut, 'wb');
-
-if ($featuresOnly) {
-    $featLines = 0;
-    foreach ($procs as $p) {
-        if (is_file($p['feat']) && is_resource($featFp)) {
-            $r = fopen($p['feat'], 'rb');
-            if (is_resource($r)) {
-                while (($ln = fgets($r)) !== false) {
-                    fwrite($featFp, $ln);
-                    $featLines++;
-                }
-                fclose($r);
-            }
-        }
-    }
-    if (is_resource($featFp)) {
-        fclose($featFp);
-    }
-    foreach (glob($shmDir . '/*') ?: [] as $f) {
-        @unlink($f);
-    }
-    @rmdir($shmDir);
-    fwrite(STDOUT, sprintf(
-        "[wcp-50k-harvester] FEATURES-ONLY DONE in %.2fs | FeatureRows=%d -> %s\n",
-        microtime(true) - $t0,
-        $featLines,
-        $featuresOut
-    ));
-    exit(0);
-}
-
-$stmtUpsertPkg = $pdo->prepare(<<<'SQL'
+if (!$featuresOnly && $pdo !== null) {
+    $stmtUpsertPkg = $pdo->prepare(<<<'SQL'
 INSERT INTO packages (component_type, slug, canonical_id, shard_hex, source_origin, active_installs, family_group, updated_at_utc)
 VALUES (:ctype, :slug, :canon, :shard, :origin, :installs, :family, :ts)
 ON CONFLICT(canonical_id) DO UPDATE SET
     active_installs = MAX(packages.active_installs, excluded.active_installs),
     updated_at_utc  = excluded.updated_at_utc
 SQL);
-$stmtFindPkg = $pdo->prepare('SELECT package_id FROM packages WHERE canonical_id = :canon');
-$stmtFindVer = $pdo->prepare('SELECT slot_index FROM package_versions WHERE package_id = :pid AND version_norm = :ver');
-$stmtMaxSlot = $pdo->prepare('SELECT COALESCE(MAX(slot_index), -1) FROM package_versions WHERE package_id = :pid');
-$stmtInsVer  = $pdo->prepare(<<<'SQL'
+    $stmtFindPkg = $pdo->prepare('SELECT package_id FROM packages WHERE canonical_id = :canon');
+    $stmtFindVer = $pdo->prepare('SELECT slot_index FROM package_versions WHERE package_id = :pid AND version_norm = :ver');
+    $stmtMaxSlot = $pdo->prepare('SELECT COALESCE(MAX(slot_index), -1) FROM package_versions WHERE package_id = :pid');
+    $stmtInsVer  = $pdo->prepare(<<<'SQL'
 INSERT OR REPLACE INTO package_versions (package_id, version_norm, slot_index, zip_sha256, total_files, exec_files, ingested_at_utc)
 VALUES (:pid, :ver, :slot, :zsha, :total, :exec, :ts)
 SQL);
-$stmtUpsertFile = $pdo->prepare(<<<'SQL'
+    $stmtUpsertFile = $pdo->prepare(<<<'SQL'
 INSERT INTO package_unique_files (package_id, rel_path, path_hash64, content_hash128, version_mask, flags, ast_skeleton64)
 VALUES (:pid, :rel, :ph64, :ch128, :mask, :flags, :skel)
 ON CONFLICT(package_id, rel_path, content_hash128) DO UPDATE SET
@@ -218,119 +199,208 @@ ON CONFLICT(package_id, rel_path, content_hash128) DO UPDATE SET
     flags          = excluded.flags,
     ast_skeleton64 = COALESCE(excluded.ast_skeleton64, package_unique_files.ast_skeleton64)
 SQL);
+}
 
 $ingestedPkgs  = 0;
 $ingestedFiles = 0;
+$featLines     = 0;
 $now           = time();
 
-$pdo->beginTransaction();
-$batchCounter = 0;
+foreach ($waves as $waveIdx => $waveJobs) {
+    // Partition this wave's jobs round-robin across workers
+    $shards = array_fill(0, $workers, []);
+    foreach ($waveJobs as $idx => $job) {
+        $shards[$idx % $workers][] = $job;
+    }
 
-foreach ($procs as $p) {
-    if (is_file($p['feat']) && is_resource($featFp)) {
-        $r = fopen($p['feat'], 'rb');
-        if (is_resource($r)) {
-            stream_copy_to_stream($r, $featFp);
-            fclose($r);
+    $procs = [];
+    for ($w = 0; $w < $workers; $w++) {
+        if (empty($shards[$w])) {
+            continue;
+        }
+        $jobFile  = $shmDir . "/jobs_{$w}.json";
+        $outFile  = $shmDir . "/out_{$w}.ndjson";
+        $featFile = $shmDir . "/feat_{$w}.ndjson";
+        @unlink($outFile);
+        @unlink($featFile);
+        file_put_contents($jobFile, json_encode($shards[$w], JSON_UNESCAPED_SLASHES));
+
+        $cmd = sprintf(
+            '%s %s --warehouse=%s --worker-job=%s --worker-out=%s --worker-feat=%s%s%s',
+            escapeshellarg(PHP_BINARY),
+            escapeshellarg(__FILE__),
+            escapeshellarg($warehousePath),
+            escapeshellarg($jobFile),
+            escapeshellarg($outFile),
+            escapeshellarg($featFile),
+            $featuresOnly ? ' --features-only' : '',
+            $skipFeatures ? ' --skip-features' : ''
+        );
+        $proc = proc_open($cmd, [0 => ['pipe', 'r'], 1 => STDOUT, 2 => STDERR], $pipes);
+        if (is_resource($proc)) {
+            fclose($pipes[0]);
+            $procs[$w] = ['proc' => $proc, 'job' => $jobFile, 'out' => $outFile, 'feat' => $featFile];
         }
     }
-    if (!is_file($p['out'])) {
+
+    foreach ($procs as $w => $p) {
+        $rc = proc_close($p['proc']);
+        if ($rc !== 0) {
+            fwrite(STDERR, "[wcp-50k-harvester] Wave " . ($waveIdx + 1) . " worker {$w} exited with status {$rc}\n");
+        }
+    }
+
+    if ($featuresOnly) {
+        foreach ($procs as $p) {
+            if (is_file($p['feat']) && is_resource($featFp)) {
+                $r = fopen($p['feat'], 'rb');
+                if (is_resource($r)) {
+                    while (($ln = fgets($r)) !== false) {
+                        fwrite($featFp, $ln);
+                        $featLines++;
+                    }
+                    fclose($r);
+                }
+            }
+            @unlink($p['job']);
+            @unlink($p['out']);
+            @unlink($p['feat']);
+        }
         continue;
     }
-    $fh = fopen($p['out'], 'rb');
-    if (!is_resource($fh)) {
+
+    if ($pdo === null) {
         continue;
     }
-    while (($line = fgets($fh)) !== false) {
-        $line = trim($line);
-        if ($line === '') {
-            continue;
-        }
-        $rec = json_decode($line, true);
-        if (!is_array($rec) || empty($rec['slug']) || empty($rec['version'])) {
-            continue;
-        }
-        $ctype  = ($rec['type'] === 'theme') ? 'theme' : 'plugin';
-        $slug   = strtolower((string) $rec['slug']);
-        $canon  = $ctype . ':' . $slug;
-        $shard  = substr(hash('sha256', $canon), 0, 3);
-        $family = WcpLabCommon::normalizeFamilySlug($slug);
 
-        $stmtUpsertPkg->execute([
-            ':ctype'    => $ctype,
-            ':slug'     => $slug,
-            ':canon'    => $canon,
-            ':shard'    => $shard,
-            ':origin'   => (string) ($rec['source'] ?? 'wporg'),
-            ':installs' => (int) ($rec['active_installs'] ?? 0),
-            ':family'   => $family,
-            ':ts'       => $now,
-        ]);
-        $stmtFindPkg->execute([':canon' => $canon]);
-        $pid = (int) $stmtFindPkg->fetchColumn();
-        if ($pid <= 0) {
-            continue;
-        }
+    $waveIngested = 0;
+    $pdo->beginTransaction();
+    $batchCounter = 0;
 
-        $verNorm = ltrim(trim((string) $rec['version']), 'vV');
-        $stmtFindVer->execute([':pid' => $pid, ':ver' => $verNorm]);
-        $existingSlot = $stmtFindVer->fetchColumn();
-        if ($existingSlot !== false) {
-            $slot = (int) $existingSlot;
-        } else {
-            $stmtMaxSlot->execute([':pid' => $pid]);
-            $nextSlot = ((int) $stmtMaxSlot->fetchColumn()) + 1;
-            if ($nextSlot > 15) {
-                continue; // 16-version primary bitmask full
+    foreach ($procs as $p) {
+        if (!$skipFeatures && is_file($p['feat']) && is_resource($featFp)) {
+            $r = fopen($p['feat'], 'rb');
+            if (is_resource($r)) {
+                stream_copy_to_stream($r, $featFp);
+                fclose($r);
             }
-            $slot = $nextSlot;
         }
+        if (is_file($p['out'])) {
+            $fh = fopen($p['out'], 'rb');
+            if (is_resource($fh)) {
+                while (($line = fgets($fh)) !== false) {
+                    $line = trim($line);
+                    if ($line === '') {
+                        continue;
+                    }
+                    $rec = json_decode($line, true);
+                    if (!is_array($rec) || empty($rec['slug']) || empty($rec['version'])) {
+                        continue;
+                    }
+                    $ctype  = ($rec['type'] === 'theme') ? 'theme' : 'plugin';
+                    $slug   = strtolower((string) $rec['slug']);
+                    $canon  = $ctype . ':' . $slug;
+                    $shard  = substr(hash('sha256', $canon), 0, 3);
+                    $family = WcpLabCommon::normalizeFamilySlug($slug);
 
-        $zipShaBin = hex2bin((string) ($rec['zip_sha256'] ?? str_repeat('00', 32))) ?: str_repeat("\0", 32);
-        $stmtInsVer->execute([
-            ':pid'   => $pid,
-            ':ver'   => $verNorm,
-            ':slot'  => $slot,
-            ':zsha'  => $zipShaBin,
-            ':total' => (int) ($rec['total_files'] ?? 0),
-            ':exec'  => (int) ($rec['exec_files'] ?? 0),
-            ':ts'    => $now,
-        ]);
+                    $stmtUpsertPkg->execute([
+                        ':ctype'    => $ctype,
+                        ':slug'     => $slug,
+                        ':canon'    => $canon,
+                        ':shard'    => $shard,
+                        ':origin'   => (string) ($rec['source'] ?? 'wporg'),
+                        ':installs' => (int) ($rec['active_installs'] ?? 0),
+                        ':family'   => $family,
+                        ':ts'       => $now,
+                    ]);
+                    $stmtFindPkg->execute([':canon' => $canon]);
+                    $pid = (int) $stmtFindPkg->fetchColumn();
+                    if ($pid <= 0) {
+                        continue;
+                    }
 
-        $maskBit = 1 << $slot;
-        foreach (($rec['files'] ?? []) as $fe) {
-            $ph64  = hex2bin((string) $fe['ph64']) ?: '';
-            $ch128 = hex2bin((string) $fe['ch128']) ?: '';
-            if (strlen($ph64) !== 8 || strlen($ch128) !== 16) {
-                continue;
+                    $verNorm = ltrim(trim((string) $rec['version']), 'vV');
+                    $stmtFindVer->execute([':pid' => $pid, ':ver' => $verNorm]);
+                    $existingSlot = $stmtFindVer->fetchColumn();
+                    if ($existingSlot !== false) {
+                        $slot = (int) $existingSlot;
+                    } else {
+                        $stmtMaxSlot->execute([':pid' => $pid]);
+                        $nextSlot = ((int) $stmtMaxSlot->fetchColumn()) + 1;
+                        if ($nextSlot > 15) {
+                            continue;
+                        }
+                        $slot = $nextSlot;
+                    }
+
+                    $zipShaBin = hex2bin((string) ($rec['zip_sha256'] ?? str_repeat('00', 32))) ?: str_repeat("\0", 32);
+                    $stmtInsVer->execute([
+                        ':pid'   => $pid,
+                        ':ver'   => $verNorm,
+                        ':slot'  => $slot,
+                        ':zsha'  => $zipShaBin,
+                        ':total' => (int) ($rec['total_files'] ?? 0),
+                        ':exec'  => (int) ($rec['exec_files'] ?? 0),
+                        ':ts'    => $now,
+                    ]);
+
+                    $maskBit = 1 << $slot;
+                    foreach (($rec['files'] ?? []) as $fe) {
+                        $ph64  = hex2bin((string) $fe['ph64']) ?: '';
+                        $ch128 = hex2bin((string) $fe['ch128']) ?: '';
+                        if (strlen($ph64) !== 8 || strlen($ch128) !== 16) {
+                            continue;
+                        }
+                        $skel = (!empty($fe['skel']) && is_string($fe['skel'])) ? (hex2bin($fe['skel']) ?: null) : null;
+                        $stmtUpsertFile->execute([
+                            ':pid'   => $pid,
+                            ':rel'   => (string) $fe['rel'],
+                            ':ph64'  => $ph64,
+                            ':ch128' => $ch128,
+                            ':mask'  => $maskBit,
+                            ':flags' => (int) $fe['flags'],
+                            ':skel'  => $skel,
+                        ]);
+                        $ingestedFiles++;
+                    }
+
+                    $ingestedPkgs++;
+                    $waveIngested++;
+                    $batchCounter++;
+                    if ($batchCounter >= 150) {
+                        $pdo->commit();
+                        $pdo->beginTransaction();
+                        $batchCounter = 0;
+                    }
+                }
+                fclose($fh);
             }
-            $skel = (!empty($fe['skel']) && is_string($fe['skel'])) ? (hex2bin($fe['skel']) ?: null) : null;
-            $stmtUpsertFile->execute([
-                ':pid'   => $pid,
-                ':rel'   => (string) $fe['rel'],
-                ':ph64'  => $ph64,
-                ':ch128' => $ch128,
-                ':mask'  => $maskBit,
-                ':flags' => (int) $fe['flags'],
-                ':skel'  => $skel,
-            ]);
-            $ingestedFiles++;
         }
-
-        $ingestedPkgs++;
-        $batchCounter++;
-        if ($batchCounter >= 250) {
-            $pdo->commit();
-            $pdo->beginTransaction();
-            $batchCounter = 0;
-        }
+        // Immediately reclaim /dev/shm after each worker file merges
+        @unlink($p['job']);
+        @unlink($p['out']);
+        @unlink($p['feat']);
     }
-    fclose($fh);
+
+    if ($pdo->inTransaction()) {
+        $pdo->commit();
+    }
+
+    if ($waveTotal > 1) {
+        $wPkgs = (int) $pdo->query('SELECT COUNT(*) FROM packages')->fetchColumn();
+        $wVers = (int) $pdo->query('SELECT COUNT(*) FROM package_versions')->fetchColumn();
+        fwrite(STDOUT, sprintf(
+            "[wcp-50k-harvester] Wave %d/%d committed (+%d pkg-versions, elapsed=%.1fs) | Warehouse: packages=%d versions=%d\n",
+            $waveIdx + 1,
+            $waveTotal,
+            $waveIngested,
+            microtime(true) - $t0,
+            $wPkgs,
+            $wVers
+        ));
+    }
 }
 
-if ($pdo->inTransaction()) {
-    $pdo->commit();
-}
 if (is_resource($featFp)) {
     fclose($featFp);
 }
@@ -340,6 +410,16 @@ foreach (glob($shmDir . '/*') ?: [] as $f) {
     @unlink($f);
 }
 @rmdir($shmDir);
+
+if ($featuresOnly) {
+    fwrite(STDOUT, sprintf(
+        "[wcp-50k-harvester] FEATURES-ONLY DONE in %.2fs | FeatureRows=%d -> %s\n",
+        microtime(true) - $t0,
+        $featLines,
+        $featuresOut
+    ));
+    exit(0);
+}
 
 $pkgCount = (int) $pdo->query('SELECT COUNT(*) FROM packages')->fetchColumn();
 $verCount = (int) $pdo->query('SELECT COUNT(*) FROM package_versions')->fetchColumn();
@@ -359,15 +439,15 @@ exit(0);
 /**
  * Worker process: process assigned local dirs, commercial zips, or ephemeral /dev/shm WP.org zips.
  */
-function runHarvestWorker(string $jobFile, string $outFile, string $featFile, bool $featuresOnly = false): int {
+function runHarvestWorker(string $jobFile, string $outFile, string $featFile, bool $featuresOnly = false, bool $skipFeatures = false): int {
     $jobs = json_decode((string) file_get_contents($jobFile), true);
     if (!is_array($jobs)) {
         return 1;
     }
 
     $outFp  = $featuresOnly ? null : fopen($outFile, 'wb');
-    $featFp = fopen($featFile, 'wb');
-    if ((!$featuresOnly && !is_resource($outFp)) || !is_resource($featFp)) {
+    $featFp = $skipFeatures ? null : fopen($featFile, 'wb');
+    if ((!$featuresOnly && !is_resource($outFp)) || (!$skipFeatures && !is_resource($featFp))) {
         return 2;
     }
 
@@ -378,14 +458,14 @@ function runHarvestWorker(string $jobFile, string $outFile, string $featFile, bo
         $mode = (string) ($job['mode'] ?? '');
         $res  = null;
         if ($mode === 'dir') {
-            $res = processLocalDirectory($job, $featFp, $featuresOnly);
+            $res = processLocalDirectory($job, $featFp, $featuresOnly, $skipFeatures);
         } elseif ($mode === 'zip') {
-            $res = processZipArchive((string) $job['path'], $job, $featFp, $featuresOnly);
+            $res = processZipArchive((string) $job['path'], $job, $featFp, $featuresOnly, $skipFeatures);
         } elseif ($mode === 'wporg_url') {
             $url = (string) ($job['url'] ?? '');
             if ($url !== '' && downloadToShm($url, $shmTmp)) {
                 try {
-                    $res = processZipArchive($shmTmp, $job, $featFp, $featuresOnly);
+                    $res = processZipArchive($shmTmp, $job, $featFp, $featuresOnly, $skipFeatures);
                 } finally {
                     @unlink($shmTmp);
                 }
@@ -400,17 +480,19 @@ function runHarvestWorker(string $jobFile, string $outFile, string $featFile, bo
     if (is_resource($outFp)) {
         fclose($outFp);
     }
-    fclose($featFp);
+    if (is_resource($featFp)) {
+        fclose($featFp);
+    }
     @unlink($shmTmp);
     return 0;
 }
 
 /**
  * @param array<string, mixed> $job
- * @param resource             $featFp
+ * @param resource|null        $featFp
  * @return array<string, mixed>|null
  */
-function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false): ?array {
+function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false, bool $skipFeatures = false): ?array {
     $dir   = rtrim(str_replace('\\', '/', (string) $job['path']), '/');
     $ctype = (string) $job['type'];
     $slug  = strtolower((string) $job['slug']);
@@ -468,19 +550,21 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false):
                 }
 
                 // Export feature rows for hard-negative candidates + stratified clean baseline (capped per package)
-                $interesting = preg_match('/\b(?:eval|assert|system|exec|passthru|shell_exec|call_user_func|base64_decode|gzinflate|file_put_contents|unserialize|ReflectionFunction|wp_insert_user)\s*\(|\$_(?:GET|POST|REQUEST|COOKIE)/i', $content) === 1;
-                if ($interesting || ($sampled < 2 && $ctx->nonTriviaTokenCount >= 25)) {
-                    $extRes = WcpLabCommon::extractOfflineFeatureVector36($vPath, $content);
-                    if ($extRes['synthetic_hit'] || $sampled < 2) {
-                        $sampled++;
-                        fwrite($featFp, json_encode([
-                            'label'   => 0,
-                            'family'  => $family,
-                            'slug'    => $slug,
-                            'rel'     => $relLower,
-                            'ch128'   => bin2hex($h['hash128']),
-                            'vector'  => $extRes['vector'],
-                        ], JSON_UNESCAPED_SLASHES) . "\n");
+                if (!$skipFeatures && is_resource($featFp)) {
+                    $interesting = preg_match('/\b(?:eval|assert|system|exec|passthru|shell_exec|call_user_func|base64_decode|gzinflate|file_put_contents|unserialize|ReflectionFunction|wp_insert_user)\s*\(|\$_(?:GET|POST|REQUEST|COOKIE)/i', $content) === 1;
+                    if ($interesting || ($sampled < 2 && $ctx->nonTriviaTokenCount >= 25)) {
+                        $extRes = WcpLabCommon::extractOfflineFeatureVector36($vPath, $content);
+                        if ($extRes['synthetic_hit'] || $sampled < 2) {
+                            $sampled++;
+                            fwrite($featFp, json_encode([
+                                'label'   => 0,
+                                'family'  => $family,
+                                'slug'    => $slug,
+                                'rel'     => $relLower,
+                                'ch128'   => bin2hex($h['hash128']),
+                                'vector'  => $extRes['vector'],
+                            ], JSON_UNESCAPED_SLASHES) . "\n");
+                        }
                     }
                 }
             }
@@ -525,7 +609,7 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false):
  * @param resource             $featFp
  * @return array<string, mixed>|null
  */
-function processZipArchive(string $zipPath, array $job, $featFp, bool $featuresOnly = false): ?array {
+function processZipArchive(string $zipPath, array $job, $featFp, bool $featuresOnly = false, bool $skipFeatures = false): ?array {
     if (!is_file($zipPath) || !class_exists('\ZipArchive')) {
         return null;
     }
@@ -660,19 +744,21 @@ function processZipArchive(string $zipPath, array $job, $featFp, bool $featuresO
                     $skelHex = bin2hex($skel);
                 }
             }
-            $interesting = preg_match('/\b(?:eval|assert|system|exec|passthru|shell_exec|call_user_func|base64_decode|gzinflate|file_put_contents|unserialize|ReflectionFunction|wp_insert_user)\s*\(|\$_(?:GET|POST|REQUEST|COOKIE)/i', $content) === 1;
-            if ($interesting || ($sampled < 2 && $ctx->nonTriviaTokenCount >= 25)) {
-                $extRes = WcpLabCommon::extractOfflineFeatureVector36($vPath, $content);
-                if ($extRes['synthetic_hit'] || $sampled < 2) {
-                    $sampled++;
-                    fwrite($featFp, json_encode([
-                        'label'  => 0,
-                        'family' => $family,
-                        'slug'   => $slug,
-                        'rel'    => $relLower,
-                        'ch128'  => bin2hex($h['hash128']),
-                        'vector' => $extRes['vector'],
-                    ], JSON_UNESCAPED_SLASHES) . "\n");
+            if (!$skipFeatures && is_resource($featFp)) {
+                $interesting = preg_match('/\b(?:eval|assert|system|exec|passthru|shell_exec|call_user_func|base64_decode|gzinflate|file_put_contents|unserialize|ReflectionFunction|wp_insert_user)\s*\(|\$_(?:GET|POST|REQUEST|COOKIE)/i', $content) === 1;
+                if ($interesting || ($sampled < 2 && $ctx->nonTriviaTokenCount >= 25)) {
+                    $extRes = WcpLabCommon::extractOfflineFeatureVector36($vPath, $content);
+                    if ($extRes['synthetic_hit'] || $sampled < 2) {
+                        $sampled++;
+                        fwrite($featFp, json_encode([
+                            'label'  => 0,
+                            'family' => $family,
+                            'slug'   => $slug,
+                            'rel'    => $relLower,
+                            'ch128'  => bin2hex($h['hash128']),
+                            'vector' => $extRes['vector'],
+                        ], JSON_UNESCAPED_SLASHES) . "\n");
+                    }
                 }
             }
         }
@@ -757,7 +843,7 @@ function normalizeHeaderVersion(string $raw): string {
  *
  * @return list<array<string, mixed>>
  */
-function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPerPkg): array {
+function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPerPkg, int $pluginPageStart = 1, int $themePageStart = 1): array {
     $jobs = [];
     $ctx  = stream_context_create([
         'http' => [
@@ -768,8 +854,9 @@ function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPer
 
     // Plugins
     $seenPlugins = [];
-    $pages       = (int) ceil($maxPlugins / 250);
-    for ($page = 1; $page <= $pages && count($seenPlugins) < $maxPlugins; $page++) {
+    $pages       = $maxPlugins > 0 ? (int) ceil($maxPlugins / 250) : 0;
+    $lastPPage   = $pluginPageStart + $pages - 1;
+    for ($page = $pluginPageStart; $page <= $lastPPage && count($seenPlugins) < $maxPlugins; $page++) {
         $url = "https://api.wordpress.org/plugins/info/1.2/?action=query_plugins&request[browse]=popular&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
         $raw = @file_get_contents($url, false, $ctx);
         if (!is_string($raw) || $raw === '') {
@@ -807,8 +894,9 @@ function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPer
 
     // Themes
     $seenThemes = [];
-    $tPages     = (int) ceil($maxThemes / 250);
-    for ($page = 1; $page <= $tPages && count($seenThemes) < $maxThemes; $page++) {
+    $tPages     = $maxThemes > 0 ? (int) ceil($maxThemes / 250) : 0;
+    $lastTPage  = $themePageStart + $tPages - 1;
+    for ($page = $themePageStart; $page <= $lastTPage && count($seenThemes) < $maxThemes; $page++) {
         $url = "https://api.wordpress.org/themes/info/1.2/?action=query_themes&request[browse]=popular&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
         $raw = @file_get_contents($url, false, $ctx);
         if (!is_string($raw) || $raw === '') {

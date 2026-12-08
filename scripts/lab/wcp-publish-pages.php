@@ -152,13 +152,14 @@ if (!$doPush) {
     exit(0);
 }
 
-// 4. Single-commit orphan gh-pages push (zero .git history bloat)
-$epochStr = (string) ((int) $meta['epoch']);
-$pkgStr   = (string) $verifiedPackages;
+// 4. Single-commit orphan gh-pages push (zero .git history bloat; SHA-256 object format matches WebCarePro/webcare-intelligence)
+$epochStr  = (string) ((int) $meta['epoch']);
+$pkgStr    = (string) $verifiedPackages;
+$objFormat = !empty($opts['sha1-git']) ? 'sha1' : 'sha256';
 $cmds = [
     'rm -rf .git',
-    'git init -b gh-pages',
-    'git config user.name "WebCare Pro Intelligence Bot"',
+    'git init --object-format=' . $objFormat . ' -b gh-pages',
+    'git config user.name "Mir Alamin (WebCare Pro)"',
     'git config user.email "security@webcarepro.dev"',
     'git add -A',
     'git commit -q -m ' . escapeshellarg("Publish WebCare Pro Intelligence Epoch {$epochStr} ({$pkgStr} packages)"),

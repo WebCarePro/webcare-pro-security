@@ -68,10 +68,10 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 - **3-Pillar Threat Metrics:** Real-time summary cubes categorizing threats into Critical Exploits, Code Drift/FIM, and Software CVEs with 1-click filtering.
 - **Dual Interface Modes:** Seamlessly switch between **Essential Mode** (streamlined, distraction-free protection for site owners) and **Advanced SOC Mode** (deep telemetry, AST dumps, and MCP controls for sysadmins).
 
-### 2. Streaming Malware Detection
-- **Resumable scans.** Files are queued on disk. Database tables and upload directories save progress for later requests. Scan diagnostics identify work that stopped early or could only be inspected in part.
-- **Layered malware detection.** The scanner uses checksums, signatures, PHP token analysis, and overlapping reads for large files. Findings identify the evidence and confidence available for review.
-- **Integrity checks.** Compare supported core, plugin, and theme files with available official checksums or a saved local baseline. Live checksums require the WordPress.org privacy channel.
+### 2. Streaming Malware Detection, 32-Tree Monotonic GBDT & Selective Stack Intelligence
+- **Zero-MySQL resumable scans & `WCPSCAN3` incremental index.** Files, uploads, and database checkpoints run on SQLite/NDJSON Vault storage with zero custom MySQL tables and an HMAC-sealed `WCPSCAN3` incremental binary scan index.
+- **Function-scoped 32-tree Monotonic GBDT & 64-bit AST skeletons (`WCPSKEL1`).** `QuorumScorer` evaluates 36 scope-isolated features (`Scope #0` vs `Scope #1..K`, rejecting dead-branch guard stuffing) using an offline Ed25519-signed 32-tree Monotonic GBDT alongside 64-bit `PHP-Scoper`/`Strauss`-invariant vendor AST skeleton matching.
+- **Opt-in `k`-anonymous Ed25519 Selective Stack Intelligence (`WCPSHRD1` / `WCPPKG1` / `WCPSITE1`).** Under Strict Local Mode (`0` outbound bytes by default), the bundled slimmed ecosystem seed and GBDT run 100% locally. When explicitly opted in via Privacy settings, `SelectiveIntelSync` fetches only the 3-hex prefix shards (`000.dat`–`fff.dat`) covering installed plugins and themes (never leaking exact slugs or versions in URLs), verifies dual outer/inner Ed25519 signatures, and compiles a path-bound BLAKE2b-sealed `WCPSITE1` local manifest to flag modified files, downgrade swaps, and rogue webshells across both WordPress.org and commercial packages.
 
 ### 3. 🛡️ Context-Adaptive Firewall (CAF 2.0), Runtime SQL RASP & Modular Evaluators
 - **Stack-aware firewall.** The compiled site profile and request route determine which evaluators run. Core request checks also cover sites without a recognized integration.
