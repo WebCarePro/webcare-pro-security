@@ -1667,7 +1667,7 @@ class CloudflareService {
         // Defensive guard files to prevent direct web execution / download
         $htaccess = $vault_dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "# Block all public web access to WebCare Vault\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n    <IfModule !mod_authz_core.c>\n        Order deny,allow\n        Deny from all\n    </IfModule>\n</FilesMatch>\n";
+            $rules = "# Block all public web access to WebCare Vault\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n</FilesMatch>\n";
             @file_put_contents($htaccess, $rules);
         }
 

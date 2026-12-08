@@ -95,7 +95,7 @@ final class WafVaultManager {
             return;
         }
 
-        // Hardening 1: Apache .htaccess with tamper repair
+        // Hardening 1: Apache 2.4+ / LiteSpeed .htaccess with tamper repair
         $htaccess = $dir . '/.htaccess';
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         $content = "# WebCare Pro Security - Protect Vault Artifacts\n"
@@ -103,10 +103,6 @@ final class WafVaultManager {
             . "<IfModule mod_authz_core.c>\n"
             . "    AuthMerging And\n"
             . "    Require all denied\n"
-            . "</IfModule>\n"
-            . "<IfModule !mod_authz_core.c>\n"
-            . "    Order Allow,Deny\n"
-            . "    Deny from all\n"
             . "</IfModule>\n";
         $current_htaccess = file_exists($htaccess) ? (string) @file_get_contents($htaccess) : '';
         if ($current_htaccess !== $content) {
@@ -121,15 +117,6 @@ final class WafVaultManager {
         if ($current_index !== $index_content) {
             @file_put_contents($index, $index_content, LOCK_EX);
             @chmod($index, 0600);
-        }
-
-        // Hardening 3: IIS web.config with tamper repair
-        $web_config = $dir . '/web.config';
-        $canonical_web_config = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <directoryBrowse enabled=\"false\" />\n    <security>\n      <authorization>\n        <clear />\n        <add accessType=\"Deny\" users=\"*\" />\n      </authorization>\n    </security>\n  </system.webServer>\n</configuration>\n";
-        $current_web_config = file_exists($web_config) ? (string) @file_get_contents($web_config) : '';
-        if ($current_web_config !== $canonical_web_config) {
-            @file_put_contents($web_config, $canonical_web_config, LOCK_EX);
-            @chmod($web_config, 0600);
         }
         // phpcs:enable
     }
@@ -702,7 +689,7 @@ final class WafVaultManager {
     }
 
     /**
-     * Create and lock down a private WebCare storage directory (.htaccess, web.config, index.php, 0750/0600).
+     * Create and lock down a private WebCare storage directory (.htaccess, index.php, 0750/0600).
      */
     public static function ensure_subdir_secured(string $dir): bool {
         $dir = wp_normalize_path(untrailingslashit($dir));

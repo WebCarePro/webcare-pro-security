@@ -94,7 +94,7 @@ class CronExecutionLogger {
         $htaccess = $dir . '/.htaccess';
         if (!is_file($htaccess)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess, "Require all denied\nDeny from all\n", LOCK_EX);
+            @file_put_contents($htaccess, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n", LOCK_EX);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($htaccess, 0600);
         }

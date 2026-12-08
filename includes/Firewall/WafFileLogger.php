@@ -107,17 +107,13 @@ class WafFileLogger {
             return false;
         }
 
-        // Hardening 1: Apache/LiteSpeed .htaccess deny rules with tamper-repair
+        // Hardening 1: Apache 2.4+ / LiteSpeed .htaccess deny rules with tamper-repair
         $htaccess_file = $dir . '/.htaccess';
         $htaccess_content = "# WebCare Pro Security - Protect WAF Forensic Logs\n"
             . "Options -Indexes\n"
             . "<IfModule mod_authz_core.c>\n"
             . "    AuthMerging And\n"
             . "    Require all denied\n"
-            . "</IfModule>\n"
-            . "<IfModule !mod_authz_core.c>\n"
-            . "    Order Allow,Deny\n"
-            . "    Deny from all\n"
             . "</IfModule>\n";
 
         $current_htaccess = file_exists($htaccess_file) ? (string) @file_get_contents($htaccess_file) : '';
@@ -129,7 +125,7 @@ class WafFileLogger {
             @chmod($htaccess_file, 0600);
         }
 
-        // Hardening 2: Nginx / IIS silence index file with tamper-repair
+        // Hardening 2: PHP silence index file with tamper-repair
         $index_file = $dir . '/index.php';
         $expected_index = "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n";
         $current_index = file_exists($index_file) ? (string) @file_get_contents($index_file) : '';
@@ -139,19 +135,6 @@ class WafFileLogger {
                 return false;
             }
             @chmod($index_file, 0600);
-        }
-
-        // Hardening 3: IIS web.config deny-all authorization with tamper-repair
-        $web_config_file = $dir . '/web.config';
-        $canonical_web_config = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <directoryBrowse enabled=\"false\" />\n    <security>\n      <requestFiltering>\n        <hiddenSegments>\n          <add segment=\"logs\" />\n        </hiddenSegments>\n      </requestFiltering>\n      <authorization>\n        <clear />\n        <add accessType=\"Deny\" users=\"*\" />\n      </authorization>\n    </security>\n  </system.webServer>\n</configuration>\n";
-
-        $current_web_config = file_exists($web_config_file) ? (string) @file_get_contents($web_config_file) : '';
-        if ($current_web_config !== $canonical_web_config) {
-            // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
-            if (@file_put_contents($web_config_file, $canonical_web_config, LOCK_EX) === false) {
-                return false;
-            }
-            @chmod($web_config_file, 0600);
         }
         // phpcs:enable
 

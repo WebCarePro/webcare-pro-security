@@ -78,7 +78,7 @@ class WhitelistManager {
         // Protective .htaccess: web access completely forbidden
         $htaccess = $dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n";
+            $rules = "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
         }
 

@@ -98,9 +98,6 @@ class ScanVaultManager {
         $htaccess = rtrim($dir, '/\\') . '/.htaccess';
         self::enforce_htaccess_vault_policy($htaccess);
 
-        $web_config = rtrim($dir, '/\\') . '/web.config';
-        self::enforce_iis_vault_policy($web_config);
-
         $index = rtrim($dir, '/\\') . '/index.php';
         if (!file_exists($index) || (string) @file_get_contents($index) !== $expected_index) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
@@ -117,7 +114,7 @@ class ScanVaultManager {
     private static function enforce_htaccess_vault_policy(string $path): void {
         $begin = '# BEGIN WEBCAREPROSCAN SCAN VAULT POLICY';
         $end   = '# END WEBCAREPROSCAN SCAN VAULT POLICY';
-        $policy = "{$begin}\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order Allow,Deny\n    Deny from all\n</IfModule>\n{$end}\n";
+        $policy = "{$begin}\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n{$end}\n";
         $current = '';
         if (file_exists($path)) {
             $contents = @file_get_contents($path);
@@ -157,155 +154,6 @@ class ScanVaultManager {
                 throw new \RuntimeException('Unable to enforce the Scan Vault Apache policy.');
             }
         }
-    }
-
-    /**
-     * Enforce deny-all authorization on IIS while retaining unrelated web.config settings.
-     */
-    private static function enforce_iis_vault_policy(string $path): void {
-        $canonical = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <directoryBrowse enabled=\"false\" />\n    <security><authorization><clear /><add accessType=\"Deny\" users=\"*\" /></authorization></security>\n  </system.webServer>\n</configuration>\n";
-        if (!class_exists('DOMDocument')) {
-            $current = file_exists($path) ? (string) @file_get_contents($path) : '';
-            if ($current !== $canonical) {
-                // The file belongs to the dedicated vault directory. If XML cannot be
-                // safely merged, replace this file with the minimal deny-all policy.
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                if (@file_put_contents($path, $canonical, LOCK_EX) === false) {
-                    throw new \RuntimeException('Unable to enforce the Scan Vault IIS policy.');
-                }
-            }
-            return;
-        }
-
-        $document = new \DOMDocument('1.0', 'UTF-8');
-        $document->preserveWhiteSpace = false;
-        $document->formatOutput = true;
-        $loaded = false;
-        if (file_exists($path)) {
-            $previous_errors = libxml_use_internal_errors(true);
-            $loaded = @$document->load($path, LIBXML_NONET | LIBXML_NOBLANKS);
-            libxml_clear_errors();
-            libxml_use_internal_errors($previous_errors);
-        }
-
-        if (!$loaded || !$document->documentElement || $document->documentElement->nodeName !== 'configuration') {
-            $document = new \DOMDocument('1.0', 'UTF-8');
-            $document->formatOutput = true;
-            $root = $document->createElement('configuration');
-            $document->appendChild($root);
-        } else {
-            $root = $document->documentElement;
-        }
-
-        foreach ($document->getElementsByTagName('system.webServer') as $server_configuration) {
-            $server_configuration->removeAttribute('configSource');
-        }
-        foreach ($document->getElementsByTagName('security') as $security_configuration) {
-            $security_configuration->removeAttribute('configSource');
-        }
-        foreach ($document->getElementsByTagName('directoryBrowse') as $browse_configuration) {
-            $browse_configuration->removeAttribute('configSource');
-            $browse_configuration->setAttribute('enabled', 'false');
-        }
-        foreach ($document->getElementsByTagName('authorization') as $authorization_configuration) {
-            $authorization_configuration->removeAttribute('configSource');
-        }
-
-        $system_web_server = null;
-        foreach ($root->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->nodeName === 'system.webServer') {
-                $system_web_server = $child;
-                break;
-            }
-        }
-        if (!$system_web_server) {
-            $system_web_server = $document->createElement('system.webServer');
-            $root->appendChild($system_web_server);
-        }
-
-        $directory_browse = null;
-        $duplicate_browse_nodes = [];
-        foreach ($system_web_server->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->nodeName === 'directoryBrowse') {
-                if ($directory_browse === null) {
-                    $directory_browse = $child;
-                } else {
-                    $duplicate_browse_nodes[] = $child;
-                }
-            }
-        }
-        foreach ($duplicate_browse_nodes as $duplicate) {
-            $system_web_server->removeChild($duplicate);
-        }
-        if (!$directory_browse) {
-            $directory_browse = $document->createElement('directoryBrowse');
-            $system_web_server->appendChild($directory_browse);
-        }
-        $directory_browse->setAttribute('enabled', 'false');
-        foreach ($document->getElementsByTagName('directoryBrowse') as $nested_browse) {
-            $nested_browse->setAttribute('enabled', 'false');
-        }
-
-        $security = null;
-        foreach ($system_web_server->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->nodeName === 'security') {
-                $security = $child;
-                break;
-            }
-        }
-        if (!$security) {
-            $security = $document->createElement('security');
-            $system_web_server->appendChild($security);
-        }
-
-        $authorization = null;
-        foreach ($security->childNodes as $child) {
-            if ($child instanceof \DOMElement && $child->nodeName === 'authorization') {
-                $authorization = $child;
-                break;
-            }
-        }
-        if (!$authorization) {
-            $authorization = $document->createElement('authorization');
-            $security->appendChild($authorization);
-        }
-
-        // Clear inherited and local rules, then install a single deny-all authorization rule.
-        self::set_iis_deny_all($document, $authorization);
-        foreach ($document->getElementsByTagName('authorization') as $nested_authorization) {
-            if ($nested_authorization !== $authorization) {
-                self::set_iis_deny_all($document, $nested_authorization);
-            }
-        }
-
-        $serialized = $document->saveXML();
-        if ($serialized === false) {
-            throw new \RuntimeException('Unable to serialize the Scan Vault IIS policy.');
-        }
-        $current = file_exists($path) ? (string) @file_get_contents($path) : '';
-        if ($serialized !== $current) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            if (@file_put_contents($path, $serialized, LOCK_EX) === false) {
-                throw new \RuntimeException('Unable to enforce the Scan Vault IIS policy.');
-            }
-        }
-    }
-
-    /**
-     * Replace all IIS authorization rules in one element with a canonical deny-all rule.
-     *
-     * @param \DOMDocument $document
-     * @param \DOMElement  $authorization
-     */
-    private static function set_iis_deny_all(\DOMDocument $document, \DOMElement $authorization): void {
-        while ($authorization->firstChild) {
-            $authorization->removeChild($authorization->firstChild);
-        }
-        $authorization->appendChild($document->createElement('clear'));
-        $deny = $document->createElement('add');
-        $deny->setAttribute('accessType', 'Deny');
-        $deny->setAttribute('users', '*');
-        $authorization->appendChild($deny);
     }
 
     /**

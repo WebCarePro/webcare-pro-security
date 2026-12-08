@@ -73,11 +73,10 @@ final class HtaccessVaultManager {
         $htaccess = $vault_dir . '/.htaccess';
         if (!file_exists($htaccess)) {
             $rules  = "# Block all public web access to WebCare Pro Security vault\n";
+            $rules .= "Options -Indexes\n";
             $rules .= "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
-            $rules .= "<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
             $rules .= "<FilesMatch \".*\">\n";
             $rules .= "    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n";
-            $rules .= "    <IfModule !mod_authz_core.c>\n        Order deny,allow\n        Deny from all\n    </IfModule>\n";
             $rules .= "</FilesMatch>\n";
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($htaccess, $rules);

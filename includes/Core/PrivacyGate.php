@@ -714,7 +714,7 @@ final readonly class PrivacyGate {
         $htaccess = $dir . '/.htaccess';
         if (!file_exists($htaccess)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess, "Require all denied\nDeny from all\n");
+            @file_put_contents($htaccess, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($htaccess, 0600);
         }
@@ -925,38 +925,11 @@ final readonly class PrivacyGate {
         ?string $channel = null,
         bool $allow_same_origin_loopback = false
     ): array|\WP_Error {
-        $url = trim($url);
-        if ($url === '') {
-            return new \WP_Error('webcare_invalid_url', __('Empty outbound URL rejected.', 'webcare-pro-security'));
-        }
-
-        if ($allow_same_origin_loopback) {
-            if (!self::is_same_origin_loopback($url)) {
-                return new \WP_Error('webcare_privacy_blocked', __('Non-loopback HTTP probe rejected by WebCare Pro PrivacyGate.', 'webcare-pro-security'));
-            }
-        } elseif ($channel !== null) {
-            if (!self::is_host_allowed($url, $channel)) {
-                return new \WP_Error('webcare_privacy_blocked', __('Outbound HTTP request skipped by WebCare Pro PrivacyGate.', 'webcare-pro-security'));
-            }
-        }
-
-        $safe_args = array_merge([
-            'method'      => 'GET',
-            'timeout'     => 10,
-            'redirection' => 0,
-            'sslverify'   => true,
-        ], $args);
-        // Never auto-follow redirects through the gateway to block open-redirect SSRF.
-        $safe_args['redirection'] = 0;
-        $method = strtoupper((string) ($safe_args['method'] ?? 'GET'));
-
-        if ($method === 'GET') {
-            return wp_safe_remote_get($url, $safe_args);
-        }
-        if ($method === 'POST') {
-            return wp_safe_remote_post($url, $safe_args);
-        }
-
-        return wp_safe_remote_request($url, $safe_args);
+        return \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            (string) ($channel ?? ''),
+            $url,
+            $args,
+            $allow_same_origin_loopback
+        );
     }
 }

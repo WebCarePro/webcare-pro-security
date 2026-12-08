@@ -36,7 +36,7 @@ class LocalSnapshotManager {
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
             // Block all public HTTP access to snapshot storage
-            @file_put_contents($dir . '/.htaccess', "# WebCare Pro Security: Deny public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n");
+            @file_put_contents($dir . '/.htaccess', "# WebCare Pro Security: Deny public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             @file_put_contents($dir . '/index.php', "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n");
         }
 

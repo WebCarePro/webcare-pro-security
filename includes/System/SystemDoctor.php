@@ -209,11 +209,10 @@ final class SystemDoctor {
         $is_nginx        = (stripos($server_software, 'nginx') !== false);
         $is_caddy        = (stripos($server_software, 'caddy') !== false);
         $is_apache_or_ls = (stripos($server_software, 'apache') !== false || stripos($server_software, 'litespeed') !== false || !empty($_SERVER['LITESPEED_SERVER_SOFTWARE']));
-        $is_iis          = (stripos($server_software, 'microsoft-iis') !== false);
 
         $guard_files_ok = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
             ? \WebCareProScanner\Firewall\WafFileLogger::ensure_directory_secured()
-            : (file_exists($log_storage_dir . '/.htaccess') && file_exists($log_storage_dir . '/web.config'));
+            : (file_exists($log_storage_dir . '/.htaccess') && file_exists($log_storage_dir . '/index.php'));
 
         // Symlink-aware and normalized filesystem directory boundary check
         $real_storage      = @realpath($log_storage_dir) ?: $log_storage_dir;
@@ -232,15 +231,15 @@ final class SystemDoctor {
             $waf_prot_status  = 'pass';
             $waf_prot_message = __('WAF log storage is stored outside the public document root for complete isolation.', 'webcare-pro-security');
             $waf_prot_current = 'Stored outside public document root';
-        } elseif ($is_apache_or_ls || $is_iis) {
-            // State 2: Apache / LiteSpeed / IIS with verified guard files
+        } elseif ($is_apache_or_ls) {
+            // State 2: Apache 2.4+ / LiteSpeed with verified guard files
             if ($guard_files_ok) {
                 $waf_prot_status  = 'pass';
-                $waf_prot_message = __('WAF log storage is isolated with auto-repaired .htaccess, web.config, and index.php access barriers.', 'webcare-pro-security');
-                $waf_prot_current = 'Secured (.htaccess + web.config + index.php verified)';
+                $waf_prot_message = __('WAF log storage is isolated with auto-repaired .htaccess and index.php access barriers.', 'webcare-pro-security');
+                $waf_prot_current = 'Secured (.htaccess + index.php verified)';
             } else {
                 $waf_prot_status  = 'fail';
-                $waf_prot_message = __('WAF log directory guard files (.htaccess / web.config) could not be created or verified.', 'webcare-pro-security');
+                $waf_prot_message = __('WAF log directory guard files (.htaccess / index.php) could not be created or verified.', 'webcare-pro-security');
                 $waf_prot_current = 'Unprotected / Inaccessible guards';
             }
         } elseif ($is_nginx || $is_caddy) {
@@ -317,7 +316,7 @@ final class SystemDoctor {
         $waf_target_page  = '';
         $waf_target_tab   = '';
         if ($waf_prot_status !== 'pass') {
-            if ($is_apache_or_ls || $is_iis) {
+            if ($is_apache_or_ls) {
                 $waf_fix_action = 'fix_log_guards';
                 $waf_fix_label  = __('Repair Server Access Guards', 'webcare-pro-security');
             } elseif ($is_nginx) {
@@ -932,11 +931,11 @@ final class SystemDoctor {
                     return [
                         'success' => false,
                         'status'  => 500,
-                        'message' => __('Unable to write .htaccess / web.config / index.php guards to the WAF log directory.', 'webcare-pro-security'),
+                        'message' => __('Unable to write .htaccess / index.php guards to the WAF log directory.', 'webcare-pro-security'),
                         'report'  => self::run_diagnostics(),
                     ];
                 }
-                $msg = __('Repaired .htaccess, web.config, and index.php guards on the WAF log storage directory.', 'webcare-pro-security');
+                $msg = __('Repaired .htaccess and index.php guards on the WAF log storage directory.', 'webcare-pro-security');
                 break;
 
             case 'recompile_manifest':

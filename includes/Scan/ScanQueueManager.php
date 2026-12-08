@@ -78,7 +78,7 @@ class ScanQueueManager {
 
         $htaccess = $dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "<IfModule !mod_authz_core.c>\nOrder deny,allow\nDeny from all\n</IfModule>\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n";
+            $rules = "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($htaccess, $rules);
         }

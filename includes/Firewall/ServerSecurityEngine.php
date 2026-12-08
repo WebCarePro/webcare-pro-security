@@ -387,10 +387,6 @@ class ServerSecurityEngine {
         if (!empty($opts['restrict_http_methods'])) {
             $c .= "# --- 2. Restrict Hostile HTTP Request Methods (Preserves REST API & Gutenberg) ---\n";
             $c .= "<LimitExcept GET POST HEAD OPTIONS PUT PATCH DELETE>\n";
-            $c .= "    <IfModule !mod_authz_core.c>\n";
-            $c .= "        Order Deny,Allow\n";
-            $c .= "        Deny from all\n";
-            $c .= "    </IfModule>\n";
             $c .= "    <IfModule mod_authz_core.c>\n";
             $c .= "        Require all denied\n";
             $c .= "    </IfModule>\n";
@@ -406,10 +402,6 @@ class ServerSecurityEngine {
         // Protect wp-config.php and Sensitive Files
         $c .= "# --- 4. Sensitive File & Configuration Armor ---\n";
         $c .= "<FilesMatch \"^(wp-config\\.php|\\.env|composer\\.(json|lock)|package\\.(json|lock)|\\.git|debug\\.log)\">\n";
-        $c .= "    <IfModule !mod_authz_core.c>\n";
-        $c .= "        Order Allow,Deny\n";
-        $c .= "        Deny from all\n";
-        $c .= "    </IfModule>\n";
         $c .= "    <IfModule mod_authz_core.c>\n";
         $c .= "        Require all denied\n";
         $c .= "    </IfModule>\n";
@@ -417,10 +409,6 @@ class ServerSecurityEngine {
 
         // Block backup archives (Excludes .zip to avoid breaking legitimate digital downloads)
         $c .= "<FilesMatch \"\\.(sql|bak|tar|gz|ini|sh|env)$\">\n";
-        $c .= "    <IfModule !mod_authz_core.c>\n";
-        $c .= "        Order Allow,Deny\n";
-        $c .= "        Deny from all\n";
-        $c .= "    </IfModule>\n";
         $c .= "    <IfModule mod_authz_core.c>\n";
         $c .= "        Require all denied\n";
         $c .= "    </IfModule>\n";
@@ -430,10 +418,6 @@ class ServerSecurityEngine {
         if (!empty($opts['block_xmlrpc'])) {
             $c .= "# --- 5. Disable XML-RPC Endpoint ---\n";
             $c .= "<Files xmlrpc.php>\n";
-            $c .= "    <IfModule !mod_authz_core.c>\n";
-            $c .= "        Order Deny,Allow\n";
-            $c .= "        Deny from all\n";
-            $c .= "    </IfModule>\n";
             $c .= "    <IfModule mod_authz_core.c>\n";
             $c .= "        Require all denied\n";
             $c .= "    </IfModule>\n";

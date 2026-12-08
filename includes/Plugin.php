@@ -673,33 +673,6 @@ class Plugin {
         }
         $checks['vault_apache_tamper_repaired'] = $vault_htaccess_check;
 
-        $vault_iis_check = false;
-        $iis_test_path = wp_tempnam('webcare-vault-policy');
-        if (is_string($iis_test_path) && $iis_test_path !== '') {
-            try {
-                $tampered_web_config = '<?xml version="1.0"?><configuration><system.webServer><rewrite><rules><rule name="KeepRule" /></rules></rewrite><security><authorization><add accessType="Allow" users="*" /></authorization></security></system.webServer></configuration>';
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Temporary local diagnostic fixture.
-                if (@file_put_contents($iis_test_path, $tampered_web_config, LOCK_EX) !== false) {
-                    $iis_repair = new \ReflectionMethod(\WebCareProScanner\Scan\ScanVaultManager::class, 'enforce_iis_vault_policy');
-                    $iis_repair->setAccessible(true);
-                    $iis_repair->invoke(null, $iis_test_path);
-                    $repaired_web_config = (string) @file_get_contents($iis_test_path);
-                    $vault_iis_check = str_contains($repaired_web_config, 'accessType="Deny"')
-                        && str_contains($repaired_web_config, 'users="*"')
-                        && !str_contains($repaired_web_config, 'accessType="Allow"')
-                        && str_contains($repaired_web_config, 'directoryBrowse enabled="false"');
-                    if (class_exists('DOMDocument')) {
-                        $vault_iis_check = $vault_iis_check && str_contains($repaired_web_config, 'KeepRule');
-                    }
-                }
-            } catch (\Throwable $e) {
-                $vault_iis_check = false;
-            } finally {
-                wp_delete_file($iis_test_path);
-            }
-        }
-        $checks['vault_iis_tamper_repaired'] = $vault_iis_check;
-
         // 4. Affiliate Shield & Path Boundary Regression Checks (v2.19.0)
         $affiliate_class = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::class;
         \WebCareProScanner\Firewall\FirewallEngine::init();
@@ -1169,7 +1142,7 @@ class Plugin {
         }
         $htaccess_file = $dir . '/.htaccess';
         if (!file_exists($htaccess_file)) {
-            @file_put_contents($htaccess_file, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order Allow,Deny\n    Deny from all\n</IfModule>\n");
+            @file_put_contents($htaccess_file, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
     }
 }

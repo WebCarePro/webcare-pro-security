@@ -43,6 +43,7 @@ const includeDirs = [
   'assets',
   'build',
   'includes',
+  'intelligence',
   'languages',
 ];
 
@@ -69,13 +70,15 @@ function copyDirRecursive(src, dest) {
       'AGENTS.md',
       'compose.yaml',
       'phpunit.xml',
+      'how_to_unlock.md',
       'webcare_v325_production_signoff_plan.md',
     ];
     if (
       forbiddenNames.includes(entry.name)
       || entry.name.endsWith('.map')
-      || /\.(?:pem|key)$/i.test(entry.name)
-      || /test\.md$/i.test(entry.name)
+      || /\.(?:pem|key|secret)$/i.test(entry.name)
+      || /\.sig\.key$/i.test(entry.name)
+      || /[^/\\]*test[^/\\]*\.md$/i.test(entry.name)
     ) {
       continue;
     }
@@ -232,13 +235,19 @@ function scanForForbiddenFunctions(dir) {
         throw new Error(`Forbidden function str_rot13() found in: ${full}`);
       }
       if (/\bwp_remote_(?:get|post|head|request)\s*\(/i.test(executableCode)) {
-        throw new Error(`Forbidden raw wp_remote_*() call found (use wp_safe_remote_* or PrivacyGate): ${full}`);
+        throw new Error(`Forbidden raw wp_remote_*() call found (use wp_safe_remote_* or PrivacyGateway): ${full}`);
+      }
+      if (/\bOrder\s+(?:Allow,Deny|Deny,Allow)\b/i.test(content)) {
+        throw new Error(`Forbidden legacy Apache 2.2 Order directive found in: ${full}`);
+      }
+      if (/\benforce_iis_vault_policy\b/i.test(content)) {
+        throw new Error(`Forbidden legacy IIS web.config routine found in: ${full}`);
       }
     }
   }
 }
 scanForForbiddenFunctions(PACKAGE_DIR);
-console.log('✓ No forbidden functions (str_rot13) found');
+console.log('✓ No forbidden functions, raw wp_remote_* calls, or legacy IIS/Apache 2.2 shims found');
 
 // Verify WEBCAREPROSCAN_TESTING is never defined in release package
 function scanForForbiddenConstants(dir) {
@@ -316,12 +325,13 @@ const verifyZip = new AdmZip(ZIP_FILE);
 const forbiddenPatterns = [
   /\/tests\//i,
   /\/src\//i,
+  /\/scratch\//i,
+  /\/vendor\//i,
   /\.map$/i,
-  /\.pem$/i,
-  /\.key$/i,
-  /test\.md$/i,
-  /\/vendor\/phpunit\//i,
-  /\/vendor\/nikic\//i,
+  /\.(?:pem|key|secret)$/i,
+  /\.sig\.key$/i,
+  /(?:^|\/)[^/]*test[^/]*\.md$/i,
+  /how_to_unlock\.md$/i,
   /phpunit\.xml/i,
   /compose\.yaml/i,
   /AGENTS\.md/i,

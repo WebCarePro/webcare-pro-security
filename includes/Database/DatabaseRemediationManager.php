@@ -37,7 +37,7 @@ class DatabaseRemediationManager {
 
         $htaccess = $this->backup_dir . '/.htaccess';
         if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
+            $rules = "# Block all public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($htaccess, 0600);

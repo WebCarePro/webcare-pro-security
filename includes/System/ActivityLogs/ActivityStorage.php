@@ -33,7 +33,7 @@ class ActivityStorage {
             wp_mkdir_p($dir);
             // Place web access protection files
             @file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\nexit;\n");
-            @file_put_contents($dir . '/.htaccess', "<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n");
+            @file_put_contents($dir . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
         return $dir;
     }

@@ -521,7 +521,7 @@ class MicroWafCompiler {
         $htaccess_file = trailingslashit($dir) . '.htaccess';
         if (!file_exists($htaccess_file)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess_file, "# WebCare Pro - Restrict Direct HTTP Access\nOrder Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
+            @file_put_contents($htaccess_file, "# WebCare Pro - Restrict Direct HTTP Access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($htaccess_file, 0644);
@@ -547,7 +547,7 @@ class MicroWafCompiler {
         $f2b_ht = trailingslashit($fail2ban_dir) . '.htaccess';
         if (!file_exists($f2b_ht)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($f2b_ht, "# WebCare Pro - Restrict Direct HTTP Access\nOrder Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
+            @file_put_contents($f2b_ht, "# WebCare Pro - Restrict Direct HTTP Access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($f2b_ht, 0644);
             self::align_web_ownership($f2b_ht);
@@ -1268,8 +1268,8 @@ class MicroWafCompiler {
         $out .= "                        \$raw_stream = substr(\$raw_stream, 0, \$preload_body_budget);\n";
         $out .= "                    }\n";
         $out .= "                    if (\$raw_stream !== '' && \$preload_body_budget > 0 && str_contains(\$preload_content_type, 'json') && !\$preload_body_truncated) {\n";
-        $out .= "                        \$structured = json_decode(\$raw_stream, true, 32);\n";
-        $out .= "                        if (json_last_error() === JSON_ERROR_NONE) {\n";
+        $out .= "                        if (json_validate(\$raw_stream, 32)) {\n";
+        $out .= "                            \$structured = json_decode(\$raw_stream, true, 32);\n";
         $out .= "                            \$collect_preload_post(\$structured);\n";
         $out .= "                            if (\$preload_body_truncated) {\n";
         $out .= "                                \$preload_body_text .= ' ' . substr(\$raw_stream, 0, 65536);\n";

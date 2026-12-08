@@ -549,7 +549,7 @@ final class FastLocalStore {
         $htaccess = $dir . '/.htaccess';
         if (!file_exists($htaccess)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess, "Require all denied\nDeny from all\n");
+            @file_put_contents($htaccess, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($htaccess, 0600);
         }

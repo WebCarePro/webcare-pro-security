@@ -63,7 +63,7 @@ class SessionSentinel {
 
         $htaccess = rtrim($vault_dir, '/\\') . '/.htaccess';
         if (!file_exists($htaccess)) {
-            @file_put_contents($htaccess, "# WebCare Pro Security Auth Vault - Direct Access Prohibited\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n");
+            @file_put_contents($htaccess, "# WebCare Pro Security Auth Vault - Direct Access Prohibited\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
 
         $index = rtrim($vault_dir, '/\\') . '/index.php';

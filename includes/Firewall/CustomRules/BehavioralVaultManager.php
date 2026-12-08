@@ -87,12 +87,9 @@ class BehavioralVaultManager {
         $htaccess = rtrim($dir, '/\\') . '/.htaccess';
         if (!file_exists($htaccess)) {
             $rules = "# WebCare Pro Behavioral Intelligence Vault - Direct Access Prohibited\n" .
+                     "Options -Indexes\n" .
                      "<IfModule mod_authz_core.c>\n" .
                      "    Require all denied\n" .
-                     "</IfModule>\n" .
-                     "<IfModule !mod_authz_core.c>\n" .
-                     "    Order deny,allow\n" .
-                     "    Deny from all\n" .
                      "</IfModule>\n";
             @file_put_contents($htaccess, $rules);
         }

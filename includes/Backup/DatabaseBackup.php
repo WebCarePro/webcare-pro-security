@@ -80,18 +80,10 @@ class DatabaseBackup {
 
         $htaccess = $this->backup_dir . '/.htaccess';
         if (!file_exists($htaccess) && wp_is_writable($this->backup_dir)) {
-            $rules = "# Block all public access to database backups\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Order deny,allow\n    Deny from all\n</IfModule>\n";
+            $rules = "# Block all public access to database backups\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
             @file_put_contents($htaccess, $rules);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($htaccess, 0600);
-        }
-
-        $web_config = $this->backup_dir . '/web.config';
-        if (!file_exists($web_config) && wp_is_writable($this->backup_dir)) {
-            $iis_rules = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration>\n  <system.webServer>\n    <authorization>\n      <deny users=\"*\" />\n    </authorization>\n  </system.webServer>\n</configuration>\n";
-            @file_put_contents($web_config, $iis_rules);
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($web_config, 0600);
         }
 
         $index = $this->backup_dir . '/index.php';

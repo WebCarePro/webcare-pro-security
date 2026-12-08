@@ -487,7 +487,7 @@ class UpdateGatekeeperEngine {
 
         if (!is_dir($base_snapshots)) {
             wp_mkdir_p($base_snapshots);
-            @file_put_contents($base_snapshots . '/.htaccess', "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>");
+            @file_put_contents($base_snapshots . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             @file_put_contents($base_snapshots . '/index.php', "<?php\n// Silence is golden.\n");
         }
 

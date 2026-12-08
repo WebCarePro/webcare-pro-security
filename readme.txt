@@ -4,7 +4,7 @@ Tags: security, malware, ai-security, firewall, 2fa
 Requires at least: 7.0
 Tested up to: 7.1
 Requires PHP: 8.3
-Stable tag: 0.0.3
+Stable tag: 0.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -12,7 +12,7 @@ WordPress firewall, malware scanning, file integrity, and login protection for s
 
 == Description ==
 
-WebCare Pro Security & Firewall helps you review malware findings, WordPress file integrity, firewall events, and account security in one dashboard. It is developed by Mir Alamin (WebCare Pro) for single-site WordPress 7.0+ with PHP 8.3+.
+WebCare Pro Security & Firewall helps you review malware findings, WordPress file integrity, firewall events, and account security in one dashboard. It is developed by Mir Alamin (WebCare Pro) for single-site WordPress 7.0+ with PHP 8.3+ on 64-bit Linux servers (OpenSSL 3.0+ and libsodium).
 
 Key highlights:
 * **Malware scanning and integrity checks.** Scan PHP files, uploads, and database content using signatures and code analysis. Large executable files are read in overlapping chunks. Database and uploads audits can resume from checkpoints, and scan diagnostics report incomplete coverage.
@@ -54,7 +54,7 @@ Cloudflare integration is optional. Available rules, lists, and rate limits depe
 Strict Local Mode is enabled by default for outbound HTTP channels. DNS reputation checks use a separate path and may run during a full audit. The plugin has no product analytics or phone-home tracking. Review and enable individual outbound channels in Privacy settings to use optional external services.
 
 = Does this plugin support WordPress Multisite? =
-No. WebCare Pro Security & Firewall is built for single-site WordPress 7.0+ / PHP 8.3+ installations and fails closed on WordPress Multisite.
+No. WebCare Pro Security & Firewall is built for single-site WordPress 7.0+ / PHP 8.3+ on 64-bit Linux servers (OpenSSL 3.0+ and libsodium) and fails closed on WordPress Multisite.
 
 = What if I get locked out? How do I unblock myself? =
 If you lose access, check whether the response came from the local firewall, a login cooldown, or Cloudflare. Review the relevant event or edge rule before applying an emergency override.

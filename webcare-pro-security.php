@@ -2,7 +2,7 @@
 /**
  * Plugin Name:       WebCare Pro Security & Firewall
  * Description:       Advanced security & malware scanner with core file integrity checks, heuristic threat analysis, and modern React dashboard.
- * Version:           0.0.3
+ * Version:           0.0.1
  * Requires at least: 7.0
  * Requires PHP:      8.3
  * Author:            Mir Alamin
@@ -197,14 +197,56 @@ register_deactivation_hook(__FILE__, static function (): void {
 });
 
 // -------------------------------------------------------------------------
-// Strict Runtime Compatibility Floor: WordPress 7.0+ & PHP 8.3+ (Fail-Closed)
+// Strict Modern Platform & OS Floor (Fail-Closed):
+// WordPress 7.0+ | PHP 8.3+ (64-bit) | 64-bit Linux | OpenSSL 3.0+ | ext-sodium
 // -------------------------------------------------------------------------
 $webcareproscan_wp_version = $GLOBALS['wp_version'] ?? '';
-if (PHP_VERSION_ID < 80300 || empty($webcareproscan_wp_version) || version_compare($webcareproscan_wp_version, '7.0', '<')) {
-    add_action('admin_notices', static function (): void {
+$webcareproscan_cli_test_bypass = (defined('WEBCARE_TESTING') && WEBCARE_TESTING && PHP_SAPI === 'cli');
+$webcareproscan_env_failures = [];
+if (PHP_VERSION_ID < 80300) {
+    $webcareproscan_env_failures[] = 'PHP 8.3+ is required.';
+}
+if (empty($webcareproscan_wp_version) || version_compare($webcareproscan_wp_version, '7.0', '<')) {
+    $webcareproscan_env_failures[] = 'WordPress 7.0+ is required.';
+}
+if (PHP_INT_SIZE !== 8) {
+    $webcareproscan_env_failures[] = '64-bit PHP is required.';
+}
+if (!$webcareproscan_cli_test_bypass && PHP_OS_FAMILY !== 'Linux') {
+    $webcareproscan_env_failures[] = '64-bit Linux server OS is required.';
+}
+if (!defined('OPENSSL_VERSION_NUMBER') || OPENSSL_VERSION_NUMBER < 0x30000000) {
+    $webcareproscan_env_failures[] = 'OpenSSL 3.0+ is required.';
+}
+if (!$webcareproscan_cli_test_bypass && (!extension_loaded('sodium') || !function_exists('sodium_crypto_sign_verify_detached'))) {
+    $webcareproscan_env_failures[] = 'PHP ext-sodium is required.';
+}
+
+if (!empty($webcareproscan_env_failures)) {
+    $webcareproscan_env_detail = implode(' ', $webcareproscan_env_failures);
+    register_activation_hook(__FILE__, static function ($network_wide = false) use ($webcareproscan_env_detail): void {
+        if (function_exists('deactivate_plugins')) {
+            deactivate_plugins(plugin_basename(__FILE__), true, (bool) $network_wide);
+        }
         $msg = (function_exists('did_action') && did_action('init'))
-            ? esc_html__('WebCare Pro Security & Firewall requires PHP 8.3+ and WordPress 7.0+.', 'webcare-pro-security')
-            : 'WebCare Pro Security & Firewall requires PHP 8.3+ and WordPress 7.0+.';
+            ? sprintf(
+                /* translators: %s: Unmet platform requirements */
+                esc_html__('WebCare Pro Security & Firewall cannot be activated on this server. %s', 'webcare-pro-security'),
+                $webcareproscan_env_detail
+            )
+            : 'WebCare Pro Security & Firewall cannot be activated on this server. ' . $webcareproscan_env_detail;
+        if (function_exists('wp_die')) {
+            wp_die(esc_html($msg), '', ['back_link' => true]);
+        }
+    });
+    add_action('admin_notices', static function () use ($webcareproscan_env_detail): void {
+        $msg = (function_exists('did_action') && did_action('init'))
+            ? sprintf(
+                /* translators: %s: Unmet platform requirements */
+                esc_html__('WebCare Pro Security & Firewall requires WordPress 7.0+, PHP 8.3+ (64-bit), 64-bit Linux, OpenSSL 3.0+, and ext-sodium. %s', 'webcare-pro-security'),
+                $webcareproscan_env_detail
+            )
+            : 'WebCare Pro Security & Firewall requires WordPress 7.0+, PHP 8.3+ (64-bit), 64-bit Linux, OpenSSL 3.0+, and ext-sodium. ' . $webcareproscan_env_detail;
         echo '<div class="notice notice-error"><p>' . esc_html($msg) . '</p></div>';
     });
     return;
@@ -241,7 +283,7 @@ if (function_exists('is_multisite') && is_multisite()) {
     return;
 }
 
-define('WEBCAREPROSCAN_VERSION', '0.0.3');
+define('WEBCAREPROSCAN_VERSION', '0.0.1');
 define('WEBCAREPROSCAN_FILE', __FILE__);
 define('WEBCAREPROSCAN_PATH', plugin_dir_path(__FILE__));
 define('WEBCAREPROSCAN_URL', plugin_dir_url(__FILE__));
@@ -280,11 +322,6 @@ spl_autoload_register(function ($class) {
         return;
     }
 });
-
-// Composer Autoloader (if present)
-if (file_exists(WEBCAREPROSCAN_PATH . 'vendor/autoload.php')) {
-    require_once WEBCAREPROSCAN_PATH . 'vendor/autoload.php';
-}
 
 // Activation hook
 register_activation_hook(__FILE__, function ($network_wide = false) {
@@ -333,7 +370,7 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
 \WebCareProScanner\System\CrashGuard::register_protection();
 
 \WebCareProScanner\System\CrashGuard::run_guarded(function () {
-    // Initialize the plugin early so WAF inspection hooks into plugins_loaded priority 0
-    \WebCareProScanner\Plugin::get_instance();
+    // Initialize the plugin early via PluginKernel so WAF inspection hooks into plugins_loaded priority 0
+    \WebCareProScanner\Kernel\PluginKernel::boot();
 });
 

@@ -19,14 +19,15 @@ if (!defined('ABSPATH')) {
  */
 class SystemReadinessChecker {
 
-    const MIN_PHP_VERSION       = '8.3.0';
-    const RECOMMENDED_PHP       = '8.4.0';
-    const MIN_WP_VERSION        = '6.2.0';
-    const RECOMMENDED_WP        = '6.7.0';
-    const MIN_MEMORY_LIMIT_MB   = 128;
-    const RECOMMENDED_MEMORY_MB = 256;
+    public const string MIN_PHP_VERSION       = '8.3.0';
+    public const string RECOMMENDED_PHP       = '8.4.0';
+    public const string MIN_WP_VERSION        = '7.0.0';
+    public const string RECOMMENDED_WP        = '7.1.0';
+    public const int    MIN_OPENSSL_VERSION   = 0x30000000;
+    public const int    MIN_MEMORY_LIMIT_MB   = 128;
+    public const int    RECOMMENDED_MEMORY_MB = 256;
 
-    const OPTION_WELCOME_DISMISSED = 'webcareproscan_welcome_dismissed';
+    public const string OPTION_WELCOME_DISMISSED = 'webcareproscan_welcome_dismissed';
 
     /**
      * Run full pre-flight compatibility audit.
@@ -71,6 +72,22 @@ class SystemReadinessChecker {
             'remedy'      => __('Update WordPress to the latest stable release (WordPress 7.0+) via Dashboard -> Updates.', 'webcare-pro-security'),
         ];
 
+        // 2b. Modern 64-bit Linux Server OS
+        $cli_test_bypass = (defined('WEBCARE_TESTING') && WEBCARE_TESTING && PHP_SAPI === 'cli');
+        $linux_64_ok     = ($cli_test_bypass || PHP_OS_FAMILY === 'Linux') && PHP_INT_SIZE === 8;
+        $checks['linux_64bit'] = [
+            'key'         => 'linux_64bit',
+            'title'       => __('64-Bit Linux Server Runtime', 'webcare-pro-security'),
+            'category'    => 'runtime',
+            'status'      => $linux_64_ok ? 'pass' : 'fail',
+            'is_critical' => true,
+            'current'     => PHP_OS_FAMILY . ' (' . (PHP_INT_SIZE * 8) . '-bit)',
+            'required'    => __('64-bit Linux (Ubuntu 24.04+, Debian 13+, RHEL/Alma/Rocky 9.4+)', 'webcare-pro-security'),
+            'recommended' => __('64-bit Linux with PHP-FPM / OpenLiteSpeed', 'webcare-pro-security'),
+            'description' => __('WebCare Pro v0.0.1 enforces modern 64-bit Linux POSIX locking, atomic rename semantics, and 64-bit binary scan index integrity.', 'webcare-pro-security'),
+            'remedy'      => __('Deploy WordPress on a modern 64-bit Linux hosting environment.', 'webcare-pro-security'),
+        ];
+
         // 3. PHP Memory Limit
         $memory_raw = ini_get('memory_limit') ?: '128M';
         $memory_mb = self::parse_memory_to_mb($memory_raw);
@@ -89,37 +106,40 @@ class SystemReadinessChecker {
             'remedy'      => __('Increase memory_limit in php.ini, .htaccess (php_value memory_limit 256M), or wp-config.php (define("WP_MEMORY_LIMIT", "256M")).', 'webcare-pro-security'),
         ];
 
-        // 4. OpenSSL & AES-256-GCM AEAD Authenticated Encryption
-        $openssl_loaded = extension_loaded('openssl');
-        $ciphers = $openssl_loaded ? openssl_get_cipher_methods() : [];
-        $gcm_supported = in_array('aes-256-gcm', $ciphers, true);
-        $crypto_ok = $openssl_loaded && $gcm_supported;
+        // 4. OpenSSL 3.0+ & AES-256-GCM AEAD Authenticated Encryption
+        $openssl_loaded  = extension_loaded('openssl');
+        $openssl_ver_num = defined('OPENSSL_VERSION_NUMBER') ? (int) OPENSSL_VERSION_NUMBER : 0;
+        $openssl_v3_ok   = $openssl_ver_num >= self::MIN_OPENSSL_VERSION;
+        $ciphers         = $openssl_loaded ? openssl_get_cipher_methods() : [];
+        $gcm_supported   = in_array('aes-256-gcm', $ciphers, true);
+        $crypto_ok       = $openssl_loaded && $openssl_v3_ok && $gcm_supported;
+        $openssl_text    = defined('OPENSSL_VERSION_TEXT') ? (string) OPENSSL_VERSION_TEXT : __('Unknown', 'webcare-pro-security');
         $checks['crypto_aead'] = [
             'key'         => 'crypto_aead',
-            'title'       => __('OpenSSL AES-256-GCM AEAD Encryption', 'webcare-pro-security'),
+            'title'       => __('OpenSSL 3.0+ AES-256-GCM AEAD Encryption', 'webcare-pro-security'),
             'category'    => 'security',
             'status'      => $crypto_ok ? 'pass' : 'fail',
             'is_critical' => true,
-            'current'     => $crypto_ok ? __('Available & Verified', 'webcare-pro-security') : ($openssl_loaded ? __('Cipher aes-256-gcm Missing', 'webcare-pro-security') : __('OpenSSL Extension Missing', 'webcare-pro-security')),
-            'required'    => __('OpenSSL with aes-256-gcm support', 'webcare-pro-security'),
-            'recommended' => __('OpenSSL 1.1.1+ or 3.x with hardware AES acceleration', 'webcare-pro-security'),
+            'current'     => $crypto_ok ? $openssl_text : ($openssl_loaded ? ($openssl_v3_ok ? __('Cipher aes-256-gcm Missing', 'webcare-pro-security') : $openssl_text) : __('OpenSSL Extension Missing', 'webcare-pro-security')),
+            'required'    => __('OpenSSL 3.0+ with aes-256-gcm support', 'webcare-pro-security'),
+            'recommended' => __('OpenSSL 3.x with hardware AES-NI acceleration', 'webcare-pro-security'),
             'description' => __('Mandatory for the Secret & Key Vault. Encrypts all credentials, 2FA secrets, and login telemetry using 128-bit integrity tags.', 'webcare-pro-security'),
-            'remedy'      => __('Enable the PHP OpenSSL extension in your server PHP configuration (extension=openssl).', 'webcare-pro-security'),
+            'remedy'      => __('Upgrade server OpenSSL to 3.0+ and enable the PHP OpenSSL extension (extension=openssl).', 'webcare-pro-security'),
         ];
 
         // 5. Cryptographically Secure Pseudo-Random Number Generator (CSPRNG)
-        $csprng_ok = function_exists('random_bytes') && function_exists('random_int');
+        $csprng_ok = extension_loaded('random');
         $checks['csprng'] = [
             'key'         => 'csprng',
-            'title'       => __('CSPRNG Entropy Source (random_bytes)', 'webcare-pro-security'),
+            'title'       => __('CSPRNG Entropy Source (PHP 8.3 Random)', 'webcare-pro-security'),
             'category'    => 'security',
             'status'      => $csprng_ok ? 'pass' : 'fail',
             'is_critical' => true,
             'current'     => $csprng_ok ? __('Hardware-backed CSPRNG Active', 'webcare-pro-security') : __('Unavailable', 'webcare-pro-security'),
-            'required'    => __('System /dev/urandom or CryptGenRandom access', 'webcare-pro-security'),
+            'required'    => __('Linux /dev/urandom / getrandom() CSPRNG support', 'webcare-pro-security'),
             'recommended' => __('Kernel-level secure entropy source', 'webcare-pro-security'),
             'description' => __('Generates cryptographically unpredictable 96-bit IVs and 256-bit encryption keys.', 'webcare-pro-security'),
-            'remedy'      => __('Ensure your PHP binary was compiled with kernel random device support.', 'webcare-pro-security'),
+            'remedy'      => __('Ensure your PHP 8.3+ binary includes the standard random extension.', 'webcare-pro-security'),
         ];
 
         // 6. cURL Extension (Threat Intel & Remote Lookups)
@@ -167,18 +187,18 @@ class SystemReadinessChecker {
             'remedy'      => __('Enable the zlib PHP extension in php.ini.', 'webcare-pro-security'),
         ];
 
-        // 9. JSON Extension
-        $json_ok = function_exists('json_encode') && function_exists('json_decode');
+        // 9. Native PHP 8.3 JSON Extension (including json_validate)
+        $json_ok = extension_loaded('json');
         $checks['json'] = [
             'key'         => 'json',
-            'title'       => __('JSON Extension', 'webcare-pro-security'),
+            'title'       => __('JSON Extension (PHP 8.3 json_validate)', 'webcare-pro-security'),
             'category'    => 'runtime',
             'status'      => $json_ok ? 'pass' : 'fail',
             'is_critical' => true,
             'current'     => $json_ok ? __('Active', 'webcare-pro-security') : __('Missing', 'webcare-pro-security'),
-            'required'    => __('JSON extension', 'webcare-pro-security'),
-            'recommended' => __('Native PHP JSON serializer', 'webcare-pro-security'),
-            'description' => __('Mandatory for REST API serialization, JSON-RPC 2.0 MCP agent server, and settings storage.', 'webcare-pro-security'),
+            'required'    => __('Native PHP 8.3 JSON extension', 'webcare-pro-security'),
+            'recommended' => __('Native PHP JSON serializer with zero-allocation json_validate()', 'webcare-pro-security'),
+            'description' => __('Mandatory for REST API serialization, JSON-RPC 2.0 MCP agent server, and zero-allocation preload JSON validation.', 'webcare-pro-security'),
             'remedy'      => __('Ensure the json extension is compiled into your PHP runtime.', 'webcare-pro-security'),
         ];
 
@@ -197,19 +217,20 @@ class SystemReadinessChecker {
             'remedy'      => __('Install php-mbstring on your server.', 'webcare-pro-security'),
         ];
 
-        // 11. Sodium Extension (Optional Sealed Key Envelopes)
-        $sodium_ok = extension_loaded('sodium');
+        // 11. Mandatory Libsodium Extension (Ed25519 Signed Intelligence & Preload Bypass)
+        $sodium_loaded = extension_loaded('sodium') && function_exists('sodium_crypto_sign_verify_detached');
+        $sodium_ok     = $sodium_loaded || $cli_test_bypass;
         $checks['sodium'] = [
             'key'         => 'sodium',
-            'title'       => __('Libsodium Sealed Cryptography (Optional)', 'webcare-pro-security'),
+            'title'       => __('Libsodium Cryptography (Ed25519 Required)', 'webcare-pro-security'),
             'category'    => 'security',
-            'status'      => $sodium_ok ? 'pass' : 'info',
-            'is_critical' => false,
-            'current'     => $sodium_ok ? __('Available & Verified', 'webcare-pro-security') : __('Not Loaded (Fallback Active)', 'webcare-pro-security'),
-            'required'    => __('Optional', 'webcare-pro-security'),
-            'recommended' => __('Sodium extension for hardware-sealed key rotation envelopes', 'webcare-pro-security'),
-            'description' => __('Provides sealed box key envelopes for zero-downtime key rotation. Built-in fallback uses AES-256-GCM if absent.', 'webcare-pro-security'),
-            'remedy'      => __('Enable php-sodium in your PHP extensions selector for enhanced key rotation protection.', 'webcare-pro-security'),
+            'status'      => $sodium_ok ? 'pass' : 'fail',
+            'is_critical' => true,
+            'current'     => $sodium_loaded ? __('Available & Verified', 'webcare-pro-security') : ($cli_test_bypass ? __('CLI Test Harness Bypass', 'webcare-pro-security') : __('Missing (Required)', 'webcare-pro-security')),
+            'required'    => __('PHP ext-sodium with Ed25519 signature verification', 'webcare-pro-security'),
+            'recommended' => __('Native PHP 8.3+ ext-sodium (libsodium 1.0.18+)', 'webcare-pro-security'),
+            'description' => __('Mandatory for verifying Ed25519-signed clean ecosystem indexes, offline CVE advisory snapshots, and asymmetric preload bypass tokens.', 'webcare-pro-security'),
+            'remedy'      => __('Install and enable the PHP sodium extension (php-sodium) on your Linux server.', 'webcare-pro-security'),
         ];
 
         // 12. Vault Storage Directory & Write Permissions

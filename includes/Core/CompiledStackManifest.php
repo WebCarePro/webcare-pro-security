@@ -150,7 +150,7 @@ final class CompiledStackManifest {
             @chmod($index_file, 0644);
             self::align_web_ownership($index_file);
             $htaccess_file = trailingslashit($storage_dir) . '.htaccess';
-            @file_put_contents($htaccess_file, "Order Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
+            @file_put_contents($htaccess_file, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
             @chmod($htaccess_file, 0644);
             self::align_web_ownership($htaccess_file);
             // phpcs:enable
