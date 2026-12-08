@@ -1059,7 +1059,7 @@ class MicroWafCompiler {
         $out .= "                list(\$b_ts, \$b_exp, \$b_kid, \$b_nonce, \$b_sig_hex) = \$b_parts;\n";
         $out .= "                \$b_now = time();\n";
         $out .= "                \$b_req_host = strtolower(trim((string) (\$_SERVER['HTTP_HOST'] ?? ''))); if (strpos(\$b_req_host, ':') !== false && \$b_req_host[0] !== '[') { \$b_req_host = explode(':', \$b_req_host, 2)[0]; }\n";
-        $out .= "                \$b_host_ok = (\$b_comp_host === '' || \$b_req_host === '' || hash_equals(\$b_comp_host, \$b_req_host));\n";
+        $out .= "                \$b_host_ok = (\$b_comp_host === '' || (\$b_req_host !== '' && hash_equals(\$b_comp_host, \$b_req_host)));\n";
         $out .= "                if (\n";
         $out .= "                    \$b_host_ok\n";
         $out .= "                    && ctype_digit(\$b_ts) && ctype_digit(\$b_exp)\n";
@@ -1142,7 +1142,7 @@ class MicroWafCompiler {
         $out .= "        }\n\n";
 
         $out .= "        // 2. Fast IP & CIDR match (exempt authenticated preload admins and unverified Cloudflare/trusted proxies)\n";
-        $out .= "        \$ip_is_trusted_proxy = \$is_cf_ip || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
+        $out .= "        \$ip_is_trusted_proxy = \$webcare_match_ip_list(\$ip, \$cf_cidrs) || \$webcare_match_ip_list(\$ip, \$trusted_proxies);\n";
         $out .= "        \$ip_blocked = !\$mod_is_admin_user && !\$pre_cf_unverified && !\$ip_is_trusted_proxy && \$webcare_match_ip_list(\$ip, \$blocked_ips);\n\n";
 
         $out .= "        if (\$ip_blocked) {\n";

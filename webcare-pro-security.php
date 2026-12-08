@@ -115,8 +115,14 @@ register_deactivation_hook(__FILE__, static function (): void {
     if ((!$micro_cleaned || !$server_cleaned) && defined('ABSPATH')) {
         $root_dir = rtrim(str_replace('\\', '/', ABSPATH), '/') . '/';
         $htaccess = $root_dir . '.htaccess';
-        $chained_file = function_exists('get_option') ? (string) get_option('webcareproscan_micro_waf_chained_file', '') : '';
-        $has_valid_chained = ($chained_file !== '' && is_file($chained_file));
+        $raw_chained_file = function_exists('get_option') ? trim((string) get_option('webcareproscan_micro_waf_chained_file', '')) : '';
+        $chained_real = ($raw_chained_file !== '' && is_file($raw_chained_file)) ? realpath($raw_chained_file) : false;
+        $chained_file = is_string($chained_real) ? str_replace('\\', '/', $chained_real) : '';
+        $has_valid_chained = (
+            $chained_file !== ''
+            && str_ends_with(strtolower($chained_file), '.php')
+            && preg_match('/[\r\n\'";\x00-\x1F\x7F]/', $chained_file) !== 1
+        );
 
         $candidate_preload_paths = [];
         if (defined('WEBCARE_WAF_STORAGE_DIR')) {

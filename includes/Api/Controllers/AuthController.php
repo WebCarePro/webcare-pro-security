@@ -1257,16 +1257,15 @@ final class AuthController extends AbstractApiController {
             $client_ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
                 ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
                 : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REMOTE_ADDR'])) : '127.0.0.1');
-            $acc_key = 'webcareproscan_wa_acc_' . md5(strtolower($username) . '|' . $client_ip);
-            $acc_attempts = (int) get_transient($acc_key);
-            if ($acc_attempts >= 15) {
+            $acc_key   = md5(strtolower($username) . '|' . $client_ip);
+            $acc_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_acc', $acc_key, $window);
+            if ($acc_state['count'] > 15) {
                 return new \WP_Error(
                     'rest_account_rate_limited',
                     __('Too many authentication attempts for this account. Please wait a few minutes.', 'webcare-pro-security'),
                     ['status' => 429]
                 );
             }
-            set_transient($acc_key, $acc_attempts + 1, $window);
         }
 
         return true;

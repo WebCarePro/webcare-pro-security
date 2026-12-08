@@ -158,7 +158,8 @@ final class FastLocalStore {
     }
 
     /**
-     * Prune expired entries from up to $max_shards Tier-3 vault shard files.
+     * Prune expired entries from up to $max_shards Tier-3 vault shard files using a rotating cursor
+     * so all 64 shards (0x00..0x3f) are swept deterministically instead of starving higher shards.
      *
      * @return int Number of expired keys removed.
      */
@@ -168,12 +169,26 @@ final class FastLocalStore {
             return 0;
         }
 
-        $removed = 0;
-        $checked = 0;
-        $now     = time();
+        $max_shards  = max(1, min(self::SHARD_COUNT, $max_shards));
+        $cursor_path = $dir . '/prune_cursor.dat';
+        $cursor      = 0;
+        if (is_file($cursor_path) && is_readable($cursor_path)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+            $raw_cursor = trim((string) @file_get_contents($cursor_path));
+            if (ctype_digit($raw_cursor)) {
+                $cursor = ((int) $raw_cursor) % self::SHARD_COUNT;
+            }
+        }
 
-        for ($i = 0; $i < self::SHARD_COUNT && $checked < $max_shards; $i++) {
-            $path = sprintf('%s/shard_%02x.json', $dir, $i);
+        $removed   = 0;
+        $checked   = 0;
+        $now       = time();
+        $last_idx  = ($cursor + self::SHARD_COUNT - 1) % self::SHARD_COUNT;
+
+        for ($offset = 0; $offset < self::SHARD_COUNT && $checked < $max_shards; $offset++) {
+            $i        = ($cursor + $offset) % self::SHARD_COUNT;
+            $last_idx = $i;
+            $path     = sprintf('%s/shard_%02x.json', $dir, $i);
             if (!file_exists($path)) {
                 continue;
             }
@@ -205,6 +220,13 @@ final class FastLocalStore {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 fclose($fh);
             }
+        }
+
+        $next_cursor = ($last_idx + 1) % self::SHARD_COUNT;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        if (@file_put_contents($cursor_path, (string) $next_cursor, LOCK_EX) !== false) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($cursor_path, 0600);
         }
 
         return $removed;
@@ -246,6 +268,15 @@ final class FastLocalStore {
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
                         @unlink($f);
                     }
+                }
+            }
+            $cursor_file = $dir . '/prune_cursor.dat';
+            if (is_file($cursor_file)) {
+                if (function_exists('wp_delete_file')) {
+                    wp_delete_file($cursor_file);
+                } else {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                    @unlink($cursor_file);
                 }
             }
         }

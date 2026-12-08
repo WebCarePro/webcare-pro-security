@@ -141,14 +141,14 @@ class WebAuthnManager {
         $normalized_user = strtolower(trim(sanitize_text_field($login_hint)));
 
         // Layer A: Composite username + IP bucket when account identifier is present (never keyed on username alone)
+        // Stored in zero-SQL FastLocalStore to prevent unauthenticated wp_options transient floods.
         if ($normalized_user !== '') {
             $uip_limit = ($action === 'verify') ? min($max_attempts, 10) : min($max_attempts, 15);
-            $uip_key   = 'webcareproscan_wa_uip_' . md5($action . '|' . $normalized_user . '|' . $ip);
-            $uip_hits  = (int) get_transient($uip_key);
-            if ($uip_hits >= $uip_limit) {
+            $uip_key   = md5($action . '|' . $normalized_user . '|' . $ip);
+            $uip_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_uip', $uip_key, $window_seconds);
+            if ($uip_state['count'] > $uip_limit) {
                 return false;
             }
-            set_transient($uip_key, $uip_hits + 1, $window_seconds);
         }
 
         // Layer B: When proxy trust is unconfigured under Cloudflare edge traffic, enforce a conservative
@@ -157,27 +157,24 @@ class WebAuthnManager {
             $cf_ray = sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_RAY']));
             $cf_pop = str_contains($cf_ray, '-') ? strtolower(substr($cf_ray, (int) strrpos($cf_ray, '-') + 1)) : 'edge';
             $pop_limit = max(60, $max_attempts * 6);
-            $pop_key   = 'webcareproscan_wa_cfpop_' . md5($action . '|' . $cf_pop);
-            $pop_hits  = (int) get_transient($pop_key);
-            if ($pop_hits >= $pop_limit) {
+            $pop_key   = md5($action . '|' . $cf_pop);
+            $pop_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_cfpop', $pop_key, $window_seconds);
+            if ($pop_state['count'] > $pop_limit) {
                 return false;
             }
-            set_transient($pop_key, $pop_hits + 1, $window_seconds);
 
             $effective_ip_limit = max($max_attempts * 4, 60);
         } else {
             $effective_ip_limit = $max_attempts;
         }
 
-        // Layer C: Authoritative IP-scoped bucket
-        $transient_key = 'webcareproscan_wa_rl_' . md5($action . '_' . $ip);
-        $attempts = (int) get_transient($transient_key);
-
-        if ($attempts >= $effective_ip_limit) {
+        // Layer C: Authoritative IP-scoped bucket (zero-SQL FastLocalStore)
+        $ip_key   = md5($action . '_' . $ip);
+        $ip_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('webauthn_rl', $ip_key, $window_seconds);
+        if ($ip_state['count'] > $effective_ip_limit) {
             return false;
         }
 
-        set_transient($transient_key, $attempts + 1, $window_seconds);
         return true;
     }
 

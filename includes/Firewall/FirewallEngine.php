@@ -2708,109 +2708,90 @@ class FirewallEngine {
     }
 
     /**
-     * Log targeted allowlist bypass to WAF database with deep forensic telemetry
+     * Log targeted allowlist bypass to zero-SQL WafFileLogger with bounded body capture and FastLocalStore dedup.
      */
     public static function log_targeted_allowlist_hit(array $rule, string $ip, string $uri, string $user_agent, string $method): void {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_firewall_logs';
+        $rule_name = sanitize_text_field((string) ($rule['name'] ?? 'Targeted Allowlist'));
+        $rule_id   = sanitize_text_field((string) ($rule['id'] ?? 'targeted-allowlist'));
 
-        // Check if table exists
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $table_check = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table));
-        if ($table_check !== $table) {
-            return;
+        // Zero-SQL 10-second deduplication per (IP, rule) via FastLocalStore (never queries MySQL)
+        $dedup_key = hash('sha256', $ip . '|' . $rule_id . '|' . $rule_name);
+        if (class_exists(Core\FastLocalStore::class)) {
+            if (Core\FastLocalStore::get('allowlist_hit_dedup', $dedup_key) !== null) {
+                return;
+            }
+            Core\FastLocalStore::set('allowlist_hit_dedup', $dedup_key, 1, 10);
         }
 
-        $incident_id = 'WEBCARE-ALLOW-' . strtoupper(substr(md5($ip . microtime(true) . wp_rand()), 0, 8));
-        $rule_name = sanitize_text_field($rule['name'] ?? 'Targeted Allowlist');
+        $incident_id = 'WEBCARE-ALLOW-' . strtoupper(substr(hash('sha256', $ip . '|' . microtime(true) . '|' . bin2hex(random_bytes(4))), 0, 8));
 
-        // Capture in-depth request payload & query details with sensitive data redaction
+        // Strictly bounded body capture via RequestBodyReader (never unbounded file_get_contents('php://input'))
         $raw_body = '';
         if (in_array(strtoupper($method), ['POST', 'PUT', 'PATCH', 'DELETE'], true)) {
-            // Read raw body stream or $_POST
-            $raw_input = file_get_contents('php://input');
-            if (!empty($raw_input)) {
-                $raw_body = substr($raw_input, 0, 2500);
-            } elseif (!empty($_POST)) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Inspection of inbound webhook/API payload occurs at low-level firewall layer before authentication
+            $bounded_input = Core\RequestBodyReader::get_bounded_body();
+            if ($bounded_input !== '') {
+                $raw_body = substr($bounded_input, 0, 2500);
+            } elseif (!empty($_POST)) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Low-level firewall forensic capture before auth
                 // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Low-level packet forensic capture
-                $raw_body = wp_json_encode(wp_unslash($_POST));
+                $encoded_post = wp_json_encode(wp_unslash($_POST));
+                $raw_body = is_string($encoded_post) ? substr($encoded_post, 0, 2500) : '';
             }
         }
 
         // Privacy Redaction: Mask sensitive keys (passwords, tokens, api keys, secrets, authorization headers, credit cards)
-        if (!empty($raw_body)) {
+        if ($raw_body !== '') {
+            if (class_exists('\\WebCareProScanner\\Security\\EvidenceRedactor')) {
+                $raw_body = \WebCareProScanner\Security\EvidenceRedactor::text($raw_body);
+            }
             $sensitive_patterns = [
                 '/(["\']?(?:password|passwd|pass|secret|token|api[_-]?key|access[_-]?token|auth|authorization|card|cvv|cvc|pan)["\']?\s*[:=]\s*["\']?)([^"\'&,\s]{3,})/i',
-                '/(Bearer\s+)[A-Za-z0-9_\-\.]{10,}/i'
+                '/(Bearer\s+)[A-Za-z0-9_\-\.]{10,}/i',
             ];
             foreach ($sensitive_patterns as $pattern) {
-                $raw_body = preg_replace($pattern, '$1[REDACTED]', $raw_body);
+                $raw_body = (string) preg_replace($pattern, '$1[REDACTED]', $raw_body);
             }
         }
 
-        $host_transient = 'webcare_ptr_' . md5($ip);
-        $hostname = get_transient($host_transient);
-        if ($hostname === false && \WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_VISITOR_DNS)) {
-            $hostname = @gethostbyaddr($ip);
-            set_transient($host_transient, $hostname ?: $ip, DAY_IN_SECONDS);
-        }
-        $client_asn = self::get_client_asn($ip);
+        // Non-blocking PTR lookup: only read already-cached FastLocalStore value (never invoke synchronous gethostbyaddr on live traffic)
+        $cached_ptr = class_exists(Core\FastLocalStore::class) ? Core\FastLocalStore::get('ptr_cache', md5($ip)) : null;
+        $hostname   = (is_string($cached_ptr) && $cached_ptr !== '' && $cached_ptr !== $ip) ? $cached_ptr : null;
+
+        // Read Cloudflare ASN header when available without triggering live Team Cymru DNS
+        $cf_asn = isset($_SERVER['HTTP_CF_CONNECTING_ASN'])
+            ? sanitize_text_field(wp_unslash((string) $_SERVER['HTTP_CF_CONNECTING_ASN']))
+            : '';
+        $client_asn = $cf_asn !== '' ? ('AS' . ltrim($cf_asn, 'ASas')) : null;
         $query_str  = (string) (wp_parse_url($uri, PHP_URL_QUERY) ?? '');
 
         $forensic_summary = [
-            'rule_id'     => $rule['id'] ?? 'unknown',
+            'rule_id'     => $rule_id,
             'rule_name'   => $rule_name,
-            'query_data'  => !empty($query_str) ? $query_str : null,
-            'body_sample' => !empty($raw_body) ? (strlen($raw_body) > 2000 ? substr($raw_body, 0, 2000) . '... [truncated]' : $raw_body) : null,
+            'query_data'  => $query_str !== '' ? substr($query_str, 0, 500) : null,
+            'body_sample' => $raw_body !== '' ? (strlen($raw_body) > 2000 ? substr($raw_body, 0, 2000) . '... [truncated]' : $raw_body) : null,
             'client_ip'   => $ip,
-            'user_agent'  => $user_agent,
-            'hostname'    => (!empty($hostname) && $hostname !== $ip) ? $hostname : null,
-            'asn'         => !empty($client_asn) ? $client_asn : null,
+            'user_agent'  => substr($user_agent, 0, 300),
+            'hostname'    => $hostname,
+            'asn'         => $client_asn,
             'matched_at'  => gmdate('Y-m-d H:i:s'),
         ];
 
         $payload_json = wp_json_encode($forensic_summary);
-        $referer = isset($_SERVER['HTTP_REFERER']) ? esc_url_raw(wp_unslash($_SERVER['HTTP_REFERER'])) : null;
 
-        // Rate limit logging for the same IP & rule to once every 10 seconds to avoid DB flooding on heavy sync batches
-        $recent_sql = "SELECT id FROM `{$table}` WHERE ip_address = %s AND rule_category = 'targeted_allowlist' AND rule_description LIKE %s AND created_at > DATE_SUB(NOW(), INTERVAL 10 SECOND) LIMIT 1";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $recent = $wpdb->get_var(
-            $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $recent_sql,
-                $ip,
-                '%' . $wpdb->esc_like($rule_name) . '%'
-            )
-        );
-        if ($recent) {
-            return;
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $wpdb->insert(
-            $table,
-            [
-                'incident_id'      => $incident_id,
-                'ip_address'       => sanitize_text_field($ip),
-                'request_uri'      => sanitize_text_field(substr($uri, 0, 500)),
-                'request_method'   => sanitize_key(substr($method, 0, 10)),
-                'http_status_code' => 200,
-                'http_referer'     => !empty($referer) ? sanitize_text_field(substr($referer, 0, 500)) : null,
-                'rule_category'    => 'targeted_allowlist',
-                'rule_description' => sprintf(
+        if (class_exists(WafFileLogger::class)) {
+            WafFileLogger::log_incident([
+                'id'          => $rule_id,
+                'name'        => $rule_name,
+                'category'    => 'targeted_allowlist',
+                'status_code' => 200,
+                'description' => sprintf(
                     /* translators: 1: rule name, 2: client user agent */
                     __('Granted safe WAF bypass via rule "%1$s" for User-Agent: %2$s', 'webcare-pro-security'),
                     $rule_name,
                     substr($user_agent, 0, 80)
                 ),
-                'payload_sample'   => sanitize_text_field($payload_json),
-                'user_agent'       => sanitize_text_field(substr($user_agent, 0, 300)),
-                'action_taken'     => 'allowed',
-                'created_at'       => current_time('mysql'),
-            ],
-            ['%s', '%s', '%s', '%s', '%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
-        );
+                'payload'     => is_string($payload_json) ? $payload_json : '',
+            ], 'allowed', $incident_id);
+        }
     }
 
     /**

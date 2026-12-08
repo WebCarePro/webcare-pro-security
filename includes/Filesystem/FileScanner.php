@@ -221,19 +221,52 @@ class FileScanner {
                             }
                         }
                     } else {
-                        if (preg_match('/^\s*auto_(?:prepend|append)_file\s*=\s*([^\r\n;]+)/mi', $cfg_body, $im)) {
-                            $target_prep = trim($im[1], " \t\"'");
-                            if ($target_prep !== '' && strtolower($target_prep) !== 'none' && strpos($target_prep, 'webcare') === false && strpos($target_prep, 'wordfence-waf.php') === false) {
-                                $findings[] = new Finding([
-                                    'engine'       => 'filesystem',
-                                    'type'         => 'rogue_user_ini_prepend',
-                                    'severity'     => 'critical',
-                                    'confidence'   => 98,
-                                    'file_path'    => $file_path,
-                                    'code_snippet' => trim($im[0]),
-                                    'description'  => "Subdirectory {$basename} hijacks PHP-FPM execution via auto_prepend_file / auto_append_file.",
-                                    'evidence'     => 'Directive: ' . trim($im[0]),
-                                ]);
+                        if (preg_match_all('/^\s*auto_(?:prepend|append)_file\s*=\s*([^\r\n;]+)/mi', $cfg_body, $im, PREG_SET_ORDER)) {
+                            $allowed_preload_paths = [];
+                            if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler') && method_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler', 'get_compiled_file_path')) {
+                                $compiled_path = (string) \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
+                                if ($compiled_path !== '') {
+                                    $allowed_preload_paths[] = str_replace('\\', '/', $compiled_path);
+                                    $compiled_real = realpath($compiled_path);
+                                    if (is_string($compiled_real) && $compiled_real !== '') {
+                                        $allowed_preload_paths[] = str_replace('\\', '/', $compiled_real);
+                                    }
+                                }
+                            }
+                            if (defined('ABSPATH')) {
+                                $wf_root = rtrim(str_replace('\\', '/', (string) ABSPATH), '/') . '/wordfence-waf.php';
+                                $allowed_preload_paths[] = $wf_root;
+                                $wf_real = realpath($wf_root);
+                                if (is_string($wf_real) && $wf_real !== '') {
+                                    $allowed_preload_paths[] = str_replace('\\', '/', $wf_real);
+                                }
+                            }
+                            $allowed_preload_paths = array_values(array_unique($allowed_preload_paths));
+
+                            foreach ($im as $directive_match) {
+                                $target_prep = trim((string) ($directive_match[1] ?? ''), " \t\"'");
+                                if ($target_prep === '' || strtolower($target_prep) === 'none') {
+                                    continue;
+                                }
+                                $target_norm = str_replace('\\', '/', $target_prep);
+                                $target_real = realpath($target_prep);
+                                $target_real_norm = is_string($target_real) ? str_replace('\\', '/', $target_real) : '';
+                                $is_canonical_allowed = in_array($target_norm, $allowed_preload_paths, true)
+                                    || ($target_real_norm !== '' && in_array($target_real_norm, $allowed_preload_paths, true));
+
+                                if (!$is_canonical_allowed) {
+                                    $findings[] = new Finding([
+                                        'engine'       => 'filesystem',
+                                        'type'         => 'rogue_user_ini_prepend',
+                                        'severity'     => 'critical',
+                                        'confidence'   => 98,
+                                        'file_path'    => $file_path,
+                                        'code_snippet' => trim((string) $directive_match[0]),
+                                        'description'  => "Subdirectory {$basename} hijacks PHP-FPM execution via auto_prepend_file / auto_append_file.",
+                                        'evidence'     => 'Directive: ' . trim((string) $directive_match[0]),
+                                    ]);
+                                    break;
+                                }
                             }
                         }
                     }
@@ -292,8 +325,18 @@ class FileScanner {
                     if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
                         \WebCareProScanner\Core\MemoryGuard::gc_sweep();
                     }
-                    if (!\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
-                        $raw_markup = (string) (\WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES) ?? '');
+                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
+                        $this->last_scan_coverage['status'] = 'partial';
+                        $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
+                        $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                    } else {
+                        $raw_markup = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
+                        if (!is_string($raw_markup)) {
+                            $this->last_scan_coverage['status'] = 'partial';
+                            $this->last_scan_coverage['reason'] = 'read_budget_exceeded';
+                            $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                            $raw_markup = '';
+                        }
                         if ($this->js_scanner !== null && $raw_markup !== '' && stripos($raw_markup, '<script') !== false) {
                             if (preg_match_all('/<script\b[^>]*>([\s\S]*?)<\/script>/i', $raw_markup, $sm) && !empty($sm[1])) {
                                 foreach ($sm[1] as $script_block) {
@@ -307,26 +350,35 @@ class FileScanner {
                                     }
                                     if (\WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
                                         \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                                        $this->last_scan_coverage['status'] = 'partial';
+                                        $this->last_scan_coverage['reason'] = 'memory_budget_exceeded';
+                                        $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
                                         break;
                                     }
                                 }
                             }
                             unset($sm);
                         }
-                        if ($do_urls && $this->url_scanner !== null && $raw_markup !== '' && !\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
-                            foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
-                                if (($uh['severity'] ?? 'low') === 'low') {
-                                    continue;
+                        if ($do_urls && $this->url_scanner !== null && $raw_markup !== '') {
+                            if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::HARD_CEILING_RATIO)) {
+                                $this->last_scan_coverage['status'] = 'partial';
+                                $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
+                                $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
+                            } else {
+                                foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
+                                    if (($uh['severity'] ?? 'low') === 'low') {
+                                        continue;
+                                    }
+                                    $findings[] = new Finding([
+                                        'engine'      => 'malware-url',
+                                        'type'        => $uh['type'] ?? 'suspicious_external_url',
+                                        'severity'    => $uh['severity'] ?? 'high',
+                                        'confidence'  => $uh['confidence'] ?? 85,
+                                        'file_path'   => $file_path,
+                                        'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
+                                        'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
+                                    ]);
                                 }
-                                $findings[] = new Finding([
-                                    'engine'      => 'malware-url',
-                                    'type'        => $uh['type'] ?? 'suspicious_external_url',
-                                    'severity'    => $uh['severity'] ?? 'high',
-                                    'confidence'  => $uh['confidence'] ?? 85,
-                                    'file_path'   => $file_path,
-                                    'description' => $uh['desc'] ?? 'Suspicious external URL detected in file.',
-                                    'evidence'    => 'URL: ' . ($uh['url'] ?? ''),
-                                ]);
                             }
                         }
                         unset($raw_markup);

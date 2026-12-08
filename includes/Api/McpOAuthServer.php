@@ -283,15 +283,13 @@ final class McpOAuthServer {
         }
 
         $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
-        $rl_key    = 'wcp_dcr_rl_' . hash('sha256', $client_ip);
-        $attempts  = (int) get_transient($rl_key);
-        if ($attempts >= 20) {
+        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_dcr_rl', hash('sha256', $client_ip), HOUR_IN_SECONDS);
+        if ($rl_state['count'] > 20) {
             return new \WP_REST_Response([
                 'error'             => 'too_many_requests',
                 'error_description' => __('Too many client registrations from this IP. Please retry later.', 'webcare-pro-security'),
             ], 429);
         }
-        set_transient($rl_key, $attempts + 1, HOUR_IN_SECONDS);
 
         $params = $request->get_json_params();
         if (!is_array($params) || empty($params)) {
@@ -672,15 +670,26 @@ final class McpOAuthServer {
     }
 
     /**
-     * Handle POST /mcp/oauth/revoke (RFC 7009 token revocation).
+     * Handle POST /mcp/oauth/revoke (RFC 7009 token revocation with rate limiting and confidential client auth).
      */
     public static function handle_revoke_request(\WP_REST_Request $request): \WP_REST_Response {
+        if (!SettingsManager::get('mcp_enabled', false)) {
+            return self::oauth_error_response('server_disabled', 'MCP Server is disabled.', 403);
+        }
+
+        $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
+        $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_revoke_rl', hash('sha256', $client_ip), 300);
+        if ($rl_state['count'] > 30) {
+            return self::oauth_error_response('too_many_requests', 'Too many token revocation requests. Please retry later.', 429);
+        }
+
         return self::with_state_lock(static fn (): \WP_REST_Response => self::revoke_token_request($request))
             ?? self::oauth_error_response('temporarily_unavailable', 'Token state is temporarily unavailable.', 503);
     }
 
     private static function revoke_token_request(\WP_REST_Request $request): \WP_REST_Response {
         $params = self::extract_token_request_params($request);
+        [$client_id, $client_secret] = self::extract_client_credentials($request, $params);
         $token  = trim((string) ($params['token'] ?? ''));
 
         if ($token !== '') {
@@ -696,6 +705,22 @@ final class McpOAuthServer {
                         hash_equals((string) ($rec['access_digest'] ?? ''), $digest)
                         || hash_equals((string) ($rec['refresh_digest'] ?? ''), $digest)
                     ) {
+                        $owner_client_id = (string) ($rec['client_id'] ?? '');
+                        $owner_client    = $owner_client_id !== '' ? self::resolve_registered_client($owner_client_id) : null;
+                        $requires_secret = is_array($owner_client) && (($owner_client['token_endpoint_auth_method'] ?? 'none') !== 'none');
+
+                        if ($requires_secret) {
+                            if (
+                                $client_id === ''
+                                || !hash_equals($owner_client_id, $client_id)
+                                || !self::verify_client_secret_if_required($owner_client, $client_secret)
+                            ) {
+                                return self::oauth_error_response('invalid_client', 'Client authentication required to revoke this token.', 401);
+                            }
+                        } elseif ($client_id !== '' && $owner_client_id !== '' && !hash_equals($owner_client_id, $client_id)) {
+                            return self::oauth_error_response('invalid_client', 'Token does not belong to the specified client.', 401);
+                        }
+
                         unset($tokens[$idx]);
                         $changed = true;
                     }

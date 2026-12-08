@@ -188,10 +188,8 @@ final readonly class SurgicalDisinfector {
             ];
         }
 
-        // 2. Write disinfected content to disk
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        $written = @file_put_contents($file_path, $cleaned, LOCK_EX);
-        if ($written === false) {
+        // 2. Atomically write disinfected content to disk (write temp + verify exact bytes + rename)
+        if (!self::atomic_write_file($file_path, $cleaned)) {
             return [
                 'success'       => false,
                 'snapshot_path' => $snapshot_path,
@@ -246,8 +244,81 @@ final readonly class SurgicalDisinfector {
         if (!is_string($raw)) {
             return false;
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        return @file_put_contents($target_path, $raw, LOCK_EX) !== false;
+        return self::atomic_write_file($target_path, $raw);
+    }
+
+    /**
+     * Atomically write content to $target_path via a same-directory temp file, verifying exact byte count
+     * and preserving file permissions so a crash or disk-full condition can never truncate live site files.
+     */
+    private static function atomic_write_file(string $target_path, string $content): bool {
+        $dir = dirname($target_path);
+        if ($dir === '' || !is_dir($dir) || !wp_is_writable($dir)) {
+            return false;
+        }
+
+        $orig_perms = is_file($target_path) ? (@fileperms($target_path) & 0777) : 0644;
+        if ($orig_perms === 0) {
+            $orig_perms = 0644;
+        }
+
+        $tmp_path = $dir . DIRECTORY_SEPARATOR . '.webcare-disinfect-' . bin2hex(random_bytes(8)) . '.tmp';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($tmp_path, 'xb');
+        if (!is_resource($fh)) {
+            return false;
+        }
+
+        $expected_len = strlen($content);
+        $written_total = 0;
+        $write_ok = true;
+
+        try {
+            while ($written_total < $expected_len) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                $chunk = @fwrite($fh, substr($content, $written_total));
+                if (!is_int($chunk) || $chunk <= 0) {
+                    $write_ok = false;
+                    break;
+                }
+                $written_total += $chunk;
+            }
+            if ($write_ok) {
+                $write_ok = @fflush($fh);
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fh);
+        }
+
+        if (!$write_ok || $written_total !== $expected_len) {
+            if (function_exists('wp_delete_file')) {
+                wp_delete_file($tmp_path);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+                @unlink($tmp_path);
+            }
+            return false;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($tmp_path, $orig_perms);
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if (@rename($tmp_path, $target_path)) {
+            return true;
+        }
+
+        // Cross-platform fallback (e.g., Windows target lock): copy verified temp content then remove temp file
+        $copied = @copy($tmp_path, $target_path);
+        if (function_exists('wp_delete_file')) {
+            wp_delete_file($tmp_path);
+        } else {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
+            @unlink($tmp_path);
+        }
+
+        return $copied && (@filesize($target_path) === $expected_len);
     }
 
     /**

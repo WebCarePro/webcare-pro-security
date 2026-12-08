@@ -36,6 +36,7 @@ class ThreatIntelNetwork {
     const OPTION_TOR_EXIT_NODES  = 'webcareproscan_tor_exit_nodes';
     const OPTION_REPUTATION_LOG  = 'webcareproscan_ip_reputation_log';
     const MAX_CONSENSUS_BEACONS  = 60;
+    const MAX_TOTAL_IPS          = 2000;
 
     /**
      * Get Registered Community Intelligence Feeds
@@ -113,10 +114,15 @@ class ThreatIntelNetwork {
         $feeds = self::get_feed_definitions();
         $synced_feeds = [];
         $total_downloaded = 0;
-        $all_ips = get_option(ThreatIntelService::OPTION_IPS, []);
-        if (!is_array($all_ips)) {
-            $all_ips = ThreatIntelService::get_seed_blacklisted_ips();
+        $existing_ips = get_option(ThreatIntelService::OPTION_IPS, []);
+        if (!is_array($existing_ips)) {
+            $existing_ips = [];
         }
+        $fresh_ips = ThreatIntelService::get_seed_blacklisted_ips();
+        if (!is_array($fresh_ips)) {
+            $fresh_ips = [];
+        }
+        $synced_feed_names = [];
 
         $tor_exits = [];
 
@@ -131,10 +137,12 @@ class ThreatIntelNetwork {
                 ];
                 continue;
             }
-            $response = wp_remote_get($feed['url'], [
-                'timeout'    => 7,
-                'sslverify'  => true,
-                'user-agent' => 'WEBCARE-Security-ThreatIntel/1.25.0',
+            $response = wp_safe_remote_get($feed['url'], [
+                'timeout'            => 7,
+                'sslverify'          => true,
+                'reject_unsafe_urls' => true,
+                'redirection'        => 2,
+                'user-agent'         => 'WebCarePro-ThreatIntel/1.0',
             ]);
 
             $feed_count = 0;
@@ -149,6 +157,7 @@ class ThreatIntelNetwork {
                     $body = wp_remote_retrieve_body($response);
                     $lines = explode("\n", $body);
                     $feed_status = 'synced';
+                    $synced_feed_names[(string) $feed['name']] = true;
 
                     foreach ($lines as $line) {
                         $line = trim($line);
@@ -163,7 +172,7 @@ class ThreatIntelNetwork {
                             if ($feed['type'] === 'anonymizer_tor') {
                                 $tor_exits[$candidate] = true;
                             } else {
-                                $all_ips[$candidate] = $feed['name'];
+                                $fresh_ips[$candidate] = $feed['name'];
                             }
                             $feed_count++;
                             $total_downloaded++;
@@ -188,9 +197,26 @@ class ThreatIntelNetwork {
             ];
         }
 
+        // Rebuild active IP table cleanly: preserve previous entries ONLY for feeds that transiently failed,
+        // evicting stale IPs from refreshed feeds and enforcing a strict upper bound to prevent wp_options bloat.
+        $all_ips = $fresh_ips;
+        foreach ($existing_ips as $existing_ip => $existing_source) {
+            if (count($all_ips) >= self::MAX_TOTAL_IPS) {
+                break;
+            }
+            if (!isset($all_ips[$existing_ip]) && !isset($synced_feed_names[(string) $existing_source])) {
+                $all_ips[$existing_ip] = $existing_source;
+            }
+        }
+        if (count($all_ips) > self::MAX_TOTAL_IPS) {
+            $all_ips = array_slice($all_ips, 0, self::MAX_TOTAL_IPS, true);
+        }
+
         // Persist consolidated blacklists and Tor registry
         update_option(ThreatIntelService::OPTION_IPS, $all_ips, false);
-        update_option(self::OPTION_TOR_EXIT_NODES, $tor_exits, false);
+        if (!empty($tor_exits) || !empty($synced_feed_names['Tor Project Exit Node Registry'])) {
+            update_option(self::OPTION_TOR_EXIT_NODES, $tor_exits, false);
+        }
 
         // Update Network Metadata
         $meta = [
