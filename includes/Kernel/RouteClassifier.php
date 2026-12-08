@@ -95,9 +95,9 @@ final class RouteClassifier {
         $resolved = $postAct ?? $getAct ?? '';
         if ($resolved === '') {
             // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only route classification fallback.
-            $reqAct = $_REQUEST['action'] ?? null;
-            if (is_scalar($reqAct)) {
-                $resolved = strtolower(trim(sanitize_key(wp_unslash((string) $reqAct))));
+            if (isset($_REQUEST['action']) && is_scalar($_REQUEST['action'])) {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only route classification fallback.
+                $resolved = strtolower(trim(sanitize_key(wp_unslash((string) $_REQUEST['action']))));
             }
         }
 

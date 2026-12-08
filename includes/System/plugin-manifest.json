@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-08T14:18:39.139Z",
+  "generated_at": "2026-12-08T14:21:13.149Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -973,8 +973,8 @@
       "size": 9440
     },
     "includes/Kernel/RouteClassifier.php": {
-      "sha256": "e3c82992c808259a6af324bce482521b3c64bc720547d4106e0a1b4f9341ad1f",
-      "size": 3569
+      "sha256": "b31d57edb0eef5f1fbe340dbc5e104b6226dfe262061b3221a5908bede6bfa60",
+      "size": 3697
     },
     "includes/Kernel/RuntimeConfig.php": {
       "sha256": "593e1945e550f2b6b35363d4239fa4c35f191314206e61993efcfb5879b87c95",
