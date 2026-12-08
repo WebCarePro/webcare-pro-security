@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Cloudflare;
 
 use WebCareProScanner\System\SettingsManager;
@@ -26,25 +28,6 @@ class CloudflareService {
     public static $mock_request_handler = null;
     const WEBCARE_RULE_TAG = '[WebCare Pro Security]';
     const WEBCARE_LEGACY_RULE_TAG = '[WebCare Pro Security & Firewall]';
-
-    /**
-     * Check if a Cloudflare Edge rule description belongs to Custom Firewall Rules Edge Sync.
-     */
-    private static function is_visual_studio_rule_desc(string $desc): bool {
-        return str_starts_with($desc, '[WebCare-WAF]') || strpos($desc, '[WEBCARE-MOD-VISUAL:') !== false;
-    }
-
-    /**
-     * Check if a Cloudflare Edge rule description belongs to WebCare core/CAF Edge rules.
-     */
-    private static function is_core_webcare_rule_desc(string $desc): bool {
-        return (
-            strpos($desc, self::WEBCARE_RULE_TAG) !== false ||
-            strpos($desc, self::WEBCARE_LEGACY_RULE_TAG) !== false ||
-            strpos($desc, '[WebCare Pro]') !== false ||
-            strpos($desc, '[WEBCARE-CAF:') !== false
-        );
-    }
 
     /**
      * Send authenticated HTTP request to Cloudflare API
@@ -77,6 +60,7 @@ class CloudflareService {
         $args = [
             'method'  => strtoupper($method),
             'timeout' => 20,
+            'redirection' => 0,
             'headers' => [
                 'Authorization' => 'Bearer ' . trim($token),
                 'Content-Type'  => 'application/json',
@@ -632,50 +616,26 @@ class CloudflareService {
         }
 
         $res = self::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        if (empty($res['success']) || empty($res['result']['rules'])) {
+        if (empty($res['success'])) {
             // If Cloudflare API is temporarily unreachable or rate-limited, fallback to persisted DB cache
             return $cached_db_rules;
         }
 
         $deployed = [];
-        $rules = $res['result']['rules'];
-        $definitions = self::get_rule_definitions();
-
-        foreach ($rules as $r) {
-            $desc = (string) ($r['description'] ?? '');
-            $is_webcare = self::is_core_webcare_rule_desc($desc) || self::is_visual_studio_rule_desc($desc);
-            if (!$is_webcare) {
+        $rules = (array) ($res['result']['rules'] ?? []);
+        $prefix = OwnedRulesetWriter::reference_prefix($zone_id);
+        foreach ($rules as $rule) {
+            $key = self::managed_custom_rule_key($rule, $prefix);
+            if ($key === '') {
                 continue;
             }
-            if (self::is_visual_studio_rule_desc($desc) && preg_match('/\[WEBCARE-MOD-VISUAL:([^\]]+)\]/', $desc, $vm)) {
-                $vkey = 'visual_custom_' . strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '_', $vm[1]));
-                $deployed[$vkey] = [
-                    'id'          => $r['id'] ?? '',
-                    'enabled'     => !empty($r['enabled']),
-                    'action'      => $r['action'] ?? 'block',
-                    'description' => $desc,
-                    'last_synced' => current_time('mysql'),
-                ];
-                continue;
-            }
-            foreach ($definitions as $key => $def) {
-                if (
-                    strpos($desc, $def['title']) !== false ||
-                    (isset($def['id']) && strpos($desc, $def['id']) !== false) ||
-                    ($key === 'compound_perimeter' && strpos($desc, 'Rule 1') !== false) ||
-                    ($key === 'compound_stackguard' && (strpos($desc, 'Rule 2') !== false || strpos($desc, 'StackGuard') !== false || strpos($desc, 'compound_exploits') !== false)) ||
-                    ($key === 'compound_login_bot' && (strpos($desc, 'Rule 3') !== false || strpos($desc, 'Login') !== false)) ||
-                    ($key === 'compound_sqli_lfi' && (strpos($desc, 'Rule 4') !== false || strpos($desc, 'Deep SQL') !== false || strpos($desc, 'compound_sqli') !== false))
-                ) {
-                    $deployed[$key] = [
-                        'id'          => $r['id'] ?? '',
-                        'enabled'     => !empty($r['enabled']),
-                        'action'      => $r['action'] ?? $def['action'],
-                        'description' => $desc,
-                        'last_synced' => current_time('mysql'),
-                    ];
-                }
-            }
+            $deployed[$key] = [
+                'id' => $rule['id'] ?? '',
+                'enabled' => !empty($rule['enabled']),
+                'action' => $rule['action'] ?? 'block',
+                'description' => $rule['description'] ?? '',
+                'last_synced' => current_time('mysql'),
+            ];
         }
 
         // Only update WordPress database option if actual rule definitions changed (ignoring last_synced)
@@ -741,33 +701,12 @@ class CloudflareService {
         $res = self::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
         $user_rules = [];
         $webcare_rules = [];
-        $definitions = self::get_rule_definitions();
-
+        $prefix = OwnedRulesetWriter::reference_prefix($zone_id);
         if (!empty($res['success']) && !empty($res['result']['rules'])) {
             foreach ($res['result']['rules'] as $rule) {
                 $desc = (string) ($rule['description'] ?? '');
-                $is_visual  = self::is_visual_studio_rule_desc($desc);
-                $is_webcare = self::is_core_webcare_rule_desc($desc) || $is_visual;
-
-                if ($is_webcare) {
-                    $matched_key = '';
-                    if ($is_visual && preg_match('/\[WEBCARE-MOD-VISUAL:([^\]]+)\]/', $desc, $vm)) {
-                        $matched_key = 'visual_custom_' . strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '_', $vm[1]));
-                    } else {
-                        foreach ($definitions as $k => $def) {
-                            if (
-                                strpos($desc, $def['title']) !== false ||
-                                (isset($def['id']) && strpos($desc, $def['id']) !== false) ||
-                                ($k === 'compound_perimeter' && strpos($desc, 'Rule 1') !== false) ||
-                                ($k === 'compound_stackguard' && (strpos($desc, 'Rule 2') !== false || strpos($desc, 'StackGuard') !== false || strpos($desc, 'compound_exploits') !== false)) ||
-                                ($k === 'compound_login_bot' && (strpos($desc, 'Rule 3') !== false || strpos($desc, 'Login') !== false)) ||
-                                ($k === 'compound_sqli_lfi' && (strpos($desc, 'Rule 4') !== false || strpos($desc, 'Deep SQL') !== false || strpos($desc, 'compound_sqli') !== false))
-                            ) {
-                                $matched_key = $k;
-                                break;
-                            }
-                        }
-                    }
+                $matched_key = self::managed_custom_rule_key($rule, $prefix);
+                if ($matched_key !== '') {
                     $webcare_rules[] = [
                         'id'          => $rule['id'] ?? '',
                         'key'         => $matched_key,
@@ -894,227 +833,94 @@ class CloudflareService {
         return ['success' => false, 'message' => $err];
     }
 
-    /**
-     * Deploy or Remove a Single Cloudflare Custom Rule without affecting other rules
-     *
-     * @param string $rule_key
-     * @param array $rule_config
-     * @param bool $enable
-     * @return array
-     */
-    public static function deploy_single_rule(string $rule_key, array $rule_config = [], bool $enable = true): array {
-        $settings = SettingsManager::get_settings();
-        $zone_id = $settings['cloudflare_zone_id'] ?? '';
-
-        if (empty($zone_id)) {
-            return ['success' => false, 'message' => __('Cloudflare Zone ID is missing.', 'webcare-pro-security')];
+    private static function managed_custom_rule_key(array $rule, ?string $prefix): string {
+        $suffix = OwnedRulesetWriter::owned_suffix($rule, $prefix, OwnedRulesetWriter::CUSTOM);
+        $compound_keys = [
+            '1' => 'compound_perimeter',
+            '2' => 'compound_stackguard',
+            '3' => 'compound_login_bot',
+            '4' => 'compound_sqli_lfi',
+        ];
+        if (isset($compound_keys[$suffix])) {
+            return $compound_keys[$suffix];
         }
+        if ($suffix !== null && str_starts_with($suffix, 'visual_')
+            && preg_match('/\[WEBCARE-MOD-VISUAL:([^\]]+)\]/', (string) ($rule['description'] ?? ''), $match)) {
+            return 'visual_custom_' . strtolower(preg_replace('/[^a-zA-Z0-9_-]/', '_', $match[1]));
+        }
+        return '';
+    }
 
+    /** Synchronize one selected custom rule using its stable cloud reference. */
+    public static function deploy_single_rule(string $rule_key, array $rule_config = [], bool $enable = true): array {
         $definitions = self::get_rule_definitions();
         if (!isset($definitions[$rule_key])) {
             return ['success' => false, 'message' => __('Invalid rule key specified.', 'webcare-pro-security')];
         }
-
-        $target_def = $definitions[$rule_key];
-        $target_title = $target_def['title'];
-
-        // 1. Fetch existing phase ruleset
-        $existing_res = self::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        $preserved_rules = [];
-
-        if (!empty($existing_res['success']) && !empty($existing_res['result']['rules'])) {
-            foreach ($existing_res['result']['rules'] as $rule) {
-                $desc = (string) ($rule['description'] ?? '');
-                // Always preserve non-WebCare user rules and pushed Custom Firewall Rules
-                if (!self::is_core_webcare_rule_desc($desc)) {
-                    $preserved_rules[] = $rule;
-                    continue;
-                }
-                // For Core WebCare Rules: keep all OTHER Core WebCare Rules, exclude only this target rule (which we will re-add if enable is true)
-                if (strpos($desc, $target_title) === false && (empty($target_def['id']) || strpos($desc, $target_def['id']) === false)) {
-                    $preserved_rules[] = $rule;
-                }
-            }
+        $slot = array_search($rule_key, array_keys($definitions), true) + 1;
+        $desired = $enable ? self::configured_edge_rule($definitions[$rule_key], $rule_config) : null;
+        if ($enable && $desired === null) {
+            return ['success' => false, 'message' => __('Unsupported Cloudflare custom rule action.', 'webcare-pro-security')];
         }
 
-        // 2. If enabling, build the updated single rule
-        if ($enable) {
-            $action = !empty($rule_config['action']) ? sanitize_key($rule_config['action']) : $target_def['action'];
-            $expression = !empty($rule_config['expression']) ? trim((string) $rule_config['expression']) : $target_def['expression'];
-            $bypass_ips = !empty($rule_config['bypass_ips']) ? trim((string) $rule_config['bypass_ips']) : '';
+        return self::sync_selected_custom_rules([$slot => $desired]) + ['rule_key' => $rule_key, 'enabled' => $enable];
+    }
 
-            if (!empty($bypass_ips)) {
-                $raw_ips = preg_split('/[\s,]+/', $bypass_ips, -1, PREG_SPLIT_NO_EMPTY);
-                $valid_ips = [];
-                foreach ($raw_ips as $rip) {
-                    if (filter_var($rip, FILTER_VALIDATE_IP)) {
-                        $valid_ips[] = $rip;
-                    }
-                }
-                if (!empty($valid_ips)) {
-                    $ip_list_str = '{"' . implode('" "', $valid_ips) . '"}';
-                    $expression = "({$expression}) and not (ip.src in {$ip_list_str})";
-                }
+    public static function deploy_custom_rules(array $selected_rules): array {
+        $changes = [];
+        $slot = 0;
+        foreach (self::get_rule_definitions() as $key => $definition) {
+            ++$slot;
+            $selected = $selected_rules[$key] ?? null;
+            $config = is_array($selected) ? $selected : [];
+            $enable = is_array($selected) ? !empty($config['enabled']) : !empty($selected);
+            $changes[$slot] = $enable ? self::configured_edge_rule($definition, $config) : null;
+            if ($enable && $changes[$slot] === null) {
+                return ['success' => false, 'message' => __('Unsupported Cloudflare custom rule action.', 'webcare-pro-security')];
             }
-
-            $preserved_rules[] = [
-                'action'      => $action,
-                'expression'  => $expression,
-                'description' => self::WEBCARE_RULE_TAG . ' ' . $target_title,
-                'enabled'     => true,
-            ];
         }
+        return self::sync_selected_custom_rules($changes);
+    }
 
-        // 3. Update entrypoint ruleset
-        $payload = ['rules' => $preserved_rules];
-        $update_res = self::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", 'PUT', $payload);
-
-        if (!empty($update_res['success'])) {
-            if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                \WebCareProScanner\Notifications\NotificationDispatcher::trigger('cf_firewall_updated', [
-                    'severity' => 'info',
-                    /* translators: %s: rule title */
-                    'message'  => sprintf(__('Cloudflare Edge Firewall Rule "%s" was successfully synchronized.', 'webcare-pro-security'), $target_title),
-                    'details'  => [
-                        'Rule Title' => $target_title,
-                        'Rule Key'   => $rule_key,
-                        'State'      => $enable ? 'Enabled' : 'Disabled',
-                        'Zone ID'    => $zone_id,
-                    ],
-                ]);
-            }
-            return [
-                'success' => true,
-                'message' => $enable
-                    // translators: %s: rule title
-                    ? sprintf(__('Successfully pushed rule "%s" to Cloudflare Edge.', 'webcare-pro-security'), $target_title)
-                    // translators: %s: rule title
-                    : sprintf(__('Successfully removed rule "%s" from Cloudflare Edge.', 'webcare-pro-security'), $target_title),
-                'active_rules' => self::get_deployed_custom_rules($zone_id),
-                'rule_key'     => $rule_key,
-                'enabled'      => $enable,
-            ];
+    private static function configured_edge_rule(array $definition, array $config): ?array {
+        $action = !empty($config['action']) ? sanitize_key($config['action']) : $definition['action'];
+        if (!in_array($action, ['block', 'managed_challenge', 'js_challenge', 'challenge', 'log'], true)) {
+            return null;
         }
-
-        $err = $update_res['errors'][0]['message'] ?? __('Failed to update Cloudflare Edge rule.', 'webcare-pro-security');
+        $expression = !empty($config['expression']) ? trim((string) $config['expression']) : $definition['expression'];
+        $ips = preg_split('/[\s,]+/', trim((string) ($config['bypass_ips'] ?? '')), -1, PREG_SPLIT_NO_EMPTY) ?: [];
+        $ips = array_filter($ips, static fn(string $ip): bool => filter_var($ip, FILTER_VALIDATE_IP) !== false);
+        if ($ips !== []) {
+            $expression = "({$expression}) and not (ip.src in {" . implode(' ', $ips) . '})';
+        }
         return [
-            'success' => false,
-            'message' => $err,
+            'action' => $action,
+            'expression' => $expression,
+            'description' => self::WEBCARE_RULE_TAG . ' ' . $definition['title'],
+            'enabled' => true,
         ];
     }
 
-    /**
-     * Deploy or Update the Cloudflare Custom Ruleset (Batch)
-     *
-     * @param array $selected_rules Associative array of rule_key => bool or array of configurations
-     * @return array
-     */
-    public static function deploy_custom_rules(array $selected_rules): array {
-        $settings = SettingsManager::get_settings();
-        $zone_id = $settings['cloudflare_zone_id'] ?? '';
-
-        if (empty($zone_id)) {
+    private static function sync_selected_custom_rules(array $changes): array {
+        $zone = (string) (SettingsManager::get_settings()['cloudflare_zone_id'] ?? '');
+        if ($zone === '') {
             return ['success' => false, 'message' => __('Cloudflare Zone ID is missing.', 'webcare-pro-security')];
         }
-
-        // 1. Fetch existing phase ruleset to avoid overwriting user's non-WebCare Rules
-        $existing_res = self::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        $preserved_rules = [];
-
-        if (!empty($existing_res['success']) && !empty($existing_res['result']['rules'])) {
-            foreach ($existing_res['result']['rules'] as $rule) {
-                $desc = (string) ($rule['description'] ?? '');
-                // Keep non-WebCare user rules and Custom Firewall Rules
-                if (!self::is_core_webcare_rule_desc($desc)) {
-                    $preserved_rules[] = $rule;
-                }
-            }
+        $result = OwnedRulesetWriter::sync($zone, OwnedRulesetWriter::CUSTOM, $changes);
+        if (!$result['success']) {
+            return $result;
         }
-
-        // 2. Build newly selected WebCare Rules (with customization support)
-        $definitions = self::get_rule_definitions();
-        $new_webcare_rules = [];
-
-        foreach ($definitions as $key => $def) {
-            $rule_config = $selected_rules[$key] ?? null;
-            $is_enabled = is_array($rule_config) ? !empty($rule_config['enabled']) : !empty($rule_config);
-
-            if ($is_enabled) {
-                $action = (is_array($rule_config) && !empty($rule_config['action'])) ? sanitize_key($rule_config['action']) : $def['action'];
-                $expression = (is_array($rule_config) && !empty($rule_config['expression'])) ? trim((string) $rule_config['expression']) : $def['expression'];
-                $bypass_ips = (is_array($rule_config) && !empty($rule_config['bypass_ips'])) ? trim((string) $rule_config['bypass_ips']) : '';
-
-                // If bypass IPs provided, append "and not (ip.src in {...})" to expression
-                if (!empty($bypass_ips)) {
-                    $raw_ips = preg_split('/[\s,]+/', $bypass_ips, -1, PREG_SPLIT_NO_EMPTY);
-                    $valid_ips = [];
-                    foreach ($raw_ips as $rip) {
-                        if (filter_var($rip, FILTER_VALIDATE_IP)) {
-                            $valid_ips[] = $rip;
-                        }
-                    }
-                    if (!empty($valid_ips)) {
-                        $ip_list_str = '{"' . implode('" "', $valid_ips) . '"}';
-                        $expression = "({$expression}) and not (ip.src in {$ip_list_str})";
-                    }
-                }
-
-                $new_webcare_rules[] = [
-                    'action'      => $action,
-                    'expression'  => $expression,
-                    'description' => self::WEBCARE_RULE_TAG . ' ' . $def['title'],
-                    'enabled'     => true,
-                ];
-            }
+        if (class_exists('\WebCareProScanner\Notifications\NotificationDispatcher')) {
+            \WebCareProScanner\Notifications\NotificationDispatcher::trigger('cf_firewall_updated', [
+                'severity' => 'info',
+                'message' => __('Cloudflare Edge rule changes were verified.', 'webcare-pro-security'),
+                'details' => ['Zone ID' => $zone],
+            ]);
         }
-
-        // Strict 4+1 rule budget: guarantee 1 free slot for site owner (5 max on Free plan)
-        $slot_budget = (int) min(4, max(0, 5 - count($preserved_rules)));
-        if (count($new_webcare_rules) > $slot_budget) {
-            $new_webcare_rules = array_slice($new_webcare_rules, 0, $slot_budget);
-        }
-
-        // Merge WebCare Rules (at top priority) + user custom rules
-        $all_rules = array_merge($new_webcare_rules, $preserved_rules);
-
-        // 3. Put entrypoint ruleset
-        $payload = [
-            'rules' => $all_rules,
-        ];
-
-        $update_res = self::request(
-            "zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint",
-            'PUT',
-            $payload
-        );
-
-        if (!empty($update_res['success'])) {
-            if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-                \WebCareProScanner\Notifications\NotificationDispatcher::trigger('cf_firewall_updated', [
-                    'severity' => 'info',
-                    /* translators: %d: count of synced rules */
-                    'message'  => sprintf(__('%d Cloudflare Edge WAF rules were successfully deployed and synchronized.', 'webcare-pro-security'), count($new_webcare_rules)),
-                    'details'  => [
-                        'Synced Rules Count' => count($new_webcare_rules),
-                        'Zone ID'            => $zone_id,
-                    ],
-                ]);
-            }
-            return [
-                'success' => true,
-                'message' => sprintf(
-                    /* translators: %d: count of synced rules */
-                    __('Successfully synced %d Cloudflare Edge WAF rules.', 'webcare-pro-security'),
-                    count($new_webcare_rules)
-                ),
-                'active_rules' => self::get_deployed_custom_rules($zone_id),
-            ];
-        }
-
-        $err = $update_res['errors'][0]['message'] ?? __('Failed to update Cloudflare Edge rules.', 'webcare-pro-security');
         return [
-            'success' => false,
-            'message' => $err,
+            'success' => true,
+            'message' => __('Cloudflare Edge rule changes were verified.', 'webcare-pro-security'),
+            'active_rules' => self::get_deployed_custom_rules($zone),
         ];
     }
 
@@ -1135,7 +941,7 @@ class CloudflareService {
             'path'               => 'wp-login.php',
             'bypass_ips'         => '',
         ];
-        $config = wp_parse_args($saved, $default_config);
+        $config = array_replace($default_config, is_array($saved) ? $saved : []);
         if (!empty($config['path'])) {
             $config['path'] = implode(', ', array_filter(array_map(function($p) {
                 return ltrim(trim($p), '/');
@@ -1148,9 +954,10 @@ class CloudflareService {
             return $config;
         }
 
+        $prefix = OwnedRulesetWriter::reference_prefix($zone_id);
+        $config['enabled'] = false;
         foreach ($res['result']['rules'] as $rule) {
-            $desc = $rule['description'] ?? '';
-            if ((strpos($desc, self::WEBCARE_RULE_TAG) !== false || strpos($desc, self::WEBCARE_LEGACY_RULE_TAG) !== false) && !empty($rule['enabled'])) {
+            if ($prefix !== null && ($rule['ref'] ?? '') === $prefix . 'rate_limit' && !empty($rule['enabled'])) {
                 $config['enabled'] = true;
                 if (!empty($rule['action'])) {
                     $config['action'] = $rule['action'];
@@ -1231,29 +1038,7 @@ class CloudflareService {
 
         $bypass_ips = isset($custom_config['bypass_ips']) ? trim((string) $custom_config['bypass_ips']) : '';
 
-        // Save current configuration for UI state persistence
-        update_option('webcareproscan_cloudflare_rate_limit_config', [
-            'enabled'            => $enable,
-            'requests'           => $requests,
-            'period'             => $period,
-            'mitigation_timeout' => $timeout,
-            'action'             => $action,
-            'path'               => $saved_path_string,
-            'bypass_ips'         => $bypass_ips,
-        ], false);
-
-        $existing_res = self::request("zones/{$zone_id}/rulesets/phases/http_ratelimit/entrypoint");
-        $preserved_rules = [];
-
-        if (!empty($existing_res['success']) && !empty($existing_res['result']['rules'])) {
-            foreach ($existing_res['result']['rules'] as $rule) {
-                $desc = $rule['description'] ?? '';
-                if (strpos($desc, self::WEBCARE_RULE_TAG) === false && strpos($desc, self::WEBCARE_LEGACY_RULE_TAG) === false) {
-                    $preserved_rules[] = $rule;
-                }
-            }
-        }
-
+        $desired = null;
         if ($enable) {
             // Build expression: supports single or multiple contains
             if (count($normalized_paths) === 1) {
@@ -1283,7 +1068,7 @@ class CloudflareService {
 
             $rule_summary = count($normalized_paths) > 1 ? 'Sensitive Endpoints' : $normalized_paths[0];
 
-            $preserved_rules[] = [
+            $desired = [
                 'action'            => $action,
                 'expression'        => $expression,
                 'description'       => self::WEBCARE_RULE_TAG . ' ' . $rule_summary . ' Rate Limiter (' . $requests . ' req / ' . $period . 's)',
@@ -1297,80 +1082,37 @@ class CloudflareService {
             ];
         }
 
-        $payload = ['rules' => $preserved_rules];
-        $res = self::request("zones/{$zone_id}/rulesets/phases/http_ratelimit/entrypoint", 'PUT', $payload);
-
-        // Auto-fallback for Cloudflare Free plan restrictions:
-        // Free tier requires mitigation_timeout to be 10 seconds. If an extended timeout was rejected, retry with 10s.
-        if (empty($res['success']) && $enable) {
-            $raw_err = $res['errors'][0]['message'] ?? '';
-            $err_code = $res['errors'][0]['code'] ?? 0;
-            $needs_timeout_fallback = ($timeout !== 10) && (
-                $err_code === 10072 ||
-                stripos($raw_err, 'mitigation timeout') !== false ||
-                stripos($raw_err, 'not entitled') !== false
-            );
-
-            if ($needs_timeout_fallback) {
+        $result = OwnedRulesetWriter::sync($zone_id, OwnedRulesetWriter::RATE_LIMIT, ['rate_limit' => $desired]);
+        if (!$result['success'] && $desired !== null && $timeout !== 10) {
+            $error = $result['errors'][0] ?? [];
+            $message = (string) ($error['message'] ?? '');
+            if ((int) ($error['code'] ?? 0) === 10072 || stripos($message, 'mitigation timeout') !== false) {
                 $timeout = 10;
-                foreach ($preserved_rules as &$p_rule) {
-                    if (isset($p_rule['description']) && (strpos($p_rule['description'], self::WEBCARE_RULE_TAG) !== false || strpos($p_rule['description'], self::WEBCARE_LEGACY_RULE_TAG) !== false)) {
-                        $p_rule['ratelimit']['mitigation_timeout'] = 10;
-                    }
-                }
-                unset($p_rule);
-
-                $retry_payload = ['rules' => $preserved_rules];
-                $res = self::request("zones/{$zone_id}/rulesets/phases/http_ratelimit/entrypoint", 'PUT', $retry_payload);
-
-                if (!empty($res['success'])) {
-                    update_option('webcareproscan_cloudflare_rate_limit_config', [
-                        'enabled'            => true,
-                        'requests'           => $requests,
-                        'period'             => $period,
-                        'mitigation_timeout' => 10,
-                        'action'             => $action,
-                        'path'               => $saved_path_string,
-                        'bypass_ips'         => $bypass_ips,
-                    ], false);
-
-                    return [
-                        'success' => true,
-                        'enabled' => true,
-                        'rate_limit_info' => self::get_rate_limiting_info($zone_id),
-                        'message' => sprintf(
-                            /* translators: %1$d: request limit, %2$d: period in seconds, %3$s: action name */
-                            __('Cloudflare Free Rate Limiter active (%1$d req / %2$ds, action: %3$s, penalty: 10s). Adjusted penalty to 10s per Cloudflare Free Plan requirements. For 12h/24h bans, enable Real-time WAF Auto-Ban Sync.', 'webcare-pro-security'),
-                            $requests,
-                            $period,
-                            strtoupper($action)
-                        ),
-                    ];
-                }
+                $desired['ratelimit']['mitigation_timeout'] = $timeout;
+                $result = OwnedRulesetWriter::sync($zone_id, OwnedRulesetWriter::RATE_LIMIT, ['rate_limit' => $desired]);
             }
         }
-
-        if (!empty($res['success'])) {
-            return [
-                'success' => true,
-                'enabled' => $enable,
-                'rate_limit_info' => self::get_rate_limiting_info($zone_id),
-                'message' => $enable
-                    ? sprintf(
-                        /* translators: %1$d: request limit, %2$d: period in seconds, %3$s: action name, %4$d: penalty timeout in seconds, %5$s: target path */
-                        __('Cloudflare Free Rate Limiter deployed (%1$d req / %2$ds, action: %3$s, penalty: %4$ds) for %5$s.', 'webcare-pro-security'),
-                        $requests,
-                        $period,
-                        strtoupper($action),
-                        $timeout,
-                        esc_html($saved_path_string)
-                    )
-                    : __('Cloudflare Edge Rate Limiter removed.', 'webcare-pro-security'),
-            ];
+        if (!$result['success']) {
+            return $result;
         }
 
-        $err = $res['errors'][0]['message'] ?? __('Failed to configure Rate Limiting rule.', 'webcare-pro-security');
-        return ['success' => false, 'message' => $err];
+        $config = [
+            'enabled' => $enable,
+            'requests' => $requests,
+            'period' => $period,
+            'mitigation_timeout' => $timeout,
+            'action' => $action,
+            'path' => $saved_path_string,
+            'bypass_ips' => $bypass_ips,
+        ];
+        update_option('webcareproscan_cloudflare_rate_limit_config', $config, false);
+        return [
+            'success' => true,
+            'enabled' => $enable,
+            'rate_limit_info' => $config,
+            'message' => $enable ? __('Cloudflare rate limiter verified.', 'webcare-pro-security')
+                : __('Cloudflare rate limiter removed.', 'webcare-pro-security'),
+        ];
     }
 
     /**

@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Firewall\CAF;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
+use WebCareProScanner\Cloudflare\OwnedRulesetWriter;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -143,7 +144,7 @@ class CloudflareSlotOptimizer {
     public function get_owned_compound_rules(array $rules, string $zone_id, ?array $managed_ids = null): array {
         $managed_ids ??= (array) get_option(self::OPTION_MANAGED_RULE_IDS, []);
         $visual_ids = (array) get_option(self::OPTION_VISUAL_MANAGED_RULE_IDS, []);
-        $prefix = $zone_id === '' ? null : $this->managed_ref_prefix($zone_id, false);
+        $prefix = $zone_id === '' ? null : OwnedRulesetWriter::reference_prefix($zone_id);
         $owned = [];
         foreach ($rules as $rule) {
             $id = (string) ($rule['id'] ?? '');
@@ -634,7 +635,7 @@ class CloudflareSlotOptimizer {
         }
 
         $existing_rules = $fetch['rules'];
-        $ref_prefix = $this->managed_ref_prefix($zone_id);
+        $ref_prefix = OwnedRulesetWriter::reference_prefix($zone_id, true);
         if ($ref_prefix === null) {
             return ['success' => false, 'message' => __('Unable to establish ownership for Cloudflare rule synchronization.', 'webcare-pro-security')];
         }
@@ -753,19 +754,6 @@ class CloudflareSlotOptimizer {
             'readback_verified' => true,
             'ruleset_version' => $applied['version'],
         ];
-    }
-
-    private function managed_ref_prefix(string $zone_id, bool $create = true): ?string {
-        $option = 'webcareproscan_cf_rule_owner';
-        $owner = get_option($option, '');
-        if ($owner === '' && $create) {
-            add_option($option, bin2hex(random_bytes(16)), '', false);
-            $owner = get_option($option, '');
-        }
-        if (!is_string($owner) || !preg_match('/^[a-f0-9]{32}$/D', $owner)) {
-            return null;
-        }
-        return 'webcareproscan_' . substr(hash_hmac('sha256', $zone_id, $owner), 0, 24) . '_';
     }
 
     private function record_unapplied_sync(string $status): void {

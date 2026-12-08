@@ -1,7 +1,10 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Firewall\CustomRules;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
+use WebCareProScanner\Cloudflare\OwnedRulesetWriter;
 use WebCareProScanner\Contracts\RequestContext;
 use WebCareProScanner\Firewall\WafFileLogger;
 use WebCareProScanner\System\SettingsManager;
@@ -1080,10 +1083,26 @@ class VisualRuleExpressionEngine {
             ];
         }
 
-        $settings    = SettingsManager::get_settings();
-        $zone_id     = (string) ($settings['cloudflare_zone_id'] ?? '');
-        $rule_id     = sanitize_text_field((string) ($rule_data['id'] ?? ('MOD-CUSTOM-' . strtoupper(wp_generate_password(6, false, false)))));
-        $title       = sanitize_text_field((string) ($rule_data['title'] ?? 'Custom Firewall Rule'));
+        $settings = SettingsManager::get_settings();
+        $zone_id = (string) ($settings['cloudflare_zone_id'] ?? '');
+        $rule_id = sanitize_text_field((string) ($rule_data['rule_id'] ?? $rule_data['id'] ?? ''));
+        if ($rule_id === '') {
+            return ['success' => false, 'message' => __('A saved rule ID is required for Cloudflare synchronization.', 'webcare-pro-security')];
+        }
+        $suffix = 'visual_' . substr(hash('sha256', $rule_id), 0, 24);
+        if (($rule_data['action'] ?? '') === 'unsync') {
+            $result = OwnedRulesetWriter::sync($zone_id, OwnedRulesetWriter::CUSTOM, [$suffix => null]);
+            return $result['success']
+                ? ['success' => true, 'message' => __('The visual rule is absent from Cloudflare Edge.', 'webcare-pro-security')]
+                : $result;
+        }
+        if (isset($rule_data['rule_id'])) {
+            $rule_data = ModularFirewallSynthesizer::get_verified_admin_custom_rule($rule_id);
+            if ($rule_data === null) {
+                return ['success' => false, 'message' => __('The saved firewall rule could not be verified.', 'webcare-pro-security')];
+            }
+        }
+        $title = sanitize_text_field((string) ($rule_data['title'] ?? 'Custom Firewall Rule'));
         $group_logic = strtoupper(trim((string) ($rule_data['group_logic'] ?? 'OR'))) === 'AND' ? 'AND' : 'OR';
         $groups      = self::sanitize_condition_groups($rule_data['conditions'] ?? []);
         $cf_conv     = !empty($groups)
@@ -1110,55 +1129,22 @@ class VisualRuleExpressionEngine {
             'monitor'       => 'log',
             'allow'         => 'skip',
         ];
-        $cf_action = $action_map[sanitize_key((string) ($rule_data['action_type'] ?? 'block'))] ?? 'block';
+        $cf_action = $action_map[sanitize_key((string) ($rule_data['action_type'] ?? $rule_data['action'] ?? 'block'))] ?? 'block';
 
-        $existing_res    = CloudflareService::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint");
-        $visual_rules    = [];
-        $other_rules     = [];
-        $webcare_rules   = [];
-        $tag_marker      = self::CF_VISUAL_TAG_PREFIX . $rule_id . ']';
-
-        if (!empty($existing_res['success']) && !empty($existing_res['result']['rules']) && is_array($existing_res['result']['rules'])) {
-            foreach ($existing_res['result']['rules'] as $r) {
-                $desc = (string) ($r['description'] ?? '');
-                if (strpos($desc, $tag_marker) !== false) {
-                    continue;
-                }
-                if (str_starts_with($desc, '[WebCare-WAF]') || strpos($desc, self::CF_VISUAL_TAG_PREFIX) !== false) {
-                    $visual_rules[] = $r;
-                } elseif (
-                    strpos($desc, '[WebCare Pro') !== false ||
-                    strpos($desc, '[WEBCARE-CAF:') !== false ||
-                    strpos($desc, 'webcareproscan_compound_') !== false
-                ) {
-                    $webcare_rules[] = $r;
-                } else {
-                    $other_rules[] = $r;
-                }
-            }
-        }
-
-        $new_cf_rule = [
-            'action'      => $cf_action,
-            'expression'  => $cf_conv['expression'],
-            'description' => '[WebCare-WAF] ' . $tag_marker . ' ' . $title,
-            'enabled'     => true,
-        ];
         if ($cf_action === 'skip') {
-            $new_cf_rule['action_parameters'] = ['ruleset' => 'current'];
-        }
-        $visual_rules[] = $new_cf_rule;
-        $preserved_rules = array_merge($visual_rules, $webcare_rules, $other_rules);
-
-        $put_res = CloudflareService::request("zones/{$zone_id}/rulesets/phases/http_request_firewall_custom/entrypoint", 'PUT', [
-            'rules' => $preserved_rules,
-        ]);
-
-        if (empty($put_res['success'])) {
             return [
                 'success' => false,
-                'message' => (string) ($put_res['message'] ?? __('Cloudflare Edge ruleset deployment failed.', 'webcare-pro-security')),
+                'message' => __('This allow rule stays local. Cloudflare?s current-ruleset skip could bypass other edge rules.', 'webcare-pro-security'),
             ];
+        }
+        $result = OwnedRulesetWriter::sync($zone_id, OwnedRulesetWriter::CUSTOM, [$suffix => [
+            'action' => $cf_action,
+            'expression' => $cf_conv['expression'],
+            'description' => '[WebCare-WAF] ' . self::CF_VISUAL_TAG_PREFIX . $rule_id . '] ' . $title,
+            'enabled' => true,
+        ]]);
+        if (!$result['success']) {
+            return $result;
         }
 
         return [
