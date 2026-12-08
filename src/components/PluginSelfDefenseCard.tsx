@@ -100,13 +100,14 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
           verified_count: res.verified_count || 0,
           has_issues: (res.missing_count > 0 || res.modified_count > 0 || !res.manifest_intact),
           checked_at: res.checked_at,
-          github_verified: true,
+          manifest_trust: res.manifest_trust,
+          manifest_intact: res.manifest_intact,
           github_version: res.github_version,
         }));
         setStatusMessage(
-          res.missing_count === 0 && res.modified_count === 0
-            ? `✓ 100% Verified against official GitHub release (${res.github_version}). All ${res.total_remote} files intact!`
-            : `⚠️ GitHub Zero-Trust Audit detected ${res.modified_count} modified and ${res.missing_count} missing files.`
+          res.manifest_intact && res.missing_count === 0 && res.modified_count === 0
+            ? `Release ${res.github_version} signature verified. All ${res.total_remote} tracked files match.`
+            : `Release signature verified. ${res.modified_count} modified files, ${res.missing_count} missing files. ${res.manifest_intact ? 'The local manifest matches.' : 'The local manifest differs.'}`
         );
       } else {
         setStatusMessage(res?.message || 'Failed to verify against GitHub.');
@@ -358,10 +359,12 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
           </div>
           <div>
             <div className="webcare-self-defense-banner-title-pristine">
-              All Plugin Files are 100% Authentic &amp; Unmodified
+              Tracked plugin files match the manifest
             </div>
             <div className="webcare-self-defense-banner-desc-pristine">
-              Every core module, REST controller, firewall engine, and asset matches the official release signature (v{audit?.plugin_version || '1.20.0'}). No files have been deleted by cPanel mod_security or altered by attackers.
+              {audit?.manifest_trust === 'verified'
+                ? 'The release signature was verified with a pinned public key.'
+                : 'Publisher signature verification is unavailable for this audit.'}
             </div>
           </div>
         </div>

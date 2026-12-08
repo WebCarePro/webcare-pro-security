@@ -1338,6 +1338,10 @@ One of the most frustrating WordPress infections is the "hidden redirect hack"�
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 The plugin compares packaged files against its bundled integrity manifest. Review missing or changed package members before opening a repair workflow.
 
+Publisher verification requires a signed release and a public key pinned independently in `wp-config.php` as a PEM entry in the `WEBCAREPROSCAN_RELEASE_PUBLIC_KEYS` array, keyed by signing key ID. GitHub verification and repair require a matching verified signature from the version tag. Local file comparisons report separately whether the publisher signature was verified.
+
+Release maintainers can supply an RSA or EC PEM private-key file outside the checkout using `WEBCAREPROSCAN_RELEASE_SIGNING_KEY_FILE` and its ID using `WEBCAREPROSCAN_RELEASE_SIGNING_KEY_ID` when running `npm run package`. Publish the generated `.sig.json` with the exact manifest bytes at the release tag. To rotate keys, distribute the new public key before signing with it. To revoke a key, remove its ID from the pinned array. Keep private keys outside the repository and all release artifacts.
+
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Cryptographic Baseline Manifest (`includes/System/plugin-manifest.json`):** Tracks exact SHA-256 cryptographic hashes for all tracked production plugin files compiled during packaging (`npm run package`), excluding development files and git caches.
 - **In-Memory Integrity Audit (`PluginSelfDefense.php`):** Computes real-time SHA-256 hashes of plugin files on disk and compares them against the embedded manifest. Detects modified files (`modified_files`), deleted components (`missing_files`), and untracked rogue files (`untracked_files`) dropped into the plugin tree.

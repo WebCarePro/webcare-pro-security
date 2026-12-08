@@ -7,6 +7,15 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const PLUGIN_SLUG = 'webcare-pro-security';
 const PACKAGE_DIR = path.join(DIST_DIR, PLUGIN_SLUG);
 const ZIP_FILE = path.join(ROOT_DIR, `${PLUGIN_SLUG}.zip`);
+const signingKeyPath = process.env.WEBCAREPROSCAN_RELEASE_SIGNING_KEY_FILE;
+const signingKeyId = process.env.WEBCAREPROSCAN_RELEASE_SIGNING_KEY_ID;
+const rootSignaturePath = path.join(ROOT_DIR, 'includes', 'System', 'plugin-manifest.json.sig.json');
+if (Boolean(signingKeyPath) !== Boolean(signingKeyId) || (signingKeyId && !/^[a-zA-Z0-9_-]{1,64}$/.test(signingKeyId))) {
+  throw new Error('Set both release signing variables and use a valid signing key ID.');
+}
+if (!signingKeyPath && fs.existsSync(rootSignaturePath)) {
+  throw new Error('The checkout contains a release signature. Sign this build or use a clean unsigned checkout.');
+}
 
 console.log('--- Packaging WebCare Pro Security & Firewall for WordPress.org ---');
 
@@ -130,7 +139,7 @@ function computeManifestFiles(baseDir, currentDir = '') {
       Object.assign(results, computeManifestFiles(baseDir, rel));
     } else {
       // Don't hash the manifest itself or zip archives
-      if (rel.replace(/\\/g, '/') === 'includes/System/plugin-manifest.json' || rel.endsWith('.zip')) {
+      if (/^includes\/System\/plugin-manifest\.json(?:\.sig\.json)?$/.test(rel.replace(/\\/g, '/')) || rel.endsWith('.zip')) {
         continue;
       }
       const fileBuffer = fs.readFileSync(full);
@@ -146,6 +155,7 @@ function computeManifestFiles(baseDir, currentDir = '') {
 }
 
 const manifestData = {
+  plugin: PLUGIN_SLUG,
   version: require(path.join(ROOT_DIR, 'package.json')).version || '1.20.0',
   generated_at: new Date().toISOString(),
   algorithm: 'sha256',
@@ -153,10 +163,25 @@ const manifestData = {
 };
 
 const manifestPath = path.join(PACKAGE_DIR, 'includes', 'System', 'plugin-manifest.json');
-fs.writeFileSync(manifestPath, JSON.stringify(manifestData, null, 2), 'utf8');
+const manifestBytes = Buffer.from(JSON.stringify(manifestData, null, 2), 'utf8');
+fs.writeFileSync(manifestPath, manifestBytes);
 // Also save into root source directory so it is present during development & docker copy
 const rootManifestPath = path.join(ROOT_DIR, 'includes', 'System', 'plugin-manifest.json');
-fs.writeFileSync(rootManifestPath, JSON.stringify(manifestData, null, 2), 'utf8');
+fs.writeFileSync(rootManifestPath, manifestBytes);
+
+if (signingKeyPath) {
+  const signingKey = crypto.createPrivateKey(fs.readFileSync(signingKeyPath));
+  if (!['rsa', 'ec'].includes(signingKey.asymmetricKeyType)) {
+    throw new Error('Release signing requires an RSA or EC private key.');
+  }
+  const signature = crypto.sign('sha256', manifestBytes, signingKey);
+  if (!crypto.verify('sha256', manifestBytes, crypto.createPublicKey(signingKey), signature)) {
+    throw new Error('Generated release signature could not be verified.');
+  }
+  const envelope = JSON.stringify({ key_id: signingKeyId, signature: signature.toString('base64') }, null, 2);
+  fs.writeFileSync(`${manifestPath}.sig.json`, envelope, 'utf8');
+  fs.writeFileSync(rootSignaturePath, envelope, 'utf8');
+}
 
 console.log(`✓ Generated official manifest with ${Object.keys(manifestData.files).length} tracked files.`);
 
