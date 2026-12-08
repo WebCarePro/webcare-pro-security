@@ -60,6 +60,16 @@ class FormSpamProtectionEngine {
      * Initialize form anti-spam hooks across all WordPress form providers.
      */
     public static function init(): void {
+        if (class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            $global_waf = \WebCareProScanner\System\SettingsManager::get_settings();
+            if (
+                (isset($global_waf['waf_enabled']) && !$global_waf['waf_enabled'])
+                || strtolower(trim((string) ($global_waf['waf_mode'] ?? 'enabled'))) === 'disabled'
+            ) {
+                return;
+            }
+        }
+
         $settings = self::get_settings();
         if (empty($settings['form_spam_protection_enabled'])) {
             return;

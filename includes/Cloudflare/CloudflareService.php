@@ -2097,6 +2097,50 @@ class CloudflareService {
             ],
             'origin_survival'   => $origin_survival,
             'origin_lock_audit' => self::get_origin_lock_audit(),
+            'origin_secret_transform_spec' => self::build_origin_secret_transform_rule_spec(),
+        ];
+    }
+
+    /**
+     * Build a ready-to-apply Cloudflare Request Header Transform Rule spec injecting X-Origin-Secret.
+     * Prevents free Cloudflare Workers or direct-to-origin attackers from spoofing CF-Connecting-IP.
+     *
+     * @param string $origin_secret Optional secret override; falls back to configured setting or placeholder.
+     * @return array<string, mixed>
+     */
+    public static function build_origin_secret_transform_rule_spec(string $origin_secret = ''): array {
+        $settings = SettingsManager::get_settings();
+        $configured = trim((string) ($settings['waf_cloudflare_origin_secret'] ?? ''));
+        $explicit   = trim($origin_secret);
+        $has_secret = $explicit !== '' || $configured !== '';
+        $value_for_spec = $explicit !== ''
+            ? $explicit
+            : ($configured !== '' ? '<YOUR-CONFIGURED-ORIGIN-SECRET>' : '<GENERATE-AND-PASTE-ORIGIN-SECRET>');
+
+        return [
+            'phase'                 => 'http_request_late_transform',
+            'header_name'           => 'X-Origin-Secret',
+            'has_configured_secret' => $has_secret,
+            'ruleset_rule'          => [
+                'action'            => 'rewrite',
+                'description'       => self::WEBCARE_RULE_TAG . ' Inject Origin Secret Header',
+                'enabled'           => true,
+                'expression'        => 'true',
+                'action_parameters' => [
+                    'headers' => [
+                        'X-Origin-Secret' => [
+                            'operation' => 'set',
+                            'value'     => $value_for_spec,
+                        ],
+                    ],
+                ],
+            ],
+            'dashboard_steps' => [
+                __('Open Cloudflare Dashboard -> Rules -> Transform Rules -> Modify Request Header -> Create rule.', 'webcare-pro-security'),
+                __('Match all incoming requests (expression: true).', 'webcare-pro-security'),
+                __('Choose Set static header: Header name = X-Origin-Secret, Value = your WebCare Pro Origin Secret.', 'webcare-pro-security'),
+                __('Save the same secret in WebCare Pro Firewall -> Cloudflare Origin Secret (waf_cloudflare_origin_secret) and recompile the Preload Micro-WAF.', 'webcare-pro-security'),
+            ],
         ];
     }
 }

@@ -985,14 +985,15 @@ class FileIntegrityMonitor {
             return $cached;
         }
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-            return null;
-        }
-
-        $response = wp_remote_get($url, [
-            'timeout'   => 12,
-            'sslverify' => true,
-        ]);
+        $response = \WebCareProScanner\Core\PrivacyGate::http_request(
+            $url,
+            [
+                'method'    => 'GET',
+                'timeout'   => 12,
+                'sslverify' => true,
+            ],
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+        );
 
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
             return null;
@@ -1281,7 +1282,11 @@ class FileIntegrityMonitor {
                     if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($test_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
                         $is_wporg = false;
                     } else {
-                        $res = wp_remote_head($test_url, ['timeout' => 3]);
+                        $res = \WebCareProScanner\Core\PrivacyGate::http_request(
+                            $test_url,
+                            ['method' => 'HEAD', 'timeout' => 3],
+                            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+                        );
                         if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
                             $is_wporg = true;
                             set_transient("webcareproscan_is_wporg_plugin_{$slug}", 'yes', 7 * DAY_IN_SECONDS);
@@ -1366,7 +1371,11 @@ class FileIntegrityMonitor {
                             $is_wporg = false;
                             $reason = 'Custom or Third-Party Theme';
                         } else {
-                            $res = wp_remote_head($test_url, ['timeout' => 3]);
+                            $res = \WebCareProScanner\Core\PrivacyGate::http_request(
+                                $test_url,
+                                ['method' => 'HEAD', 'timeout' => 3],
+                                \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+                            );
                             if (!is_wp_error($res) && wp_remote_retrieve_response_code($res) === 200) {
                                 $is_wporg = true;
                                 set_transient("webcareproscan_is_wporg_theme_{$theme_slug}", 'yes', 7 * DAY_IN_SECONDS);

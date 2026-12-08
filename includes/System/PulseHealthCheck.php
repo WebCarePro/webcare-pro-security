@@ -38,16 +38,17 @@ class PulseHealthCheck {
                 continue;
             }
             $start = microtime(true);
-            $res = wp_remote_get($ep['url'], [
+            $res = \WebCareProScanner\Core\PrivacyGate::http_request((string) $ep['url'], [
+                'method'      => 'GET',
                 'timeout'     => 6,
-                'redirection' => 3,
+                'redirection' => 0,
                 // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
                 'sslverify'   => apply_filters('https_local_ssl_verify', false),
                 'headers'     => [
                     'X-WebCare-Pulse-Check' => '1',
-                    'User-Agent'        => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WEBCARE-PulseCheck/2.3.0 (+https://webcarepro.com)',
+                    'User-Agent'            => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WEBCARE-PulseCheck/2.3.0 (+https://webcarepro.com)',
                 ],
-            ]);
+            ], null, true);
             $duration = round(microtime(true) - $start, 3);
             $total_duration += $duration;
 

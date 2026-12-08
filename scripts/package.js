@@ -62,6 +62,7 @@ function copyDirRecursive(src, dest) {
     const forbiddenNames = [
       'tests',
       'node_modules',
+      'vendor',
       'scratch',
       '.agents',
       '.gemini',
@@ -70,7 +71,12 @@ function copyDirRecursive(src, dest) {
       'phpunit.xml',
       'webcare_v325_production_signoff_plan.md',
     ];
-    if (forbiddenNames.includes(entry.name) || entry.name.endsWith('.map')) {
+    if (
+      forbiddenNames.includes(entry.name)
+      || entry.name.endsWith('.map')
+      || /\.(?:pem|key)$/i.test(entry.name)
+      || /test\.md$/i.test(entry.name)
+    ) {
       continue;
     }
     // WordPress.org Directory Assets Rule:
@@ -225,6 +231,9 @@ function scanForForbiddenFunctions(dir) {
       if (/\bstr_rot13\s*\(/i.test(executableCode)) {
         throw new Error(`Forbidden function str_rot13() found in: ${full}`);
       }
+      if (/\bwp_remote_(?:get|post|head|request)\s*\(/i.test(executableCode)) {
+        throw new Error(`Forbidden raw wp_remote_*() call found (use wp_safe_remote_* or PrivacyGate): ${full}`);
+      }
     }
   }
 }
@@ -308,6 +317,11 @@ const forbiddenPatterns = [
   /\/tests\//i,
   /\/src\//i,
   /\.map$/i,
+  /\.pem$/i,
+  /\.key$/i,
+  /test\.md$/i,
+  /\/vendor\/phpunit\//i,
+  /\/vendor\/nikic\//i,
   /phpunit\.xml/i,
   /compose\.yaml/i,
   /AGENTS\.md/i,

@@ -291,12 +291,13 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
         if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback((string) $checkout_url)) {
             return ['status' => 'skipped_external_host'];
         }
-        $resp = wp_remote_get($checkout_url, [
+        $resp = \WebCareProScanner\Core\PrivacyGate::http_request((string) $checkout_url, [
+            'method'      => 'GET',
             'timeout'     => 10,
-            'redirection' => 2,
+            'redirection' => 0,
             'user-agent'  => 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari/604.1',
             'headers'     => ['Referer' => home_url('/')],
-        ]);
+        ], null, true);
         if (is_wp_error($resp)) {
             return ['status' => 'skipped', 'reason' => $resp->get_error_message()];
         }

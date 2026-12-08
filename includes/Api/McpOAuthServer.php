@@ -28,7 +28,7 @@ if (!defined('ABSPATH')) {
 final class McpOAuthServer {
 
     public const string OPTION_CLIENTS       = 'webcareproscan_mcp_oauth_clients';
-    private const string OPTION_PENDING_CLIENTS = 'webcareproscan_mcp_oauth_pending_clients';
+    private const string FAST_STORE_PENDING_NS = 'mcp_oauth_dcr_pending';
     private const int PENDING_CLIENT_TTL = 3600;
     public const string OPTION_BUILTIN       = 'webcareproscan_mcp_oauth_builtin_client';
     public const string OPTION_TOKENS        = 'webcareproscan_mcp_oauth_tokens';
@@ -38,6 +38,8 @@ final class McpOAuthServer {
     private const int REFRESH_TOKEN_TTL_SECONDS = 2592000; // 30 days
     private const int AUTH_CODE_TTL_SECONDS     = 300;
     private const int MAX_DCR_CLIENTS           = 50;
+    private const int MAX_DCR_PER_IP_HOUR       = 10;
+    private const int MAX_DCR_PER_SUBNET_HOUR   = 25;
     private const int MAX_ACTIVE_TOKENS         = 100;
 
     private static bool $hooks_registered = false;
@@ -184,9 +186,13 @@ final class McpOAuthServer {
         if (str_starts_with($route, '/webcare-pro-security/v1/mcp/oauth/')) {
             $result->header('Cache-Control', 'no-store');
             $result->header('Pragma', 'no-cache');
-            $result->header('Access-Control-Allow-Origin', '*');
-            $result->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-            $result->header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+            $result->header('Vary', 'Origin');
+            $allowed_origin = self::resolve_allowed_cors_origin($request);
+            if ($allowed_origin !== '') {
+                $result->header('Access-Control-Allow-Origin', $allowed_origin);
+                $result->header('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
+                $result->header('Access-Control-Allow-Headers', 'Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+            }
             return $result;
         }
 
@@ -275,6 +281,156 @@ final class McpOAuthServer {
     }
 
     /**
+     * Check whether Dynamic Client Registration is currently open via permanent toggle or active pairing window.
+     */
+    public static function is_dcr_registration_open(): bool {
+        if (!SettingsManager::get('mcp_enabled', false)) {
+            return false;
+        }
+        if ((bool) SettingsManager::get('mcp_dcr_enabled', true)) {
+            return true;
+        }
+        $pairing_until = (int) SettingsManager::get('mcp_dcr_pairing_until', 0);
+        return $pairing_until > time();
+    }
+
+    /**
+     * Open a temporary Dynamic Client Registration pairing window (default: 15 minutes).
+     */
+    public static function open_dcr_pairing_window(int $duration_seconds = 900): int {
+        $clamped = max(60, min(3600, $duration_seconds));
+        $until   = time() + $clamped;
+        SettingsManager::update_setting('mcp_dcr_pairing_until', $until);
+        return $until;
+    }
+
+    /**
+     * Resolve an explicitly allowed CORS origin for MCP OAuth discovery/endpoints (never emits '*').
+     */
+    public static function resolve_allowed_cors_origin(?\WP_REST_Request $request = null): string {
+        $raw_origin = '';
+        if ($request !== null) {
+            $raw_origin = trim((string) $request->get_header('Origin'));
+        }
+        if ($raw_origin === '' && isset($_SERVER['HTTP_ORIGIN']) && is_string($_SERVER['HTTP_ORIGIN'])) {
+            $raw_origin = trim(sanitize_text_field(wp_unslash($_SERVER['HTTP_ORIGIN'])));
+        }
+        if ($raw_origin === '' || strlen($raw_origin) > 512 || preg_match('/[\x00-\x20\x7F]/', $raw_origin) === 1) {
+            return '';
+        }
+
+        $parsed = wp_parse_url($raw_origin);
+        if (!is_array($parsed)) {
+            return '';
+        }
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
+        $host   = strtolower((string) ($parsed['host'] ?? ''));
+        $port   = isset($parsed['port']) ? (int) $parsed['port'] : 0;
+        if (
+            !in_array($scheme, ['http', 'https'], true)
+            || $host === ''
+            || !empty($parsed['path'])
+            || !empty($parsed['query'])
+            || !empty($parsed['fragment'])
+            || !empty($parsed['user'])
+            || !empty($parsed['pass'])
+        ) {
+            return '';
+        }
+        $canonical = $scheme . '://' . $host . ($port > 0 ? ':' . $port : '');
+
+        // 1. Exact same-site origin
+        $site_parsed = wp_parse_url((string) home_url('/'));
+        if (is_array($site_parsed)) {
+            $site_scheme = strtolower((string) ($site_parsed['scheme'] ?? ''));
+            $site_host   = strtolower((string) ($site_parsed['host'] ?? ''));
+            $site_port   = isset($site_parsed['port']) ? (int) $site_parsed['port'] : 0;
+            if ($site_scheme !== '' && $site_host !== '') {
+                $site_origin = $site_scheme . '://' . $site_host . ($site_port > 0 ? ':' . $site_port : '');
+                if (hash_equals($site_origin, $canonical)) {
+                    return $canonical;
+                }
+            }
+        }
+
+        // 2. Localhost / loopback development connectors
+        if (in_array($host, ['localhost', '127.0.0.1', '::1', '[::1]'], true)) {
+            return $canonical;
+        }
+
+        // 3. Trusted HTTPS AI connector web origins
+        if ($scheme === 'https') {
+            // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Trusted OAuth 2.1 browser CORS hostname allowlist, not an offloaded asset.
+            $trusted_cors_hosts = apply_filters('webcareproscan_mcp_oauth_allowed_cors_hosts', [
+                'oauth-redirect.googleusercontent.com',
+                'gemini.google.com',
+                'aistudio.google.com',
+                'claude.ai',
+                'chatgpt.com',
+                'platform.openai.com',
+                'vscode.dev',
+                'insiders.vscode.dev',
+            ]);
+            // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
+            if (is_array($trusted_cors_hosts) && in_array($host, $trusted_cors_hosts, true)) {
+                return $canonical;
+            }
+        }
+
+        // 4. Exact origins belonging to already-approved DCR client redirect URIs
+        $approved = get_option(self::OPTION_CLIENTS, []);
+        if (is_array($approved)) {
+            foreach ($approved as $client) {
+                if (!is_array($client) || empty($client['redirect_uris']) || !is_array($client['redirect_uris'])) {
+                    continue;
+                }
+                foreach ($client['redirect_uris'] as $redir_uri) {
+                    if (!is_string($redir_uri) || $redir_uri === '') {
+                        continue;
+                    }
+                    $rp = wp_parse_url($redir_uri);
+                    if (!is_array($rp)) {
+                        continue;
+                    }
+                    $r_scheme = strtolower((string) ($rp['scheme'] ?? ''));
+                    $r_host   = strtolower((string) ($rp['host'] ?? ''));
+                    $r_port   = isset($rp['port']) ? (int) $rp['port'] : 0;
+                    if ($r_scheme !== '' && $r_host !== '') {
+                        $r_origin = $r_scheme . '://' . $r_host . ($r_port > 0 ? ':' . $r_port : '');
+                        if (hash_equals($r_origin, $canonical)) {
+                            return $canonical;
+                        }
+                    }
+                }
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Normalize an IPv4 or IPv6 address to its rate-limiting subnet (/24 IPv4, /48 IPv6).
+     */
+    private static function resolve_client_subnet(string $ip): string {
+        $ip = trim($ip);
+        $bin = @inet_pton($ip);
+        if ($bin === false) {
+            return $ip;
+        }
+        if (strlen($bin) === 4) {
+            $bin[3] = "\0";
+            $net    = @inet_ntop($bin);
+            return is_string($net) ? $net . '/24' : $ip;
+        }
+        if (strlen($bin) === 16) {
+            $masked = substr($bin, 0, 6) . str_repeat("\0", 10);
+            $net    = @inet_ntop($masked);
+            return is_string($net) ? $net . '/48' : $ip;
+        }
+        return $ip;
+    }
+
+    /**
      * Handle RFC 7591 Dynamic Client Registration (POST /mcp/oauth/register).
      */
     public static function handle_dcr_register(\WP_REST_Request $request): \WP_REST_Response {
@@ -282,12 +438,28 @@ final class McpOAuthServer {
             return new \WP_REST_Response(['error' => 'server_disabled', 'error_description' => 'MCP Server is disabled.'], 403);
         }
 
+        if (!self::is_dcr_registration_open()) {
+            return new \WP_REST_Response([
+                'error'             => 'registration_disabled',
+                'error_description' => __('Dynamic Client Registration is locked. Open a temporary pairing window in WebCare Pro MCP settings to register a new client.', 'webcare-pro-security'),
+            ], 403);
+        }
+
         $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : '127.0.0.1';
         $rl_state  = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_dcr_rl', hash('sha256', $client_ip), HOUR_IN_SECONDS);
-        if ($rl_state['count'] > 20) {
+        if ($rl_state['count'] > self::MAX_DCR_PER_IP_HOUR) {
             return new \WP_REST_Response([
                 'error'             => 'too_many_requests',
                 'error_description' => __('Too many client registrations from this IP. Please retry later.', 'webcare-pro-security'),
+            ], 429);
+        }
+
+        $subnet       = self::resolve_client_subnet($client_ip);
+        $subnet_state = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_oauth_dcr_subnet_rl', hash('sha256', $subnet), HOUR_IN_SECONDS);
+        if ($subnet_state['count'] > self::MAX_DCR_PER_SUBNET_HOUR) {
+            return new \WP_REST_Response([
+                'error'             => 'too_many_requests',
+                'error_description' => __('Too many client registrations from this network subnet. Please retry later.', 'webcare-pro-security'),
             ], 429);
         }
 
@@ -335,19 +507,23 @@ final class McpOAuthServer {
         $secret_digest     = $issued_secret !== '' ? self::hash_secret($issued_secret) : '';
         $now               = time();
 
-        $stored = self::with_state_lock(static function () use ($client_id, $client_name, $validated_uris, $auth_method, $secret_digest, $now): bool {
-            $clients = self::get_pending_clients();
-            $clients[$client_id] = [
-                'client_id'                  => $client_id,
-                'client_name'                => $client_name,
-                'redirect_uris'              => $validated_uris,
-                'token_endpoint_auth_method' => $auth_method,
-                'secret_digest'              => $secret_digest,
-                'created_at'                 => $now,
-                'type'                       => 'dcr',
-            ];
-            return update_option(self::OPTION_PENDING_CLIENTS, array_slice($clients, -self::MAX_DCR_CLIENTS, null, true), false);
-        });
+        // Store pending unapproved client individually in zero-SQL FastLocalStore so attackers cannot
+        // evict an administrator's pending client_id or churn wp_options before consent approval.
+        $client_record = [
+            'client_id'                  => $client_id,
+            'client_name'                => $client_name,
+            'redirect_uris'              => $validated_uris,
+            'token_endpoint_auth_method' => $auth_method,
+            'secret_digest'              => $secret_digest,
+            'created_at'                 => $now,
+            'type'                       => 'dcr',
+        ];
+        $stored = \WebCareProScanner\Firewall\Core\FastLocalStore::set(
+            self::FAST_STORE_PENDING_NS,
+            $client_id,
+            $client_record,
+            self::PENDING_CLIENT_TTL
+        );
         if ($stored !== true) {
             return self::oauth_error_response('temporarily_unavailable', 'Client registration is temporarily unavailable.', 503);
         }
@@ -1007,14 +1183,27 @@ final class McpOAuthServer {
             return $clients[$client_id];
         }
 
-        $pending = self::get_pending_clients();
-        return $pending[$client_id] ?? null;
+        return self::get_pending_client($client_id);
     }
 
-    private static function get_pending_clients(): array {
-        $pending = (array) get_option(self::OPTION_PENDING_CLIENTS, []);
-        $cutoff = time() - self::PENDING_CLIENT_TTL;
-        return array_filter($pending, static fn (mixed $client): bool => is_array($client) && (int) ($client['created_at'] ?? 0) > $cutoff);
+    /**
+     * Retrieve a single non-expired pending DCR client from zero-SQL FastLocalStore.
+     *
+     * @return array<string, mixed>|null
+     */
+    private static function get_pending_client(string $client_id): ?array {
+        if ($client_id === '') {
+            return null;
+        }
+        $record = \WebCareProScanner\Firewall\Core\FastLocalStore::get(self::FAST_STORE_PENDING_NS, $client_id, null);
+        if (!is_array($record)) {
+            return null;
+        }
+        if ((int) ($record['created_at'] ?? 0) <= (time() - self::PENDING_CLIENT_TTL)) {
+            \WebCareProScanner\Firewall\Core\FastLocalStore::delete(self::FAST_STORE_PENDING_NS, $client_id);
+            return null;
+        }
+        return $record;
     }
 
     private static function approve_client(string $client_id): bool {
@@ -1023,16 +1212,15 @@ final class McpOAuthServer {
             if (isset($approved[$client_id])) {
                 return true;
             }
-            $pending = self::get_pending_clients();
-            if (!isset($pending[$client_id]) || count($approved) >= self::MAX_DCR_CLIENTS) {
+            $pending = self::get_pending_client($client_id);
+            if ($pending === null || count($approved) >= self::MAX_DCR_CLIENTS) {
                 return false;
             }
-            $approved[$client_id] = $pending[$client_id];
+            $approved[$client_id] = $pending;
             if (!update_option(self::OPTION_CLIENTS, $approved, false)) {
                 return false;
             }
-            unset($pending[$client_id]);
-            update_option(self::OPTION_PENDING_CLIENTS, $pending, false);
+            \WebCareProScanner\Firewall\Core\FastLocalStore::delete(self::FAST_STORE_PENDING_NS, $client_id);
             return true;
         }) === true;
     }
@@ -1054,7 +1242,7 @@ final class McpOAuthServer {
                 return null;
             }
             // Reload after locking in case this request was already holding an option cache entry.
-            foreach ([self::OPTION_CLIENTS, self::OPTION_PENDING_CLIENTS, self::OPTION_TOKENS] as $option) {
+            foreach ([self::OPTION_CLIENTS, self::OPTION_TOKENS] as $option) {
                 wp_cache_delete($option, 'options');
             }
             wp_cache_delete('notoptions', 'options');
@@ -1371,9 +1559,13 @@ final class McpOAuthServer {
             status_header($status);
             header('Content-Type: application/json; charset=utf-8');
             header('Cache-Control: no-store');
-            header('Access-Control-Allow-Origin: *');
-            header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
-            header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+            header('Vary: Origin');
+            $allowed_origin = self::resolve_allowed_cors_origin(null);
+            if ($allowed_origin !== '') {
+                header('Access-Control-Allow-Origin: ' . $allowed_origin);
+                header('Access-Control-Allow-Methods: GET, POST, OPTIONS');
+                header('Access-Control-Allow-Headers: Authorization, Content-Type, Accept, MCP-Protocol-Version, Mcp-Session-Id');
+            }
         }
         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON response payload encoded via wp_json_encode
         echo wp_json_encode($payload, JSON_UNESCAPED_SLASHES);

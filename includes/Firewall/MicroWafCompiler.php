@@ -29,7 +29,8 @@ class MicroWafCompiler {
 
     const COMPILED_DIR_REL = 'webcare-waf';
     const COMPILED_FILE_NAME = 'micro-waf-compiled.php';
-    const FAIL2BAN_LOG_REL = 'webcare-waf/waf-logs/fail2ban.log';
+    const FAIL2BAN_LOG_REL = 'waf-logs/fail2ban.log';
+    const FAIL2BAN_LOG_MAX_BYTES = 10485760;
     const OPTION_STATUS = 'webcareproscan_micro_waf_status';
     const CAF_COMPILED_FILE_NAME = 'webcare-caf-compiled-rules.php';
     const CAF_COMPILED_SIG_FILE_NAME = 'webcare-caf-compiled-rules.sig.php';
@@ -138,8 +139,7 @@ class MicroWafCompiler {
      * @return string
      */
     public static function get_fail2ban_log_path(): string {
-        $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
-        return wp_normalize_path(trailingslashit($content_dir) . self::FAIL2BAN_LOG_REL);
+        return wp_normalize_path(trailingslashit(self::get_compiled_dir()) . self::FAIL2BAN_LOG_REL);
     }
 
     /**
@@ -529,6 +529,29 @@ class MicroWafCompiler {
 
         $compiled_file = self::get_compiled_file_path();
         $fail2ban_log = self::get_fail2ban_log_path();
+        $fail2ban_dir = dirname($fail2ban_log);
+        if (!file_exists($fail2ban_dir)) {
+            wp_mkdir_p($fail2ban_dir);
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($fail2ban_dir, 0750);
+        self::align_web_ownership($fail2ban_dir);
+        $f2b_index = trailingslashit($fail2ban_dir) . 'index.php';
+        if (!file_exists($f2b_index)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            @file_put_contents($f2b_index, "<?php\n// Silence is golden.\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($f2b_index, 0644);
+            self::align_web_ownership($f2b_index);
+        }
+        $f2b_ht = trailingslashit($fail2ban_dir) . '.htaccess';
+        if (!file_exists($f2b_ht)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+            @file_put_contents($f2b_ht, "# WebCare Pro - Restrict Direct HTTP Access\nOrder Deny,Allow\nDeny from all\n<IfModule mod_authz_core.c>\nRequire all denied\n</IfModule>\n");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($f2b_ht, 0644);
+            self::align_web_ownership($f2b_ht);
+        }
 
         // 1. Gather active IP blocklists (exclude temporary operational bans so runtime CommerceSessionGuard & temp-allow work accurately)
         $blocked_ips = [];
@@ -811,6 +834,29 @@ class MicroWafCompiler {
         $out .= "    return;\n";
         $out .= "}\n\n";
 
+        // Bounded 2-file ring logger (10 MB ceiling per file) to prevent L7 flood disk exhaustion
+        $out .= "if (!function_exists('webcare_micro_waf_append_log')) {\n";
+        $out .= "    function webcare_micro_waf_append_log(string \$fail2ban_log, string \$log_entry): void {\n";
+        $out .= "        if (\$fail2ban_log === '') {\n";
+        $out .= "            return;\n";
+        $out .= "        }\n";
+        $out .= "        \$log_dir = dirname(\$fail2ban_log);\n";
+        $out .= "        if (!@is_dir(\$log_dir)) {\n";
+        $out .= "            @mkdir(\$log_dir, 0750, true);\n";
+        $out .= "        }\n";
+        $out .= "        clearstatcache(true, \$fail2ban_log);\n";
+        $out .= "        if (@file_exists(\$fail2ban_log) && (int) @filesize(\$fail2ban_log) >= " . self::FAIL2BAN_LOG_MAX_BYTES . ") {\n";
+        $out .= "            \$rotated = \$fail2ban_log . '.1';\n";
+        $out .= "            if (!@rename(\$fail2ban_log, \$rotated)) {\n";
+        $out .= "                @unlink(\$rotated);\n";
+        $out .= "                @rename(\$fail2ban_log, \$rotated);\n";
+        $out .= "            }\n";
+        $out .= "        }\n";
+        $out .= "        @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n";
+        $out .= "        @chmod(\$fail2ban_log, 0600);\n";
+        $out .= "    }\n";
+        $out .= "}\n\n";
+
         // Responder function (MUST be declared before the IIFE executes; conditional function declarations in PHP are not compile-time hoisted)
         $out .= "if (!function_exists('webcare_micro_waf_block')) {\n";
         $out .= "    function webcare_micro_waf_block(string \$ip, string \$rule_id, string \$desc, string \$fail2ban_log): void {\n";
@@ -819,7 +865,7 @@ class MicroWafCompiler {
         $out .= "    \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
         $out .= "    \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr(\$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
         $out .= "    \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [BLOCKED] IP: %s | Rule: %s | URI: %s | Method: %s\\n\", \$timestamp, \$ip, \$rule_id, \$uri, \$method);\n";
-        $out .= "    @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n\n";
+        $out .= "    webcare_micro_waf_append_log(\$fail2ban_log, \$log_entry);\n\n";
 
         $out .= "    \$is_wc_ajax = !empty(\$_GET['wc-ajax']) || str_contains(\$uri, 'wc-ajax=');\n";
         $out .= "    \$is_json_or_ajax = \$is_wc_ajax || str_contains(\$uri, '/wp-json/') || str_contains(\$uri, 'admin-ajax.php') || str_contains((string) (\$_SERVER['HTTP_ACCEPT'] ?? ''), 'application/json');\n";
@@ -898,7 +944,7 @@ class MicroWafCompiler {
         $out .= "                        @chmod(\$ht_path, 0644);\n";
         $out .= "                        @file_put_contents(\$ht_path, \$clean_data, LOCK_EX);\n";
         $out .= "                        \$log_entry = sprintf(\"[%s] [WEBCARE-MICRO-WAF] [AUTO-HEAL] Global .htaccess redirect hijack auto-restored from emergency vault! Tampered mtime: %d\\n\", gmdate('Y-m-d H:i:s'), \$cur_mtime);\n";
-        $out .= "                        @file_put_contents(\$fail2ban_log, \$log_entry, FILE_APPEND | LOCK_EX);\n";
+        $out .= "                        webcare_micro_waf_append_log(\$fail2ban_log, \$log_entry);\n";
         $out .= "                    }\n";
         $out .= "                }\n";
         $out .= "            }\n";
@@ -977,7 +1023,9 @@ class MicroWafCompiler {
         $out .= "        if (\$cf_trust_mode === 'enabled') {\n";
         $out .= "            \$pre_cf_trusted = true;\n";
         $out .= "        } elseif (\$cf_trust_mode === 'auto_detected') {\n";
-        $out .= "            \$pre_cf_trusted = !empty(\$_SERVER['HTTP_CF_RAY']) || !empty(\$_SERVER['HTTP_CF_CONNECTING_IP']);\n";
+        $out .= "            \$pre_has_cf_hdr = !empty(\$_SERVER['HTTP_CF_RAY']) || !empty(\$_SERVER['HTTP_CF_CONNECTING_IP']);\n";
+        $out .= "            \$pre_has_mtls = isset(\$_SERVER['SSL_CLIENT_VERIFY']) && is_string(\$_SERVER['SSL_CLIENT_VERIFY']) && strtoupper(trim(\$_SERVER['SSL_CLIENT_VERIFY'])) === 'SUCCESS';\n";
+        $out .= "            \$pre_cf_trusted = \$pre_has_cf_hdr && (\$cf_secret_hmac !== '' || \$pre_has_mtls);\n";
         $out .= "        }\n";
         $out .= "        if (\$pre_cf_trusted && \$cf_secret_hmac !== '') {\n";
         $out .= "            \$pre_in_secret = '';\n";
@@ -1326,7 +1374,17 @@ class MicroWafCompiler {
         $out .= "                if (\$op === 'not_contains') return \$wl === '' || strpos(\$sl, \$wl) === false;\n";
         $out .= "                if (\$op === 'starts_with') return \$wl !== '' && strpos(\$sl, \$wl) === 0;\n";
         $out .= "                if (\$op === 'ends_with') return \$wl !== '' && substr(\$sl, -strlen(\$wl)) === \$wl;\n";
-        $out .= "                if (\$op === 'matches_regex') return \$w !== '' && @preg_match('~' . str_replace('~', '\\\\~', \$w) . '~i', \$s) === 1;\n";
+        $out .= '                if ($op === \'matches_regex\') {' . "\n";
+        $out .= '                    if ($w === \'\' || strlen($w) > 256 || preg_match(\'/[\\x00-\\x08\\x0B\\x0C\\x0E-\\x1F\\x7F]/\', $w) === 1) { return false; }' . "\n";
+        $out .= '                    if (preg_match(\'/(\\\\\\\\+)$/\', $w, $_rm) === 1 && (strlen($_rm[1]) % 2) === 1) { return false; }' . "\n";
+        $out .= '                    if (preg_match(\'/(?<!\\\\\\\\)(?:\\\\\\\\\\\\\\\\)*\\\\\\\\(?:[1-9]|g\\{|k[<{`\\x27])/\', $w) === 1 || preg_match(\'/\\(\\?(?:R|0|[+-]?\\d+|&[A-Za-z_][A-Za-z0-9_]*)\\)/\', $w) === 1) { return false; }' . "\n";
+        $out .= '                    if (preg_match(\'/\\((?:[^()]|\\([^()]*\\))*[*+|](?:[^()]|\\([^()]*\\))*\\)\\s*[*+?{]/\', $w) === 1) { return false; }' . "\n";
+        $out .= '                    $_rx = \'~\' . (string) preg_replace(\'/(?<!\\\\\\\\)((?:\\\\\\\\\\\\\\\\)*)~/\', \'$1\\\\~\', $w) . \'~i\';' . "\n";
+        $out .= '                    $_subj = strlen($s) > 16384 ? substr($s, 0, 16384) : $s;' . "\n";
+        $out .= '                    $_prev_bt = ini_get(\'pcre.backtrack_limit\');' . "\n";
+        $out .= '                    @ini_set(\'pcre.backtrack_limit\', \'10000\');' . "\n";
+        $out .= '                    try { return @preg_match($_rx, $_subj) === 1; } finally { if ($_prev_bt !== false) { @ini_set(\'pcre.backtrack_limit\', (string) $_prev_bt); } }' . "\n";
+        $out .= '                }' . "\n";
         $out .= "                if (\$op === 'in' || \$op === 'not_in') {\n";
         $out .= "                    \$arr = array_map('strtolower', array_filter(preg_split('/[\\s,{}]+/', \$w, -1, PREG_SPLIT_NO_EMPTY) ?: []));\n";
         $out .= "                    \$in  = in_array(\$sl, \$arr, true);\n";

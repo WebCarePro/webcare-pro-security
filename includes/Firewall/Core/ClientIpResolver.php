@@ -291,7 +291,9 @@ class ClientIpResolver {
         if ($cf_trust_mode === 'enabled') {
             $cf_trusted = true;
         } elseif ($cf_trust_mode === 'auto_detected') {
-            $cf_trusted = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
+            $has_cf_hdr = !empty($_SERVER['HTTP_CF_RAY']) || !empty($_SERVER['HTTP_CF_CONNECTING_IP']);
+            // Prevent Cloudflare Worker origin-IP spoofing in auto_detected mode unless origin proof (HMAC secret or Origin Pull mTLS) is active.
+            $cf_trusted = $has_cf_hdr && ($cf_origin_secret !== '' || self::has_verified_origin_mtls());
         }
 
         $origin_secret_failed = false;
@@ -390,6 +392,16 @@ class ClientIpResolver {
     }
 
     /**
+     * Check whether the web server verified a Cloudflare Authenticated Origin Pull mTLS client certificate.
+     */
+    private static function has_verified_origin_mtls(): bool {
+        if (!isset($_SERVER['SSL_CLIENT_VERIFY']) || !is_string($_SERVER['SSL_CLIENT_VERIFY'])) {
+            return false;
+        }
+        return strtoupper(trim(sanitize_text_field(wp_unslash($_SERVER['SSL_CLIENT_VERIFY'])))) === 'SUCCESS';
+    }
+
+    /**
      * Verify that incoming Cloudflare edge headers (CF-IPCountry, CF-IPASN, CF-Ray, etc.)
      * originate from an authenticated Cloudflare proxy peer rather than client spoofing.
      */
@@ -419,6 +431,10 @@ class ClientIpResolver {
         $cf_origin_secret = (string) ($settings['waf_cloudflare_origin_secret'] ?? '');
 
         if ($cf_trust_mode === 'disabled') {
+            return false;
+        }
+
+        if ($cf_trust_mode === 'auto_detected' && $cf_origin_secret === '' && !self::has_verified_origin_mtls()) {
             return false;
         }
 

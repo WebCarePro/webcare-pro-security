@@ -133,9 +133,7 @@ final class AuthController extends AbstractApiController {
         register_rest_route($namespace, '/auth/telemetry', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'record_client_telemetry'],
-            'permission_callback' => function () {
-                return is_user_logged_in() && current_user_can('read');
-            },
+            'permission_callback' => [self::class, 'can_submit_session_telemetry'],
         ]);
 
         register_rest_route($namespace, '/identity/status', [
@@ -849,12 +847,27 @@ final class AuthController extends AbstractApiController {
     }
 
     /**
+     * Restrict device forensics telemetry to privileged roles matching LoginHistoryManager scope.
+     * Prevents unprivileged Subscribers/WooCommerce Customers from triggering encrypted login-history writes.
+     */
+    public static function can_submit_session_telemetry(): bool {
+        return is_user_logged_in() && (
+            current_user_can('edit_posts')
+            || current_user_can('manage_woocommerce')
+            || current_user_can('manage_options')
+        );
+    }
+
+    /**
      * Auth Security: Record Dynamic Client Telemetry (Screen Resolution, Viewport, Timezone)
      */
     public static function record_client_telemetry(\WP_REST_Request $request) {
         $user_id = get_current_user_id();
         if (!$user_id) {
             return new \WP_Error('unauthorized', __('Unauthorized', 'webcare-pro-security'), ['status' => 401]);
+        }
+        if (!self::can_submit_session_telemetry()) {
+            return new \WP_Error('forbidden', __('Session telemetry is restricted to privileged site roles.', 'webcare-pro-security'), ['status' => 403]);
         }
 
         // Zero-SQL atomic rate-limiting: Max 5 submissions per user per 60 seconds to prevent telemetry flooding

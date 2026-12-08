@@ -131,11 +131,12 @@ class AttackSimulationEngine {
                 continue;
             }
             if ($method === 'POST') {
-                $args['body'] = $vector['body'] ?? [];
-                $response = wp_remote_post($probe_url, $args);
+                $args['method'] = 'POST';
+                $args['body']   = $vector['body'] ?? [];
             } else {
-                $response = wp_remote_get($probe_url, $args);
+                $args['method'] = 'GET';
             }
+            $response = \WebCareProScanner\Core\PrivacyGate::http_request((string) $probe_url, $args, null, true);
 
             $v_latency = round((microtime(true) - $v_start) * 1000, 2);
             $total_latency += $v_latency;

@@ -1109,7 +1109,11 @@ class ModularFirewallSynthesizer {
 
                 // Visual condition tree rules: compile stateless HTTP/Network trees directly into pre-boot Micro-WAF (block & allow in priority order)
                 if (!empty($r['conditions']) && is_array($r['conditions']) && class_exists(VisualRuleExpressionEngine::class)) {
-                    if (in_array($action_type, ['block', 'block_and_ban', 'allow'], true) && VisualRuleExpressionEngine::is_stateless_preload_eligible($r['conditions'])) {
+                    if (
+                        in_array($action_type, ['block', 'block_and_ban', 'allow'], true)
+                        && VisualRuleExpressionEngine::is_stateless_preload_eligible($r['conditions'])
+                        && VisualRuleExpressionEngine::has_safe_regex_conditions($r['conditions'])
+                    ) {
                         $compiled['visual_rules_enforced'][] = [
                             'rule_id'         => (string) ($r['id'] ?? 'MOD-CUSTOM'),
                             'rule_number'     => (int) ($r['rule_number'] ?? 0),

@@ -112,10 +112,9 @@ class VisualRuleExpressionEngine {
                 }
 
                 $val = isset($cond['value']) ? sanitize_text_field((string) $cond['value']) : '';
-                if (in_array($op, ['matches_regex'], true) && $val !== '') {
-                    // Validate regex delimiter safety before storing
-                    $delim_safe = self::wrap_regex($val);
-                    if (@preg_match($delim_safe, '') === false) {
+                if ($op === 'matches_regex' && $val !== '') {
+                    // Reject ReDoS-prone patterns, odd trailing backslashes, and invalid regex syntax at save time.
+                    if (!self::is_safe_user_regex($val)) {
                         continue;
                     }
                 }
@@ -141,10 +140,144 @@ class VisualRuleExpressionEngine {
     }
 
     /**
-     * Wrap user-supplied regex cleanly with ~ delimiter.
+     * Validate a user-supplied visual WAF regex for delimiter escape safety and ReDoS resistance.
+     * Rejects empty/oversized patterns, control chars, odd trailing backslashes (which escape the
+     * closing ~ delimiter), nested quantifiers / quantified alternations, backreferences, and PCRE recursion.
      */
-    private static function wrap_regex(string $pattern): string {
-        $escaped = str_replace('~', '\~', $pattern);
+    public static function is_safe_user_regex(string $pattern): bool {
+        if ($pattern === '' || strlen($pattern) > 256) {
+            return false;
+        }
+        if (preg_match('/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/', $pattern) === 1) {
+            return false;
+        }
+        // An odd number of trailing backslashes escapes the closing ~ delimiter.
+        if (preg_match('/(\\\\+)$/', $pattern, $trail_match) === 1 && (strlen($trail_match[1]) % 2) === 1) {
+            return false;
+        }
+        // Reject backreferences (\1..\9, \g{...}, \k<...>) and PCRE recursion/subroutine calls.
+        if (preg_match('/(?<!\\\\)(?:\\\\\\\\)*\\\\(?:[1-9]|g\{|k[<{`\x27])/', $pattern) === 1) {
+            return false;
+        }
+        if (preg_match('/\(\?(?:R|0|[+-]?\d+|&[A-Za-z_][A-Za-z0-9_]*)\)/', $pattern) === 1) {
+            return false;
+        }
+
+        // Linear token scan rejecting nested quantifiers (e.g. (a+)+, ((a+))+) and quantified alternations ((a|aa)+).
+        $len      = strlen($pattern);
+        $in_class = false;
+        $stack    = [['quant' => false, 'alt' => false]];
+        for ($i = 0; $i < $len; $i++) {
+            $ch = $pattern[$i];
+            if ($ch === '\\') {
+                $i++;
+                continue;
+            }
+            if ($in_class) {
+                if ($ch === ']') {
+                    $in_class = false;
+                }
+                continue;
+            }
+            if ($ch === '[') {
+                $in_class = true;
+                if ($i + 1 < $len && $pattern[$i + 1] === '^') {
+                    $i++;
+                }
+                if ($i + 1 < $len && $pattern[$i + 1] === ']') {
+                    $i++;
+                }
+                continue;
+            }
+            if ($ch === '(') {
+                $stack[] = ['quant' => false, 'alt' => false];
+                continue;
+            }
+            if ($ch === ')') {
+                if (count($stack) <= 1) {
+                    return false;
+                }
+                $inner       = array_pop($stack);
+                $next_pos    = $i + 1;
+                $group_quant = false;
+                if ($next_pos < $len) {
+                    $next_ch = $pattern[$next_pos];
+                    if ($next_ch === '*' || $next_ch === '+') {
+                        $group_quant = true;
+                    } elseif ($next_ch === '{' && preg_match('/^\{(\d+)(?:,(\d*))?\}/', substr($pattern, $next_pos), $qm) === 1) {
+                        $min_rep     = (int) $qm[1];
+                        $has_comma   = str_contains($qm[0], ',');
+                        $max_rep     = isset($qm[2]) && $qm[2] !== '' ? (int) $qm[2] : null;
+                        $group_quant = $has_comma || $min_rep > 1 || ($max_rep !== null && $max_rep > 1);
+                    }
+                }
+                if (($inner['quant'] || $inner['alt']) && $group_quant) {
+                    return false;
+                }
+                $parent_idx = count($stack) - 1;
+                if ($inner['quant'] || $group_quant) {
+                    $stack[$parent_idx]['quant'] = true;
+                }
+                if ($inner['alt']) {
+                    $stack[$parent_idx]['alt'] = true;
+                }
+                continue;
+            }
+            if ($ch === '|') {
+                $stack[count($stack) - 1]['alt'] = true;
+                continue;
+            }
+            if ($ch === '*' || $ch === '+') {
+                $stack[count($stack) - 1]['quant'] = true;
+                continue;
+            }
+            if ($ch === '{' && preg_match('/^\{(\d+)(?:,(\d*))?\}/', substr($pattern, $i), $qm) === 1) {
+                $min_rep   = (int) $qm[1];
+                $has_comma = str_contains($qm[0], ',');
+                $max_rep   = isset($qm[2]) && $qm[2] !== '' ? (int) $qm[2] : null;
+                if ($has_comma || $min_rep > 1 || ($max_rep !== null && $max_rep > 1)) {
+                    $stack[count($stack) - 1]['quant'] = true;
+                }
+                $i += strlen($qm[0]) - 1;
+            }
+        }
+        if ($in_class || count($stack) !== 1) {
+            return false;
+        }
+
+        $delim_safe = self::wrap_regex($pattern);
+        return @preg_match($delim_safe, '') !== false;
+    }
+
+    /**
+     * Verify every matches_regex condition in a visual rule condition tree passes ReDoS & delimiter validation.
+     *
+     * @param array<int, mixed> $condition_groups
+     */
+    public static function has_safe_regex_conditions(array $condition_groups): bool {
+        foreach ($condition_groups as $group) {
+            if (!is_array($group) || empty($group['rules']) || !is_array($group['rules'])) {
+                continue;
+            }
+            foreach ($group['rules'] as $cond) {
+                if (!is_array($cond)) {
+                    continue;
+                }
+                $op  = strtolower(trim((string) ($cond['op'] ?? '')));
+                $val = (string) ($cond['value'] ?? '');
+                if ($op === 'matches_regex' && ($val === '' || !self::is_safe_user_regex($val))) {
+                    return false;
+                }
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Wrap user-supplied regex cleanly with ~ delimiter, escaping only unescaped ~ characters.
+     */
+    public static function wrap_regex(string $pattern): string {
+        $escaped = (string) preg_replace('/(?<!\\\\)((?:\\\\\\\\)*)~/', '$1\\~', $pattern);
         return '~' . $escaped . '~i';
     }
 
@@ -408,7 +541,7 @@ class VisualRuleExpressionEngine {
                 }
                 return substr($subj_l, -strlen($want_l)) === $want_l;
             case 'matches_regex':
-                if ($want === '') {
+                if ($want === '' || !self::is_safe_user_regex($want)) {
                     return false;
                 }
                 // Cap subject length to 8192 bytes and set conservative backtrack limit to prevent ReDoS

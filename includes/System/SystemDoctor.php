@@ -261,23 +261,14 @@ final class SystemDoctor {
                     $rel_dir = ltrim(substr($log_storage_dir_norm, strlen($site_abspath_norm)), '/\\');
                     $probe_url = home_url('/' . $rel_dir . '/' . $probe_filename);
 
-                    $probe_res = !\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($probe_url)
-                        ? new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.')
-                        : (function_exists('wp_safe_remote_get')
-                            ? wp_safe_remote_get($probe_url, [
-                                'timeout'     => 5,
-                                'redirection' => 0,
-                                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                                'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                                'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                            ])
-                            : (function_exists('wp_remote_get') ? wp_remote_get($probe_url, [
-                                'timeout'     => 5,
-                                'redirection' => 0,
-                                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                                'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                                'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                            ]) : null));
+                    $probe_res = \WebCareProScanner\Core\PrivacyGate::http_request($probe_url, [
+                        'method'      => 'GET',
+                        'timeout'     => 5,
+                        'redirection' => 0,
+                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                        'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                        'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
+                    ], null, true);
 
                     if (!is_wp_error($probe_res)) {
                         $probe_code = (int) wp_remote_retrieve_response_code($probe_res);

@@ -2454,7 +2454,11 @@ class NistCveVaultSync {
 
         $res = $has_wpvuln_mock
             ? call_user_func(self::$wpvuln_get_callback, $endpoint, $req_args)
-            : (function_exists('wp_safe_remote_get') ? wp_safe_remote_get($endpoint, $req_args) : wp_remote_get($endpoint, $req_args));
+            : \WebCareProScanner\Core\PrivacyGate::http_request(
+                $endpoint,
+                $req_args,
+                \WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP
+            );
 
         if (is_wp_error($res) || (int) wp_remote_retrieve_response_code($res) !== 200) {
             return [];
@@ -2580,13 +2584,11 @@ class NistCveVaultSync {
         if ($is_site_specific_query && !\WebCareProScanner\Core\PrivacyGate::is_channel_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_WPVULN_LOOKUP)) {
             return new \WP_Error('webcare_privacy_blocked', __('Site-specific NIST NVD component query skipped: bulk-feed-only mode does not disclose installed plugin or core versions.', 'webcare-pro-security'));
         }
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
-            return new \WP_Error('webcare_privacy_blocked', __('NIST NVD query skipped by WebCare Pro Strict Local Mode.', 'webcare-pro-security'));
-        }
-        if (function_exists('wp_safe_remote_get')) {
-            return wp_safe_remote_get($url, $args);
-        }
-        return wp_remote_get($url, $args);
+        return \WebCareProScanner\Core\PrivacyGate::http_request(
+            $url,
+            $args,
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED
+        );
     }
 
     /**

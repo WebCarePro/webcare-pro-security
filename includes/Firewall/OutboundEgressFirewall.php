@@ -146,11 +146,34 @@ class OutboundEgressFirewall {
     private static $resolved_safe_pins = [];
 
     /**
+     * Resolve global WAF mode ('disabled' | 'learning' | 'enabled') from SettingsManager.
+     */
+    private static function resolve_global_waf_mode(): string {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return 'enabled';
+        }
+        $global = \WebCareProScanner\System\SettingsManager::get_settings();
+        if (isset($global['waf_enabled']) && !$global['waf_enabled']) {
+            return 'disabled';
+        }
+        $mode = strtolower(trim((string) ($global['waf_mode'] ?? 'enabled')));
+        if ($mode === 'disabled' || $mode === 'learning') {
+            return $mode;
+        }
+        return 'enabled';
+    }
+
+    /**
      * Initialize Outbound Egress Firewall.
      */
     public static function init() {
+        $is_containment = class_exists('\\WebCareProScanner\\Security\\EmergencyContainmentManager')
+            && \WebCareProScanner\Security\EmergencyContainmentManager::is_active();
+        if (!$is_containment && self::resolve_global_waf_mode() === 'disabled') {
+            return;
+        }
         $settings = self::get_settings();
-        if ($settings['mode'] === 'disabled') {
+        if ($settings['mode'] === 'disabled' && !$is_containment) {
             return;
         }
 
@@ -403,8 +426,15 @@ class OutboundEgressFirewall {
             return $preempt;
         }
 
+        $is_containment = class_exists('\\WebCareProScanner\\Security\\EmergencyContainmentManager')
+            && \WebCareProScanner\Security\EmergencyContainmentManager::is_active();
+        $global_waf_mode = self::resolve_global_waf_mode();
+        if (!$is_containment && $global_waf_mode === 'disabled') {
+            return false;
+        }
+
         $settings = self::get_settings();
-        if ($settings['mode'] === 'disabled') {
+        if ($settings['mode'] === 'disabled' && !$is_containment) {
             return false;
         }
 
@@ -597,7 +627,6 @@ class OutboundEgressFirewall {
         }
 
         // 5. Emergency Containment Lockdown Enforcement
-        $is_containment = class_exists('\\WebCareProScanner\\Security\\EmergencyContainmentManager') && \WebCareProScanner\Security\EmergencyContainmentManager::is_active();
         if ($is_containment && !$threat) {
             $is_core_host = ($host === 'api.wordpress.org' || $host === 'wordpress.org' || $host === 'downloads.wordpress.org');
             if (!$is_core_host && !self::is_host_approved($host, $settings)) {
@@ -607,10 +636,24 @@ class OutboundEgressFirewall {
         }
 
         if ($threat) {
+            $is_numeric_or_hex_host = (preg_match('/^[0-9a-fA-FxX.]+$/', $host) === 1);
+            // In offline/local labs or non-enforcing modes, suppress noisy DNS resolution failures on normal domain names
+            // while keeping obfuscated numeric/hex/octal IP literals and hard SSRF checks strictly enforced.
+            if (
+                $threat === 'unresolvable_host'
+                && !$is_numeric_or_hex_host
+                && !$is_containment
+                && ($settings['mode'] !== 'enforce' || $global_waf_mode === 'learning' || $site_is_local)
+            ) {
+                return false;
+            }
+
             // Cloud metadata, localhost SSRF, private network SSRF, restricted port probes, and unresolvable raw-IP/hex vectors are hard-blocked unconditionally even in monitor mode
-            $is_hard_block = ($threat === 'ssrf_metadata' || $threat === 'ssrf_loopback' || $threat === 'ssrf_private_network' || $threat === 'internal_port_probe' || ($threat === 'unresolvable_host' && preg_match('/^[0-9a-fA-FxX.]+$/', $host)));
-            // Raw-IP egress defaults to monitor mode unless global mode is enforce
-            $is_enforced = $is_hard_block || ($settings['mode'] === 'enforce' && $threat !== 'raw_ip_egress') || $is_containment;
+            $is_hard_block = ($threat === 'ssrf_metadata' || $threat === 'ssrf_loopback' || $threat === 'ssrf_private_network' || $threat === 'internal_port_probe' || ($threat === 'unresolvable_host' && $is_numeric_or_hex_host));
+            // Raw-IP egress defaults to monitor mode unless global mode is enforce; global learning mode observes non-hard-SSRF checks.
+            $is_enforced = $is_hard_block
+                || ($global_waf_mode !== 'learning' && $settings['mode'] === 'enforce' && $threat !== 'raw_ip_egress')
+                || $is_containment;
 
             self::record_egress_event($url, $host, $caller, $threat, $reason, $is_enforced ? 'blocked' : 'monitored');
 

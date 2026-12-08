@@ -446,10 +446,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 'route'    => '/nextgen/sql-rasp-events',
                 'methods'  => 'GET',
                 'callback' => static function () {
-                    $events = get_option(self::OPTION_EVENTS, []);
+                    $events = self::get_recorded_events();
                     return new \WP_REST_Response([
                         'success' => true,
-                        'events'  => is_array($events) ? $events : [],
+                        'events'  => $events,
                     ], 200);
                 },
             ],
@@ -469,12 +469,12 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 'isMutating'  => false,
                 'inputSchema' => ['type' => 'object', 'properties' => new \stdClass()],
                 'handler'     => static function () {
-                    $events = get_option(self::OPTION_EVENTS, []);
+                    $events = self::get_recorded_events();
                     return [
                         'isError' => false,
                         'content' => [[
                             'type' => 'text',
-                            'text' => (string) wp_json_encode(['events' => is_array($events) ? $events : []]),
+                            'text' => (string) wp_json_encode(['events' => $events]),
                         ]],
                     ];
                 },
@@ -836,6 +836,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 if (
                     strcasecmp($dml_table, $raw_options_tbl) === 0
                     && self::is_critical_options_table_mutation($uncommented, $dml_verb, count($dml_tables))
+                    && !self::is_verified_authenticated_editor_core_option_write($uncommented)
                 ) {
                     return 'UNAUTH_CRITICAL_OPTION_SQL_MUTATION';
                 }
@@ -1873,7 +1874,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             if (!empty($parsed['has_duplicate_update']) && trim($parsed['duplicate_update_sql']) !== '') {
                 $dup_sql = $parsed['duplicate_update_sql'];
                 $dup_skeleton = self::normalize_sql_skeleton($dup_sql, true);
-                if (preg_match('/\b(?:SELECT|UNION|SLEEP|BENCHMARK|LOAD_FILE|0x[0-9a-f]{4,})\b/i', $dup_skeleton) || preg_match('/\b0x[0-9a-f]{4,}\b/i', $dup_sql)) {
+                if (preg_match('/\b(?:SELECT|UNION|SLEEP|BENCHMARK|LOAD_FILE|0x[0-9a-f]{4,})\b/i', $dup_skeleton)) {
                     return true;
                 }
                 $found_set_option_name = false;
@@ -1907,8 +1908,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             }
             $where_skeleton = self::normalize_sql_skeleton($where_part, true);
             if (
-                preg_match('/\b(?:OR|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX)\b|!=|<>/i', $where_skeleton)
-                || preg_match('/\b0x[0-9a-f]{4,}\b/i', $where_part)
+                preg_match('/\b(?:OR|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX|0x[0-9a-f]{4,})\b|!=|<>/i', $where_skeleton)
             ) {
                 return true;
             }
@@ -1955,8 +1955,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         // Inspect WHERE clause structure (masking literals) for boolean/subquery/function bypasses or hex literals
         $where_skeleton = self::normalize_sql_skeleton($where_part, true);
         if (
-            preg_match('/\b(?:OR|LIKE|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX)\b|!=|<>/i', $where_skeleton)
-            || preg_match('/\b0x[0-9a-f]{4,}\b/i', $where_part)
+            preg_match('/\b(?:OR|LIKE|REGEXP|RLIKE|UNION|SELECT|CONCAT|CONCAT_WS|CHAR|UNHEX|HEX|0x[0-9a-f]{4,})\b|!=|<>/i', $where_skeleton)
         ) {
             return true;
         }
@@ -3890,6 +3889,78 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
+     * Resolve effective SQL RASP operating mode ('disabled' | 'learning' | 'enabled')
+     * honoring both global WAF master controls and SQL RASP toggle.
+     */
+    public static function resolve_effective_rasp_mode(): string {
+        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+
+        if (
+            (array_key_exists('waf_enabled', $settings) && empty($settings['waf_enabled']))
+            || (($settings['waf_mode'] ?? 'enabled') === 'disabled')
+            || (array_key_exists('waf_nextgen_sql_rasp_enabled', $settings) && empty($settings['waf_nextgen_sql_rasp_enabled']))
+        ) {
+            return 'disabled';
+        }
+
+        if (($settings['waf_mode'] ?? 'enabled') === 'learning') {
+            return 'learning';
+        }
+
+        return 'enabled';
+    }
+
+    /**
+     * Allow legitimate non-critical WordPress Core option writes (e.g., cron / post-save cache options)
+     * initiated by authenticated editorial/store roles (`edit_posts`) strictly through canonical
+     * `wp-includes/option.php`, while keeping Subscribers/Customers and all critical privilege options
+     * (`siteurl`, `home`, `active_plugins`, `users_can_register`, `default_role`, `*_user_roles`, `webcareproscan_*`)
+     * strictly protected.
+     *
+     * @param string                                 $uncommented
+     * @param array<int, array<string, mixed>>|null  $backtrace_frames
+     */
+    public static function is_verified_authenticated_editor_core_option_write(string $uncommented, ?array $backtrace_frames = null): bool {
+        if (
+            !function_exists('is_user_logged_in')
+            || !is_user_logged_in()
+            || !function_exists('current_user_can')
+            || !current_user_can('edit_posts')
+        ) {
+            return false;
+        }
+
+        $skeleton = self::normalize_sql_skeleton($uncommented, true);
+        if (preg_match('/\b(?:UNION|SELECT|SLEEP|BENCHMARK|LOAD_FILE|INTO\s+(?:OUT|DUMP)FILE|0x[0-9a-f]{4,})\b/i', $skeleton) === 1) {
+            return false;
+        }
+
+        foreach (self::extract_sql_string_literals($uncommented) as $lit) {
+            if (self::is_critical_option_name($lit)) {
+                return false;
+            }
+        }
+
+        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Provenance validation verifying canonical wp-includes/option.php caller
+        $frames    = $backtrace_frames ?? debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 20);
+        $wpinc_rel = defined('WPINC') ? trim((string) WPINC, '/') : 'wp-includes';
+        foreach ($frames as $frame) {
+            if (self::is_internal_db_wrapper_trace_frame($frame)) {
+                continue;
+            }
+            $raw_file = (string) ($frame['file'] ?? '');
+            if ($raw_file === '') {
+                continue;
+            }
+            return self::matches_core_file_path($raw_file, $wpinc_rel . '/option.php');
+        }
+
+        return false;
+    }
+
+    /**
      * WordPress `query` filter callback aborting dangerous guest plugin SQL queries before MySQL executes them.
      *
      * @param string $query
@@ -3897,6 +3968,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      */
     public static function inspect_guest_sql_query(string $query): string {
         if (self::$in_guard) {
+            return $query;
+        }
+
+        $rasp_mode = self::resolve_effective_rasp_mode();
+        if ($rasp_mode === 'disabled') {
             return $query;
         }
 
@@ -3933,10 +4009,13 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 . ($meta_reject_reason !== '' ? " Gate: {$meta_reject_reason}" : '')
                 . ($log_shape !== '' ? " Shape: {$log_shape}" : '');
 
-            $rule_id = 'WAF-SQL-RASP-' . $anomaly;
-            $reason  = sprintf('Runtime SQL RASP aborted anomalous guest query (%s) originating from %s', $anomaly, $caller);
+            $rule_id     = 'WAF-SQL-RASP-' . $anomaly;
+            $is_learning = ($rasp_mode === 'learning');
+            $reason      = $is_learning
+                ? sprintf('Runtime SQL RASP observed anomalous query (%s) in Learning Mode originating from %s', $anomaly, $caller)
+                : sprintf('Runtime SQL RASP aborted anomalous guest query (%s) originating from %s', $anomaly, $caller);
 
-            self::record_event($ip, $anomaly, $caller, $uri);
+            self::record_event($ip, $anomaly, $caller, $uri, $is_learning ? 'monitored' : 'blocked');
 
             if (class_exists(FirewallEngine::class)) {
                 FirewallEngine::log_incident([
@@ -3947,7 +4026,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     'match_type'  => 'SQL AST Anomaly',
                     'match_value' => $anomaly,
                     'payload'     => $payload,
-                ], 'blocked');
+                ], $is_learning ? 'monitored' : 'blocked');
+
+                if ($is_learning) {
+                    return $query;
+                }
 
                 $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
                     ? \WebCareProScanner\System\SettingsManager::get_settings()
@@ -3984,6 +4067,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                         );
                     }
                 }
+            } elseif ($is_learning) {
+                return $query;
             }
         } finally {
             self::$in_guard = false;
@@ -4027,23 +4112,103 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     }
 
     /**
-     * Record bounded RASP telemetry history.
+     * Resolve private vault JSON file path for zero-SQL RASP telemetry ring storage.
      */
-    private static function record_event(string $ip, string $anomaly, string $caller, string $uri): void {
-        $events = get_option(self::OPTION_EVENTS, []);
-        if (!is_array($events)) {
-            $events = [];
+    public static function get_events_file_path(): string {
+        $root = class_exists('\\WebCareProScanner\\Core\\PrivacyGate')
+            ? \WebCareProScanner\Core\PrivacyGate::resolve_storage_root()
+            : '';
+        if ($root === '') {
+            return '';
         }
-        array_unshift($events, [
-            'timestamp' => time(),
-            'ip'        => sanitize_text_field($ip),
-            'anomaly'   => sanitize_key($anomaly),
-            'caller'    => sanitize_text_field($caller),
-            'uri'       => sanitize_text_field(substr($uri, 0, 160)),
-        ]);
-        if (count($events) > 50) {
-            $events = array_slice($events, 0, 50);
+        return rtrim(str_replace('\\', '/', $root), '/') . '/telemetry/sql-rasp-events.json';
+    }
+
+    /**
+     * Read bounded RASP telemetry history from the private vault JSON ring file.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public static function get_recorded_events(): array {
+        $path = self::get_events_file_path();
+        if ($path === '' || !is_file($path) || !is_readable($path)) {
+            return [];
         }
-        self::update_internal_option(self::OPTION_EVENTS, $events, false);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Private vault telemetry ring read outside wp_options.
+        $raw = @file_get_contents($path, false, null, 0, 131072);
+        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+            return [];
+        }
+        $decoded = json_decode($raw, true);
+        return is_array($decoded) ? array_values($decoded) : [];
+    }
+
+    /**
+     * Record bounded RASP telemetry history into private vault JSON ring storage (zero wp_options SQL writes inside query filter).
+     */
+    private static function record_event(string $ip, string $anomaly, string $caller, string $uri, string $action = 'blocked'): void {
+        $path = self::get_events_file_path();
+        if ($path === '') {
+            return;
+        }
+
+        $dir = dirname($path);
+        if (!is_dir($dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                wp_mkdir_p($dir);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                @mkdir($dir, 0750, true);
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir, 0750);
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Atomic flock() update for zero-SQL telemetry ring inside $wpdb query filter.
+        $fp = @fopen($path, 'c+b');
+        if (!is_resource($fp)) {
+            return;
+        }
+
+        try {
+            if (!@flock($fp, LOCK_EX)) {
+                return;
+            }
+            $existing = '';
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+            $chunk = @fread($fp, 131072);
+            if (is_string($chunk)) {
+                $existing = $chunk;
+            }
+            $events = ($existing !== '' && json_validate($existing)) ? json_decode($existing, true) : [];
+            if (!is_array($events)) {
+                $events = [];
+            }
+
+            array_unshift($events, [
+                'timestamp' => time(),
+                'ip'        => sanitize_text_field($ip),
+                'anomaly'   => sanitize_key($anomaly),
+                'action'    => $action === 'monitored' ? 'monitored' : 'blocked',
+                'caller'    => sanitize_text_field($caller),
+                'uri'       => sanitize_text_field(substr($uri, 0, 160)),
+            ]);
+            if (count($events) > 50) {
+                $events = array_slice($events, 0, 50);
+            }
+
+            $encoded = (string) wp_json_encode($events, JSON_UNESCAPED_SLASHES);
+            @ftruncate($fp, 0);
+            @rewind($fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+            @fwrite($fp, $encoded);
+            @fflush($fp);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($path, 0600);
+        } finally {
+            @flock($fp, LOCK_UN);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+            @fclose($fp);
+        }
     }
 }

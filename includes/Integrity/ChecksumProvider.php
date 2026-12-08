@@ -71,11 +71,11 @@ class ChecksumProvider {
 
         $url = "https://api.wordpress.org/core/checksums/1.0/?version={$version}&locale={$locale}";
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-            return null;
-        }
-        
-        $response = wp_remote_get($url, ['timeout' => 15]);
+        $response = \WebCareProScanner\Core\PrivacyGate::http_request(
+            $url,
+            ['method' => 'GET', 'timeout' => 15, 'sslverify' => true],
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+        );
         
         if (is_wp_error($response)) {
             return null;
@@ -125,14 +125,15 @@ class ChecksumProvider {
 
         $url = "https://downloads.wordpress.org/plugin-checksums/{$plugin_slug}/{$version}.json";
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-            return null;
-        }
-        
-        $response = wp_remote_get($url, [
-            'timeout'   => 4,
-            'sslverify' => true,
-        ]);
+        $response = \WebCareProScanner\Core\PrivacyGate::http_request(
+            $url,
+            [
+                'method'    => 'GET',
+                'timeout'   => 4,
+                'sslverify' => true,
+            ],
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+        );
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
             // Negative cache to prevent repeated blocking HTTP requests across hundreds/thousands of files in this plugin
             set_transient($cache_key, 'none', 6 * HOUR_IN_SECONDS);
@@ -201,10 +202,11 @@ class ChecksumProvider {
 
         // 1. Fetch exact theme version zip from WordPress.org to extract pristine release manifest
         $url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-            return null;
-        }
-        $response = wp_remote_head($url, ['timeout' => 4, 'sslverify' => true]);
+        $response = \WebCareProScanner\Core\PrivacyGate::http_request(
+            $url,
+            ['method' => 'HEAD', 'timeout' => 4, 'sslverify' => true],
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
+        );
         if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
             if (class_exists('\ZipArchive')) {
                 if (!function_exists('download_url')) {

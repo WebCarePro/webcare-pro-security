@@ -422,15 +422,46 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     }
 
     /**
+     * Check whether global WAF protection or Response DLP is disabled.
+     */
+    private static function is_dlp_disabled(): bool {
+        if (!class_exists('\\WebCareProScanner\\System\\SettingsManager')) {
+            return false;
+        }
+        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        if (isset($settings['waf_enabled']) && !$settings['waf_enabled']) {
+            return true;
+        }
+        if (strtolower(trim((string) ($settings['waf_mode'] ?? 'enabled'))) === 'disabled') {
+            return true;
+        }
+        if (isset($settings['waf_nextgen_response_dlp_enabled']) && !$settings['waf_nextgen_response_dlp_enabled']) {
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Start output buffer on guest public requests.
      */
     public static function start_guest_output_buffer(): void {
+        if (self::is_dlp_disabled()) {
+            return;
+        }
+
         if (
             (defined('WP_CLI') && WP_CLI)
             || (function_exists('wp_doing_cron') && wp_doing_cron())
-            || is_admin()
+            || (function_exists('wp_doing_ajax') && wp_doing_ajax())
+            || (function_exists('is_admin') && is_admin())
             || (function_exists('is_user_logged_in') && is_user_logged_in())
         ) {
+            return;
+        }
+
+        // Exempt WordPress / Elementor heartbeat AJAX calls from HTML output buffering
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Route-level heartbeat exemption before output buffering
+        if (isset($_REQUEST['action']) && is_string($_REQUEST['action']) && strtolower(trim(sanitize_key(wp_unslash($_REQUEST['action'])))) === 'heartbeat') {
             return;
         }
 
@@ -884,7 +915,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
      * @return mixed
      */
     public static function filter_rest_response($result, $server, $request) {
-        if (is_user_logged_in() || (defined('WP_CLI') && WP_CLI)) {
+        if (self::is_dlp_disabled() || is_user_logged_in() || (defined('WP_CLI') && WP_CLI)) {
             return $result;
         }
         if ($result instanceof \WP_REST_Response) {
