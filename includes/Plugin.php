@@ -89,23 +89,41 @@ class Plugin {
         add_action('deactivated_plugin', $smart_rule_sync, 20, 1);
         add_action('switch_theme', $smart_rule_sync, 20, 0);
         add_action('upgrader_process_complete', $smart_rule_sync, 20, 0);
-        if (class_exists(\WebCareProScanner\Firewall\WafFileLogger::class)) {
-            \WebCareProScanner\Firewall\WafFileLogger::init();
+        if (class_exists(\WebCareProScanner\Core\RuntimeConfigCache::class)) {
+            \WebCareProScanner\Core\RuntimeConfigCache::register_invalidation_hooks();
+            $rt_cfg = \WebCareProScanner\Core\RuntimeConfigCache::load_for_request();
+            if ($rt_cfg === null && ($is_admin || $is_cron || $is_cli) && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+                add_action('init', static function (): void {
+                    if (\WebCareProScanner\Core\RuntimeConfigCache::load_for_request() === null) {
+                        \WebCareProScanner\Core\RuntimeConfigCache::compile();
+                    }
+                }, 30);
+            }
+        } else {
+            $rt_cfg = null;
         }
-        if (class_exists(\WebCareProScanner\Firewall\OfficialCrawlerRegistry::class)) {
-            \WebCareProScanner\Firewall\OfficialCrawlerRegistry::init();
-        }
-        if (class_exists(\WebCareProScanner\Firewall\CustomCrawlerRegistry::class)) {
-            \WebCareProScanner\Firewall\CustomCrawlerRegistry::init();
+
+        if ($is_admin || $is_cron || $is_cli) {
+            if (class_exists(\WebCareProScanner\Firewall\WafFileLogger::class)) {
+                \WebCareProScanner\Firewall\WafFileLogger::init();
+            }
+            if (class_exists(\WebCareProScanner\Firewall\OfficialCrawlerRegistry::class)) {
+                \WebCareProScanner\Firewall\OfficialCrawlerRegistry::init();
+            }
+            if (class_exists(\WebCareProScanner\Firewall\CustomCrawlerRegistry::class)) {
+                \WebCareProScanner\Firewall\CustomCrawlerRegistry::init();
+            }
+            if (class_exists(\WebCareProScanner\Notifications\WebhookService::class)) {
+                \WebCareProScanner\Notifications\WebhookService::init();
+            }
         }
         if (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class)) {
             \WebCareProScanner\Firewall\FirewallEngine::init();
         }
-        if (class_exists(\WebCareProScanner\Hardening\SecurityHeadersEngine::class)) {
-            \WebCareProScanner\Hardening\SecurityHeadersEngine::init();
-        }
-        if (class_exists(\WebCareProScanner\Notifications\WebhookService::class)) {
-            \WebCareProScanner\Notifications\WebhookService::init();
+        if ($rt_cfg === null || !empty($rt_cfg['security_headers_enabled'])) {
+            if (class_exists(\WebCareProScanner\Hardening\SecurityHeadersEngine::class)) {
+                \WebCareProScanner\Hardening\SecurityHeadersEngine::init();
+            }
         }
 
         // Route-Gated Micro-Kernel Booting for zero-waste loading
@@ -171,10 +189,32 @@ class Plugin {
         if ($is_admin || $is_cron || $is_cli || $has_auth_cookie) {
             \WebCareProScanner\Firewall\RescueAssistantManager::init();
         }
-        \WebCareProScanner\Firewall\DistributedVelocityShield::init();
-        \WebCareProScanner\Firewall\FormSpamProtectionEngine::init();
-        \WebCareProScanner\Firewall\OutboundEgressFirewall::init();
-        \WebCareProScanner\Firewall\GhostRouteTrap::init();
+        if (
+            ($rt_cfg === null || !empty($rt_cfg['velocity_shield_enabled']))
+            && (
+                $is_admin
+                || $is_cron
+                || $is_cli
+                || $req_method !== 'GET'
+                || in_array($route_class, [
+                    \WebCareProScanner\Contracts\RouteClass::AuthLogin,
+                    \WebCareProScanner\Contracts\RouteClass::Commerce,
+                    \WebCareProScanner\Contracts\RouteClass::Membership,
+                    \WebCareProScanner\Contracts\RouteClass::RestApi,
+                ], true)
+            )
+        ) {
+            \WebCareProScanner\Firewall\DistributedVelocityShield::init();
+        }
+        if ($is_admin || $is_cron || $is_cli || $rt_cfg === null || !empty($rt_cfg['form_spam_enabled'])) {
+            \WebCareProScanner\Firewall\FormSpamProtectionEngine::init();
+        }
+        if ($is_admin || $is_cron || $is_cli || $rt_cfg === null || !empty($rt_cfg['egress_firewall_enabled'])) {
+            \WebCareProScanner\Firewall\OutboundEgressFirewall::init();
+        }
+        if ($is_admin || $is_cron || $is_cli || $rt_cfg === null || !empty($rt_cfg['ghost_trap_enabled'])) {
+            \WebCareProScanner\Firewall\GhostRouteTrap::init();
+        }
         if (
             $has_auth_cookie
             || $is_admin
@@ -185,13 +225,25 @@ class Plugin {
         ) {
             \WebCareProScanner\Security\EmergencyContainmentManager::init();
         }
-        \WebCareProScanner\Security\PromptInjectionGuard::init();
+        if (
+            ($rt_cfg === null || !empty($rt_cfg['prompt_guard_enabled']))
+            && (
+                $is_admin
+                || $is_cron
+                || $is_cli
+                || $route_class === \WebCareProScanner\Contracts\RouteClass::RestApi
+                || $req_method !== 'GET'
+            )
+        ) {
+            \WebCareProScanner\Security\PromptInjectionGuard::init();
+        }
         if (
             !$is_admin
             && !$is_cron
             && !$is_cli
             && !$is_xmlrpc
             && $route_class !== \WebCareProScanner\Contracts\RouteClass::RestApi
+            && ($rt_cfg === null || !empty($rt_cfg['script_monitor_enabled']))
         ) {
             \WebCareProScanner\Content\ScriptInventoryMonitor::init();
         }

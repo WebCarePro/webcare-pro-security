@@ -21,6 +21,11 @@ class ScriptInventoryMonitor {
     const OPTION_ALERTS    = 'webcareproscan_script_drift_alerts';
 
     /**
+     * Optional unit-test flag to exercise FastLocalStore sampling cooldown explicitly.
+     */
+    public static bool $enforce_cooldown_in_tests = false;
+
+    /**
      * Recognized official and verified third-party hosts.
      * Stored with host keys to detect trusted providers during passive script telemetry audits.
      * phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
@@ -71,6 +76,21 @@ class ScriptInventoryMonitor {
             return;
         }
 
+        $is_sensitive_page = self::is_sensitive_checkout_or_auth();
+
+        // Zero-DB per-route sampling cooldown via FastLocalStore (eliminates 3 wp_options queries on repeat frontend hits)
+        $should_throttle = !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) || self::$enforce_cooldown_in_tests;
+        if ($should_throttle && class_exists('\\WebCareProScanner\\Firewall\\Core\\FastLocalStore')) {
+            $raw_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI'])) : '/';
+            $route_path = strtolower((string) (wp_parse_url($raw_uri, PHP_URL_PATH) ?: '/'));
+            $sample_key = md5($route_path . '|' . ($is_sensitive_page ? '1' : '0'));
+            if (\WebCareProScanner\Firewall\Core\FastLocalStore::get('script_monitor_sample', $sample_key) !== null) {
+                return;
+            }
+            $cooldown_ttl = $is_sensitive_page ? 180 : 900;
+            \WebCareProScanner\Firewall\Core\FastLocalStore::set('script_monitor_sample', $sample_key, 1, $cooldown_ttl);
+        }
+
         $home_host = strtolower((string) wp_parse_url(home_url(), PHP_URL_HOST));
         $inventory = get_option(self::OPTION_INVENTORY, []);
         if (!is_array($inventory)) {
@@ -83,7 +103,6 @@ class ScriptInventoryMonitor {
             $alerts = [];
         }
 
-        $is_sensitive_page = self::is_sensitive_checkout_or_auth();
         $updated_inventory = false;
 
         foreach ($wp_scripts->queue as $handle) {

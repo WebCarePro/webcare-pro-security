@@ -783,4 +783,130 @@ final readonly class PrivacyGate {
         }
         return [];
     }
+
+    /**
+     * Privacy-enforced wrapper around dns_get_record().
+     * Fails closed (`[]`) whenever Strict Local Mode is active or the channel is not allowed.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function safe_dns_get_record(string $hostname, int $type, string $channel = self::CHANNEL_SITE_DIAGNOSTICS): array {
+        $clean_host = trim($hostname, " \t.");
+        if ($clean_host === '' || !self::is_transport_allowed($channel, 'dns:' . $clean_host)) {
+            return [];
+        }
+        if (!function_exists('dns_get_record')) {
+            return [];
+        }
+        $records = @dns_get_record($clean_host, $type);
+        return is_array($records) ? $records : [];
+    }
+
+    /**
+     * Privacy-enforced wrapper around gethostbyaddr().
+     * Fails closed (`null`) whenever Strict Local Mode is active or the channel is not allowed.
+     */
+    public static function safe_gethostbyaddr(string $ip, string $channel = self::CHANNEL_VISITOR_DNS): ?string {
+        $clean_ip = trim($ip);
+        if ($clean_ip === '' || !filter_var($clean_ip, FILTER_VALIDATE_IP)) {
+            return null;
+        }
+        if (!self::is_transport_allowed($channel, 'rdns:' . $clean_ip)) {
+            return null;
+        }
+        $resolved = @gethostbyaddr($clean_ip);
+        if (!is_string($resolved) || $resolved === '' || $resolved === $clean_ip) {
+            return null;
+        }
+        return $resolved;
+    }
+
+    /**
+     * Privacy-enforced wrapper around gethostbyname().
+     * Fails closed (`null`) whenever Strict Local Mode is active or the channel is not allowed.
+     */
+    public static function safe_gethostbyname(string $hostname, string $channel = self::CHANNEL_SITE_DIAGNOSTICS): ?string {
+        $clean_host = trim($hostname, " \t.");
+        if ($clean_host === '' || !self::is_transport_allowed($channel, 'dns:' . $clean_host)) {
+            return null;
+        }
+        $resolved = @gethostbyname($clean_host);
+        if (!is_string($resolved) || $resolved === '' || !filter_var($resolved, FILTER_VALIDATE_IP)) {
+            return null;
+        }
+        return $resolved;
+    }
+
+    /**
+     * Privacy-enforced wrapper around gethostbynamel().
+     * Fails closed (`[]`) whenever Strict Local Mode is active or the channel is not allowed.
+     *
+     * @return list<string>
+     */
+    public static function safe_gethostbynamel(string $hostname, string $channel = self::CHANNEL_SITE_DIAGNOSTICS): array {
+        $clean_host = trim($hostname, " \t.");
+        if ($clean_host === '' || !self::is_transport_allowed($channel, 'dns:' . $clean_host)) {
+            return [];
+        }
+        $resolved = @gethostbynamel($clean_host);
+        if (!is_array($resolved)) {
+            return [];
+        }
+        return array_values(array_filter(
+            $resolved,
+            static fn(mixed $ip): bool => is_string($ip) && filter_var($ip, FILTER_VALIDATE_IP) !== false
+        ));
+    }
+
+    /**
+     * Privacy-enforced wrapper around stream_socket_client() for TLS/SSL certificate probes.
+     * Fails closed whenever Strict Local Mode is active or the channel is not allowed.
+     *
+     * @param array<string, mixed> $ssl_options
+     * @return array{allowed: bool, stream: resource|null, error: string}
+     */
+    public static function safe_ssl_probe(
+        string $domain,
+        int $port = 443,
+        int $timeout = 5,
+        array $ssl_options = [],
+        string $channel = self::CHANNEL_SITE_DIAGNOSTICS
+    ): array {
+        $clean_domain = trim($domain, " \t.");
+        if ($clean_domain === '' || !self::is_transport_allowed($channel, 'ssl://' . $clean_domain . ':' . $port)) {
+            return [
+                'allowed' => false,
+                'stream'  => null,
+                'error'   => 'blocked_by_privacy_gate',
+            ];
+        }
+
+        if (!function_exists('stream_socket_client')) {
+            return [
+                'allowed' => true,
+                'stream'  => null,
+                'error'   => 'stream_socket_client_unavailable',
+            ];
+        }
+
+        $port    = max(1, min(65535, $port));
+        $timeout = max(1, min(30, $timeout));
+        $context = stream_context_create([
+            'ssl' => array_merge([
+                'capture_peer_cert' => true,
+                'verify_peer'       => false,
+                'verify_peer_name'  => false,
+            ], $ssl_options),
+        ]);
+
+        $errno  = 0;
+        $errstr = '';
+        $client = @stream_socket_client("ssl://{$clean_domain}:{$port}", $errno, $errstr, $timeout, STREAM_CLIENT_CONNECT, $context);
+
+        return [
+            'allowed' => true,
+            'stream'  => is_resource($client) ? $client : null,
+            'error'   => is_resource($client) ? '' : ($errstr !== '' ? $errstr : 'connection_failed'),
+        ];
+    }
 }

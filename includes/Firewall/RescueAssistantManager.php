@@ -121,10 +121,28 @@ class RescueAssistantManager {
     }
 
     /**
+     * Read Safe Mode expiry timestamp using the 0ms filesystem marker file first on live traffic
+     * so normal requests incur ZERO MySQL `wp_options` SELECT queries.
+     */
+    private static function read_paused_until_fast(): int {
+        if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+            $marker = self::get_marker_path();
+            if (!is_file($marker)) {
+                return 0;
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Tiny integer timestamp marker in private vault
+            $raw = trim((string) @file_get_contents($marker));
+            return ctype_digit($raw) ? (int) $raw : 0;
+        }
+
+        return (int) self::get_preboot_option(self::OPTION_PAUSED_UNTIL, 0);
+    }
+
+    /**
      * Check whether strict WAF blocking is currently paused for the 15-minute troubleshooting window.
      */
     public static function is_strict_paused(): bool {
-        $until = (int) self::get_preboot_option(self::OPTION_PAUSED_UNTIL, 0);
+        $until = self::read_paused_until_fast();
         if ($until > time()) {
             return true;
         }
@@ -138,7 +156,7 @@ class RescueAssistantManager {
      * Return structured countdown & pause state for UI banners and header badges.
      */
     public static function get_pause_status(): array {
-        $until     = (int) self::get_preboot_option(self::OPTION_PAUSED_UNTIL, 0);
+        $until     = self::read_paused_until_fast();
         $now       = time();
         $is_paused = ($until > $now);
         if ($until > 0 && !$is_paused) {
