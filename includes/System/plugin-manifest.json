@@ -1,6 +1,6 @@
 {
   "version": "0.0.3",
-  "generated_at": "2026-12-08T02:21:00.582Z",
+  "generated_at": "2026-12-08T02:26:49.932Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -956,8 +956,8 @@
       "size": 1192
     },
     "includes/Quarantine/QuarantineManager.php": {
-      "sha256": "9c0765468da46ef8cb6f20abf5eeabd2e6d8ac53b29b9f2d9333a326ed4172a4",
-      "size": 37205
+      "sha256": "16b235ae29ea34b24005bdd99b69f46acb2cc4ad2f454d20ca1be4da6add7720",
+      "size": 42113
     },
     "includes/Quarantine/ReinfectionWatchdog.php": {
       "sha256": "15a66c5701f26bbf4aef407442f347aa315049f27c8c82d566c6353afcf31cbb",

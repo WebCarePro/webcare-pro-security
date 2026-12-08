@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Quarantine;
 
 if (!defined('ABSPATH')) {
@@ -329,6 +331,39 @@ class QuarantineManager {
             return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
         }
 
+        // Bound lockfile count and keep the lock inode stable across concurrent requests.
+        $destination = (string) $record['original_path'];
+        if (!\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($destination, ABSPATH)) {
+            return ['success' => false, 'message' => 'Security violation: Restore destination resides outside ABSPATH.'];
+        }
+        $canonical_parent = realpath(dirname($destination));
+        $lock_key = $canonical_parent === false ? $destination : $canonical_parent . '/' . basename($destination);
+        $lock_slot = substr(hash('sha256', wp_normalize_path($lock_key)), 0, 2);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Stable advisory lock in the private quarantine vault.
+        $lock = @fopen($this->quarantine_dir . '/.restore-lock-' . $lock_slot, 'c');
+        if ($lock === false) {
+            return ['success' => false, 'message' => __('Unable to lock the quarantine restore.', 'webcare-pro-security')];
+        }
+        try {
+            if (!flock($lock, LOCK_EX | LOCK_NB)) {
+                return ['success' => false, 'message' => __('Another restore is in progress. Try again shortly.', 'webcare-pro-security')];
+            }
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
+            $record = $wpdb->get_row($wpdb->prepare($rec_sql, $quarantine_id), ARRAY_A);
+            if (!$record) {
+                return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
+            }
+            $journal_path = $this->quarantine_dir . '/.restore-' . hash('sha256', wp_normalize_path($lock_key)) . '.json';
+            return $this->restore_locked_record($record, (int) $quarantine_id, $overwrite, $allow_legacy_unverified, $journal_path);
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing the handle releases the advisory lock.
+            fclose($lock);
+        }
+    }
+
+    private function restore_locked_record(array $record, int $quarantine_id, bool $overwrite, bool $allow_legacy_unverified, string $journal_path): array {
+        global $wpdb;
+        $table = $wpdb->prefix . 'webcareproscan_quarantine';
         $source_path = $this->quarantine_dir . '/' . $record['quarantine_filename'];
         if (!file_exists($source_path)) {
             if (substr($record['quarantine_filename'], -4) === '.php') {
@@ -349,6 +384,10 @@ class QuarantineManager {
         }
 
         $dest_path = $record['original_path'];
+
+        if (is_file($journal_path) && !$this->rollback_interrupted_overwrite($journal_path, $dest_path, $quarantine_id)) {
+            return ['success' => false, 'message' => __('An interrupted overwrite needs manual recovery. The recovery files have been preserved.', 'webcare-pro-security')];
+        }
 
         // Enforce No-Clobber (Q-04): If file already exists at destination and not $overwrite, refuse to overwrite
         if ((file_exists($dest_path) || is_link($dest_path)) && !$overwrite) {
@@ -433,6 +472,7 @@ class QuarantineManager {
 
         // Apply genuinely atomic no-clobber commit (Finding 1.3)
         $committed = false;
+        $prior_live_backup = null;
         if (!$overwrite) {
             if (file_exists($dest_path)) {
                 wp_delete_file($staging_path);
@@ -448,8 +488,7 @@ class QuarantineManager {
                 wp_delete_file($staging_path);
                 $committed = true;
             } else {
-                // Secondary check if destination appeared before rename
-                if (file_exists($dest_path)) {
+                if (file_exists($dest_path) || is_link($dest_path)) {
                     wp_delete_file($staging_path);
                     return [
                         'success'  => false,
@@ -457,18 +496,18 @@ class QuarantineManager {
                         'message'  => __('Restore aborted: A file already exists at the destination path.', 'webcare-pro-security'),
                     ];
                 }
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic swap of restored staging file
-                if (@rename($staging_path, $dest_path)) {
-                    $committed = true;
-                }
             }
         } else {
             // Overwrite allowed: journal/preserve existing live file before swapping so a DB failure never loses it (R1)
-            $prior_live_backup = null;
             if (file_exists($dest_path)) {
                 $prior_live_backup = $dest_dir . '/.webcare-prior-live-' . bin2hex(random_bytes(8)) . '.tmp';
-                if (!@copy($dest_path, $prior_live_backup)) {
+                $prior_hash = @hash_file('sha256', $dest_path);
+                if ($prior_hash === false || !@copy($dest_path, $prior_live_backup)
+                    || @hash_file('sha256', $prior_live_backup) !== $prior_hash) {
                     wp_delete_file($staging_path);
+                    if (is_file($prior_live_backup)) {
+                        wp_delete_file($prior_live_backup);
+                    }
                     return [
                         'success' => false,
                         'message' => __('Unable to create safety backup of existing destination file prior to overwrite restore.', 'webcare-pro-security'),
@@ -476,13 +515,26 @@ class QuarantineManager {
                 }
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
                 @chmod($prior_live_backup, 0600);
+
+                $new_hash = @hash_file('sha256', $staging_path);
+                $journal = $new_hash === false ? false : wp_json_encode([
+                    'id' => $quarantine_id,
+                    'backup' => basename($prior_live_backup),
+                    'before' => $prior_hash,
+                    'after' => $new_hash,
+                ]);
+                $journal_stage = $journal_path . '.tmp';
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.rename_rename -- Commit the recovery journal before replacing live bytes.
+                if (!is_string($journal) || @file_put_contents($journal_stage, $journal) !== strlen($journal) || !@rename($journal_stage, $journal_path)) {
+                    wp_delete_file($journal_stage);
+                    wp_delete_file($prior_live_backup);
+                    wp_delete_file($staging_path);
+                    return ['success' => false, 'message' => __('Unable to commit the overwrite recovery journal.', 'webcare-pro-security')];
+                }
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
             if (@rename($staging_path, $dest_path)) {
-                $committed = true;
-            } elseif (@copy($staging_path, $dest_path)) {
-                wp_delete_file($staging_path);
                 $committed = true;
             }
         }
@@ -491,6 +543,7 @@ class QuarantineManager {
             wp_delete_file($staging_path);
             if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
                 wp_delete_file($prior_live_backup);
+                wp_delete_file($journal_path);
             }
             return [
                 'success' => false,
@@ -518,17 +571,8 @@ class QuarantineManager {
         if ($db_updated === false || (int) $db_updated === 0) {
             // Roll back restored file without destroying a pre-existing overwritten live file (R1)
             $rollback_ok = true;
-            if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
-                if (!@rename($prior_live_backup, $dest_path)) {
-                    $copied = @copy($prior_live_backup, $dest_path);
-                    if ($copied) {
-                        wp_delete_file($prior_live_backup);
-                    } else {
-                        // NEVER delete the recovery copy if rollback copy failed!
-                        $rollback_ok = false;
-                    }
-                }
+            if ($prior_live_backup !== null) {
+                $rollback_ok = $this->rollback_interrupted_overwrite($journal_path, $dest_path, $quarantine_id);
             } else {
                 wp_delete_file($dest_path);
             }
@@ -552,6 +596,7 @@ class QuarantineManager {
         // Only once database commit is confirmed, safely unlink prior-live safety backup and vault storage file
         if (!empty($prior_live_backup) && file_exists($prior_live_backup)) {
             wp_delete_file($prior_live_backup);
+            wp_delete_file($journal_path);
         }
         wp_delete_file($source_path);
 
@@ -583,6 +628,36 @@ class QuarantineManager {
         }
 
         return ['success' => true, 'message' => 'File successfully restored to original location.'];
+    }
+
+    private function rollback_interrupted_overwrite(string $journal_path, string $destination, int $quarantine_id): bool {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- A bounded private transaction record.
+        $raw = @file_get_contents($journal_path, false, null, 0, 4096);
+        $journal = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($journal) || ($journal['id'] ?? null) !== $quarantine_id
+            || !preg_match('/^\.webcare-prior-live-[a-f0-9]{16}\.tmp$/D', (string) ($journal['backup'] ?? ''))
+            || !preg_match('/^[a-f0-9]{64}$/D', (string) ($journal['before'] ?? ''))
+            || !preg_match('/^[a-f0-9]{64}$/D', (string) ($journal['after'] ?? ''))
+            || is_link($destination)) {
+            return false;
+        }
+
+        $backup = dirname($destination) . '/' . $journal['backup'];
+        $live_hash = @hash_file('sha256', $destination);
+        if ($live_hash !== $journal['before']) {
+            if ($live_hash !== $journal['after'] || is_link($backup) || @hash_file('sha256', $backup) !== $journal['before']) {
+                return false;
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Replace the matching restored bytes atomically.
+            if (!@rename($backup, $destination)) {
+                return false;
+            }
+        }
+        if (is_file($backup)) {
+            wp_delete_file($backup);
+        }
+        wp_delete_file($journal_path);
+        return !is_file($journal_path);
     }
 
     /**
