@@ -297,7 +297,7 @@ final class CleanEcosystemFilter {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($dir, 0750);
         }
-        if (!is_dir($dir) || !is_writable($dir)) {
+        if (!is_dir($dir) || !wp_is_writable($dir)) {
             return ['success' => false, 'count' => 0, 'bytes' => 0, 'sig_path' => null, 'error' => 'output_dir_not_writable'];
         }
 

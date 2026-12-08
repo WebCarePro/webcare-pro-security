@@ -4260,7 +4260,16 @@ class FirewallEngine {
         }
 
         // Only permit Plugin Check admin runner AJAX when executed by an authenticated admin or trusted runtime
-        if ($action === 'plugin_check_run_checks' && (self::is_authenticated_administrator() || self::is_trusted_plugin_check_or_cli_runtime())) {
+        if (
+            in_array($action, [
+                'plugin_check_run_checks',
+                'plugin_check_set_up_environment',
+                'plugin_check_clean_up_environment',
+                'plugin_check_get_checks_to_run',
+                'plugin_check_export_results',
+            ], true)
+            && (self::is_authenticated_administrator() || self::is_trusted_plugin_check_or_cli_runtime())
+        ) {
             return;
         }
 

@@ -34,7 +34,7 @@ class Plugin {
             || (defined('ALTERNATE_WP_CRON') && ALTERNATE_WP_CRON);
         $is_admin = is_admin();
 
-        // 0. Sandbox & Installation Guard: Prevent third-party kit managers (e.g. Elementor) from crashing during wp_install / Plugin Check sandbox initialization
+        // 0. Sandbox & Installation Guard: Prevent third-party kit managers (e.g. Elementor) and HTML wpdb error dumps from breaking Plugin Check AJAX JSON responses
         $guard_sandbox_install = static function(): void {
             $is_pcp_sandbox = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine', false)
                 && \WebCareProScanner\Firewall\FirewallEngine::is_plugin_check_db_sandbox();
@@ -43,6 +43,12 @@ class Plugin {
             if ($is_pcp_sandbox || $is_installing) {
                 remove_all_actions('update_option_blogname');
                 remove_all_actions('update_option_blogdescription');
+                if ($is_pcp_sandbox && function_exists('wp_doing_ajax') && wp_doing_ajax()) {
+                    global $wpdb;
+                    if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'hide_errors')) {
+                        $wpdb->hide_errors();
+                    }
+                }
             }
         };
 
@@ -58,6 +64,40 @@ class Plugin {
         }, 0);
         add_action('update_option_blogname', $guard_sandbox_install, 0);
         add_action('update_option_blogdescription', $guard_sandbox_install, 0);
+
+        // Suppress raw HTML wpdb::print_error() dumps during verified administrator Plugin Check JSON AJAX actions
+        // so coexisting plugins querying non-existent wp_pc_* sandbox tables cannot corrupt JSON responses.
+        if (function_exists('wp_doing_ajax') && wp_doing_ajax()) {
+            add_action('admin_init', static function (): void {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only action routing for HTML wpdb error-display suppression; Plugin Check verifies its own nonce before action execution.
+                $ajax_action = isset($_REQUEST['action']) && is_string($_REQUEST['action']) ? sanitize_key(wp_unslash($_REQUEST['action'])) : '';
+                if (
+                    !in_array($ajax_action, [
+                        'plugin_check_get_checks_to_run',
+                        'plugin_check_set_up_environment',
+                        'plugin_check_run_checks',
+                        'plugin_check_clean_up_environment',
+                        'plugin_check_export_results',
+                    ], true)
+                ) {
+                    return;
+                }
+
+                $is_verified_pcp_caller = (function_exists('current_user_can') && current_user_can('activate_plugins'))
+                    || (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class) && (
+                        \WebCareProScanner\Firewall\FirewallEngine::is_authenticated_administrator()
+                        || \WebCareProScanner\Firewall\FirewallEngine::is_trusted_plugin_check_or_cli_runtime()
+                    ));
+                if (!$is_verified_pcp_caller) {
+                    return;
+                }
+
+                global $wpdb;
+                if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'hide_errors')) {
+                    $wpdb->hide_errors();
+                }
+            }, 0);
+        }
 
         // Suppress premature _load_textdomain_just_in_time debug notices before 'init' fires
         add_filter('doing_it_wrong_trigger_error', static function(bool $trigger, string $function_name, string $message): bool {
@@ -285,7 +325,14 @@ class Plugin {
         if ($is_admin || $is_cron || $is_cli) {
             if ($is_admin && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
                 add_action('admin_init', static function (): void {
-                    if (defined('WEBCAREPROSCAN_VERSION') && get_option('webcareproscan_db_version', '') !== WEBCAREPROSCAN_VERSION) {
+                    $is_pcp_sandbox = class_exists(\WebCareProScanner\Firewall\FirewallEngine::class)
+                        && \WebCareProScanner\Firewall\FirewallEngine::is_plugin_check_db_sandbox();
+                    if (
+                        !$is_pcp_sandbox
+                        && !(function_exists('wp_installing') && wp_installing())
+                        && defined('WEBCAREPROSCAN_VERSION')
+                        && get_option('webcareproscan_db_version', '') !== WEBCAREPROSCAN_VERSION
+                    ) {
                         \WebCareProScanner\Database\Migration::install();
                     }
                 }, 5);
