@@ -3915,7 +3915,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      */
     public static function resolve_effective_rasp_mode(): string {
         $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
-            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            ? self::run_internal_query(
+                static fn(): array => \WebCareProScanner\System\SettingsManager::get_settings()
+            )
             : [];
 
         if (
@@ -4055,17 +4057,17 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * @return string
      */
     public static function inspect_guest_sql_query(string $query): string {
-        if (self::$in_guard) {
-            return $query;
-        }
-
-        $rasp_mode = self::resolve_effective_rasp_mode();
-        if ($rasp_mode === 'disabled') {
+        if (self::$in_guard || self::$internal_query_depth > 0) {
             return $query;
         }
 
         self::$in_guard = true;
         try {
+            $rasp_mode = self::resolve_effective_rasp_mode();
+            if ($rasp_mode === 'disabled') {
+                return $query;
+            }
+
             if (!self::is_guest_plugin_surface()) {
                 return $query;
             }
