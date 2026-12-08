@@ -28,6 +28,8 @@ final readonly class ConfidenceQuorumEvaluator {
         '/vendor/',
         '/vendor-prefixed/',
         '/vendor_prefixed/',
+        '/jetpack_vendor/',
+        '/phpunit/',
         '/freemius/',
         '/action-scheduler/',
         '/lib/vendor/',

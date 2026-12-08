@@ -119,8 +119,23 @@ class URLScanner {
             $tld = end($parts);
 
             if (in_array($tld, $suspicious_tlds)) {
-                // If it has excessive subdomains or query params
-                if (count($parts) > 3 || isset($parsed['query'])) {
+                $has_suspicious_query = false;
+                if (isset($parsed['query']) && $parsed['query'] !== '') {
+                    parse_str($parsed['query'], $query_params);
+                    if (is_array($query_params) && $query_params !== []) {
+                        foreach (array_keys($query_params) as $param_key) {
+                            if (!in_array((string) $param_key, ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content'], true)) {
+                                $has_suspicious_query = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        $has_suspicious_query = true;
+                    }
+                }
+
+                // If it has excessive subdomains or non-marketing query params
+                if (count($parts) > 3 || $has_suspicious_query) {
                     $findings[] = [
                         'url'        => $url,
                         'type'       => 'suspicious_tld_url',

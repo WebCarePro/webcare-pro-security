@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T10:11:18.288Z",
+  "generated_at": "2026-12-08T10:15:19.778Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -377,8 +377,8 @@
       "size": 3631
     },
     "includes/Content/URLScanner.php": {
-      "sha256": "5aae8e9a90b1109eadce3ce535cb78aa791669fb46e926b5e421e88f7639aa9c",
-      "size": 6077
+      "sha256": "ddf165063755a94b5ad55ad2dec4ce83e905e6065b43e74d69454021c6e38e23",
+      "size": 6851
     },
     "includes/Contracts/EvaluatorFailurePolicy.php": {
       "sha256": "992d8bfa70f071be46af6475085cf4f3fe0326f3a09873bba49b6bc9b3155bd8",
@@ -529,8 +529,8 @@
       "size": 33174
     },
     "includes/Findings/ConfidenceQuorumEvaluator.php": {
-      "sha256": "e426dca97a78eaa0e1f69c889715f7b0854dec517326ddbee6e690c6e378ea1f",
-      "size": 8184
+      "sha256": "d62a8d9d6e11050db40ab261a03854a490966cb1c2306c96bbf99004258d4185",
+      "size": 8233
     },
     "includes/Findings/CorrelationEngine.php": {
       "sha256": "f3e3ebe27cf4672d5307865c4cc8909c0e275e409fc8a6a444ea93fb31b6d023",
