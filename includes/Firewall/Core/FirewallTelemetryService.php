@@ -26,9 +26,6 @@ final class FirewallTelemetryService {
      * Get statistics & summary of firewall activity
      */
     public static function get_status(): array {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-
         $settings = SettingsManager::get_settings();
         $env = FirewallEngine::detect_environment();
 
@@ -59,29 +56,17 @@ final class FirewallTelemetryService {
         $total_blocks = $lifetime_counter;
         $blocks_24h   = $blocks_today;
 
-        // 2. Fallback / merge legacy SQL database table only if file logging partition is absent
+        // 2. Fallback to Zero-MySQL SqliteVault ring metrics if today's daily file is absent
         if (!$today_exists) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $table_exists = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table));
-            if ($table_exists) {
-                $total_sql = "SELECT COUNT(*) FROM `{$table}` WHERE action_taken = 'blocked'";
-                $blocks_24h_sql = "SELECT COUNT(*) FROM `{$table}` WHERE action_taken = 'blocked' AND created_at > DATE_SUB(NOW(), INTERVAL 24 HOUR)";
-                $top_rules_sql = "SELECT rule_category, COUNT(*) as count FROM `{$table}` WHERE action_taken = 'blocked' GROUP BY rule_category ORDER BY count DESC LIMIT 5";
-                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-                $db_total = (int) $wpdb->get_var($total_sql);
-                $db_24h   = (int) $wpdb->get_var($blocks_24h_sql);
-                if ($db_total > 0) {
-                    $total_blocks += $db_total;
-                    $blocks_24h   += $db_24h;
-                    $blocks_today += $db_24h;
-                    if (empty($top_rules)) {
-                        $top_rules = $wpdb->get_results(
-                            $top_rules_sql,
-                            ARRAY_A
-                        ) ?: [];
-                    }
-                }
-                // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
+            \WebCareProScanner\Vault\SqliteVault::maybeCompactRings(true);
+            $vault_total = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked');
+            $vault_24h   = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked', gmdate('Y-m-d H:i:s', time() - 86400));
+            if ($vault_total > $total_blocks) {
+                $total_blocks = $vault_total;
+            }
+            if ($vault_24h > $blocks_24h) {
+                $blocks_24h   = $vault_24h;
+                $blocks_today = $vault_24h;
             }
         }
 

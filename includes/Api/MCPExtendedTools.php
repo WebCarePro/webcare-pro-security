@@ -478,36 +478,22 @@ class MCPExtendedTools {
 
     /** @param array<string, mixed> $args */
     private static function handle_get_scan_status(array $args): array {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_scans';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) !== $table) {
-            return self::envelope(['success' => true, 'scans' => []]);
-        }
         $scan_id = intval($args['scan_id'] ?? 0);
         if ($scan_id > 0) {
-            $sql = "SELECT id, status, scan_target, trigger_type, scanned_files, total_files, issues_found, risk_score, duration, created_at FROM `{$table}` WHERE id = %d LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $row = $wpdb->get_row($wpdb->prepare($sql, $scan_id), ARRAY_A);
+            $row = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
             return self::envelope(['success' => (bool) $row, 'scan' => $row ?: null]);
         }
-        $sql = "SELECT id, status, scan_target, trigger_type, scanned_files, total_files, issues_found, risk_score, duration, created_at FROM `{$table}` ORDER BY id DESC LIMIT 5";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $rows = $wpdb->get_results($sql, ARRAY_A) ?: [];
+        $rows = \WebCareProScanner\Vault\SqliteVault::listScans(5);
         return self::envelope(['success' => true, 'recent_scans' => $rows]);
     }
 
     /** @param array<string, mixed> $args */
     private static function handle_explain_finding(array $args): array {
-        global $wpdb;
         $issue_id = intval($args['issue_id'] ?? 0);
         if ($issue_id <= 0) {
             return self::error(__('Valid issue_id is required.', 'webcare-pro-security'));
         }
-        $table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $sql   = "SELECT * FROM `{$table}` WHERE id = %d LIMIT 1";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $issue = $wpdb->get_row($wpdb->prepare($sql, $issue_id), ARRAY_A);
+        $issue = \WebCareProScanner\Vault\SqliteVault::getFinding($issue_id);
         if (!$issue) {
             return self::error(__('Scan finding not found.', 'webcare-pro-security'));
         }

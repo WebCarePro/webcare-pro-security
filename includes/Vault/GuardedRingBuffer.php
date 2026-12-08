@@ -1,0 +1,367 @@
+<?php
+declare(strict_types=1);
+
+namespace WebCareProScanner\Vault;
+
+if (!defined('ABSPATH')) {
+    exit;
+}
+
+// phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fread, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_chmod, WordPress.WP.AlternativeFunctions.file_system_operations_mkdir, WordPress.WP.AlternativeFunctions.file_system_operations_is_writable, WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink -- Zero-MySQL sharded flock ring buffer outside WordPress MySQL database.
+
+/**
+ * GuardedRingBuffer
+ *
+ * Lock-sharded hot-path append-only ring buffer prefixed with a 59-byte
+ * PHP __halt_compiler() 403 execution guard so direct HTTP access on any
+ * web server (Apache, LiteSpeed, Nginx, Caddy) returns 403 Forbidden.
+ *
+ * Author: Mir Alamin (WebCare Pro)
+ */
+final class GuardedRingBuffer {
+
+    public const string PHP_GUARD_HEADER       = "<?php http_response_code(403); exit; __halt_compiler(); ?>\n";
+    public const int    HEADER_LEN             = 59;
+    public const int    DEFAULT_MAX_SHARD_BYTES = 2097152; // 2 MB per shard (16 MB max across 8 shards)
+
+    /**
+     * Append a single structured event to a PID-sharded .ring.php stream.
+     *
+     * @param string               $stream        Stream name (e.g. 'waf', 'activity', 'cron').
+     * @param array<string, mixed> $event         JSON-serializable event record.
+     * @param int                  $shards        Number of concurrent shards (8 for hot WAF traffic).
+     * @param string|null          $ringDir       Optional override directory.
+     * @param int                  $maxShardBytes Hard byte cap per shard before atomic rotation.
+     */
+    public static function append(
+        string $stream,
+        array $event,
+        int $shards = 8,
+        ?string $ringDir = null,
+        int $maxShardBytes = self::DEFAULT_MAX_SHARD_BYTES
+    ): bool {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return false;
+        }
+
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+
+        if (!is_dir($dir) && !@mkdir($dir, 0750, true) && !is_dir($dir)) {
+            return false;
+        }
+
+        $shardCount = max(1, min(32, $shards));
+        $pid        = function_exists('getmypid') ? (int) getmypid() : 0;
+        $shardId    = $shardCount > 1 ? (abs($pid) % $shardCount) : 0;
+        $filePath   = $dir . '/' . $safeStream . '-' . $shardId . '.ring.php';
+
+        $json = json_encode($event, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        if (!is_string($json) || $json === '') {
+            return false;
+        }
+
+        $payload  = str_replace(["\r", "\n"], ' ', $json) . "\n";
+        $writeLen = strlen($payload);
+        $maxBytes = max(self::HEADER_LEN + 256, $maxShardBytes);
+
+        $fp = @fopen($filePath, 'cb+');
+        if ($fp === false) {
+            return false;
+        }
+
+        try {
+            if (!@flock($fp, LOCK_EX)) {
+                return false;
+            }
+            @chmod($filePath, 0600);
+
+            $stat = @fstat($fp);
+            $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
+
+            if ($size < self::HEADER_LEN) {
+                @ftruncate($fp, 0);
+                @rewind($fp);
+                if (@fwrite($fp, self::PHP_GUARD_HEADER) !== self::HEADER_LEN) {
+                    return false;
+                }
+                $size = self::HEADER_LEN;
+            }
+
+            if (($size + $writeLen) > $maxBytes) {
+                $prevPath = $dir . '/' . $safeStream . '-' . $shardId . '.prev.ring.php';
+                @fflush($fp);
+                @flock($fp, LOCK_UN);
+                @fclose($fp);
+                $fp = null;
+
+                @rename($filePath, $prevPath);
+                @chmod($prevPath, 0600);
+                return self::initFreshShard($filePath, $payload);
+            }
+
+            if (@fseek($fp, 0, SEEK_END) !== 0) {
+                return false;
+            }
+
+            return @fwrite($fp, $payload) === $writeLen;
+        } finally {
+            if (is_resource($fp)) {
+                @fflush($fp);
+                @flock($fp, LOCK_UN);
+                @fclose($fp);
+            }
+        }
+    }
+
+    /**
+     * Read recent events from active and rotated ring shards for a stream (newest first).
+     *
+     * @param string        $stream
+     * @param int           $limit
+     * @param callable|null $filter Optional filter fn(array $row): bool.
+     * @param string|null   $ringDir
+     * @return array<int, array<string, mixed>>
+     */
+    public static function readRecent(
+        string $stream,
+        int $limit = 100,
+        ?callable $filter = null,
+        ?string $ringDir = null
+    ): array {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return [];
+        }
+
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+
+        if (!is_dir($dir)) {
+            return [];
+        }
+
+        $files = array_merge(
+            glob($dir . '/' . $safeStream . '-*.ring.php') ?: [],
+            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: []
+        );
+
+        $rows = [];
+        $seq  = 0;
+        foreach (array_unique($files) as $file) {
+            if (!is_file($file) || !is_readable($file)) {
+                continue;
+            }
+            $parsed = self::readFileLines($file);
+            foreach ($parsed as $row) {
+                if ($filter !== null && !$filter($row)) {
+                    continue;
+                }
+                $row['__seq'] = $seq++;
+                $rows[]       = $row;
+            }
+        }
+
+        usort($rows, static function (array $a, array $b): int {
+            $ta = (string) ($a['created_at_gmt'] ?? $a['created_at'] ?? $a['ts'] ?? '');
+            $tb = (string) ($b['created_at_gmt'] ?? $b['created_at'] ?? $b['ts'] ?? '');
+            $cmp = strcmp($tb, $ta);
+            if ($cmp !== 0) {
+                return $cmp;
+            }
+            return ((int) ($b['__seq'] ?? 0)) <=> ((int) ($a['__seq'] ?? 0));
+        });
+
+        $out = [];
+        $cap = max(1, $limit);
+        foreach (array_slice($rows, 0, $cap) as $row) {
+            unset($row['__seq']);
+            $out[] = $row;
+        }
+
+        return $out;
+    }
+
+    /**
+     * Atomically claim non-empty shards for compaction/drain by renaming to .draining.php.
+     *
+     * @return array<int, string> Claimed draining file paths.
+     */
+    public static function claimShardsForDrain(string $stream, ?string $ringDir = null): array {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return [];
+        }
+
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+
+        if (!is_dir($dir)) {
+            return [];
+        }
+
+        $candidates = array_merge(
+            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: [],
+            glob($dir . '/' . $safeStream . '-*.ring.php') ?: []
+        );
+
+        $claimed = [];
+        foreach (array_unique($candidates) as $file) {
+            if (!is_file($file)) {
+                continue;
+            }
+            $size = @filesize($file);
+            if (!is_int($size) || $size <= self::HEADER_LEN) {
+                continue;
+            }
+            $suffix   = bin2hex(random_bytes(4));
+            $draining = $file . '.' . $suffix . '.draining.php';
+            if (@rename($file, $draining)) {
+                @chmod($draining, 0600);
+                $claimed[] = $draining;
+            }
+        }
+
+        return $claimed;
+    }
+
+    /**
+     * Read and decode JSON lines from a ring or claimed draining file.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    public static function readFileLines(string $filePath): array {
+        if (!is_file($filePath)) {
+            return [];
+        }
+
+        $fp = @fopen($filePath, 'rb');
+        if ($fp === false) {
+            return [];
+        }
+
+        $rows = [];
+        try {
+            if (!@flock($fp, LOCK_SH)) {
+                return [];
+            }
+
+            $stat = @fstat($fp);
+            $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
+            if ($size <= self::HEADER_LEN) {
+                return [];
+            }
+
+            if (@fseek($fp, self::HEADER_LEN, SEEK_SET) !== 0) {
+                return [];
+            }
+
+            while (!feof($fp)) {
+                $line = fgets($fp, 131072);
+                if (!is_string($line)) {
+                    break;
+                }
+                $line = trim($line);
+                if ($line === '' || !json_validate($line)) {
+                    continue;
+                }
+                $decoded = json_decode($line, true);
+                if (is_array($decoded)) {
+                    $rows[] = $decoded;
+                }
+            }
+        } finally {
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+
+        return $rows;
+    }
+
+    /**
+     * Count currently buffered events across active and rotated shards for a stream.
+     */
+    public static function countBufferedEvents(string $stream, ?string $ringDir = null): int {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return 0;
+        }
+
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+
+        if (!is_dir($dir)) {
+            return 0;
+        }
+
+        $files = array_merge(
+            glob($dir . '/' . $safeStream . '-*.ring.php') ?: [],
+            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: []
+        );
+
+        $count = 0;
+        foreach (array_unique($files) as $file) {
+            $count += count(self::readFileLines($file));
+        }
+        return $count;
+    }
+
+    /**
+     * Purge all active, rotated, and draining ring files for a stream.
+     */
+    public static function purgeStream(string $stream, ?string $ringDir = null): void {
+        $safeStream = self::sanitizeStreamName($stream);
+        if ($safeStream === '') {
+            return;
+        }
+
+        $dir = $ringDir !== null && $ringDir !== ''
+            ? rtrim(str_replace('\\', '/', $ringDir), '/')
+            : VaultLocator::getRingsDir();
+
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        $files = glob($dir . '/' . $safeStream . '-*.php') ?: [];
+        foreach ($files as $file) {
+            if (is_file($file)) {
+                @unlink($file);
+            }
+        }
+    }
+
+    private static function initFreshShard(string $filePath, string $payload): bool {
+        $fp = @fopen($filePath, 'cb');
+        if ($fp === false) {
+            return false;
+        }
+
+        try {
+            if (!@flock($fp, LOCK_EX)) {
+                return false;
+            }
+            @chmod($filePath, 0600);
+            $buf = self::PHP_GUARD_HEADER . $payload;
+            @ftruncate($fp, 0);
+            @rewind($fp);
+            return @fwrite($fp, $buf) === strlen($buf);
+        } finally {
+            @fflush($fp);
+            @flock($fp, LOCK_UN);
+            @fclose($fp);
+        }
+    }
+
+    private static function sanitizeStreamName(string $stream): string {
+        $clean = strtolower(preg_replace('/[^a-z0-9_-]/i', '', $stream) ?? '');
+        return substr($clean, 0, 32);
+    }
+}
+
+// phpcs:enable

@@ -330,10 +330,8 @@ class Plugin {
                     if (
                         !$is_pcp_sandbox
                         && !(function_exists('wp_installing') && wp_installing())
-                        && defined('WEBCAREPROSCAN_VERSION')
-                        && get_option('webcareproscan_db_version', '') !== WEBCAREPROSCAN_VERSION
                     ) {
-                        \WebCareProScanner\Database\Migration::install();
+                        \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
                     }
                 }, 5);
                 if (!function_exists('wp_doing_ajax') || !wp_doing_ajax()) {
@@ -788,17 +786,9 @@ class Plugin {
             $test_clear_ip
         );
 
-        // Verify handle_rule_violation() production path returns cleanly and produces ZERO incident log rows or observations
-        global $wpdb;
-        $logs_table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $table_exists = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $logs_table)) === $logs_table;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_count_before = $table_exists ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$logs_table}") : -1;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_max_id_before = $table_exists ? (int) $wpdb->get_var("SELECT COALESCE(MAX(id), 0) FROM {$logs_table}") : -1;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_checksum_before = $table_exists ? (string) $wpdb->get_var("SELECT MD5(CONCAT_WS(':', COUNT(*), COALESCE(MAX(id), 0))) FROM {$logs_table}") : '';
+        // Verify handle_rule_violation() production path returns cleanly and produces ZERO incident rows or observations
+        $vault_count_before  = \WebCareProScanner\Vault\SqliteVault::countWafEvents();
+        $ring_count_before   = \WebCareProScanner\Vault\GuardedRingBuffer::countBufferedEvents('waf');
         $obs_snapshot_before = md5((string) serialize(get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, [])));
 
         $violation_cleared_cleanly = false;
@@ -813,19 +803,11 @@ class Plugin {
             $violation_cleared_cleanly = false;
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_count_after = $table_exists ? (int) $wpdb->get_var("SELECT COUNT(*) FROM {$logs_table}") : -2;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_max_id_after = $table_exists ? (int) $wpdb->get_var("SELECT COALESCE(MAX(id), 0) FROM {$logs_table}") : -2;
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $log_checksum_after = $table_exists ? (string) $wpdb->get_var("SELECT MD5(CONCAT_WS(':', COUNT(*), COALESCE(MAX(id), 0))) FROM {$logs_table}") : '';
+        $vault_count_after  = \WebCareProScanner\Vault\SqliteVault::countWafEvents();
+        $ring_count_after   = \WebCareProScanner\Vault\GuardedRingBuffer::countBufferedEvents('waf');
         $obs_snapshot_after = md5((string) serialize(get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, [])));
-        $zero_incident_verified = ($table_exists === true)
-            && empty($wpdb->last_error)
-            && ($log_count_before >= 0)
-            && ($log_count_before === $log_count_after)
-            && ($log_max_id_before === $log_max_id_after)
-            && ($log_checksum_before === $log_checksum_after)
+        $zero_incident_verified = ($vault_count_before === $vault_count_after)
+            && ($ring_count_before === $ring_count_after)
             && ($obs_snapshot_before === $obs_snapshot_after);
 
         unset($_COOKIE[\WebCareProScanner\Firewall\BotReconDefense::POW_COOKIE_NAME]);
@@ -1061,20 +1043,7 @@ class Plugin {
 
         try {
             if (isset($wpdb) && $wpdb instanceof \wpdb) {
-                $prefix = $wpdb->get_blog_prefix($blog_id);
-                $tables = [
-                    $prefix . 'webcareproscan_scans',
-                    $prefix . 'webcareproscan_scan_issues',
-                    $prefix . 'webcareproscan_scan_files',
-                    $prefix . 'webcareproscan_quarantine',
-                    $prefix . 'webcareproscan_firewall_logs',
-                    $prefix . 'webcareproscan_login_history',
-                    $prefix . 'webcareproscan_cron_logs',
-                ];
-                foreach ($tables as $tbl) {
-                    // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    $wpdb->query("DROP TABLE IF EXISTS `{$tbl}`");
-                }
+                $prefix        = $wpdb->get_blog_prefix($blog_id);
                 $options_table = $prefix . 'options';
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                 $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s', $options_table, '%webcare%'));

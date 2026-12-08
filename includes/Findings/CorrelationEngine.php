@@ -131,27 +131,20 @@ class CorrelationEngine {
         // 1. GATHER FACTS FROM SUBSYSTEMS
         // -------------------------------------------------------------
 
-        // Fact Source A: Open Scan Issues
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $issues_table)) === $issues_table) {
-            $query = "SELECT id, engine, type, severity, confidence, file_path, line_number, evidence, description, created_at FROM {$issues_table} WHERE status = 'open' ORDER BY id DESC LIMIT 50";
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-            $issues = $wpdb->get_results($query, ARRAY_A) ?: [];
-
-            foreach ($issues as $issue) {
-                $facts[] = [
-                    'fact_id'      => 'fact-scan-' . $issue['id'],
-                    'timestamp'    => strtotime($issue['created_at']) ?: time(),
-                    'source'       => 'scanner',
-                    'subsystem'    => $issue['engine'],
-                    'event_type'   => $issue['type'],
-                    'severity'     => $issue['severity'],
-                    'target'       => $issue['file_path'],
-                    'detail'       => $issue['description'],
-                    'evidence'     => $issue['evidence'],
-                ];
-            }
+        // Fact Source A: Open Scan Issues from Zero-MySQL SqliteVault
+        $issues = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(50);
+        foreach ($issues as $issue) {
+            $facts[] = [
+                'fact_id'      => 'fact-scan-' . $issue['id'],
+                'timestamp'    => strtotime((string) ($issue['created_at'] ?? '')) ?: time(),
+                'source'       => 'scanner',
+                'subsystem'    => $issue['engine'],
+                'event_type'   => $issue['type'],
+                'severity'     => $issue['severity'],
+                'target'       => $issue['file_path'],
+                'detail'       => $issue['description'],
+                'evidence'     => $issue['evidence'],
+            ];
         }
 
         // Fact Source B: Recent Daily Partitioned WAF Logs (via WafFileLogger isolated vault + bounded tail read)

@@ -100,18 +100,7 @@ class RiskScorer {
      * @return array
      */
     public function get_site_health(): array {
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $issues = [];
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table_issues)) === $table_issues) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $issues = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                "SELECT severity, status, confidence FROM {$table_issues} WHERE status = 'open'",
-                ARRAY_A
-            ) ?: [];
-        }
+        $issues = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(10000);
 
         $calc = $this->calculate($issues);
         $score = $calc['score'];

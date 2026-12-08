@@ -31,15 +31,7 @@ class WeeklyDigestEngine {
         $total_inspected = (int) ($waf_stats['total_events'] ?? 0);
 
         // 2. Verified clean files count from latest scan
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $latest_scan_sql = "SELECT id, scanned_files, issues_found, completed_at FROM `{$table_scans}` WHERE status = %s ORDER BY id DESC LIMIT 1";
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $latest_scan = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($latest_scan_sql, 'completed'),
-            ARRAY_A
-        );
+        $latest_scan    = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, 'completed');
         $verified_files = $latest_scan ? (int) $latest_scan['scanned_files'] : 0;
         $open_issues = $latest_scan ? (int) $latest_scan['issues_found'] : 0;
 

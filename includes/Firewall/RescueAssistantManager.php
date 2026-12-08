@@ -807,41 +807,27 @@ class RescueAssistantManager {
             }
         }
 
-        $table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $table)) === $table) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $rows = $wpdb->get_results(
-                $wpdb->prepare(
-                    'SELECT incident_id, ip_address, request_uri, request_method, rule_category, rule_description, payload_sample, action_taken, created_at
-                     FROM %i
-                     WHERE created_at >= %s
-                     ORDER BY id DESC
-                     LIMIT 60',
-                    $table,
-                    gmdate('Y-m-d H:i:s', $cutoff)
-                ),
-                ARRAY_A
-            );
-            foreach ((is_array($rows) ? $rows : []) as $r) {
-                $rid = '';
-                if (preg_match('/\[(MOD-[A-Z0-9-]+|[A-Z0-9-]+)\]/', (string) ($r['rule_description'] ?? ''), $m)) {
-                    $rid = $m[1];
-                }
-                $add_row([
-                    'incident_id'    => $r['incident_id'] ?? '',
-                    'ip_address'     => $r['ip_address'] ?? '',
-                    'request_uri'    => $r['request_uri'] ?? '/',
-                    'request_method' => $r['request_method'] ?? 'GET',
-                    'rule_id'        => $rid,
-                    'rule_name'      => $r['rule_category'] ?? 'Firewall',
-                    'rule_category'  => $r['rule_category'] ?? '',
-                    'description'    => $r['rule_description'] ?? '',
-                    'payload_sample' => $r['payload_sample'] ?? '',
-                    'action_taken'   => $r['action_taken'] ?? 'blocked',
-                    'ts'             => strtotime((string) ($r['created_at'] ?? 'now')),
-                ]);
+        $rows = \WebCareProScanner\Vault\SqliteVault::queryWafEvents([
+            'since_gmt' => gmdate('Y-m-d H:i:s', $cutoff),
+        ], 60);
+        foreach ($rows as $r) {
+            $rid = '';
+            if (preg_match('/\[(MOD-[A-Z0-9-]+|[A-Z0-9-]+)\]/', (string) ($r['rule_description'] ?? ''), $m)) {
+                $rid = $m[1];
             }
+            $add_row([
+                'incident_id'    => $r['incident_id'] ?? '',
+                'ip_address'     => $r['ip_address'] ?? '',
+                'request_uri'    => $r['request_uri'] ?? '/',
+                'request_method' => $r['request_method'] ?? 'GET',
+                'rule_id'        => $rid,
+                'rule_name'      => $r['rule_category'] ?? 'Firewall',
+                'rule_category'  => $r['rule_category'] ?? '',
+                'description'    => $r['rule_description'] ?? '',
+                'payload_sample' => $r['payload_sample'] ?? '',
+                'action_taken'   => $r['action_taken'] ?? 'blocked',
+                'ts'             => strtotime((string) ($r['created_at'] ?? 'now')),
+            ]);
         }
 
         usort($raw, static fn($a, $b) => ($b['ts'] ?? 0) <=> ($a['ts'] ?? 0));

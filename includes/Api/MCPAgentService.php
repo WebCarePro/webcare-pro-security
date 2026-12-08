@@ -2508,39 +2508,11 @@ class MCPAgentService {
     }
 
     private static function tool_list_findings(array $args): array {
-        global $wpdb;
-
-        $table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table)) !== $table) {
-            return [
-                'content' => [['type' => 'text', 'text' => '[]']],
-                'result'  => [],
-            ];
-        }
-
         $severity = sanitize_text_field($args['severity'] ?? 'all');
         $status   = sanitize_text_field($args['status'] ?? 'open');
         $limit    = max(1, min(100, intval($args['limit'] ?? 25)));
 
-        $where = ['1=1'];
-        $params = [];
-
-        if ($severity !== 'all') {
-            $where[] = 'severity = %s';
-            $params[] = $severity;
-        }
-
-        if ($status !== 'all') {
-            $where[] = 'status = %s';
-            $params[] = $status;
-        }
-
-        $sql = "SELECT id, engine, type, severity, confidence, file_path, line_number, description, status, created_at FROM {$table} WHERE " . implode(' AND ', $where) . " ORDER BY id DESC LIMIT %d";
-        $params[] = $limit;
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $rows = $wpdb->get_results($wpdb->prepare($sql, ...$params), ARRAY_A) ?: [];
+        $rows = \WebCareProScanner\Vault\SqliteVault::listOpenFindings($limit, null, null, null, $severity, $status);
         if (class_exists('\\WebCareProScanner\\Security\\PromptInjectionGuard')) {
             $rows = \WebCareProScanner\Security\PromptInjectionGuard::sanitize_mcp_telemetry($rows);
         }
@@ -2721,10 +2693,9 @@ class MCPAgentService {
         if ($in_active_component) {
             $allowed_issue = false;
             if ($issue_id && $issue_id > 0) {
-                $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $issue_row = $wpdb->get_row($wpdb->prepare("SELECT type, file_path FROM `{$table_issues}` WHERE id = %d", (int) $issue_id));
-                if ($issue_row && strpos((string) $issue_row->type, 'modified_') !== 0 && strpos((string) $issue_row->type, 'wp_config_') !== 0 && $issue_row->type !== 'injected_wp_config') {
+                $issue_row = \WebCareProScanner\Vault\SqliteVault::getFinding((int) $issue_id);
+                $itype     = is_array($issue_row) ? (string) ($issue_row['type'] ?? '') : '';
+                if ($issue_row && strpos($itype, 'modified_') !== 0 && strpos($itype, 'wp_config_') !== 0 && $itype !== 'injected_wp_config') {
                     $allowed_issue = true;
                 }
             }

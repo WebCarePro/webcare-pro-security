@@ -20,7 +20,6 @@ if (!defined('ABSPATH')) {
  */
 class LoginHistoryManager {
 
-    const TABLE_NAME = 'webcareproscan_login_history';
     const COOKIE_DEVICE_UUID = 'webcareproscan_device_uuid';
     const LOGIN_TELEMETRY_NONCE = 'webcareproscan_login_telemetry';
 
@@ -189,9 +188,6 @@ class LoginHistoryManager {
             return;
         }
 
-        global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_NAME;
-
         $session_token = !empty(self::$last_auth_token) ? self::$last_auth_token : wp_get_session_token();
         if (empty($session_token)) {
             $manager = \WP_Session_Tokens::get_instance($user->ID);
@@ -255,25 +251,17 @@ class LoginHistoryManager {
         $now = current_time('mysql');
         $now_gmt = gmdate('Y-m-d H:i:s');
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $wpdb->insert(
-            $table,
-            [
-                'user_id'        => $user->ID,
-                'session_token'  => $token_hash,
-                'login_time'     => $now,
-                'login_time_gmt' => $now_gmt,
-                'last_seen'      => $now,
-                'last_seen_gmt'  => $now_gmt,
-                'encrypted_data' => $encrypted_data,
-                'created_at'     => $now,
-                'created_at_gmt' => $now_gmt,
-            ],
-            ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
-        );
-
-        // Keep last 25 logins per user to maintain high performance
-        self::prune_old_logins($user->ID);
+        \WebCareProScanner\Vault\SqliteVault::insertAuthEvent([
+            'user_id'        => $user->ID,
+            'session_token'  => $token_hash,
+            'login_time'     => $now,
+            'login_time_gmt' => $now_gmt,
+            'last_seen'      => $now,
+            'last_seen_gmt'  => $now_gmt,
+            'encrypted_data' => $encrypted_data,
+            'created_at'     => $now,
+            'created_at_gmt' => $now_gmt,
+        ]);
     }
 
     /**
@@ -295,25 +283,11 @@ class LoginHistoryManager {
             return false;
         }
 
-        global $wpdb;
-        if (!isset($wpdb) || !is_object($wpdb) || empty($wpdb->prefix)) {
-            return false;
-        }
-
-        $table = $wpdb->prefix . self::TABLE_NAME;
         $token_hash = substr(hash('sha256', $session_token), 0, 64);
 
         // Deduplicate: never insert more than one login history entry for the same session token
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $existing_id = $wpdb->get_var(
-            $wpdb->prepare(
-                'SELECT id FROM %i WHERE user_id = %d AND session_token = %s LIMIT 1',
-                $table,
-                $user_id,
-                $token_hash
-            )
-        );
-        if (!empty($existing_id)) {
+        $existing = \WebCareProScanner\Vault\SqliteVault::findAuthEvent($user_id, $token_hash, false);
+        if ($existing !== null) {
             return false;
         }
 
@@ -347,58 +321,36 @@ class LoginHistoryManager {
         $now     = current_time('mysql');
         $now_gmt = gmdate('Y-m-d H:i:s');
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $inserted = $wpdb->insert(
-            $table,
-            [
-                'user_id'        => $user_id,
-                'session_token'  => $token_hash,
-                'login_time'     => $now,
-                'login_time_gmt' => $now_gmt,
-                'last_seen'      => $now,
-                'last_seen_gmt'  => $now_gmt,
-                'encrypted_data' => $encrypted_data,
-                'created_at'     => $now,
-                'created_at_gmt' => $now_gmt,
-            ],
-            ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
-        );
+        $inserted_id = \WebCareProScanner\Vault\SqliteVault::insertAuthEvent([
+            'user_id'        => $user_id,
+            'session_token'  => $token_hash,
+            'login_time'     => $now,
+            'login_time_gmt' => $now_gmt,
+            'last_seen'      => $now,
+            'last_seen_gmt'  => $now_gmt,
+            'encrypted_data' => $encrypted_data,
+            'created_at'     => $now,
+            'created_at_gmt' => $now_gmt,
+        ]);
 
-        self::prune_old_logins($user_id);
-
-        return $inserted !== false;
+        return $inserted_id > 0;
     }
 
     /**
      * Update active session heartbeat and telemetry (Screen size, Viewport)
      */
     public static function update_session_telemetry(int $user_id, array $client_telemetry) {
-        global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_NAME;
-
         $session_token = wp_get_session_token();
         $token_hash    = $session_token ? substr(hash('sha256', $session_token), 0, 64) : '';
 
-        if (empty($token_hash)) {
-            // Find newest open session for this user
-            $query = "SELECT * FROM `{$table}` WHERE user_id = %d AND logout_time IS NULL ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $row = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($query, $user_id)
-            );
-        } else {
-            $query = "SELECT * FROM `{$table}` WHERE user_id = %d AND session_token = %s ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $row = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($query, $user_id, $token_hash)
-            );
-        }
+        $row_arr = empty($token_hash)
+            ? \WebCareProScanner\Vault\SqliteVault::findAuthEvent($user_id, null, true)
+            : \WebCareProScanner\Vault\SqliteVault::findAuthEvent($user_id, $token_hash, false);
 
-        if (!$row) {
+        if (!$row_arr) {
             return false;
         }
+        $row = (object) $row_arr;
 
         $decrypted_raw = SecretVault::decrypt($row->encrypted_data);
         $payload = is_string($decrypted_raw) ? (json_decode($decrypted_raw, true) ?: []) : [];
@@ -450,18 +402,11 @@ class LoginHistoryManager {
             }
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        return $wpdb->update(
-            $table,
-            [
-                'last_seen'      => $now,
-                'last_seen_gmt'  => $now_gmt,
-                'encrypted_data' => $re_encrypted,
-            ],
-            ['id' => $row->id],
-            ['%s', '%s', '%s'],
-            ['%d']
-        );
+        return \WebCareProScanner\Vault\SqliteVault::updateAuthEvent((int) $row->id, [
+            'last_seen'      => $now,
+            'last_seen_gmt'  => $now_gmt,
+            'encrypted_data' => $re_encrypted,
+        ]);
     }
 
     /**
@@ -484,18 +429,11 @@ class LoginHistoryManager {
             return false;
         }
 
-        global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_NAME;
-
         $token_hash = substr(hash('sha256', $session_token), 0, 64);
 
         // Fetch latest session history record for this user and token
-        $query = "SELECT * FROM `{$table}` WHERE user_id = %d AND session_token = %s ORDER BY id DESC LIMIT 1";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $row = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($query, $user_id, $token_hash)
-        );
+        $row_arr = \WebCareProScanner\Vault\SqliteVault::findAuthEvent($user_id, $token_hash, false);
+        $row     = $row_arr ? (object) $row_arr : null;
 
         // If the latest record already has this IP, throttle and do not duplicate
         if ($row) {
@@ -531,26 +469,19 @@ class LoginHistoryManager {
         $now = current_time('mysql');
         $now_gmt = gmdate('Y-m-d H:i:s');
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $inserted = $wpdb->insert(
-            $table,
-            [
-                'user_id'        => $user_id,
-                'session_token'  => $token_hash,
-                'login_time'     => $now,
-                'login_time_gmt' => $now_gmt,
-                'last_seen'      => $now,
-                'last_seen_gmt'  => $now_gmt,
-                'encrypted_data' => $encrypted_data,
-                'created_at'     => $now,
-                'created_at_gmt' => $now_gmt,
-            ],
-            ['%d', '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s']
-        );
+        $inserted = \WebCareProScanner\Vault\SqliteVault::insertAuthEvent([
+            'user_id'        => $user_id,
+            'session_token'  => $token_hash,
+            'login_time'     => $now,
+            'login_time_gmt' => $now_gmt,
+            'last_seen'      => $now,
+            'last_seen_gmt'  => $now_gmt,
+            'encrypted_data' => $encrypted_data,
+            'created_at'     => $now,
+            'created_at_gmt' => $now_gmt,
+        ]);
 
-        self::prune_old_logins($user_id);
-
-        return (bool) $inserted;
+        return $inserted > 0;
     }
 
     /**
@@ -564,27 +495,10 @@ class LoginHistoryManager {
 
         $session_token = wp_get_session_token();
         $token_hash    = $session_token ? substr(hash('sha256', $session_token), 0, 64) : '';
+        $now           = current_time('mysql');
+        $now_gmt       = gmdate('Y-m-d H:i:s');
 
-        global $wpdb;
-        $table   = $wpdb->prefix . self::TABLE_NAME;
-        $now     = current_time('mysql');
-        $now_gmt = gmdate('Y-m-d H:i:s');
-
-        if ($token_hash) {
-            $query = "UPDATE `{$table}` SET logout_time = %s, logout_time_gmt = %s WHERE user_id = %d AND session_token = %s AND logout_time IS NULL";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($query, $now, $now_gmt, $user_id, $token_hash)
-            );
-        } else {
-            $query = "UPDATE `{$table}` SET logout_time = %s, logout_time_gmt = %s WHERE user_id = %d AND logout_time IS NULL ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($query, $now, $now_gmt, $user_id)
-            );
-        }
+        \WebCareProScanner\Vault\SqliteVault::markAuthLogout($user_id, $token_hash ?: null, $now, $now_gmt);
     }
 
     /**
@@ -596,23 +510,12 @@ class LoginHistoryManager {
         }
 
         try {
-            global $wpdb;
-            if (!$wpdb) {
-                return;
-            }
-            $table = $wpdb->prefix . self::TABLE_NAME;
-            $now   = current_time('mysql');
-
+            $now      = current_time('mysql');
+            $now_gmt  = gmdate('Y-m-d H:i:s');
             $raw_hash = substr(hash('sha256', $session_token), 0, 64);
-
-            $query = "UPDATE `{$table}` SET logout_time = %s WHERE user_id = %d AND (session_token = %s OR session_token = %s) AND logout_time IS NULL";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($query, $now, $user_id, $session_token, $raw_hash)
-            );
+            \WebCareProScanner\Vault\SqliteVault::markAuthLogout($user_id, $session_token, $now, $now_gmt, $raw_hash);
         } catch (\Throwable $e) {
-            // Silently suppress if table does not exist yet or DB query fails
+            // Silently suppress if vault storage fails
         }
     }
 
@@ -620,9 +523,6 @@ class LoginHistoryManager {
      * Get decrypted login history for a specific user (Last 10 records by default)
      */
     public static function get_user_history(int $user_id, int $limit = 10): array {
-        global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_NAME;
-
         $user = get_userdata($user_id);
         if (!$user) {
             return [
@@ -633,12 +533,9 @@ class LoginHistoryManager {
 
         // Calculate query limit: 0 or values >= 1000 retrieve full history
         $sql_limit = ($limit <= 0 || $limit >= 1000) ? 1000 : max(1, min(500, $limit));
-
-        $query = "SELECT * FROM `{$table}` WHERE user_id = %d ORDER BY id DESC LIMIT %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $rows = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($query, $user_id, $sql_limit)
+        $rows      = array_map(
+            static fn(array $r): object => (object) $r,
+            \WebCareProScanner\Vault\SqliteVault::listAuthEventsForUser($user_id, $sql_limit)
         );
 
         // Get currently active sessions from WP core session tokens
@@ -937,26 +834,9 @@ class LoginHistoryManager {
     }
 
     /**
-     * Prune older login records keeping recent 500 per user
+     * Prune older login records (handled automatically by SqliteVault::insertAuthEvent).
      */
-    private static function prune_old_logins(int $user_id) {
-        global $wpdb;
-        $table = $wpdb->prefix . self::TABLE_NAME;
-
-        $query = "SELECT id FROM `{$table}` WHERE user_id = %d ORDER BY id DESC LIMIT 1 OFFSET 500";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $cutoff_id = $wpdb->get_var(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($query, $user_id)
-        );
-
-        if ($cutoff_id) {
-            $del_query = "DELETE FROM `{$table}` WHERE user_id = %d AND id < %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($del_query, $user_id, $cutoff_id)
-            );
-        }
+    private static function prune_old_logins(int $user_id): void {
+        // Retention caps (500 per user / 10,000 global) are enforced atomically in SqliteVault::insertAuthEvent().
     }
 }

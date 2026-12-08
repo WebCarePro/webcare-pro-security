@@ -178,6 +178,7 @@ if (function_exists('wp_cache_delete')) {
 
 $webcareproscan_settings = get_option('webcareproscan_settings', []);
 $webcareproscan_waf_status_before_purge = get_option('webcareproscan_micro_waf_status', []);
+$webcareproscan_bootstrap_before_purge  = get_option('webcareproscan_bootstrap', []);
 $webcareproscan_delete_data = false; // Default to false (KEEP ALL DATA) unless explicitly opted-in under Data & Purge
 
 if (is_array($webcareproscan_settings) && array_key_exists('delete_data_on_uninstall', $webcareproscan_settings)) {
@@ -192,37 +193,9 @@ if ($webcareproscan_delete_data) {
     $webcareproscan_delete_crons   = !isset($webcareproscan_settings['uninstall_delete_crons']) || !empty($webcareproscan_settings['uninstall_delete_crons']);
     $webcareproscan_delete_uploads = !isset($webcareproscan_settings['uninstall_delete_uploads']) || !empty($webcareproscan_settings['uninstall_delete_uploads']);
 
-    // Helper closure to drop custom tables and delete all WebCare options for a given prefix/blog
-    $webcareproscan_clean_blog_tables_and_options = static function ($prefix) use ($wpdb, $webcareproscan_drop_tables, $webcareproscan_delete_options) {
-        // 1. Drop all custom plugin tables
-        if ($webcareproscan_drop_tables) {
-            $webcareproscan_tables = [
-                $prefix . 'webcareproscan_scans',
-                $prefix . 'webcareproscan_scan_issues',
-                $prefix . 'webcareproscan_scan_files',
-                $prefix . 'webcareproscan_quarantine',
-                $prefix . 'webcareproscan_firewall_logs',
-                $prefix . 'webcareproscan_login_history',
-                $prefix . 'webcareproscan_cron_logs',
-            ];
-
-            foreach ($webcareproscan_tables as $webcareproscan_table) {
-                // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $wpdb->query("DROP TABLE IF EXISTS `{$webcareproscan_table}`");
-            }
-
-            // Drop any dynamic tables created under this prefix
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $dynamic_tables = $wpdb->get_col($wpdb->prepare("SHOW TABLES LIKE %s", $wpdb->esc_like($prefix . 'webcareproscan_') . '%'));
-            if (!empty($dynamic_tables)) {
-                foreach ($dynamic_tables as $dyn_table) {
-                    // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.DirectDatabaseQuery.SchemaChange, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    $wpdb->query("DROP TABLE IF EXISTS `{$dyn_table}`");
-                }
-            }
-        }
-
-        // 2. Delete all plugin options, CAF settings, Cloudflare edge states, canaries, and transients
+    // Helper closure to delete all WebCare options for a given prefix/blog (Zero-MySQL: no custom plugin tables exist)
+    $webcareproscan_clean_blog_tables_and_options = static function ($prefix) use ($wpdb, $webcareproscan_delete_options) {
+        // Delete all plugin options, CAF settings, Cloudflare edge states, canaries, and transients
         if ($webcareproscan_delete_options) {
             $options_table = $prefix . 'options';
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -427,6 +400,12 @@ if ($webcareproscan_delete_data) {
         $webcareproscan_parent_dir    = $webcareproscan_abspath_clean !== '' ? str_replace('\\', '/', dirname($webcareproscan_abspath_clean)) : '';
         if ($webcareproscan_parent_dir !== '' && $webcareproscan_parent_dir !== '.' && $webcareproscan_parent_dir !== '/') {
             $webcareproscan_waf_dirs[] = rtrim($webcareproscan_parent_dir, '/') . '/webcare-waf';
+            $webcareproscan_abs_real   = @realpath((string) ABSPATH);
+            $webcareproscan_abs_hash   = substr(hash('sha256', is_string($webcareproscan_abs_real) && $webcareproscan_abs_real !== '' ? rtrim(str_replace('\\', '/', $webcareproscan_abs_real), '/') : $webcareproscan_abspath_clean), 0, 16);
+            $webcareproscan_waf_dirs[] = rtrim($webcareproscan_parent_dir, '/') . '/.webcare-vault-' . $webcareproscan_abs_hash;
+        }
+        if (is_array($webcareproscan_bootstrap_before_purge) && !empty($webcareproscan_bootstrap_before_purge['vault_token']) && is_string($webcareproscan_bootstrap_before_purge['vault_token']) && preg_match('/^[a-f0-9]{32}$/', $webcareproscan_bootstrap_before_purge['vault_token'])) {
+            $webcareproscan_waf_dirs[] = rtrim((string) $webcareproscan_content_dir, '/\\') . '/webcare-vault-' . $webcareproscan_bootstrap_before_purge['vault_token'];
         }
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
             $webcareproscan_waf_dirs[] = untrailingslashit(WEBCARE_WAF_STORAGE_DIR);

@@ -42,16 +42,6 @@ class CronExecutionLogger {
     private static bool $shutdown_registered = false;
 
     /**
-     * Legacy table name accessor preserved for schema compatibility without issuing SQL queries.
-     */
-    public static function get_table_name(): string {
-        global $wpdb;
-        return (isset($wpdb) && is_object($wpdb) && isset($wpdb->prefix))
-            ? $wpdb->prefix . 'webcareproscan_cron_logs'
-            : 'wp_webcareproscan_cron_logs';
-    }
-
-    /**
      * Resolve private vault directory for cron logs (`<storage_root>/vault/cron`).
      */
     public static function get_storage_dir(): string {
@@ -373,6 +363,18 @@ class CronExecutionLogger {
             'timestamp'        => time(),
         ];
         self::write_last_runs_file($last_runs);
+
+        // Mirror completed cron execution summary to GuardedRingBuffer (rings/cron-0.ring.php, 1 MB cap)
+        \WebCareProScanner\Vault\GuardedRingBuffer::append('cron', [
+            'log_id'         => $log_id,
+            'task_id'        => sanitize_key($task_id),
+            'hook_name'      => sanitize_text_field($hook),
+            'trigger_source' => sanitize_key($trigger_source),
+            'status'         => $status,
+            'duration_ms'    => $duration_ms,
+            'summary'        => substr($clean_summary, 0, 240),
+            'completed_gmt'  => $completed_gmt,
+        ], 1, null, 1048576);
 
         // Record critical cron failures in tamper-evident WebCareActivityLogger
         if ($status === 'failed' && class_exists(WebCareActivityLogger::class)) {

@@ -243,6 +243,26 @@ function scanForForbiddenFunctions(dir) {
       if (/\benforce_iis_vault_policy\b/i.test(content)) {
         throw new Error(`Forbidden legacy IIS web.config routine found in: ${full}`);
       }
+      if (/\bdbDelta\s*\(/i.test(executableCode)) {
+        throw new Error(`Forbidden dbDelta() MySQL DDL call found in Zero-MySQL release: ${full}`);
+      }
+      const normRel = path.relative(PACKAGE_DIR, full).replace(/\\/g, '/');
+      if (normRel === 'includes/Database/Migration.php') {
+        throw new Error(`Forbidden retired Migration.php found in release package: ${full}`);
+      }
+      if (
+        normRel !== 'includes/Vault/SqliteVault.php'
+        && normRel !== 'includes/Backup/DatabaseBackup.php'
+        && /\bCREATE\s+TABLE\b/i.test(content)
+      ) {
+        throw new Error(`Forbidden custom MySQL CREATE TABLE statement found in: ${full}`);
+      }
+      if (/\bwebcareproscan_(?:scans|scan_issues|scan_files|firewall_logs|login_history|cron_logs)\b/i.test(content)) {
+        throw new Error(`Forbidden retired custom MySQL table reference found in: ${full}`);
+      }
+      if (/\$wpdb->prefix\s*\.\s*['"]webcareproscan_quarantine['"]/i.test(content)) {
+        throw new Error(`Forbidden retired quarantine MySQL table reference found in: ${full}`);
+      }
     }
   }
 }

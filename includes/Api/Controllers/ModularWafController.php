@@ -2111,54 +2111,38 @@ final class ModularWafController extends AbstractApiController {
             }
         }
 
-        // 2. Query SQL webcareproscan_firewall_logs table for modular & endpoint events
-        $firewall_logs_table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $table_exists = $wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($firewall_logs_table)));
-        if ($table_exists === $firewall_logs_table) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $rows = $wpdb->get_results(
-                $wpdb->prepare(
-                    'SELECT id, incident_id, ip_address, request_uri, request_method, http_status_code, http_referer, rule_category, rule_description, payload_sample, user_agent, action_taken, created_at
-                     FROM %i
-                     WHERE rule_category = %s OR rule_description LIKE %s OR request_uri LIKE %s OR request_uri LIKE %s
-                     ORDER BY id DESC
-                     LIMIT 100',
-                    $firewall_logs_table,
-                    'Modular Behavioral WAF',
-                    '%MOD-%',
-                    '%admin-ajax.php%',
-                    '%/wp-json/%'
-                ),
-                ARRAY_A
-            );
-            if (is_array($rows)) {
-                foreach ($rows as $r) {
-                    $extracted_id = '';
-                    if (preg_match('/\[(MOD-[A-Z0-9-]+)\]/', (string) ($r['rule_description'] ?? ''), $m)) {
-                        $extracted_id = $m[1];
-                    }
-                    $record_event([
-                        'source'           => 'sql_firewall_logs',
-                        'incident_id'      => $r['incident_id'] ?? ('sql_' . $r['id']),
-                        'ip_hash'          => $hash_ip((string) ($r['ip_address'] ?? '')),
-                        'rule_id'          => $extracted_id,
-                        'rule_name'        => '',
-                        'rule_category'    => $r['rule_category'] ?? '',
-                        'rule_description' => $r['rule_description'] ?? '',
-                        'request_method'   => $r['request_method'] ?? 'GET',
-                        'request_uri'      => $r['request_uri'] ?? '',
-                        'http_status_code' => intval($r['http_status_code'] ?? 403),
-                        'http_referer'     => $r['http_referer'] ?? null,
-                        'payload_sample'   => $r['payload_sample'] ?? '',
-                        'user_agent'       => $r['user_agent'] ?? '',
-                        'action_taken'     => $r['action_taken'] ?? '',
-                        'is_authenticated' => false,
-                        'user_role'        => '',
-                        'created_at'       => $r['created_at'] ?? '',
-                    ]);
-                }
+        // 2. Query Zero-MySQL SqliteVault waf_events store for modular & endpoint events
+        $rows = \WebCareProScanner\Vault\SqliteVault::queryWafEvents([
+            'or_match' => [
+                'rule_category'         => 'Modular Behavioral WAF',
+                'rule_description_like' => '%MOD-%',
+                'request_uri_likes'     => ['%admin-ajax.php%', '%/wp-json/%'],
+            ],
+        ], 100);
+        foreach ($rows as $r) {
+            $extracted_id = '';
+            if (preg_match('/\[(MOD-[A-Z0-9-]+)\]/', (string) ($r['rule_description'] ?? ''), $m)) {
+                $extracted_id = $m[1];
             }
+            $record_event([
+                'source'           => 'vault_waf_events',
+                'incident_id'      => $r['incident_id'] ?? ('vault_' . $r['id']),
+                'ip_hash'          => $hash_ip((string) ($r['ip_address'] ?? '')),
+                'rule_id'          => $extracted_id,
+                'rule_name'        => '',
+                'rule_category'    => $r['rule_category'] ?? '',
+                'rule_description' => $r['rule_description'] ?? '',
+                'request_method'   => $r['request_method'] ?? 'GET',
+                'request_uri'      => $r['request_uri'] ?? '',
+                'http_status_code' => intval($r['http_status_code'] ?? 403),
+                'http_referer'     => $r['http_referer'] ?? null,
+                'payload_sample'   => $r['payload_sample'] ?? '',
+                'user_agent'       => $r['user_agent'] ?? '',
+                'action_taken'     => $r['action_taken'] ?? '',
+                'is_authenticated' => false,
+                'user_role'        => '',
+                'created_at'       => $r['created_at'] ?? '',
+            ]);
         }
 
         // 3. Parse Pre-Boot Micro-WAF Fail2ban log tail for MOD-* events (bounded O(1)-memory tail read + IP masking)

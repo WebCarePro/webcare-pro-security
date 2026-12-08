@@ -1048,34 +1048,20 @@ final class FirewallController extends AbstractApiController {
             }
         }
 
-        // 4. Fallback: Search SQL firewall_logs table by incident_id or IP
+        // 4. Fallback: Search Zero-MySQL SqliteVault waf_events by incident_id or IP
         if (!$data) {
-            global $wpdb;
-            $fw_table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($fw_table))) === $fw_table) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $sql_row = $wpdb->get_row(
-                    $wpdb->prepare(
-                        'SELECT incident_id, ip_address, rule_category, rule_description, request_uri, created_at FROM %i WHERE incident_id = %s OR ip_address = %s ORDER BY id DESC LIMIT 1',
-                        $fw_table,
-                        $clean_code,
-                        $clean_code
-                    ),
-                    ARRAY_A
-                );
-                if (is_array($sql_row) && !empty($sql_row['ip_address'])) {
-                    $data = [
-                        'ref_code'       => $clean_code,
-                        'incident_id'    => $sql_row['incident_id'],
-                        'client_ip'      => $sql_row['ip_address'],
-                        'rule_category'  => $sql_row['rule_category'] ?? 'Security Shield',
-                        'description'    => $sql_row['rule_description'] ?? '',
-                        'request_uri'    => $sql_row['request_uri'] ?? '/',
-                        'timestamp'      => strtotime((string) ($sql_row['created_at'] ?? 'now')),
-                        'formatted_time' => $sql_row['created_at'] ?? gmdate('Y-m-d H:i:s'),
-                    ];
-                }
+            $sql_row = \WebCareProScanner\Vault\SqliteVault::findWafEventByIncidentOrIp($clean_code);
+            if (is_array($sql_row) && !empty($sql_row['ip_address'])) {
+                $data = [
+                    'ref_code'       => $clean_code,
+                    'incident_id'    => $sql_row['incident_id'],
+                    'client_ip'      => $sql_row['ip_address'],
+                    'rule_category'  => $sql_row['rule_category'] ?? 'Security Shield',
+                    'description'    => $sql_row['rule_description'] ?? '',
+                    'request_uri'    => $sql_row['request_uri'] ?? '/',
+                    'timestamp'      => strtotime((string) ($sql_row['created_at'] ?? 'now')),
+                    'formatted_time' => $sql_row['created_at'] ?? gmdate('Y-m-d H:i:s'),
+                ];
             }
         }
 
@@ -1137,17 +1123,9 @@ final class FirewallController extends AbstractApiController {
                 }
             }
             if (empty($ip)) {
-                global $wpdb;
-                $fw_table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                if ($wpdb->get_var($wpdb->prepare('SHOW TABLES LIKE %s', $wpdb->esc_like($fw_table))) === $fw_table) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $ip_hit = $wpdb->get_var(
-                        $wpdb->prepare('SELECT ip_address FROM %i WHERE incident_id = %s ORDER BY id DESC LIMIT 1', $fw_table, $clean_code)
-                    );
-                    if (is_string($ip_hit) && $ip_hit !== '') {
-                        $ip = $ip_hit;
-                    }
+                $vault_hit = \WebCareProScanner\Vault\SqliteVault::findWafEventByIncidentOrIp($clean_code);
+                if (is_array($vault_hit) && !empty($vault_hit['ip_address']) && is_string($vault_hit['ip_address'])) {
+                    $ip = $vault_hit['ip_address'];
                 }
             }
         }

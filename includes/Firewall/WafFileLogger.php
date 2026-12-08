@@ -1396,21 +1396,8 @@ class WafFileLogger {
 
         update_option('webcareproscan_lifetime_blocked_counter', 0, false);
 
-        // Clear legacy database table if it exists
-        $db_cleared = true;
-        global $wpdb;
-        if ($wpdb !== null && is_object($wpdb) && method_exists($wpdb, 'get_var')) {
-            $table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $table_exists = $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $table));
-            if ($table_exists === $table) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                $res = $wpdb->query("TRUNCATE TABLE `{$table}`");
-                if ($res === false) {
-                    $db_cleared = false;
-                }
-            }
-        }
+        // Clear Zero-MySQL vault WAF rings and compacted waf_events store
+        $db_cleared = \WebCareProScanner\Vault\SqliteVault::truncateWafEvents();
 
         $cleanup_success = ($files_failed === 0 && $db_cleared);
 

@@ -36,7 +36,7 @@ if (!defined('ABSPATH')) {
  *   bidirectionally with SettingsManager, NotificationDispatcher, Options, and Setup Studio.
  * - Re-scheduling guardrails so disabled tasks never quietly re-register on init.
  * - Monitored execution wrapper capturing duration, metrics, skips, and exceptions
- *   in wp_webcareproscan_cron_logs.
+ *   in the Zero-MySQL vault cron ring buffer (`rings/cron-0.ring.php`).
  */
 class CronControlCenter {
 
@@ -658,17 +658,7 @@ class CronControlCenter {
                     case 'webcareproscan_scheduled_scan_event':
                         $before_ts = time();
                         Scheduler::run_scheduled_scan(true);
-                        global $wpdb;
-                        $scans_table = $wpdb->prefix . 'webcareproscan_scans';
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                        $latest = $wpdb->get_row(
-                            $wpdb->prepare(
-                                'SELECT id, status, scanned_files, issues_found, risk_score, scan_target FROM %i WHERE trigger_type = %s ORDER BY id DESC LIMIT 1',
-                                $scans_table,
-                                'scheduled'
-                            ),
-                            ARRAY_A
-                        );
+                        $latest = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, null, null, 'scheduled');
                         if (is_array($latest)) {
                             return [
                                 'status'  => ($latest['status'] ?? '') === 'interrupted' ? 'failed' : 'success',

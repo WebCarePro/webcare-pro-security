@@ -787,14 +787,9 @@ class RemediationManager {
 
         // 4. Prevent deleting modified official files that require Auto-Cure restoration (WCP-09)
         if ($issue_id) {
-            $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-            $issue_sql    = "SELECT type FROM {$table_issues} WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $issue = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($issue_sql, (int) $issue_id)
-            );
-            if ($issue && (strpos((string) $issue->type, 'modified_') === 0 || $issue->type === 'injected_wp_config')) {
+            $issue = \WebCareProScanner\Vault\SqliteVault::getFinding((int) $issue_id);
+            $itype = is_array($issue) ? (string) ($issue['type'] ?? '') : '';
+            if ($issue && (strpos($itype, 'modified_') === 0 || $itype === 'injected_wp_config')) {
                 return [
                     'success' => false,
                     'message' => __('Action Blocked: Modified official files cannot be deleted. Please use Repair/Restore instead.', 'webcare-pro-security'),
@@ -1077,10 +1072,7 @@ class RemediationManager {
 
         $this->mark_file_issues_repaired($real_path, $issue_id);
 
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->update($table_issues, ['status' => 'repaired'], ['type' => 'wp_debug_enabled']);
+        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['type' => 'wp_debug_enabled'], ['status' => 'repaired']);
 
         return [
             'success'   => true,
@@ -1276,38 +1268,25 @@ class RemediationManager {
         if (!$issue_id) {
             return;
         }
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => (int) $issue_id]);
+        \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
     }
 
     /**
-     * Mark issues associated with a file (and/or specific issue_id) as repaired in database
+     * Mark issues associated with a file (and/or specific issue_id) as repaired in vault
      *
      * @param string $file_path File path to match
      * @param int|null $issue_id Optional scan issue ID
      */
     private function mark_file_issues_repaired($file_path, $issue_id = null) {
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-
         if ($issue_id) {
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => (int) $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         if (!empty($file_path)) {
             $normalized = wp_normalize_path($file_path);
-            $update_sql = "UPDATE `{$table_issues}` SET status = 'repaired' WHERE (file_path = %s OR file_path = %s) AND status != 'repaired'";
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->query(
-                $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                    $update_sql,
-                    $file_path,
-                    $normalized
-                )
+            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(
+                ['file_paths' => [(string) $file_path, (string) $normalized], 'status_not' => 'repaired'],
+                ['status' => 'repaired']
             );
         }
     }

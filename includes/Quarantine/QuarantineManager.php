@@ -28,8 +28,6 @@ class QuarantineManager {
      * @return array ['success' => bool, 'message' => string, 'id' => int|null]
      */
     public function quarantine_file($file_path, $scan_id = null, $issue_id = null) {
-        global $wpdb;
-
         if (\WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('quarantine') === null) {
             return ['success' => false, 'message' => __('Private quarantine storage is unavailable.', 'webcare-pro-security')];
         }
@@ -37,7 +35,8 @@ class QuarantineManager {
         // If a scan_id is provided, verify active lease ownership and ensure scan is not aborted
         if ($scan_id !== null && (int) $scan_id > 0) {
             $scan_int_id = (int) $scan_id;
-            if (get_transient("webcareproscan_scan_cancelled_{$scan_int_id}")) {
+            $scan_row    = \WebCareProScanner\Vault\SqliteVault::getScan($scan_int_id);
+            if (get_transient("webcareproscan_scan_cancelled_{$scan_int_id}") || ($scan_row !== null && ($scan_row['status'] ?? '') === 'aborted')) {
                 return [
                     'success' => false,
                     'message' => 'Action Blocked: Scan was cancelled or aborted. Quarantine mutations are prohibited.',
@@ -111,14 +110,9 @@ class QuarantineManager {
 
         // Prohibit quarantining modified official files (which must be repaired/restored, not isolated)
         if ($issue_id) {
-            $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-            $issue_sql = "SELECT type FROM {$table_issues} WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $issue = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($issue_sql, (int) $issue_id)
-            );
-            if ($issue && (strpos($issue->type, 'modified_') === 0 || strpos($issue->type, 'wp_config_') === 0 || $issue->type === 'injected_wp_config')) {
+            $issue = \WebCareProScanner\Vault\SqliteVault::getFinding((int) $issue_id);
+            $itype = (string) ($issue['type'] ?? '');
+            if ($issue && (strpos($itype, 'modified_') === 0 || strpos($itype, 'wp_config_') === 0 || $itype === 'injected_wp_config')) {
                 return [
                     'success' => false,
                     'message' => __('Action Blocked: This is an official component file that was modified. Please use Auto-Cure or code restoration rather than quarantine to avoid breaking website functionality.', 'webcare-pro-security')
@@ -165,14 +159,11 @@ class QuarantineManager {
             @chmod($dest_path, 0600);
         }
 
-        // Record in database BEFORE unlinking original file (WCP-01, Q-01)
+        // Record in Zero-MySQL vault BEFORE unlinking original file (WCP-01, Q-01)
         // We preserve any older quarantine rows until the new file deletion commits!
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery
-        $inserted = $wpdb->insert($table, [
-            'scan_id'             => $scan_id,
-            'issue_id'            => $issue_id,
+        $quarantine_id = \WebCareProScanner\Vault\SqliteVault::insertQuarantine([
+            'scan_id'             => $scan_id !== null ? (int) $scan_id : null,
+            'issue_id'            => $issue_id !== null ? (int) $issue_id : null,
             'original_path'       => $real_path,
             'quarantine_filename' => $safe_filename,
             'sha256'              => $sha256,
@@ -183,12 +174,11 @@ class QuarantineManager {
             'quarantined_at_gmt'  => gmdate('Y-m-d H:i:s'),
         ]);
 
-        $quarantine_id = (int) $wpdb->insert_id;
-        if ($inserted === false || $quarantine_id <= 0) {
+        if ($quarantine_id <= 0) {
             wp_delete_file($dest_path);
             return [
                 'success' => false,
-                'message' => 'Database error: Could not record quarantine entry. Original file was left untouched.',
+                'message' => 'Vault error: Could not record quarantine entry. Original file was left untouched.',
             ];
         }
 
@@ -205,9 +195,8 @@ class QuarantineManager {
             || ($pre_del_stat['size'] ?? null) !== ($src_stat['size'] ?? null)
             || ($pre_del_stat['mtime'] ?? null) !== ($src_stat['mtime'] ?? null)
         ) {
-            // Roll back the new database record and remove newly created vault copy
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->delete($table, ['id' => $quarantine_id], ['%d']);
+            // Roll back the new vault record and remove newly created vault copy
+            \WebCareProScanner\Vault\SqliteVault::deleteQuarantine($quarantine_id);
             wp_delete_file($dest_path);
             return [
                 'success' => false,
@@ -219,8 +208,7 @@ class QuarantineManager {
         wp_delete_file($real_path);
         clearstatcache(true, $real_path);
         if (file_exists($real_path)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->delete($table, ['id' => $quarantine_id], ['%d']);
+            \WebCareProScanner\Vault\SqliteVault::deleteQuarantine($quarantine_id);
             wp_delete_file($dest_path);
             return [
                 'success' => false,
@@ -229,13 +217,7 @@ class QuarantineManager {
         }
 
         // Now that deletion is 100% committed, prune any superseded older quarantine rows for this path (Q-01)
-        $exist_sql = "SELECT id, quarantine_filename FROM `{$table}` WHERE original_path = %s AND id != %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $existing = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($exist_sql, $real_path, $quarantine_id),
-            ARRAY_A
-        );
+        $existing = \WebCareProScanner\Vault\SqliteVault::listQuarantine(null, $real_path, $quarantine_id);
 
         if (!empty($existing)) {
             foreach ($existing as $old_rec) {
@@ -246,12 +228,7 @@ class QuarantineManager {
                     }
                 }
             }
-            $del_sql = "DELETE FROM `{$table}` WHERE original_path = %s AND id != %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($del_sql, $real_path, $quarantine_id)
-            );
+            \WebCareProScanner\Vault\SqliteVault::deleteQuarantineWhere(null, $real_path, $quarantine_id);
         }
 
         // Flush bytecode caches ONLY after original file is confirmed deleted
@@ -263,14 +240,11 @@ class QuarantineManager {
         }
 
         // Update issue status
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
         if ($issue_id) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($issues_table, ['status' => 'quarantined'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'quarantined']);
         }
         if (!empty($real_path)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($issues_table, ['status' => 'quarantined'], ['file_path' => $real_path]);
+            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['file_path' => $real_path], ['status' => 'quarantined']);
         }
 
         // Trigger 72-Hour Reinfection Watchdog post-remediation surveillance
@@ -316,11 +290,7 @@ class QuarantineManager {
      * @return array ['success' => bool, 'message' => string, 'conflict' => bool]
      */
     public function restore_file($quarantine_id, bool $overwrite = false, bool $allow_legacy_unverified = false) {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $record = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $quarantine_id), ARRAY_A);
+        $record = \WebCareProScanner\Vault\SqliteVault::getQuarantine((int) $quarantine_id);
 
         if (!$record) {
             return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
@@ -343,8 +313,7 @@ class QuarantineManager {
             if (!flock($lock, LOCK_EX | LOCK_NB)) {
                 return ['success' => false, 'message' => __('Another restore is in progress. Try again shortly.', 'webcare-pro-security')];
             }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $record = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $quarantine_id), ARRAY_A);
+            $record = \WebCareProScanner\Vault\SqliteVault::getQuarantine((int) $quarantine_id);
             if (!$record) {
                 return ['success' => false, 'message' => 'Quarantine record not found or already restored.'];
             }
@@ -365,8 +334,7 @@ class QuarantineManager {
             if (is_file($journal_path)) {
                 $journal = $this->read_overwrite_journal($journal_path);
                 if ($journal !== null && $journal['id'] !== (int) $quarantine_id) {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    $prior = $wpdb->get_row($wpdb->prepare('SELECT * FROM %i WHERE id = %d', $table, $journal['id']), ARRAY_A);
+                    $prior = \WebCareProScanner\Vault\SqliteVault::getQuarantine((int) $journal['id']);
                     if (!$prior || $prior['status'] !== 'restored' || $prior['original_path'] !== $record['original_path']
                         || !$this->finish_committed_overwrite($prior, $journal_path)) {
                         return ['success' => false, 'message' => __('An earlier restore for this destination needs reconciliation.', 'webcare-pro-security')];
@@ -381,8 +349,6 @@ class QuarantineManager {
     }
 
     private function restore_locked_record(array $record, int $quarantine_id, bool $overwrite, bool $allow_legacy_unverified, string $journal_path): array {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
         $source_path = $this->quarantine_dir . '/' . $record['quarantine_filename'];
         if (!file_exists($source_path)) {
             if (substr($record['quarantine_filename'], -4) === '.php') {
@@ -579,19 +545,18 @@ class QuarantineManager {
             @chmod($dest_path, $perms);
         }
 
-        // Update database record FIRST to preserve recoverability until DB state commits (Finding 1.3 / R1)
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $db_updated = $wpdb->update($table, [
+        // Update vault record FIRST to preserve recoverability until state commits (Finding 1.3 / R1)
+        $db_updated = \WebCareProScanner\Vault\SqliteVault::updateQuarantine($quarantine_id, [
             'status'          => 'restored',
             'restored_at'     => current_time('mysql'),
             'restored_at_gmt' => gmdate('Y-m-d H:i:s'),
-        ], ['id' => $quarantine_id, 'status' => 'quarantined']);
+        ]);
 
-        if ($db_updated !== 1) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $observed_status = $wpdb->get_var($wpdb->prepare('SELECT status FROM %i WHERE id = %d', $table, $quarantine_id));
+        if (!$db_updated) {
+            $observed        = \WebCareProScanner\Vault\SqliteVault::getQuarantine($quarantine_id);
+            $observed_status = is_array($observed) ? ($observed['status'] ?? null) : null;
             if ($observed_status !== 'restored' && $observed_status !== 'quarantined') {
-                return ['success' => false, 'message' => __('The database result is uncertain. Retry the restore to reconcile it.', 'webcare-pro-security')];
+                return ['success' => false, 'message' => __('The vault result is uncertain. Retry the restore to reconcile it.', 'webcare-pro-security')];
             }
         } else {
             $observed_status = 'restored';
@@ -695,14 +660,12 @@ class QuarantineManager {
     }
 
     private function reopen_restored_issues(array $record): void {
-        global $wpdb;
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
         if (!empty($record['issue_id'])) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($issues_table, ['status' => 'open'], ['id' => (int) $record['issue_id']]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $record['issue_id'], ['status' => 'open']);
         }
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->update($issues_table, ['status' => 'open'], ['file_path' => $record['original_path']]);
+        if (!empty($record['original_path'])) {
+            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['file_path' => (string) $record['original_path']], ['status' => 'open']);
+        }
     }
 
     private function rollback_interrupted_overwrite(string $journal_path, string $destination, int $quarantine_id): bool {
@@ -736,11 +699,7 @@ class QuarantineManager {
      * @return array
      */
     public function list_records() {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
-        $list_sql = "SELECT * FROM `{$table}` ORDER BY id DESC";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $results = $wpdb->get_results($list_sql, ARRAY_A);
+        $results = \WebCareProScanner\Vault\SqliteVault::listQuarantine();
         if (!is_array($results)) {
             return [];
         }
@@ -755,7 +714,7 @@ class QuarantineManager {
                 $seen[$path] = true;
                 $unique_records[] = $r;
             } else {
-                // Older duplicate row for the same file path; mark for automatic database cleanup
+                // Older duplicate row for the same file path; mark for automatic vault cleanup
                 $duplicate_ids[] = (int) $r['id'];
                 // If there's an orphaned vault file for the duplicate row, remove it
                 if (!empty($r['quarantine_filename'])) {
@@ -768,10 +727,7 @@ class QuarantineManager {
         }
 
         if (!empty($duplicate_ids)) {
-            $ids_sql = implode(',', array_map('intval', $duplicate_ids));
-            $del_dups = "DELETE FROM `{$table}` WHERE id IN ({$ids_sql})";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($del_dups);
+            \WebCareProScanner\Vault\SqliteVault::deleteQuarantineByIds($duplicate_ids);
         }
 
         foreach ($unique_records as &$ur) {
@@ -808,11 +764,7 @@ class QuarantineManager {
      * @return array
      */
     public function clear_restored_records() {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
-        $restored_sql = "SELECT id, quarantine_filename FROM `{$table}` WHERE status = 'restored'";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $restored = $wpdb->get_results($restored_sql, ARRAY_A);
+        $restored = \WebCareProScanner\Vault\SqliteVault::listQuarantine('restored');
         if (!empty($restored)) {
             foreach ($restored as $r) {
                 if (!empty($r['quarantine_filename'])) {
@@ -822,9 +774,7 @@ class QuarantineManager {
                     }
                 }
             }
-            $clear_sql = "DELETE FROM `{$table}` WHERE status = 'restored'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($clear_sql);
+            \WebCareProScanner\Vault\SqliteVault::deleteQuarantineWhere('restored');
             return [
                 'success' => true,
                 'message' => sprintf(
@@ -849,15 +799,7 @@ class QuarantineManager {
      * @return array
      */
     public function delete_record($quarantine_id) {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_quarantine';
-        $find_sql = "SELECT * FROM `{$table}` WHERE id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $record = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($find_sql, (int) $quarantine_id),
-            ARRAY_A
-        );
+        $record = \WebCareProScanner\Vault\SqliteVault::getQuarantine((int) $quarantine_id);
         if (!$record) {
             return ['success' => false, 'message' => 'Quarantine record not found.'];
         }
@@ -879,19 +821,15 @@ class QuarantineManager {
             }
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->delete($table, ['id' => (int) $quarantine_id]);
+        \WebCareProScanner\Vault\SqliteVault::deleteQuarantine((int) $quarantine_id);
 
         // When permanently deleting an active quarantined threat, mark matching scan issues as repaired
         if (!$was_restored) {
-            $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
             if (!empty($record['issue_id'])) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->update($issues_table, ['status' => 'repaired'], ['id' => (int) $record['issue_id']]);
+                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $record['issue_id'], ['status' => 'repaired']);
             }
             if (!empty($record['original_path'])) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->update($issues_table, ['status' => 'repaired'], ['file_path' => $record['original_path']]);
+                \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['file_path' => (string) $record['original_path']], ['status' => 'repaired']);
             }
 
             if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {

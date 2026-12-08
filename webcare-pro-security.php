@@ -338,8 +338,9 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
     // 1. Run Pre-Flight Environment & Cryptographic Requirements Gate
     \WebCareProScanner\System\SystemReadinessChecker::run_activation_check();
 
-    // 2. Install Database Schema
-    \WebCareProScanner\Database\Migration::install();
+    // 2. Initialize Zero-MySQL Private Vault & Compiled Stack Manifest
+    \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+    \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
     \WebCareProScanner\Core\CompiledStackManifest::compile();
 
     // 3. Compile Baseline Preload Micro-WAF Binary

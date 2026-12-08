@@ -340,10 +340,7 @@ final class RemediationController extends AbstractApiController {
         $result = $repair_manager->repair_core_file($file_path);
 
         if ($result['success'] && $issue_id) {
-            global $wpdb;
-            $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         return rest_ensure_response($result);
@@ -608,10 +605,7 @@ final class RemediationController extends AbstractApiController {
         $cleared = wp_clear_scheduled_hook($hook_name);
 
         if ($issue_id) {
-            global $wpdb;
-            $table = $wpdb->prefix . 'webcareproscan_scan_issues';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table, ['status' => 'repaired'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         return rest_ensure_response([
@@ -767,25 +761,20 @@ final class RemediationController extends AbstractApiController {
         }
 
         // Mark associated scan issue as repaired if issue_id is provided
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
         if ($issue_id > 0) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         // Also mark open issues for this user account or author as repaired
-        $repair_sql = "UPDATE `{$table_issues}` SET status = 'repaired' WHERE (file_path LIKE %s OR file_path LIKE %s OR file_path LIKE %s OR file_path = %s) AND status = 'open'";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->query(
-            $wpdb->prepare(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $repair_sql,
+        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
+            'status'     => 'open',
+            'path_likes' => [
                 "user:{$user_id}%",
                 "%_users:user_id_{$user_id}%",
                 "%users.ID = {$user_id}%",
-                "author:{$user_id}"
-            )
-        );
+                "author:{$user_id}",
+            ],
+        ], ['status' => 'repaired']);
 
         return rest_ensure_response($result);
     }

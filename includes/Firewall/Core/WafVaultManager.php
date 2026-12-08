@@ -783,15 +783,19 @@ final class WafVaultManager {
             @file_put_contents($probe_file, "-- WebCare Isolation Check\n");
             try {
                 $probe_url = rtrim((string) home_url('/'), '/') . '/' . $rel_path . '/' . $probe_name;
-                $res = \WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($probe_url)
-                    ? wp_safe_remote_get($probe_url, [
+                $res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                    '',
+                    $probe_url,
+                    [
+                        'method'      => 'GET',
                         'timeout'     => 3,
                         'redirection' => 0,
                         // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core loopback SSL filter
                         'sslverify'   => apply_filters('https_local_ssl_verify', false),
                         'user-agent'  => 'WEBCARE-Isolation-Probe/1.0',
-                    ])
-                    : new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.');
+                    ],
+                    true
+                );
                 if ($res && !is_wp_error($res)) {
                     $code = (int) wp_remote_retrieve_response_code($res);
                     if (in_array($code, [401, 403, 404], true)) {

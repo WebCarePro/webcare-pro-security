@@ -515,9 +515,7 @@ class TransactionalRemediation {
 
                 // Re-open scan issue
                 if (!empty($item['issue_id'])) {
-                    $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update($table_issues, ['status' => 'open'], ['id' => (int) $item['issue_id']]);
+                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
                 }
             } elseif ($type === 'database') {
                 $table = $item['table_name'] ?? '';
@@ -535,9 +533,7 @@ class TransactionalRemediation {
 
                 // Re-open scan issue
                 if (!empty($item['issue_id'])) {
-                    $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update($table_issues, ['status' => 'open'], ['id' => (int) $item['issue_id']]);
+                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
                 }
             } elseif ($type === 'user') {
                 $backup_file = $item['backup_filename'] ?? '';

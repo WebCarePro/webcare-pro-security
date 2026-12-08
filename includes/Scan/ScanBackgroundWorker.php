@@ -658,13 +658,7 @@ final class ScanBackgroundWorker {
             ];
         }
 
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $scan_row = $wpdb->get_row(
-            $wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE id = %d", $locked_id),
-            ARRAY_A
-        );
-        // phpcs:enable
+        $scan_row = \WebCareProScanner\Vault\SqliteVault::getScan((int) $locked_id);
 
         if (!$scan_row || ($scan_row['status'] ?? '') !== 'running') {
             self::unschedule_continuation();

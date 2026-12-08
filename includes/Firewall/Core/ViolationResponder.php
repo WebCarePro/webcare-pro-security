@@ -39,9 +39,6 @@ final class ViolationResponder {
      * Log firewall incident to database or partitioned JSON storage
      */
     public static function log_incident(array $rule, string $action, ?string $incident_id = null): ?string {
-        global $wpdb;
-        $table = ($wpdb !== null && isset($wpdb->prefix)) ? $wpdb->prefix . 'webcareproscan_firewall_logs' : 'wp_webcareproscan_firewall_logs';
-
         $ip = FirewallEngine::get_client_ip();
         $raw_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
         $uri = substr($raw_uri, 0, 500);
@@ -95,12 +92,29 @@ final class ViolationResponder {
         }
         $category = sanitize_key($rule['category'] ?? 'general_defense');
 
-        // Delegate zero-SQL WAF incident logging to daily JSON filesystem partitioner
+        // Delegate zero-SQL WAF incident logging to daily JSON filesystem partitioner & 8-shard ring buffer
         $logged_id = WafFileLogger::log_incident($rule, $action, $incident_id);
         if ($logged_id === null) {
             return null;
         }
         $incident_id = $logged_id;
+
+        \WebCareProScanner\Vault\SqliteVault::recordWafEvent([
+            'incident_id'      => $incident_id,
+            'ip_address'       => $ip,
+            'request_uri'      => $uri,
+            'request_method'   => strtoupper($method),
+            'http_status_code' => $status_code,
+            'http_referer'     => $referer,
+            'rule_id'          => (string) ($rule['id'] ?? ''),
+            'rule_category'    => $category,
+            'rule_description' => (string) ($rule['description'] ?? $rule['name'] ?? ''),
+            'payload_sample'   => isset($rule['payload']) ? substr((string) $rule['payload'], 0, 500) : null,
+            'user_agent'       => $user_agent,
+            'action_taken'     => $action,
+            'created_at'       => function_exists('current_time') ? (string) current_time('mysql') : gmdate('Y-m-d H:i:s'),
+            'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
+        ]);
 
         // Dispatch granular event notifications via NotificationDispatcher
         if ($action === 'blocked' && class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {

@@ -37,31 +37,17 @@ class AttackChainEngine {
      * @return array
      */
     public function audit_attack_chains(): array {
-        global $wpdb;
-
-        // 1. Gather Open Scan Findings from Database
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $open_issues = [];
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $issues_table)) === $issues_table) {
-            $issues_query = "SELECT id, engine, type, severity, confidence, file_path, line_number, evidence, description, created_at FROM {$issues_table} WHERE status = 'open' ORDER BY id DESC LIMIT 200";
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-            $open_issues = $wpdb->get_results($issues_query, ARRAY_A) ?: [];
-        }
+        // 1. Gather Open Scan Findings from Zero-MySQL SqliteVault
+        $open_issues = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(200);
 
         // 2. Gather Persistence Findings via PersistenceScanner
         $persistence_scanner = new PersistenceScanner();
         $persistence_audit = $persistence_scanner->audit_full();
 
-        // 3. Gather Recent Firewall Exploit Probes from wp_webcareproscan_firewall_logs (Past 14 Days)
-        $firewall_table = $wpdb->prefix . 'webcareproscan_firewall_logs';
-        $firewall_probes = [];
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if ($wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $firewall_table)) === $firewall_table) {
-            $firewall_query = "SELECT id, ip_address, request_uri, request_method, rule_category, rule_description, created_at FROM {$firewall_table} WHERE created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY) ORDER BY id DESC LIMIT 150";
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-            $firewall_probes = $wpdb->get_results($firewall_query, ARRAY_A) ?: [];
-        }
+        // 3. Gather Recent Firewall Exploit Probes from Zero-MySQL SqliteVault (Past 14 Days)
+        $firewall_probes = \WebCareProScanner\Vault\SqliteVault::queryWafEvents([
+            'since_gmt' => gmdate('Y-m-d H:i:s', time() - (14 * DAY_IN_SECONDS)),
+        ], 150);
 
         // 4. Gather Users Created in Past 14 Days (or with Administrator role)
         $recent_users = $this->gather_recent_or_suspicious_users();
@@ -796,18 +782,11 @@ class AttackChainEngine {
         }
 
         // 6. Auto-reconcile open scan issues associated with these quarantined files
-        global $wpdb;
-        $issues_table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        if (!empty($plan['quarantine_files']) && $wpdb->get_var($wpdb->prepare("SHOW TABLES LIKE %s", $issues_table)) === $issues_table) {
+        if (!empty($plan['quarantine_files'])) {
             foreach ($plan['quarantine_files'] as $fp) {
-                // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->update(
-                    $issues_table,
-                    ['status' => 'repaired'],
-                    ['file_path' => $fp, 'status' => 'open'],
-                    ['%s'],
-                    ['%s', '%s']
+                \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(
+                    ['file_path' => (string) $fp, 'status' => 'open'],
+                    ['status' => 'repaired']
                 );
             }
         }

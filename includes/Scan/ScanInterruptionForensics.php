@@ -56,11 +56,7 @@ class ScanInterruptionForensics {
      * @return array The recorded forensic telemetry payload
      */
     public static function record(int $scan_id, string $reason_code = self::REASON_UNKNOWN, array $extra_context = []): array {
-        global $wpdb;
-
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $scan = $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE id = %d", $scan_id), ARRAY_A);
+        $scan = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
 
         $require_cas = !empty($extra_context['require_cas_transition']);
         $has_expected_gen = array_key_exists('expected_generation_token', $extra_context)
@@ -182,41 +178,32 @@ class ScanInterruptionForensics {
 
         // Perform atomic compare-and-set transition (WHERE status = 'running' and matching generation_token)
         // before persisting interruption forensics/notifications so concurrently completed scans are never overwritten.
-        if (!in_array($reason_code, self::abort_reason_codes(), true) && $wpdb instanceof \wpdb) {
+        if (!in_array($reason_code, self::abort_reason_codes(), true)) {
             $dur_int        = max(1, (int) round($elapsed_sec));
             $completed_time = \WebCareProScanner\Api\Controllers\ScanController::now_fractional_mysql();
+            $update_fields  = [
+                'status'       => 'interrupted',
+                'duration'     => $dur_int,
+                'completed_at' => $completed_time,
+            ];
+            $cas_affected = 0;
             if ($expected_gen !== null && $expected_gen !== '') {
-                $cas_sql = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "UPDATE `{$table_scans}` SET status = 'interrupted', duration = %d, completed_at = %s WHERE id = %d AND status = 'running' AND generation_token = %s",
-                    $dur_int,
-                    $completed_time,
-                    $scan_id,
-                    $expected_gen
-                );
+                $cas_affected = \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned($scan_id, $expected_gen, $update_fields, 'running');
             } elseif ($expected_gen === '') {
-                $cas_sql = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "UPDATE `{$table_scans}` SET status = 'interrupted', duration = %d, completed_at = %s WHERE id = %d AND status = 'running' AND (generation_token IS NULL OR generation_token = '')",
-                    $dur_int,
-                    $completed_time,
-                    $scan_id
-                );
+                $cur = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
+                if (is_array($cur) && ($cur['status'] ?? '') === 'running' && (($cur['generation_token'] ?? '') === '' || $cur['generation_token'] === null)) {
+                    $cas_affected = \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, $update_fields) ? 1 : 0;
+                }
             } else {
                 if ($require_cas) {
                     return [];
                 }
-                $cas_sql = $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "UPDATE `{$table_scans}` SET status = 'interrupted', duration = %d, completed_at = %s WHERE id = %d AND status = 'running'",
-                    $dur_int,
-                    $completed_time,
-                    $scan_id
-                );
+                $cur = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
+                if (is_array($cur) && ($cur['status'] ?? '') === 'running') {
+                    $cas_affected = \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, $update_fields) ? 1 : 0;
+                }
             }
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $cas_affected = $wpdb->query($cas_sql);
-            if ($require_cas && (int) $cas_affected < 1) {
+            if ($require_cas && $cas_affected < 1) {
                 return [];
             }
         }
@@ -259,10 +246,7 @@ class ScanInterruptionForensics {
         }
 
         // If not stored explicitly, synthesize a dynamic forensic deduction based on database scan state
-        global $wpdb;
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-        $scan = $wpdb->get_row($wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE id = %d", $scan_id), ARRAY_A);
+        $scan = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
         if (!$scan || !in_array($scan['status'] ?? '', ['interrupted', 'aborted', 'failed'], true)) {
             return null;
         }

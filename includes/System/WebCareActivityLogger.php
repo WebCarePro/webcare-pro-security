@@ -742,7 +742,7 @@ class WebCareActivityLogger {
             'webcareproscan_ephemeral_admin_history',
             'webcareproscan_dismissed_backups',
             'webcareproscan_welcome_dismissed',
-            'webcareproscan_db_version',
+            'webcareproscan_bootstrap',
             'webcareproscan_activity_log_settings',
             'webcareproscan_bot_ban_',
             'webcareproscan_active_scan_lock',

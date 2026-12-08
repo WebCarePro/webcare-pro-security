@@ -2342,19 +2342,14 @@ final class SystemController extends AbstractApiController {
         }
 
         if ($success) {
-            global $wpdb;
-            $table = $wpdb->prefix . 'webcareproscan_scan_issues';
             if ($issue_id) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->update($table, ['status' => 'repaired'], ['id' => $issue_id]);
+                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
             }
             // Mark all open findings associated with this comment as solved/repaired
-            $com_up_sql = "UPDATE {$table} SET status = 'repaired' WHERE (file_path LIKE %s OR file_path = %s) AND status = 'open'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($com_up_sql, "comment:{$comment_id}%", "comment:{$comment_id}")
-            );
+            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
+                'status'     => 'open',
+                'path_likes' => ["comment:{$comment_id}%", "comment:{$comment_id}"],
+            ], ['status' => 'repaired']);
         }
 
         return rest_ensure_response([
@@ -3050,35 +3045,19 @@ final class SystemController extends AbstractApiController {
             'error_files'       => 0,
         ];
 
-        if (!isset($wpdb) || !is_object($wpdb) || !method_exists($wpdb, 'get_row')) {
-            return $empty;
-        }
-
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $row = $wpdb->get_row(
-            $wpdb->prepare(
-                "SELECT id, status, completed_at, total_files, scanned_files, issues_found FROM `{$table_scans}` WHERE status != %s ORDER BY id DESC LIMIT 1",
-                'running'
-            ),
-            ARRAY_A
-        );
-        // phpcs:enable
+        $row = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, null, 'running');
 
         if (!is_array($row) || empty($row['id'])) {
             return $empty;
         }
 
-        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
-        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $coverage = $wpdb->get_row($wpdb->prepare(
-            "SELECT COUNT(*) AS recorded, SUM(status = 'partial') AS partial, SUM(status = 'skipped_by_policy') AS skipped, SUM(status IN ('engine_error', 'unreadable')) AS errors FROM `{$table_files}` WHERE scan_id = %d",
-            (int) $row['id']
-        ), ARRAY_A);
-        // phpcs:enable
-        $partial  = (int) ($coverage['partial'] ?? 0);
-        $skipped  = (int) ($coverage['skipped'] ?? 0);
-        $errors   = (int) ($coverage['errors'] ?? 0);
+        $summary  = class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')
+            ? \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $row['id'])
+            : null;
+        $recorded = is_array($summary) ? (int) ($summary['total_files'] ?? $row['scanned_files'] ?? 0) : (int) ($row['scanned_files'] ?? 0);
+        $partial  = is_array($summary) ? (int) ($summary['partial_files'] ?? 0) : 0;
+        $skipped  = is_array($summary) ? (int) ($summary['skipped_files'] ?? 0) : 0;
+        $errors   = is_array($summary) ? (int) ($summary['error_files'] ?? 0) : 0;
         $status   = (string) ($row['status'] ?? 'completed');
 
         return [
@@ -3089,8 +3068,8 @@ final class SystemController extends AbstractApiController {
             'total_files'       => (int) ($row['total_files'] ?? 0),
             'scanned_files'     => (int) ($row['scanned_files'] ?? 0),
             'issues_found'      => (int) ($row['issues_found'] ?? 0),
-            'coverage_complete' => $status === 'completed' && is_array($coverage)
-                && (int) ($coverage['recorded'] ?? 0) >= (int) $row['total_files']
+            'coverage_complete' => $status === 'completed'
+                && $recorded >= (int) $row['total_files']
                 && $partial === 0 && $skipped === 0 && $errors === 0,
             'partial_files'     => $partial,
             'skipped_files'     => $skipped,

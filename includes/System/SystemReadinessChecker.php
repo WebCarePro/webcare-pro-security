@@ -248,19 +248,19 @@ class SystemReadinessChecker {
             'remedy'      => __('Ensure wp-content/uploads is writable by your web server user (e.g., www-data, chown -R www-data:www-data).', 'webcare-pro-security'),
         ];
 
-        // 13. MySQL Database Capability & Schema Permissions
+        // 13. Zero-MySQL Private Vault & Core Database Connectivity
         $db_check = self::test_database_permissions();
         $checks['database'] = [
             'key'         => 'database',
-            'title'       => __('Database Schema & Table Privileges', 'webcare-pro-security'),
+            'title'       => __('Zero-MySQL Private Vault & Core DB Connectivity', 'webcare-pro-security'),
             'category'    => 'database',
             'status'      => $db_check['ok'] ? 'pass' : 'fail',
             'is_critical' => true,
-            'current'     => $db_check['ok'] ? __('All Privileges Verified', 'webcare-pro-security') : $db_check['message'],
-            'required'    => __('CREATE TABLE, ALTER TABLE, SELECT, INSERT, UPDATE, DELETE', 'webcare-pro-security'),
-            'recommended' => __('MySQL 5.7+ or MariaDB 10.3+ with InnoDB engine', 'webcare-pro-security'),
-            'description' => __('Required to manage custom tables for file audits, threat issues, quarantine registry, and login history.', 'webcare-pro-security'),
-            'remedy'      => __('Grant CREATE and ALTER privileges to your WordPress database user.', 'webcare-pro-security'),
+            'current'     => $db_check['ok'] ? $db_check['message'] : $db_check['message'],
+            'required'    => __('Writable Private Vault (SQLite3 WAL or NDJSON Ring) + WordPress Core DB Read', 'webcare-pro-security'),
+            'recommended' => __('Outside-webroot private vault with pdo_sqlite WAL mode enabled', 'webcare-pro-security'),
+            'description' => __('WebCare Pro operates with zero custom MySQL tables, storing scan telemetry, findings, quarantine, and WAF rings inside an isolated private vault.', 'webcare-pro-security'),
+            'remedy'      => __('Ensure the private vault directory is writable by the web server user (0750) and WordPress core database connection is healthy.', 'webcare-pro-security'),
         ];
 
         // 14. SSL / HTTPS Status
@@ -396,34 +396,46 @@ class SystemReadinessChecker {
     }
 
     /**
-     * Test database capabilities.
+     * Test Zero-MySQL Private Vault storage readiness and core WordPress DB connectivity.
      */
     private static function test_database_permissions(): array {
         global $wpdb;
 
-        // Verify basic table query
-        $test_table = $wpdb->prefix . 'webcareproscan_readiness_test_' . time();
-        $charset_collate = $wpdb->get_charset_collate();
+        if (isset($wpdb) && $wpdb instanceof \wpdb) {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            $ping = $wpdb->get_var('SELECT 1');
+            if ($ping === null && !empty($wpdb->last_error)) {
+                return [
+                    'ok'      => false,
+                    /* translators: %s: database error description */
+                    'message' => sprintf(__('WordPress core database query failed: %s', 'webcare-pro-security'), $wpdb->last_error),
+                ];
+            }
+        }
 
-        $create_sql = "CREATE TABLE IF NOT EXISTS `{$test_table}` (`id` int(11) NOT NULL AUTO_INCREMENT, `val` varchar(64) DEFAULT NULL, PRIMARY KEY (`id`)) {$charset_collate};";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
-        $created = $wpdb->query($create_sql);
-
-        if ($created === false) {
+        try {
+            $vault_root = \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+            if ($vault_root === '' || !is_dir($vault_root) || !wp_is_writable($vault_root)) {
+                return [
+                    'ok'      => false,
+                    'message' => __('Private Zero-MySQL vault root is not writable.', 'webcare-pro-security'),
+                ];
+            }
+            \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
+            $driver = \WebCareProScanner\Vault\SqliteVault::getDriverMode();
+        } catch (\Throwable $e) {
             return [
                 'ok'      => false,
-                /* translators: %s: database error description */
-                'message' => sprintf(__('Database user lacks CREATE TABLE privilege: %s', 'webcare-pro-security'), $wpdb->last_error),
+                /* translators: %s: storage error description */
+                'message' => sprintf(__('Private vault initialization failed: %s', 'webcare-pro-security'), $e->getMessage()),
             ];
         }
 
-        // Cleanup test table
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.DirectDatabaseQuery.SchemaChange
-        $wpdb->query("DROP TABLE IF EXISTS `{$test_table}`;");
-
         return [
             'ok'      => true,
-            'message' => __('Database schema privileges verified.', 'webcare-pro-security'),
+            'message' => $driver === 'sqlite_wal'
+                ? __('Zero-MySQL Vault Ready (SQLite3 WAL)', 'webcare-pro-security')
+                : __('Zero-MySQL Vault Ready (NDJSON Ring Fallback)', 'webcare-pro-security'),
         ];
     }
 

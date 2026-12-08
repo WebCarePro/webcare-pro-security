@@ -210,10 +210,7 @@ final class ScanController extends AbstractApiController {
         }
 
         if ($issue_id > 0) {
-            global $wpdb;
-            $table = $wpdb->prefix . 'webcareproscan_findings';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table, ['status' => 'resolved'], ['id' => $issue_id], ['%s'], ['%d']);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'resolved']);
         }
 
         return new \WP_REST_Response(['success' => true, 'user_id' => $user_id], 200);
@@ -241,10 +238,8 @@ final class ScanController extends AbstractApiController {
 
         $scan_id = (int) $request->get_param('scan_id');
         if ($scan_id <= 0) {
-            global $wpdb;
-            $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan_id = (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM %i ORDER BY id DESC LIMIT 1', $table_scans));
+            $latest  = \WebCareProScanner\Vault\SqliteVault::getLatestScan();
+            $scan_id = is_array($latest) ? (int) ($latest['id'] ?? 0) : 0;
         }
 
         if ($scan_id <= 0) {
@@ -264,45 +259,17 @@ final class ScanController extends AbstractApiController {
             $result  = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_files($scan_id, $page, $per_page, $status, $search);
         }
 
-        // Fallback for legacy scans stored in MySQL table only when no Vault manifest exists
         if (!$result || empty($result['success'])) {
-            global $wpdb;
-            $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
-            $where = ['scan_id = %d'];
-            $params = [$scan_id];
-            if ($status) {
-                $where[] = 'status = %s';
-                $params[] = $status;
-            }
-            if ($search) {
-                $where[] = 'file_path LIKE %s';
-                $params[] = '%' . $wpdb->esc_like($search) . '%';
-            }
-            $where_sql = implode(' AND ', $where);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $total_legacy = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare -- $where_sql is assembled from fixed clauses and placeholders above; all request values are passed as prepared arguments.
-                $wpdb->prepare("SELECT COUNT(*) FROM %i WHERE {$where_sql}", ...array_merge([$table_files], $params))
-            );
-            $offset = ($page - 1) * $per_page;
-            $params_page = array_merge($params, [$per_page, $offset]);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $legacy_files = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare, WordPress.DB.PreparedSQLPlaceholders.ReplacementsWrongNumber -- $where_sql is assembled from fixed clauses and placeholders above; table name and all request values are supplied as prepared arguments.
-                $wpdb->prepare("SELECT * FROM %i WHERE {$where_sql} ORDER BY id ASC LIMIT %d OFFSET %d", ...array_merge([$table_files], $params_page)),
-                ARRAY_A
-            ) ?: [];
-
             $result = [
                 'success'     => true,
-                'files'       => $legacy_files,
-                'total'       => $total_legacy,
-                'total_count' => $total_legacy,
+                'files'       => [],
+                'total'       => 0,
+                'total_count' => 0,
                 'page'        => $page,
                 'limit'       => $per_page,
                 'per_page'    => $per_page,
-                'total_pages' => (int) ceil($total_legacy / max(1, $per_page)),
-                'source'      => 'legacy_database',
+                'total_pages' => 0,
+                'source'      => 'vault_manifest',
             ];
         }
 
@@ -334,14 +301,7 @@ final class ScanController extends AbstractApiController {
         // Check for concurrent active scan lock
         $locked_id = ScanLock::get_locked_scan_id();
         if ($locked_id) {
-            $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-            $exist_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $existing_scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($exist_sql, $locked_id),
-                ARRAY_A
-            );
+            $existing_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $locked_id);
             if (!$existing_scan || $existing_scan['status'] !== 'running') {
                 ScanLock::force_release($locked_id);
             } else {
@@ -415,14 +375,12 @@ final class ScanController extends AbstractApiController {
             $paths[] = get_theme_root();
         }
 
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
         $now_exact = self::now_fractional_mysql();
         $start_micro = microtime(true);
         $generation_token = wp_generate_password(32, false);
 
-        // Pre-insert scan record with unique generation_token to obtain scan_id
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->insert($table_scans, [
+        // Pre-insert scan record into Zero-MySQL SqliteVault with unique generation_token
+        $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
             'status'           => 'running',
             'generation_token' => $generation_token,
             'scan_target'      => $target,
@@ -437,41 +395,29 @@ final class ScanController extends AbstractApiController {
             'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
             'started_at'       => $now_exact,
         ]);
-        $scan_id = (int) $wpdb->insert_id;
         if ($scan_id <= 0) {
             return new \WP_Error(
                 'scan_db_insert_failed',
-                __('Could not create scan record in database. Ensure plugin database tables are up to date.', 'webcare-pro-security'),
+                __('Could not create scan record in private vault storage.', 'webcare-pro-security'),
                 ['status' => 500]
             );
         }
 
-        // Verify generation_token persisted cleanly (auto-repair schema via Migration::install() once if upgraded in place)
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $stored_gen = $wpdb->get_var($wpdb->prepare("SELECT generation_token FROM `{$table_scans}` WHERE id = %d", $scan_id));
+        // Verify generation_token persisted cleanly
+        $created_scan = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
+        $stored_gen   = is_array($created_scan) ? ($created_scan['generation_token'] ?? null) : null;
         if (!is_string($stored_gen) || !hash_equals($stored_gen, $generation_token)) {
-            if (class_exists('\\WebCareProScanner\\Database\\Migration')) {
-                \WebCareProScanner\Database\Migration::install();
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->update($table_scans, ['generation_token' => $generation_token], ['id' => $scan_id]);
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $stored_gen = $wpdb->get_var($wpdb->prepare("SELECT generation_token FROM `{$table_scans}` WHERE id = %d", $scan_id));
-            }
-            if (!is_string($stored_gen) || !hash_equals($stored_gen, $generation_token)) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->delete($table_scans, ['id' => $scan_id]);
-                return new \WP_Error(
-                    'scan_generation_token_failed',
-                    __('Failed to persist scan generation token in database.', 'webcare-pro-security'),
-                    ['status' => 500]
-                );
-            }
+            \WebCareProScanner\Vault\SqliteVault::deleteScan($scan_id);
+            return new \WP_Error(
+                'scan_generation_token_failed',
+                __('Failed to persist scan generation token in private vault storage.', 'webcare-pro-security'),
+                ['status' => 500]
+            );
         }
 
         // Acquire lock using generation_token as cryptographic lease token
         if (!ScanLock::acquire($scan_id, $generation_token)) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->delete($table_scans, ['id' => $scan_id]);
+            \WebCareProScanner\Vault\SqliteVault::deleteScan($scan_id);
             return new \WP_Error(
                 'scan_locked',
                 __('A security scan is currently running in another process or held by a concurrent lock.', 'webcare-pro-security'),
@@ -481,8 +427,7 @@ final class ScanController extends AbstractApiController {
         $lease_token = ScanLock::get_active_lease_token($scan_id);
         if (empty($lease_token) || !hash_equals($lease_token, $generation_token)) {
             ScanLock::force_release($scan_id, $generation_token);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->delete($table_scans, ['id' => $scan_id]);
+            \WebCareProScanner\Vault\SqliteVault::deleteScan($scan_id);
             return new \WP_Error(
                 'scan_lease_token_failed',
                 __('Failed to acquire a valid cryptographic scan lease token.', 'webcare-pro-security'),
@@ -499,15 +444,13 @@ final class ScanController extends AbstractApiController {
             }
         } catch (\RuntimeException $e) {
             \WebCareProScanner\Scan\ScanLock::release($scan_id, $lease_token);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->delete($table_scans, ['id' => $scan_id]);
+            \WebCareProScanner\Vault\SqliteVault::deleteScan($scan_id);
             return new \WP_Error('scan_storage_unavailable', __('Private storage is unavailable. The scan could not start.', 'webcare-pro-security'), ['status' => 503]);
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->update($table_scans, [
+        \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
             'total_files' => $total_files,
-        ], ['id' => $scan_id]);
+        ]);
 
         if ($target === 'custom' && !empty($custom_options)) {
             set_transient("webcareproscan_custom_options_{$scan_id}", $custom_options, DAY_IN_SECONDS);
@@ -629,9 +572,6 @@ final class ScanController extends AbstractApiController {
         $batch_files_records = [];
         $in_progress_filepath = '';
         $in_progress_bytes = 0;
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
 
         if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
             register_shutdown_function(static function () use (
@@ -646,16 +586,13 @@ final class ScanController extends AbstractApiController {
                 $scan_id,
                 $lease_token,
                 $batch_worker_token,
-                $is_from_browser,
-                $table_scans,
-                $table_issues
+                $is_from_browser
             ): void {
                 if ($batch_finished_cleanly) {
                     return;
                 }
 
                 // Recover progress up to the fatal/timed-out file and skip a single poison-pill file
-                global $wpdb;
                 $uncommitted_files = max(0, $processed_count - $checkpointed_count);
                 $uncommitted_bytes = max(0, $bytes_consumed - $checkpointed_bytes);
                 if ($in_progress_filepath !== '' && $in_progress_bytes > 0) {
@@ -675,32 +612,19 @@ final class ScanController extends AbstractApiController {
                     }
                 }
 
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $owned = $wpdb instanceof \wpdb && $wpdb->get_var($wpdb->prepare(
-                    'SELECT id FROM %i WHERE id = %d AND status = %s AND generation_token = %s', $table_scans, $scan_id, 'running', $lease_token
-                ));
+                $owned = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
                 if ($owned && !get_transient("webcareproscan_scan_cancelled_{$scan_id}") && $uncommitted_files > 0
                     && count($batch_files_records) === $uncommitted_files
                     && \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
-                    $rem = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes);
-                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    $tot_val = (int) $wpdb->get_var(
-                        $wpdb->prepare("SELECT total_files FROM `{$table_scans}` WHERE id = %d", $scan_id)
-                    );
-                    $iss_val = (int) $wpdb->get_var(
-                        $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
-                    );
+                    $rem         = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes);
+                    $scan_rec    = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+                    $tot_val     = is_array($scan_rec) ? (int) ($scan_rec['total_files'] ?? 0) : 0;
+                    $iss_val     = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
                     $done_so_far = max(0, $tot_val - $rem);
-                    $wpdb->query(
-                        $wpdb->prepare(
-                            "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s",
-                            $done_so_far,
-                            $iss_val,
-                            $scan_id,
-                            $lease_token
-                        )
-                    );
-                    // phpcs:enable
+                    \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
+                        'scanned_files' => $done_so_far,
+                        'issues_found'  => $iss_val,
+                    ], 'running');
                 }
 
                 ScanLock::release_batch_lock($batch_worker_token);
@@ -767,12 +691,10 @@ final class ScanController extends AbstractApiController {
             if (empty($files_to_process)) {
                 // Only genuinely exhausted queues may finish the file phase cleanly (S1)
                 if ($queue_state !== 'exhausted') {
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update(
-                        $table_scans,
-                        ['status' => 'failed'],
-                        ['id' => $scan_id, 'status' => 'running']
-                    );
+                    $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+                    if (is_array($cur_scan) && ($cur_scan['status'] ?? '') === 'running') {
+                        \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
+                    }
                     $batch_finished_cleanly = true;
                     return new \WP_Error(
                         'scan_queue_' . sanitize_key($queue_state),
@@ -781,13 +703,8 @@ final class ScanController extends AbstractApiController {
                     );
                 }
 
-                // Check if scan exists in DB to prevent hard 404 failure
-                $check_sql = "SELECT id FROM {$wpdb->prefix}webcareproscan_scans WHERE id = %d";
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $scan_exists = $wpdb->get_var(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                    $wpdb->prepare($check_sql, $scan_id)
-                );
+                // Check if scan exists in vault to prevent hard 404 failure
+                $scan_exists = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                 if ($scan_exists) {
                     \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
                     $batch_finished_cleanly = true;
@@ -807,14 +724,9 @@ final class ScanController extends AbstractApiController {
             $batch_custom_options = self::get_scan_custom_options($scan_id);
             $accumulated_weight = 0.0;
             $start_micro = get_transient("webcareproscan_scan_start_micro_{$scan_id}");
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $cached_total_files = (int) $wpdb->get_var(
-                $wpdb->prepare("SELECT total_files FROM `{$table_scans}` WHERE id = %d", $scan_id)
-            );
-            $open_issues = (int) $wpdb->get_var(
-                $wpdb->prepare("SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'", $scan_id)
-            );
-            // phpcs:enable
+            $cached_scan_rec    = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+            $cached_total_files = is_array($cached_scan_rec) ? (int) ($cached_scan_rec['total_files'] ?? 0) : 0;
+            $open_issues        = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
             $last_checkpoint_at = microtime(true);
 
             foreach ($files_to_process as $idx => $filepath) {
@@ -874,14 +786,12 @@ final class ScanController extends AbstractApiController {
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting finding inserts.', 'webcare-pro-security'), ['status' => 409]);
                     }
 
-                    $scan_check_sql = "SELECT id FROM `{$table_scans}` WHERE id = %d AND status = 'running' AND generation_token = %s";
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-                    $valid_scan = $wpdb->get_var($wpdb->prepare($scan_check_sql, $scan_id, $lease_token));
+                    $valid_scan = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
                     if (!$valid_scan) {
                         if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                            $cur_status = (string) ($wpdb->get_var($wpdb->prepare("SELECT status FROM `{$table_scans}` WHERE id = %d", $scan_id)) ?? 'missing');
-                            \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_ownership_lost', "409 scan_ownership_lost during finding insert (db_status={$cur_status}).", [
+                            $cur_row    = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+                            $cur_status = is_array($cur_row) ? (string) ($cur_row['status'] ?? 'missing') : 'missing';
+                            \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_ownership_lost', "409 scan_ownership_lost during finding insert (vault_status={$cur_status}).", [
                                 'from_browser' => $is_from_browser ? 1 : 0,
                                 'file'         => basename($filepath),
                             ]);
@@ -894,9 +804,8 @@ final class ScanController extends AbstractApiController {
                     $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($item);
                     $status = ($matched_rule !== null) ? 'ignored' : 'open';
 
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $inserted = $wpdb->insert($table_issues, [
-                        'scan_id'        => $scan_id,
+                    $inserted = \WebCareProScanner\Vault\SqliteVault::insertFinding([
+                        'scan_id'        => (int) $scan_id,
                         'engine'         => $item['engine'],
                         'type'           => $item['type'],
                         'severity'       => $item['severity'],
@@ -910,7 +819,7 @@ final class ScanController extends AbstractApiController {
                         'created_at'     => current_time('mysql'),
                         'created_at_gmt' => gmdate('Y-m-d H:i:s'),
                     ]);
-                    if ($inserted === false) {
+                    if ($inserted <= 0) {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_finding_write_failed', __('Could not save a scan finding. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
                     }
@@ -923,10 +832,7 @@ final class ScanController extends AbstractApiController {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting progress update.', 'webcare-pro-security'), ['status' => 409]);
                     }
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $still_owned = $wpdb->get_var($wpdb->prepare(
-                        'SELECT id FROM %i WHERE id = %d AND status = %s AND generation_token = %s', $table_scans, $scan_id, 'running', $lease_token
-                    ));
+                    $still_owned = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
                     if (!$still_owned) {
                         $batch_finished_cleanly = true;
                         return new \WP_Error('scan_ownership_lost', __('Scan ownership lost. Halting the checkpoint.', 'webcare-pro-security'), ['status' => 409]);
@@ -946,18 +852,11 @@ final class ScanController extends AbstractApiController {
                     $last_checkpoint_at = microtime(true);
 
                     $cp_scanned = max(0, $cached_total_files - $cp_remaining);
-                    // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    $cp_issues = $open_issues;
-                    $wpdb->query(
-                        $wpdb->prepare(
-                            "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s",
-                            $cp_scanned,
-                            $cp_issues,
-                            $scan_id,
-                            $lease_token
-                        )
-                    );
-                    // phpcs:enable
+                    $cp_issues  = $open_issues;
+                    \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
+                        'scanned_files' => $cp_scanned,
+                        'issues_found'  => $cp_issues,
+                    ], 'running');
                     set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
                     if ($is_from_browser && ($browser_started_after_handoff || (float) get_transient("webcareproscan_bg_handoff_at_{$scan_id}") < $batch_start)) {
                         set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
@@ -977,9 +876,7 @@ final class ScanController extends AbstractApiController {
                 return new \WP_Error('scan_aborted', __('Scan was aborted. Halting vault and queue updates.', 'webcare-pro-security'), ['status' => 409]);
             }
 
-            $scan_pre_advance_sql = "SELECT id FROM `{$table_scans}` WHERE id = %d AND status = 'running' AND generation_token = %s";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-            $valid_pre_advance = $wpdb->get_var($wpdb->prepare($scan_pre_advance_sql, $scan_id, $lease_token));
+            $valid_pre_advance = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
             if (!$valid_pre_advance) {
                 $batch_finished_cleanly = true;
                 return new \WP_Error('scan_ownership_lost', __('Scan ownership lost or superseded. Halting vault and queue updates.', 'webcare-pro-security'), ['status' => 409]);
@@ -1009,12 +906,10 @@ final class ScanController extends AbstractApiController {
                     $is_finished = true;
                 } else {
                     // Queue hit remaining === 0 without a confirmed durable EOF marker: fail closed (S1)
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update(
-                        $table_scans,
-                        ['status' => 'failed'],
-                        ['id' => $scan_id, 'status' => 'running']
-                    );
+                    $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+                    if (is_array($cur_scan) && ($cur_scan['status'] ?? '') === 'running') {
+                        \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
+                    }
                     $batch_finished_cleanly = true;
                     return new \WP_Error(
                         'scan_queue_corrupted',
@@ -1024,22 +919,15 @@ final class ScanController extends AbstractApiController {
                 }
             }
 
-            $tot_sql = "SELECT total_files, status FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan_row = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($tot_sql, $scan_id),
-                ARRAY_A
-            );
+            $scan_row     = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
             $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
             if (!$scan_row && !$is_cancelled) {
                 // Self-healing: recreate running scan row only if missing and NOT aborted/cancelled
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->insert($table_scans, [
-                    'id'               => $scan_id,
+                \WebCareProScanner\Vault\SqliteVault::insertScan([
+                    'id'               => (int) $scan_id,
                     'status'           => 'running',
                     'generation_token' => $lease_token,
-                    'scan_type'        => 'full',
+                    'scan_target'      => 'full',
                     'scanned_files'    => 0,
                     'total_files'      => max(1, $remaining),
                     'issues_found'     => 0,
@@ -1053,32 +941,18 @@ final class ScanController extends AbstractApiController {
                 return new \WP_Error('scan_aborted', __('Scan was aborted or completed. Stopping progress update.', 'webcare-pro-security'), ['status' => 409]);
             }
 
-            $scan_total = (int) ($scan_row['total_files'] ?? 0);
-            $scanned_so_far = max(0, $scan_total - $remaining);
-            $iss_sql = "SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $current_issues_total = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($iss_sql, $scan_id)
-            );
+            $scan_total           = (int) ($scan_row['total_files'] ?? 0);
+            $scanned_so_far       = max(0, $scan_total - $remaining);
+            $current_issues_total = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
 
             // Conditional progress update: WHERE id = %d AND status = 'running' AND generation_token = %s
-            $update_progress_sql = "UPDATE `{$table_scans}` SET scanned_files = %d, issues_found = %d WHERE id = %d AND status = 'running' AND generation_token = %s";
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-            $rows_affected = $wpdb->query(
-                $wpdb->prepare($update_progress_sql, $scanned_so_far, $current_issues_total, $scan_id, $lease_token)
-            );
-            // phpcs:enable
-            if ((int) $rows_affected < 1) {
-                // MySQL returns 0 when scanned_files & issues_found already match the 10-file checkpoint values.
-                // Confirm row ownership directly before rejecting.
-                $still_owned_sql = "SELECT id FROM `{$table_scans}` WHERE id = %d AND status = 'running' AND generation_token = %s";
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-                $still_owned = $wpdb->get_var($wpdb->prepare($still_owned_sql, $scan_id, $lease_token));
-                if (!$still_owned) {
-                    $batch_finished_cleanly = true;
-                    return new \WP_Error('scan_ownership_lost', __('Scan progress update rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
-                }
+            $rows_affected = \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
+                'scanned_files' => $scanned_so_far,
+                'issues_found'  => $current_issues_total,
+            ], 'running');
+            if ($rows_affected < 1 && !\WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token)) {
+                $batch_finished_cleanly = true;
+                return new \WP_Error('scan_ownership_lost', __('Scan progress update rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
             }
 
             $elapsed_sec = ($start_micro && is_numeric($start_micro)) ? max(0.1, microtime(true) - (float) $start_micro) : 0.0;
@@ -1137,9 +1011,6 @@ final class ScanController extends AbstractApiController {
         $target = sanitize_text_field($request->get_param('target') ?: '');
         $admins_only = (bool) $request->get_param('admins_only');
 
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-
         // Keep lock alive and verify lease token ownership
         if (!ScanLock::heartbeat($scan_id, $lease_token)) {
             return new \WP_Error(
@@ -1150,21 +1021,9 @@ final class ScanController extends AbstractApiController {
         }
 
         // Return saved results for a reconnect that still holds the valid scan lease.
-        $scan_query = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $scan_row = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($scan_query, $scan_id),
-            ARRAY_A
-        );
+        $scan_row = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
         if ($scan_row && $scan_row['status'] === 'completed') {
-            $issues_query = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $all_scan_issues = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($issues_query, $scan_id),
-                ARRAY_A
-            );
+            $all_scan_issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan_id, 0, 0, false, 'ASC');
             $scorer = new RiskScorer();
             $summary = $scorer->calculate($all_scan_issues);
             $diagnostics = self::build_scan_diagnostics($scan_row);
@@ -1434,33 +1293,14 @@ final class ScanController extends AbstractApiController {
             // Prune any duplicate issue rows to ensure clean database storage
             self::prune_duplicate_issues($scan_id);
 
-            // Calculate final risk score across lightweight columns only (never load full row blobs or enrich inside scoring)
-            $all_iss_sql = "SELECT id, severity, status, type, file_path, SUBSTRING(description, 1, 255) AS description FROM `{$table_issues}` WHERE scan_id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $all_scan_issues = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($all_iss_sql, $scan_id),
-                ARRAY_A
-            ) ?: [];
-
-            $scorer = new RiskScorer();
-            $summary = $scorer->calculate($all_scan_issues);
-
-            $cnt_sql = "SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $open_issues_count = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($cnt_sql, $scan_id)
-            );
+            // Calculate final risk score across scan findings stored in Zero-MySQL SqliteVault
+            $all_scan_issues   = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan_id, 0, 0, false, 'ASC');
+            $scorer            = new RiskScorer();
+            $summary           = $scorer->calculate($all_scan_issues);
+            $open_issues_count = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
 
             // Calculate duration accurately with millisecond precision
-            $row_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan_row = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($row_sql, $scan_id),
-                ARRAY_A
-            );
+            $scan_row = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
             $client_duration_ms = (int) $request->get_param('client_duration_ms');
             $client_duration = (int) $request->get_param('client_duration');
             $start_micro = get_transient("webcareproscan_scan_start_micro_{$scan_id}");
@@ -1529,35 +1369,37 @@ final class ScanController extends AbstractApiController {
             $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
             if (!$scan_row && !$is_cancelled) {
                 // Self-healing: recreate missing scan record so results are guaranteed to persist ONLY if not aborted
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->insert($table_scans, [
-                    'id'            => $scan_id,
-                    'status'        => 'completed',
+                \WebCareProScanner\Vault\SqliteVault::insertScan([
+                    'id'               => (int) $scan_id,
+                    'status'           => 'completed',
                     'generation_token' => $lease_token,
-                    'scan_target'   => $target ?: 'full',
-                    'trigger_type'  => 'manual',
-                    'scanned_files' => (int) ($scan_row['scanned_files'] ?? ($scan_row['total_files'] ?? count($all_scan_issues))),
-                    'total_files'   => (int) ($scan_row['total_files'] ?? count($all_scan_issues)),
-                    'issues_found'  => $open_issues_count,
-                    'risk_score'    => $summary['score'],
-                    'duration'      => $duration_sec,
-                    'duration_ms'   => $duration_ms,
-                    'created_at'    => current_time('mysql'),
-                    'created_at_gmt'=> gmdate('Y-m-d H:i:s'),
-                    'started_at'    => $started_at_db,
-                    'completed_at'  => $completed_at_exact,
+                    'scan_target'      => $target ?: 'full',
+                    'trigger_type'     => 'manual',
+                    'scanned_files'    => count($all_scan_issues),
+                    'total_files'      => count($all_scan_issues),
+                    'issues_found'     => $open_issues_count,
+                    'risk_score'       => $summary['score'],
+                    'duration'         => $duration_sec,
+                    'duration_ms'      => $duration_ms,
+                    'created_at'       => current_time('mysql'),
+                    'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
+                    'started_at'       => $started_at_db,
+                    'completed_at'     => $completed_at_exact,
                 ]);
             } elseif (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
                 ScanLock::release($scan_id, $lease_token);
                 return new \WP_Error('scan_aborted', __('Scan was cancelled or aborted before finalization.', 'webcare-pro-security'), ['status' => 409]);
             } else {
                 // Conditional finalization update: WHERE id = %d AND status = 'running' AND generation_token = %s
-                $fin_sql = "UPDATE `{$table_scans}` SET status = 'completed', issues_found = %d, risk_score = %d, duration = %d, duration_ms = %d, started_at = %s, completed_at = %s WHERE id = %d AND status = 'running' AND generation_token = %s";
-                // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-                $rows_affected = $wpdb->query(
-                    $wpdb->prepare($fin_sql, $open_issues_count, $summary['score'], $duration_sec, $duration_ms, $started_at_db, $completed_at_exact, $scan_id, $lease_token)
-                );
-                // phpcs:enable
+                $rows_affected = \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
+                    'status'       => 'completed',
+                    'issues_found' => $open_issues_count,
+                    'risk_score'   => $summary['score'],
+                    'duration'     => $duration_sec,
+                    'duration_ms'  => $duration_ms,
+                    'started_at'   => $started_at_db,
+                    'completed_at' => $completed_at_exact,
+                ], 'running');
                 if ($rows_affected === 0) {
                     ScanLock::release($scan_id, $lease_token);
                     return new \WP_Error('scan_ownership_lost', __('Scan finalization rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
@@ -1667,13 +1509,7 @@ final class ScanController extends AbstractApiController {
             }
 
             // Enrich only bounded latest-view slice on foreground completion so massive finding sets never exhaust memory
-            $fg_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id ASC LIMIT 500";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $fg_issues = $wpdb->get_results(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($fg_iss_sql, $scan_id),
-                ARRAY_A
-            ) ?: [];
+            $fg_issues       = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan_id, 500, 0, true, 'ASC');
             $enriched_issues = self::enrich_issues($fg_issues);
 
             return rest_ensure_response([
@@ -1713,18 +1549,8 @@ final class ScanController extends AbstractApiController {
     public static function get_latest_scan(\WP_REST_Request $request) {
         global $wpdb;
 
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
-
         // Retrieve available scans for the Dashboard scan ID switcher (comprehensive, custom & targeted scans)
-        $avail_sql = "SELECT id, scan_target, status, started_at, completed_at, total_files, scanned_files, issues_found, risk_score FROM `{$table_scans}` ORDER BY id DESC LIMIT 50";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $available_scans_raw = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $avail_sql,
-            ARRAY_A
-        );
+        $available_scans_raw = \WebCareProScanner\Vault\SqliteVault::listScans(50);
         $available_scans = [];
         if (!empty($available_scans_raw)) {
             foreach ($available_scans_raw as $as_row) {
@@ -1749,39 +1575,15 @@ final class ScanController extends AbstractApiController {
 
         if ($requested_scan_id > 0) {
             // Specific scan ID requested via dashboard switcher
-            $req_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $latest_scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($req_sql, $requested_scan_id),
-                ARRAY_A
-            );
+            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getScan($requested_scan_id);
         } elseif ($target_filter) {
-            $target_sql = "SELECT * FROM `{$table_scans}` WHERE scan_target = %s ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $latest_scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($target_sql, $target_filter),
-                ARRAY_A
-            );
+            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan([$target_filter]);
         } else {
             // Prefer comprehensive or custom scan for main dashboard view
-            $std_sql = "SELECT * FROM `{$table_scans}` WHERE scan_target IN ('plugins_themes', 'full', 'custom') ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $latest_scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $std_sql,
-                ARRAY_A
-            );
+            $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan(['plugins_themes', 'full', 'custom']);
             if (!$latest_scan) {
                 // Fallback to any latest scan if no standard/custom scan exists
-                $fall_sql = "SELECT * FROM `{$table_scans}` ORDER BY id DESC LIMIT 1";
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $latest_scan = $wpdb->get_row(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                    $fall_sql,
-                    ARRAY_A
-                );
+                $latest_scan = \WebCareProScanner\Vault\SqliteVault::getLatestScan();
             }
         }
 
@@ -1796,16 +1598,10 @@ final class ScanController extends AbstractApiController {
             ]);
         }
 
-        // Prune any duplicate issue rows for this scan to keep database clean
+        // Prune any duplicate issue rows for this scan to keep vault clean
         self::prune_duplicate_issues((int) $latest_scan['id']);
 
-        $iss_list_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $issues = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($iss_list_sql, $latest_scan['id']),
-            ARRAY_A
-        );
+        $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $latest_scan['id'], 0, 0, true, 'DESC');
         $issues = self::enrich_issues($issues);
 
         // Recalculate true active open issues count for latest scan record
@@ -1813,23 +1609,15 @@ final class ScanController extends AbstractApiController {
             return ($i['status'] ?? 'open') === 'open' && empty($i['is_whitelisted']);
         }));
         if ((int) $latest_scan['issues_found'] !== $open_issues_count) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, ['issues_found' => $open_issues_count], ['id' => $latest_scan['id']]);
+            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $latest_scan['id'], ['issues_found' => $open_issues_count]);
             $latest_scan['issues_found'] = $open_issues_count;
         }
 
-        $files_list_sql = "SELECT * FROM `{$table_files}` WHERE scan_id = %d ORDER BY id ASC LIMIT 500";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $scanned_files = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($files_list_sql, $latest_scan['id']),
-            ARRAY_A
-        );
-
+        $scanned_files    = [];
         $manifest_summary = null;
         if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
             $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $latest_scan['id']);
-            if (empty($scanned_files) && !empty($manifest_summary)) {
+            if (!empty($manifest_summary)) {
                 $scanned_files = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_sample((int) $latest_scan['id'], 100);
             }
         }
@@ -1837,8 +1625,7 @@ final class ScanController extends AbstractApiController {
         $scorer = new RiskScorer();
         $summary = $scorer->calculate($issues);
         if ((int) $latest_scan['risk_score'] !== (int) $summary['score']) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, ['risk_score' => (int) $summary['score']], ['id' => $latest_scan['id']]);
+            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $latest_scan['id'], ['risk_score' => (int) $summary['score']]);
             $latest_scan['risk_score'] = (int) $summary['score'];
         }
         $latest_target_meta = self::format_scan_target_meta($latest_scan['scan_target'] ?? 'plugins_themes');
@@ -1862,56 +1649,33 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function update_issue(\WP_REST_Request $request) {
-        global $wpdb;
-
         $issue_id = (int) $request->get_param('id');
         $status = sanitize_text_field($request->get_param('status') ?: 'ignored');
 
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $iss_row_sql = "SELECT * FROM {$table_issues} WHERE id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $issue = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($iss_row_sql, $issue_id)
-        );
+        $issue_arr = \WebCareProScanner\Vault\SqliteVault::getFinding($issue_id);
+        $issue     = is_array($issue_arr) ? (object) $issue_arr : null;
 
         if ($status === 'open' && $issue && !empty($issue->file_path)) {
             \WebCareProScanner\Findings\WhitelistManager::revoke_rules_for_target($issue->file_path, $issue->type ?? '');
         }
 
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $updated = $wpdb->update($table_issues, ['status' => $status], ['id' => $issue_id]);
+        $updated = \WebCareProScanner\Vault\SqliteVault::updateFinding($issue_id, ['status' => $status]);
 
         if ($issue && !empty($issue->scan_id)) {
-            $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-            $open_iss_sql = "SELECT COUNT(*) FROM {$table_issues} WHERE scan_id = %d AND status = 'open'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $open_issues = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($open_iss_sql, $issue->scan_id)
-            );
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, ['issues_found' => $open_issues], ['id' => $issue->scan_id]);
+            $open_issues = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $issue->scan_id, 'open');
+            \WebCareProScanner\Vault\SqliteVault::updateScan((int) $issue->scan_id, ['issues_found' => $open_issues]);
         }
 
         return rest_ensure_response([
-            'success' => $updated !== false,
+            'success' => $updated,
             'id'      => $issue_id,
             'status'  => $status,
         ]);
     }
 
     public static function get_scan_history(\WP_REST_Request $request) {
-        global $wpdb;
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $limit = (int) ($request->get_param('limit') ?: 50);
-        $hist_sql = "SELECT * FROM `{$table_scans}` ORDER BY id DESC LIMIT %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $history = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($hist_sql, $limit),
-            ARRAY_A
-        );
+        $limit   = (int) ($request->get_param('limit') ?: 50);
+        $history = \WebCareProScanner\Vault\SqliteVault::listScans($limit);
 
         $scans = [];
         if (!empty($history)) {
@@ -1957,19 +1721,10 @@ final class ScanController extends AbstractApiController {
 
     public static function clear_scan_history(\WP_REST_Request $request) {
         global $wpdb;
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
 
         // 1. Identify any scans that are actively running or in progress
-        $run_sql = "SELECT id FROM `{$table_scans}` WHERE status = 'running'";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $running_scans = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $run_sql,
-            ARRAY_A
-        );
-        $running_ids = !empty($running_scans) ? array_map('intval', wp_list_pluck($running_scans, 'id')) : [];
+        $running_scans = \WebCareProScanner\Vault\SqliteVault::listScans(100, 'running');
+        $running_ids   = !empty($running_scans) ? array_map('intval', wp_list_pluck($running_scans, 'id')) : [];
 
         // Check if there is an active lock for an additional running scan
         $locked_id = (int) ScanLock::get_locked_scan_id();
@@ -1978,20 +1733,8 @@ final class ScanController extends AbstractApiController {
         }
 
         if (!empty($running_ids)) {
-            // There IS an active scan in progress!
             // Preserve the active running scan(s) and their issues/files. Delete only historical records.
-            $placeholders = implode(',', array_map('intval', $running_ids));
-            $del_iss_sql = "DELETE FROM `{$table_issues}` WHERE scan_id NOT IN ({$placeholders})";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($del_iss_sql);
-
-            $del_files_sql = "DELETE FROM `{$table_files}` WHERE scan_id NOT IN ({$placeholders})";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($del_files_sql);
-
-            $del_scans_sql = "DELETE FROM `{$table_scans}` WHERE id NOT IN ({$placeholders})";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($del_scans_sql);
+            \WebCareProScanner\Vault\SqliteVault::clearScanHistory($running_ids);
 
             // Clear historical Scan Vault JSON manifests as well
             if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
@@ -2018,16 +1761,8 @@ final class ScanController extends AbstractApiController {
             ]);
         }
 
-        // 2. No scan is currently running: safe to truncate all tables cleanly
-        $trunc_scans = "TRUNCATE TABLE `{$table_scans}`";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->query($trunc_scans);
-        $trunc_issues = "TRUNCATE TABLE `{$table_issues}`";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->query($trunc_issues);
-        $trunc_files = "TRUNCATE TABLE `{$table_files}`";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->query($trunc_files);
+        // 2. No scan is currently running: clear vault history cleanly
+        \WebCareProScanner\Vault\SqliteVault::clearScanHistory([]);
 
         // Clear all Scan Vault JSON manifests
         if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
@@ -2053,69 +1788,38 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function get_scan_log_detail(\WP_REST_Request $request) {
-        global $wpdb;
         $scan_id = (int) $request->get_param('id');
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
-
-        $get_scan_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $scan = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($get_scan_sql, $scan_id),
-            ARRAY_A
-        );
+        $scan    = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
         if (!$scan) {
             return new \WP_Error('scan_not_found', 'Scan log not found', ['status' => 404]);
         }
 
-        // Prune any duplicate issue rows for this historical log to heal database (bounded for memory safety)
+        // Prune any duplicate issue rows for this historical log to heal vault
         self::prune_duplicate_issues($scan_id);
 
-        // 1. Lightweight severity aggregation (~1 KB RAM even with 1M+ rows)
-        $sev_sql = "SELECT severity, COUNT(*) AS cnt FROM `{$table_issues}` WHERE scan_id = %d GROUP BY severity";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $sev_rows = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($sev_sql, $scan_id),
-            ARRAY_A
-        ) ?: [];
-        $severity_counts = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
-        $total_issues_count = 0;
-        foreach ($sev_rows as $sr) {
+        // 1. Severity aggregation across findings for this scan
+        $all_scan_findings  = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, true, 'DESC');
+        $severity_counts    = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
+        $total_issues_count = count($all_scan_findings);
+        foreach ($all_scan_findings as $sr) {
             $sev_key = strtolower((string) ($sr['severity'] ?? 'info'));
-            $cnt     = (int) ($sr['cnt'] ?? 0);
-            $total_issues_count += $cnt;
             if (isset($severity_counts[$sev_key])) {
-                $severity_counts[$sev_key] += $cnt;
+                $severity_counts[$sev_key]++;
             }
         }
 
         // 2. Paginated / hard-capped issue fetch (max 2,000 rows per request)
-        $limit  = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
-        $offset = max(0, (int) ($request->get_param('offset') ?: 0));
-        $scan_iss_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC LIMIT %d OFFSET %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $issues = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($scan_iss_sql, $scan_id, $limit, $offset),
-            ARRAY_A
-        ) ?: [];
+        $limit                = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
+        $offset               = max(0, (int) ($request->get_param('offset') ?: 0));
+        $issues               = array_slice($all_scan_findings, $offset, $limit);
         $enrichment_truncated = false;
-        $issues = self::enrich_issues($issues, $enrichment_truncated);
+        $issues               = self::enrich_issues($issues, $enrichment_truncated);
 
-        $fc_sql = "SELECT COUNT(*) FROM `{$table_files}` WHERE scan_id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $files_count = (int) $wpdb->get_var(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($fc_sql, $scan_id)
-        );
-
+        $files_count      = (int) ($scan['scanned_files'] ?? 0);
         $manifest_summary = null;
         if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
             $manifest_summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary($scan_id);
-            if ($files_count === 0 && !empty($manifest_summary['files_count'])) {
+            if (!empty($manifest_summary['files_count'])) {
                 $files_count = (int) $manifest_summary['files_count'];
             }
         }
@@ -2161,42 +1865,18 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function export_scan_results(\WP_REST_Request $request) {
-        global $wpdb;
         $scan_id = (int) $request->get_param('scan_id');
         $format  = sanitize_key($request->get_param('format') ?: 'json');
 
-        $table_scans  = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-
-        if ($scan_id > 0) {
-            $get_s_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($get_s_sql, $scan_id),
-                ARRAY_A
-            );
-        } else {
-            $get_s_sql = "SELECT * FROM `{$table_scans}` ORDER BY id DESC LIMIT 1";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan = $wpdb->get_row(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $get_s_sql,
-                ARRAY_A
-            );
-        }
+        $scan = $scan_id > 0
+            ? \WebCareProScanner\Vault\SqliteVault::getScan($scan_id)
+            : \WebCareProScanner\Vault\SqliteVault::getLatestScan();
 
         if (!$scan) {
             return new \WP_Error('scan_not_found', 'No scan record found to export.', ['status' => 404]);
         }
 
-        $iss_s_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $issues = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($iss_s_sql, (int) $scan['id']),
-            ARRAY_A
-        );
+        $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan['id'], 0, 0, true, 'DESC');
         $issues = self::enrich_issues($issues);
 
         $scorer  = new RiskScorer();
@@ -2410,10 +2090,8 @@ final class ScanController extends AbstractApiController {
 
         $scan_id = (int) $request->get_param('scan_id');
         if ($scan_id <= 0) {
-            global $wpdb;
-            $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $scan_id = (int) $wpdb->get_var($wpdb->prepare('SELECT id FROM %i ORDER BY id DESC LIMIT 1', $table_scans));
+            $latest  = \WebCareProScanner\Vault\SqliteVault::getLatestScan();
+            $scan_id = is_array($latest) ? (int) ($latest['id'] ?? 0) : 0;
         }
 
         if ($scan_id <= 0) {
@@ -2434,30 +2112,6 @@ final class ScanController extends AbstractApiController {
                     $filename = (string) preg_replace('/_[a-f0-9]{24}\.json$/i', '.json', $raw_base);
                 }
                 $manifest_json = \WebCareProScanner\Scan\ScanVaultManager::get_full_manifest_content($scan_id);
-            }
-        }
-
-        if (!$manifest_json) {
-            // Check legacy database fallback
-            global $wpdb;
-            $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $legacy_files = $wpdb->get_results(
-                $wpdb->prepare('SELECT * FROM %i WHERE scan_id = %d ORDER BY id ASC', $table_files, $scan_id),
-                ARRAY_A
-            );
-
-            if (!empty($legacy_files)) {
-                $host_raw = wp_parse_url(get_site_url(), PHP_URL_HOST) ?: 'site';
-                $domain   = strtolower(preg_replace('/[^a-z0-9]/i', '-', preg_replace('/^www\./i', '', $host_raw)));
-                $filename = "{$domain}_scan{$scan_id}_legacy.json";
-                $manifest_json = (string) wp_json_encode([
-                    'vault_format' => '1.0-legacy-db',
-                    'scan_id'      => $scan_id,
-                    'site_url'     => get_site_url(),
-                    'files_count'  => count($legacy_files),
-                    'files'        => $legacy_files,
-                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             }
         }
 
@@ -2592,19 +2246,11 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function get_active_scan(\WP_REST_Request $request) {
-        global $wpdb;
-
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
         $locked_id = ScanLock::get_locked_scan_id();
 
-        // If no lock option exists, check if there is an active scan record in the DB created recently
+        // If no lock option exists, check if there is an active scan record in the vault created recently
         if (!$locked_id) {
-            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $running_rows = $wpdb->get_results(
-                $wpdb->prepare("SELECT * FROM `{$table_scans}` WHERE status = %s ORDER BY id DESC LIMIT 10", 'running'),
-                ARRAY_A
-            );
-            // phpcs:enable
+            $running_rows = \WebCareProScanner\Vault\SqliteVault::listScans(10, 'running');
             $now_ts = time();
 
             if (!empty($running_rows)) {
@@ -2619,14 +2265,7 @@ final class ScanController extends AbstractApiController {
                         if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
                             \WebCareProScanner\Scan\ScanExecutionTrace::log($cand_id, 'cancelled_cleanup', 'get_active_scan transitioned running row to aborted (cancelled transient set).');
                         }
-                        $abort_cas = $wpdb->prepare(
-                            // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                            "UPDATE `{$table_scans}` SET status = 'aborted', completed_at = %s WHERE id = %d AND status = 'running'",
-                            self::now_fractional_mysql(),
-                            $cand_id
-                        );
-                        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                        $wpdb->query($abort_cas);
+                        \WebCareProScanner\Vault\SqliteVault::abortRunningScans($cand_id, self::now_fractional_mysql());
                         if (class_exists('\\WebCareProScanner\\Scan\\ScanInterruptionForensics')) {
                             \WebCareProScanner\Scan\ScanInterruptionForensics::record($cand_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_CANCELLED_CLEANUP, [
                                 'trigger_source' => 'get_active_scan_cancelled_transient',
@@ -2655,16 +2294,9 @@ final class ScanController extends AbstractApiController {
                                 continue;
                             }
 
-                            // Recovery attempt failed (e.g. GET_LOCK contention/timeout or concurrent worker update):
-                            // Re-read the active lock and DB row; do NOT interrupt a healthy or concurrently progressing scan.
+                            // Recovery attempt failed: re-read the active lock and vault row; do NOT interrupt a healthy scan.
                             $recheck_locked = ScanLock::get_locked_scan_id();
-                            $recheck_sql = $wpdb->prepare(
-                                // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                                "SELECT * FROM `{$table_scans}` WHERE id = %d",
-                                $cand_id
-                            );
-                            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                            $recheck_row = $wpdb->get_row($recheck_sql, ARRAY_A);
+                            $recheck_row    = \WebCareProScanner\Vault\SqliteVault::getScan($cand_id);
                             if ($recheck_locked !== null && $recheck_locked > 0 && is_array($recheck_row) && (($recheck_row['status'] ?? '') === 'running' || $recheck_locked !== $cand_id)) {
                                 $locked_id = $recheck_locked;
                             }
@@ -2672,20 +2304,14 @@ final class ScanController extends AbstractApiController {
                         continue;
                     }
 
-                    // Branch 2: Scan is outside its recovery window -> revalidate lock and DB row before CAS interruption
+                    // Branch 2: Scan is outside its recovery window -> revalidate lock and vault row before CAS interruption
                     $recheck_locked = ScanLock::get_locked_scan_id();
                     if ($recheck_locked !== null && $recheck_locked === $cand_id) {
                         $locked_id = $recheck_locked;
                         continue;
                     }
 
-                    $fresh_sql = $wpdb->prepare(
-                        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                        "SELECT * FROM `{$table_scans}` WHERE id = %d",
-                        $cand_id
-                    );
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                    $fresh_row = $wpdb->get_row($fresh_sql, ARRAY_A);
+                    $fresh_row = \WebCareProScanner\Vault\SqliteVault::getScan($cand_id);
                     if (!is_array($fresh_row) || ($fresh_row['status'] ?? '') !== 'running') {
                         // Scan completed, aborted, or transitioned concurrently -> never overwrite
                         continue;
@@ -2723,13 +2349,7 @@ final class ScanController extends AbstractApiController {
             }
         }
 
-        $run_scan_sql = "SELECT * FROM `{$table_scans}` WHERE id = %d";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $running_scan = $wpdb->get_row(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($run_scan_sql, $locked_id),
-            ARRAY_A
-        );
+        $running_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $locked_id);
 
         if (!$running_scan || $running_scan['status'] !== 'running') {
             ScanLock::force_release($locked_id);
@@ -2838,9 +2458,6 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function abort_scan(\WP_REST_Request $request) {
-        global $wpdb;
-
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
         $explicit_scan_id = (int) $request->get_param('scan_id');
         $scan_id = $explicit_scan_id > 0 ? $explicit_scan_id : (int) (ScanLock::get_locked_scan_id() ?? 0);
         $actor_context = class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
@@ -2859,19 +2476,17 @@ final class ScanController extends AbstractApiController {
             }
 
             // Retrieve generation_token for targeted release and cancellation marking
-            $gen_sql = "SELECT generation_token FROM `{$table_scans}` WHERE id = %d";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-            $gen_token = $wpdb->get_var($wpdb->prepare($gen_sql, $scan_id));
+            $target_scan = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
+            $gen_token   = is_array($target_scan) ? ($target_scan['generation_token'] ?? null) : null;
 
             // Set durable cancellation marker transient
             set_transient("webcareproscan_scan_cancelled_{$scan_id}", true, 3600);
 
             // Atomically mark status = 'aborted' before releasing lock
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, [
+            \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
                 'status'       => 'aborted',
                 'completed_at' => $now_exact,
-            ], ['id' => $scan_id]);
+            ]);
 
             $aborted = ScanLock::force_release($scan_id, is_string($gen_token) ? $gen_token : null);
             if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
@@ -2913,12 +2528,11 @@ final class ScanController extends AbstractApiController {
             ]);
 
             // Update final status to aborted and record duration
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, [
-                'status'       => 'aborted',
-                'duration'     => $duration_sec,
-                'duration_ms'  => $duration_ms,
-            ], ['id' => $scan_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
+                'status'      => 'aborted',
+                'duration'    => $duration_sec,
+                'duration_ms' => $duration_ms,
+            ]);
             \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
         }
 
@@ -2930,15 +2544,9 @@ final class ScanController extends AbstractApiController {
                 ['status' => 500]
             );
         }
-        $orphan_ids_sql = "SELECT id FROM `{$table_scans}` WHERE status = 'running'";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.PreparedSQL.NotPrepared
-        $orphan_ids = $wpdb->get_col($orphan_ids_sql);
-        $abort_sql = "UPDATE `{$table_scans}` SET status = 'aborted', completed_at = %s WHERE status = 'running'";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->query(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($abort_sql, $now_exact)
-        );
+        $orphan_rows = \WebCareProScanner\Vault\SqliteVault::listScans(100, 'running');
+        $orphan_ids  = array_map(static fn(array $r): int => (int) ($r['id'] ?? 0), $orphan_rows);
+        \WebCareProScanner\Vault\SqliteVault::abortRunningScans(null, $now_exact);
         if (is_array($orphan_ids)) {
             foreach ($orphan_ids as $orphan_id_raw) {
                 $orphan_id = (int) $orphan_id_raw;
@@ -4273,11 +3881,9 @@ final class ScanController extends AbstractApiController {
                             $item['status'] = 'repaired';
                             $item['is_repaired'] = true;
                             $item['auto_reconciled'] = true;
-                            // Persist repaired state to database so it stays solved
+                            // Persist repaired state to vault so it stays solved
                             if (!empty($item['id'])) {
-                                global $wpdb;
-                                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                                $wpdb->update($wpdb->prefix . 'webcareproscan_scan_issues', ['status' => 'repaired'], ['id' => (int) $item['id']]);
+                                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'repaired']);
                             }
                         }
                     }
@@ -4372,9 +3978,7 @@ final class ScanController extends AbstractApiController {
                             $item['auto_reconciled'] = true;
                             $item['reconciliation_reason'] = __('Benign directory listing protection index file (Silence is Golden / Directory Browsing Prevention).', 'webcare-pro-security');
                             if (!empty($item['id'])) {
-                                global $wpdb;
-                                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                                $wpdb->update($wpdb->prefix . 'webcareproscan_scan_issues', ['status' => 'repaired'], ['id' => (int) $item['id']]);
+                                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'repaired']);
                             }
                         } elseif (\WebCareProScanner\System\SettingsManager::is_legitimate_uploads_cache_file($realPath)) {
                             $item['status'] = 'repaired';
@@ -4382,9 +3986,7 @@ final class ScanController extends AbstractApiController {
                             $item['auto_reconciled'] = true;
                             $item['reconciliation_reason'] = __('Benign plugin compiled cache file (e.g. MailPoet Twig template cache) verified free of malware/webshells.', 'webcare-pro-security');
                             if (!empty($item['id'])) {
-                                global $wpdb;
-                                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                                $wpdb->update($wpdb->prefix . 'webcareproscan_scan_issues', ['status' => 'repaired'], ['id' => (int) $item['id']]);
+                                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'repaired']);
                             }
                         }
                     }
@@ -4396,9 +3998,7 @@ final class ScanController extends AbstractApiController {
                             $item['is_repaired'] = true;
                             $item['auto_reconciled'] = true;
                             if (!empty($item['id'])) {
-                                global $wpdb;
-                                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                                $wpdb->update($wpdb->prefix . 'webcareproscan_scan_issues', ['status' => 'repaired'], ['id' => (int) $item['id']]);
+                                \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'repaired']);
                             }
                         }
                     }
@@ -4567,9 +4167,7 @@ final class ScanController extends AbstractApiController {
                 $item['is_whitelisted'] = true;
                 $item['whitelist_rule'] = $matched_rule;
                 if (!empty($item['id']) && ($item['status'] ?? '') === 'open') {
-                    global $wpdb;
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update($wpdb->prefix . 'webcareproscan_scan_issues', ['status' => 'ignored'], ['id' => (int) $item['id']]);
+                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['id'], ['status' => 'ignored']);
                 }
                 $item['status']         = 'ignored';
             } else {
@@ -4630,21 +4228,11 @@ final class ScanController extends AbstractApiController {
      * @return int Number of pruned duplicate rows
      */
     public static function prune_duplicate_issues(int $scan_id): int {
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-
         if ($scan_id <= 0) {
             return 0;
         }
 
-        $iss_query = "SELECT id, engine, type, file_path, line_number, confidence FROM `{$table_issues}` WHERE scan_id = %d ORDER BY id ASC LIMIT 10000";
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $rows = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($iss_query, $scan_id),
-            ARRAY_A
-        ) ?: [];
+        $rows = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 10000, 0, false, 'ASC');
 
         if (empty($rows)) {
             return 0;
@@ -4667,25 +4255,9 @@ final class ScanController extends AbstractApiController {
         }
 
         if (!empty($ids_to_delete)) {
-            foreach (array_chunk($ids_to_delete, 80) as $chunk) {
-                $placeholders = implode(',', array_fill(0, count($chunk), '%d'));
-                $del_sql = "DELETE FROM `{$table_issues}` WHERE id IN ($placeholders)";
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $wpdb->query(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                    $wpdb->prepare($del_sql, ...$chunk)
-                );
-            }
-
-            // Recalculate true active open issues on scan row
-            $cnt_sql = "SELECT COUNT(*) FROM `{$table_issues}` WHERE scan_id = %d AND status = 'open'";
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $open_count = (int) $wpdb->get_var(
-                // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                $wpdb->prepare($cnt_sql, $scan_id)
-            );
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_scans, ['issues_found' => $open_count], ['id' => $scan_id]);
+            \WebCareProScanner\Vault\SqliteVault::deleteFindingsByIds($ids_to_delete);
+            $open_count = \WebCareProScanner\Vault\SqliteVault::countFindings($scan_id, 'open');
+            \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['issues_found' => $open_count]);
         }
 
         return count($ids_to_delete);
@@ -6136,51 +5708,36 @@ final class ScanController extends AbstractApiController {
     }
 
     private static function save_deep_audit_findings(int $scan_id, array $findings, callable $assert_active): void {
-        global $wpdb;
-        $table = $wpdb->prefix . 'webcareproscan_scan_issues';
         foreach ($findings as $finding) {
             $assert_active();
             if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
                 throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('The scan was cancelled.', 'webcare-pro-security'));
             }
 
-            $item = $finding->to_array();
-            $line = (int) ($item['line_number'] ?? 0);
-            $wpdb->last_error = '';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $exists = $wpdb->get_var($wpdb->prepare(
-                'SELECT id FROM %i WHERE scan_id = %d AND type = %s AND file_path = %s AND COALESCE(line_number, 0) = %d LIMIT 1',
-                $table,
-                $scan_id,
-                $item['type'],
-                $item['file_path'],
-                $line
-            ));
-            if ($wpdb->last_error !== '') {
-                throw new \RuntimeException('Could not verify whether a scan finding is already saved.');
-            }
+            $item   = $finding->to_array();
+            $line   = (int) ($item['line_number'] ?? 0);
+            $exists = \WebCareProScanner\Vault\SqliteVault::findExistingFindingId($scan_id, (string) $item['type'], (string) $item['file_path'], $line, true);
             if ($exists !== null) {
                 continue;
             }
 
             $matched_rule = \WebCareProScanner\Findings\WhitelistManager::match_finding($item);
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $saved = $wpdb->insert($table, [
-                'scan_id' => $scan_id,
-                'engine' => $item['engine'],
-                'type' => $item['type'],
-                'severity' => $item['severity'],
-                'confidence' => $item['confidence'],
-                'file_path' => $item['file_path'],
-                'line_number' => $item['line_number'],
-                'code_snippet' => UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
-                'evidence' => UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
-                'description' => $item['description'],
-                'status' => $matched_rule !== null ? 'ignored' : 'open',
-                'created_at' => current_time('mysql'),
+            $saved        = \WebCareProScanner\Vault\SqliteVault::insertFinding([
+                'scan_id'        => $scan_id,
+                'engine'         => $item['engine'],
+                'type'           => $item['type'],
+                'severity'       => $item['severity'],
+                'confidence'     => $item['confidence'],
+                'file_path'      => $item['file_path'],
+                'line_number'    => $item['line_number'],
+                'code_snippet'   => UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
+                'evidence'       => UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
+                'description'    => $item['description'],
+                'status'         => $matched_rule !== null ? 'ignored' : 'open',
+                'created_at'     => current_time('mysql'),
                 'created_at_gmt' => gmdate('Y-m-d H:i:s'),
             ]);
-            if ($saved === false) {
+            if ($saved <= 0) {
                 throw new \RuntimeException('Could not save a deep audit finding.');
             }
         }

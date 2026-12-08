@@ -201,21 +201,14 @@ class DatabaseRemediationManager {
 
         // 3. Mark scan issue as repaired if provided
         if ($issue_id) {
-            $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         // Also resolve any open finding matching this exact table/row
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $update_sql = "UPDATE `{$table_issues}` SET status = 'repaired' WHERE (file_path LIKE %s OR file_path LIKE %s) AND status = 'open'";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->query($wpdb->prepare(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $update_sql,
-            "{$table}.%[ID: {$row_id}]%",
-            "{$table}.%{$row_id}%"
-        ));
+        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
+            'status'     => 'open',
+            'path_likes' => ["{$table}.%[ID: {$row_id}]%", "{$table}.%{$row_id}%"],
+        ], ['status' => 'repaired']);
 
         return [
             'success'     => true,
@@ -271,9 +264,7 @@ class DatabaseRemediationManager {
 
         // 3. Mark scan issue as repaired
         if ($issue_id) {
-            $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update($table_issues, ['status' => 'repaired'], ['id' => $issue_id]);
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
         return [

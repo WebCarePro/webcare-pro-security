@@ -519,7 +519,7 @@ class PermissionHardeningManager {
             error_log('WebCare Permission Hardening Fix Error: ' . $e->getMessage());
         }
 
-        // 2. Auto-reconcile active scan issues in wp_webcareproscan_scan_issues
+        // 2. Auto-reconcile active scan issues in Zero-MySQL SqliteVault
         $reconciled_issues_count = self::reconcile_scan_issues($fixed_paths);
 
         // 3. Record in Audit Log
@@ -590,20 +590,15 @@ class PermissionHardeningManager {
      * @return int
      */
     private static function reconcile_scan_issues(array $fixed_paths): int {
-        global $wpdb;
-        if (empty($wpdb) || !isset($wpdb->prefix)) {
-            return 0;
-        }
-        $table = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $check_sql = "SHOW TABLES LIKE '{$table}'";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-        if ($wpdb->get_var($check_sql) !== $table) {
-            return 0;
-        }
-
-        $open_sql = "SELECT id, file_path, type FROM {$table} WHERE (type = 'unsafe_permissions' OR engine = 'filesystem') AND status = 'open'";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-        $open_issues = $wpdb->get_results($open_sql);
+        $open_issues = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(
+            1000,
+            ['unsafe_permissions'],
+            ['filesystem'],
+            null,
+            null,
+            'open',
+            true
+        );
 
         if (empty($open_issues)) {
             return 0;
@@ -611,9 +606,10 @@ class PermissionHardeningManager {
 
         $reconciled = 0;
         foreach ($open_issues as $iss) {
-            $real_path = realpath($iss->file_path);
+            $iss_path  = (string) ($iss['file_path'] ?? '');
+            $real_path = realpath($iss_path);
             if (!$real_path) {
-                $candidate = ABSPATH . ltrim($iss->file_path, '/\\');
+                $candidate = ABSPATH . ltrim($iss_path, '/\\');
                 if (file_exists($candidate)) {
                     $real_path = realpath($candidate);
                 }
@@ -622,8 +618,7 @@ class PermissionHardeningManager {
                 $current_octal = substr(sprintf('%o', @fileperms($real_path)), -4);
                 $is_safe = is_dir($real_path) ? in_array($current_octal, ['0755', '0750'], true) : in_array($current_octal, ['0644', '0640', '0600'], true);
                 if ($is_safe) {
-                    // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->update($table, ['status' => 'repaired'], ['id' => $iss->id]);
+                    \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $iss['id'], ['status' => 'repaired']);
                     $reconciled++;
                 }
             }

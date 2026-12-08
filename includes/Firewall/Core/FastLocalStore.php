@@ -249,6 +249,22 @@ final class FastLocalStore {
     }
 
     /**
+     * Override the state directory for deterministic isolated unit tests.
+     */
+    public static function set_test_state_dir(?string $dir): void {
+        self::$test_state_dir = ($dir !== null && $dir !== '')
+            ? rtrim(str_replace('\\', '/', $dir), '/')
+            : null;
+    }
+
+    /**
+     * Force Tier 3 flock file storage in unit tests.
+     */
+    public static function set_force_file_tier_for_testing(bool $force): void {
+        self::$force_file_tier_for_testing = $force;
+    }
+
+    /**
      * Reset store state for deterministic unit tests.
      */
     public static function reset_for_testing(?string $custom_dir = null, bool $force_file_tier = true): void {

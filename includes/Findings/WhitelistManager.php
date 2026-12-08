@@ -678,20 +678,10 @@ class WhitelistManager {
         if (strpos($norm_target, '/wp-content/uploads/') !== false) {
             self::add_uploads_whitelisted_hash($target_path, $reason, $author);
 
-            global $wpdb;
-            $table_name = $wpdb->prefix . 'webcareproscan_scan_issues';
             $target_basename = basename($target_path);
 
-            // Cascade update in database: Find all open findings in uploads with the exact same basename or file path
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $open_matches = $wpdb->get_results(
-                $wpdb->prepare(
-                    // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-                    "SELECT id, file_path FROM `{$wpdb->prefix}webcareproscan_scan_issues` WHERE status = 'open' AND file_path LIKE %s",
-                    '%' . $wpdb->esc_like($target_basename) . '%'
-                ),
-                ARRAY_A
-            );
+            // Cascade update in Zero-MySQL vault: Find all open findings in uploads with the exact same basename or file path
+            $open_matches = \WebCareProScanner\Vault\SqliteVault::listOpenFindings(5000, null, null, $target_basename);
 
             if (!empty($open_matches)) {
                 $ids_to_resolve = [];
@@ -706,29 +696,18 @@ class WhitelistManager {
                 }
 
                 if (!empty($ids_to_resolve)) {
-                    $how_many = count($ids_to_resolve);
-                    $placeholders = array_fill(0, $how_many, '%d');
-                    $format = implode(', ', $placeholders);
-                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                    $wpdb->query(
-                        // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared, WordPress.DB.PreparedSQLPlaceholders.UnfinishedPrepare
-                        $wpdb->prepare("UPDATE `{$wpdb->prefix}webcareproscan_scan_issues` SET status = 'ignored' WHERE id IN ($format)", $ids_to_resolve)
+                    \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(
+                        ['ids' => $ids_to_resolve],
+                        ['status' => 'ignored']
                     );
                     $cascade_resolved_count = count($ids_to_resolve);
                 }
             }
         }
 
-        // Update specific issue status in database if issue_id was provided
+        // Update specific issue status in vault if issue_id was provided
         if (!empty($data['issue_id'])) {
-            global $wpdb;
-            $table = $wpdb->prefix . 'webcareproscan_scan_issues';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->update(
-                $table,
-                ['status' => 'ignored'],
-                ['id' => (int) $data['issue_id']]
-            );
+            \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $data['issue_id'], ['status' => 'ignored']);
         }
 
         return [

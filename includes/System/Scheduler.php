@@ -11,12 +11,32 @@ if (!defined('ABSPATH')) {
 }
 
 class Scheduler {
-    const CRON_HOOK   = 'webcareproscan_scheduled_scan_event';
-    const DIGEST_HOOK    = 'webcareproscan_weekly_digest_event';
-    const CANARY_HOOK    = 'webcareproscan_redirect_canary_event';
-    const CVE_AUDIT_HOOK = 'webcareproscan_daily_cve_audit';
+    const CRON_HOOK          = 'webcareproscan_scheduled_scan_event';
+    const DIGEST_HOOK        = 'webcareproscan_weekly_digest_event';
+    const CANARY_HOOK        = 'webcareproscan_redirect_canary_event';
+    const CVE_AUDIT_HOOK     = 'webcareproscan_daily_cve_audit';
+    const VAULT_COMPACT_HOOK = 'webcareproscan_vault_compact_rings';
 
     public static function register() {
+        add_filter('cron_schedules', static function (array $schedules): array {
+            if (!isset($schedules['webcare_1min'])) {
+                $schedules['webcare_1min'] = [
+                    'interval' => 60,
+                    'display'  => __('Every 1 Minute (WebCare Pro Vault Ring Compactor)', 'webcare-pro-security'),
+                ];
+            }
+            return $schedules;
+        });
+
+        add_action(self::VAULT_COMPACT_HOOK, static function (): void {
+            \WebCareProScanner\Vault\SqliteVault::maybeCompactRings(false);
+        });
+
+        add_action('init', static function (): void {
+            if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_event') && !wp_next_scheduled(self::VAULT_COMPACT_HOOK)) {
+                wp_schedule_event(time() + 60, 'webcare_1min', self::VAULT_COMPACT_HOOK);
+            }
+        }, 25);
         if (class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')) {
             \WebCareProScanner\System\Cron\CronControlCenter::register_filters();
 
@@ -127,9 +147,6 @@ class Scheduler {
          @ini_set('memory_limit', $mem_limit);
 
          $target = $settings['schedule_scan_type'] ?? 'plugins_themes';
-         $table_scans = $wpdb->prefix . 'webcareproscan_scans';
-         $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-         $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
 
          // 1. Discover filesystem files (0 = unlimited)
          $files = [];
@@ -159,9 +176,8 @@ class Scheduler {
          $start_time = microtime(true);
          $generation_token = function_exists('wp_generate_password') ? wp_generate_password(32, false) : bin2hex(random_bytes(16));
 
-         // Insert scan record
-         // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-         $wpdb->insert($table_scans, [
+         // Insert scan record in Zero-MySQL SqliteVault
+         $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
              'status'           => 'running',
              'generation_token' => $generation_token,
              'scan_target'      => $target,
@@ -176,20 +192,17 @@ class Scheduler {
              'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
              'started_at'       => $now_exact,
          ]);
-         $scan_id = (int) $wpdb->insert_id;
 
          // Acquire exclusive scan lock with matching generation_token so chunked background continuation works cleanly
          if (!ScanLock::acquire($scan_id, $generation_token)) {
              // Another worker acquired the lock concurrently; cancel this orphaned record gracefully
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, ['status' => 'cancelled'], ['id' => $scan_id]);
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['status' => 'cancelled']);
              return;
          }
          $lease_token = ScanLock::get_active_lease_token($scan_id);
          if (empty($lease_token)) {
              ScanLock::force_release($scan_id, $generation_token);
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, ['status' => 'cancelled'], ['id' => $scan_id]);
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['status' => 'cancelled']);
              return;
          }
          set_transient("webcareproscan_scan_start_micro_{$scan_id}", $start_time, DAY_IN_SECONDS);
@@ -202,8 +215,7 @@ class Scheduler {
              && class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')
          ) {
              $total_files = \WebCareProScanner\Scan\ScanQueueManager::init_queue($scan_id, $paths, $file_limit);
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, ['total_files' => $total_files], ['id' => $scan_id]);
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['total_files' => $total_files]);
 
              \WebCareProScanner\System\WebCareActivityLogger::log(
                  'scheduled_scan_started',
@@ -245,8 +257,7 @@ class Scheduler {
              foreach ($paths as $p) {
                  $files = array_merge($files, Engine::get_scannable_files($p, $file_limit));
              }
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, ['total_files' => count($files)], ['id' => $scan_id]);
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['total_files' => count($files)]);
          }
 
          // Audit Trail: Log scheduled scan started (Attributed to System WP-Cron)
@@ -282,14 +293,10 @@ class Scheduler {
                  if ($idx > 0 && $idx % 15 === 0) {
                      if (!\WebCareProScanner\Scan\ScanLock::heartbeat($scan_id, $lease_token)) {
                          // Active scan lease lost, superseded, or cancelled: stop processing immediately
-                         // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                         $wpdb->update($table_scans, ['status' => 'cancelled'], ['id' => $scan_id]);
+                         \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['status' => 'cancelled']);
                          return;
                      }
-                     // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                     $wpdb->update($table_scans, [
-                         'scanned_files' => $scanned_count,
-                     ], ['id' => $scan_id]);
+                     \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['scanned_files' => $scanned_count]);
                      set_transient("webcareproscan_active_scan_file_{$scan_id}", $filepath, 120);
                  }
 
@@ -313,18 +320,17 @@ class Scheduler {
 
                  foreach ($findings as $f) {
                      $item = is_array($f) ? $f : (method_exists($f, 'to_array') ? $f->to_array() : (array) $f);
-                     // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                     $wpdb->insert($table_issues, [
-                         'scan_id'      => $scan_id,
-                         'engine'       => $item['engine'] ?? 'filesystem',
-                         'type'         => $item['type'] ?? 'malware_heuristic',
-                         'severity'     => $item['severity'] ?? 'medium',
-                         'confidence'   => $item['confidence'] ?? 100,
-                         'file_path'    => $item['file_path'] ?? $rel_path,
-                         'line_number'  => $item['line_number'] ?? null,
-                         'code_snippet' => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
-                         'evidence'     => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
-                         'description'  => $item['description'] ?? '',
+                     \WebCareProScanner\Vault\SqliteVault::insertFinding([
+                         'scan_id'        => $scan_id,
+                         'engine'         => $item['engine'] ?? 'filesystem',
+                         'type'           => $item['type'] ?? 'malware_heuristic',
+                         'severity'       => $item['severity'] ?? 'medium',
+                         'confidence'     => $item['confidence'] ?? 100,
+                         'file_path'      => $item['file_path'] ?? $rel_path,
+                         'line_number'    => $item['line_number'] ?? null,
+                         'code_snippet'   => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($item['code_snippet'] ?? null),
+                         'evidence'       => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($item['evidence'] ?? null),
+                         'description'    => $item['description'] ?? '',
                          'status'         => 'open',
                          'created_at'     => current_time('mysql'),
                          'created_at_gmt' => gmdate('Y-m-d H:i:s'),
@@ -343,8 +349,7 @@ class Scheduler {
              // 3. Run target-specific deep audit engines
              if (!\WebCareProScanner\Scan\ScanLock::heartbeat($scan_id, $lease_token)) {
                  // Active scan lease lost, superseded, or cancelled: stop processing immediately
-                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                 $wpdb->update($table_scans, ['status' => 'cancelled'], ['id' => $scan_id]);
+                 \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, ['status' => 'cancelled']);
                  return;
              }
              $all_deep_findings = [];
@@ -423,13 +428,7 @@ class Scheduler {
              $correlated = $correlation->correlate($all_deep_findings);
 
              // Pre-load all existing findings already saved for this scan to prevent any duplicate insertions
-             $issues_query = "SELECT engine, type, file_path, line_number, description FROM `{$table_issues}` WHERE scan_id = %d";
-              // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-              $existing_issues = $wpdb->get_results(
-                  // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                  $wpdb->prepare($issues_query, $scan_id),
-                  ARRAY_A
-              ) ?: [];
+             $existing_issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, false, 'ASC');
 
              $inserted_signatures = [];
              foreach ($existing_issues as $ex) {
@@ -437,6 +436,7 @@ class Scheduler {
                  $inserted_signatures[$sig] = true;
              }
 
+             $new_findings = [];
              foreach ($correlated as $finding) {
                  $f = is_array($finding) ? $finding : (method_exists($finding, 'to_array') ? $finding->to_array() : (array) $finding);
                  $sig = md5(($f['engine'] ?? '') . '|' . ($f['type'] ?? '') . '|' . ($f['file_path'] ?? ($f['target'] ?? '')) . '|' . ($f['line_number'] ?? '') . '|' . ($f['description'] ?? ''));
@@ -445,22 +445,24 @@ class Scheduler {
                  }
                  $inserted_signatures[$sig] = true;
 
-                 // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                 $wpdb->insert($table_issues, [
-                     'scan_id'      => $scan_id,
-                     'engine'       => $f['engine'] ?? 'system',
-                     'type'         => $f['type'] ?? 'anomaly',
-                     'severity'     => $f['severity'] ?? 'medium',
-                     'confidence'   => $f['confidence'] ?? 100,
-                     'file_path'    => $f['file_path'] ?? ($f['target'] ?? 'N/A'),
-                     'line_number'  => $f['line_number'] ?? null,
-                     'code_snippet' => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($f['code_snippet'] ?? null),
-                     'evidence'     => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($f['evidence'] ?? null),
-                     'description'  => $f['description'] ?? '',
-                     'status'       => (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::match_finding($f) !== null) ? 'ignored' : 'open',
-                     'created_at'   => current_time('mysql'),
+                 $new_findings[] = [
+                     'scan_id'        => $scan_id,
+                     'engine'         => $f['engine'] ?? 'system',
+                     'type'           => $f['type'] ?? 'anomaly',
+                     'severity'       => $f['severity'] ?? 'medium',
+                     'confidence'     => $f['confidence'] ?? 100,
+                     'file_path'      => $f['file_path'] ?? ($f['target'] ?? 'N/A'),
+                     'line_number'    => $f['line_number'] ?? null,
+                     'code_snippet'   => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($f['code_snippet'] ?? null),
+                     'evidence'       => \WebCareProScanner\Filesystem\UploadsScanner::sanitize_utf8($f['evidence'] ?? null),
+                     'description'    => $f['description'] ?? '',
+                     'status'         => (class_exists('\\WebCareProScanner\\Findings\\WhitelistManager') && \WebCareProScanner\Findings\WhitelistManager::match_finding($f) !== null) ? 'ignored' : 'open',
+                     'created_at'     => current_time('mysql'),
                      'created_at_gmt' => gmdate('Y-m-d H:i:s'),
-                 ]);
+                 ];
+             }
+             if (!empty($new_findings)) {
+                 \WebCareProScanner\Vault\SqliteVault::bulkInsertFindings($scan_id, $new_findings);
              }
 
              // 4. Calculate final risk score across all findings
@@ -468,13 +470,7 @@ class Scheduler {
              $duration_ms = (int) round($calc_sec * 1000);
              $duration = max(1, (int) round($calc_sec));
              $completed_at_exact = \WebCareProScanner\Api\Controllers\ScanController::now_fractional_mysql();
-             $all_query = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d";
-              // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-              $all_scan_issues = $wpdb->get_results(
-                  // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-                  $wpdb->prepare($all_query, $scan_id),
-                  ARRAY_A
-              ) ?: [];
+             $all_scan_issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, false, 'ASC');
 
              $open_issues = array_filter($all_scan_issues, function($issue) {
                  return ($issue['status'] ?? 'open') === 'open';
@@ -485,8 +481,7 @@ class Scheduler {
              $risk_score = (int) ($risk_summary['score'] ?? 0);
              $open_issues_count = count($open_issues);
 
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, [
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
                  'status'        => 'completed',
                  'scanned_files' => $scanned_count,
                  'issues_found'  => $open_issues_count,
@@ -494,7 +489,7 @@ class Scheduler {
                  'duration'      => $duration,
                  'duration_ms'   => $duration_ms,
                  'completed_at'  => $completed_at_exact,
-             ], ['id' => $scan_id]);
+             ]);
 
              // Assemble and seal immutable Scan Vault JSON manifest
              if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
@@ -562,13 +557,12 @@ class Scheduler {
                  'last_file' => $last_file,
              ]);
 
-             // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-             $wpdb->update($table_scans, [
+             \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [
                  'status'       => 'interrupted',
                  'duration'     => $duration,
                  'duration_ms'  => $duration_ms,
                  'completed_at' => \WebCareProScanner\Api\Controllers\ScanController::now_fractional_mysql(),
-             ], ['id' => $scan_id]);
+             ]);
              // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
              error_log('[WebCare Pro] Scheduled scan failed: ' . $e->getMessage() . ' in ' . $e->getFile() . ':' . $e->getLine());
          }
@@ -579,16 +573,7 @@ class Scheduler {
      */
     public static function send_scan_notification(int $scan_id, int $total_issues, int $risk_score, string $target) {
         $settings = SettingsManager::get_settings();
-
-        global $wpdb;
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $notif_query = "SELECT severity, type, file_path, description FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info')";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $issues = $wpdb->get_results(
-            // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared
-            $wpdb->prepare($notif_query, $scan_id),
-            ARRAY_A
-        ) ?: [];
+        $issues   = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, true, 'DESC');
 
         // Dispatch granular event notifications via NotificationDispatcher
         if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {

@@ -31,21 +31,10 @@ class IncidentReportEngine {
     public static function generate_report(array $options = []): array {
         global $wpdb;
 
-        $table_scans  = $wpdb->prefix . 'webcareproscan_scans';
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-
-        // 1. Fetch Latest Scan
-        $scan_sql = "SELECT * FROM `{$table_scans}` WHERE scan_target IN ('plugins_themes', 'full') ORDER BY id DESC LIMIT 1";
-        // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-        $scan = $wpdb->get_row($scan_sql, ARRAY_A);
-
+        // 1. Fetch Latest Scan from Zero-MySQL SqliteVault
+        $scan    = \WebCareProScanner\Vault\SqliteVault::getLatestScan(['plugins_themes', 'full']);
         $scan_id = $scan ? (int) $scan['id'] : 0;
-        $issues = [];
-        if ($scan_id > 0) {
-            $issues_sql = "SELECT * FROM `{$table_issues}` WHERE scan_id = %d ORDER BY FIELD(severity, 'critical', 'high', 'medium', 'low', 'info'), id DESC";
-            // phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter, WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared
-            $issues = $wpdb->get_results($wpdb->prepare($issues_sql, $scan_id), ARRAY_A) ?: [];
-        }
+        $issues  = $scan_id > 0 ? \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, true, 'DESC') : [];
 
         // 2. Compute Issue Statistics & Status Ledger
         $counts = [

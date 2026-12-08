@@ -928,35 +928,23 @@ class NistCveVaultSync {
         if ($scan_id <= 0) {
             return;
         }
-        global $wpdb;
         $findings = self::collect_vault_findings((string) $scan_id);
         if (empty($findings)) {
             return;
         }
-        $table_issues = $wpdb->prefix . 'webcareproscan_scan_issues';
-        $table_scans  = $wpdb->prefix . 'webcareproscan_scans';
 
         foreach ($findings as $f) {
-            $item = $f->to_array();
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $exists = $wpdb->get_var(
-                $wpdb->prepare(
-                    'SELECT id FROM %i WHERE scan_id = %d AND file_path = %s LIMIT 1',
-                    $table_issues,
-                    $scan_id,
-                    $item['file_path']
-                )
-            );
-            if ($exists) {
+            $item   = $f->to_array();
+            $exists = \WebCareProScanner\Vault\SqliteVault::findExistingFindingId((int) $scan_id, '', (string) $item['file_path'], null, false);
+            if ($exists !== null) {
                 continue;
             }
             $matched_rule = class_exists('\\WebCareProScanner\\Findings\\WhitelistManager')
                 ? \WebCareProScanner\Findings\WhitelistManager::match_finding($item)
                 : null;
             $status = ($matched_rule !== null) ? 'ignored' : 'open';
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-            $wpdb->insert($table_issues, [
-                'scan_id'        => $scan_id,
+            \WebCareProScanner\Vault\SqliteVault::insertFinding([
+                'scan_id'        => (int) $scan_id,
                 'engine'         => $item['engine'],
                 'type'           => $item['type'],
                 'severity'       => $item['severity'],
@@ -973,12 +961,8 @@ class NistCveVaultSync {
         }
 
         // Recount open issues and update scan summary
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $open_count = (int) $wpdb->get_var(
-            $wpdb->prepare("SELECT COUNT(*) FROM %i WHERE scan_id = %d AND status = 'open'", $table_issues, $scan_id)
-        );
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->update($table_scans, ['issues_found' => $open_count], ['id' => $scan_id]);
+        $open_count = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
+        \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['issues_found' => $open_count]);
     }
 
     /**
