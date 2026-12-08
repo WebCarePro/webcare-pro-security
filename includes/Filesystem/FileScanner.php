@@ -274,19 +274,21 @@ class FileScanner {
             }
         }
 
-        // Single O(1) memoized Layer 1 (WordPress.org checksums) + Layer 2 (local SHA-256 baseline) check.
+        // Single unified Layer 0 (WCPSITE1 Stack Manifest) + Layer 1 (WordPress.org checksums) + Layer 2 (clean-ecosystem.dat) check.
         // Runs AFTER Step 3c (.htaccess/.user.ini/php.ini) so config hijacks are never bypassed.
-        $is_verified_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path);
-        $is_verified_clean_ecosystem = !$is_verified_authentic
-            && class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)
-            && !\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($file_path)
-            && \WebCareProScanner\Scanner\CleanHashFilter::isKnownClean($file_path);
-        $skip_deep_malware_heuristics = ($is_verified_authentic || $is_verified_clean_ecosystem);
+        $clean_check = class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)
+            ? \WebCareProScanner\Scanner\CleanHashFilter::verifyClean($file_path)
+            : [
+                'clean'  => \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path),
+                'source' => 'official_checksum',
+            ];
+        $skip_deep_malware_heuristics = !empty($clean_check['clean']);
+        $is_verified_authentic        = $skip_deep_malware_heuristics && (($clean_check['source'] ?? '') === 'official_checksum' || ($clean_check['source'] ?? '') === 'stack_manifest_verified');
 
         // 4. PHP Heuristic Malware Scan (Single-Pass ParsedFileContext for <= 512 KB files)
         $this->last_scan_coverage = [
             'status'  => 'complete',
-            'reason'  => $is_verified_authentic ? 'verified_authentic' : ($is_verified_clean_ecosystem ? 'clean_ecosystem_bin' : ''),
+            'reason'  => $skip_deep_malware_heuristics ? (string) ($clean_check['source'] ?: 'verified_authentic') : '',
             'engines' => [],
         ];
         $parsed_ctx = null;

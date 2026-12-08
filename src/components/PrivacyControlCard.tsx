@@ -136,6 +136,8 @@ export const PrivacyControlCard = ({
   const [error, setError] = useState<string | null>(null);
   const [refreshingAdvisories, setRefreshingAdvisories] = useState(false);
   const [advisoryNotice, setAdvisoryNotice] = useState('');
+  const [syncingSelectiveIntel, setSyncingSelectiveIntel] = useState(false);
+  const [selectiveIntelNotice, setSelectiveIntelNotice] = useState('');
 
   const strictLocalMode =
     settings.privacy_strict_local_mode !== undefined
@@ -181,6 +183,31 @@ export const PrivacyControlCard = ({
       setAdvisoryNotice(err?.message || 'Unable to update the advisory snapshot.');
     } finally {
       setRefreshingAdvisories(false);
+    }
+  };
+
+  const syncSelectiveIntel = async () => {
+    setSyncingSelectiveIntel(true);
+    setSelectiveIntelNotice('');
+    try {
+      const res = await apiRequest({
+        path: '/webcare-pro-security/v1/intel/sync',
+        method: 'POST',
+        data: { force: false },
+      });
+      if (res?.success) {
+        const st = res?.status || {};
+        setSelectiveIntelNotice(
+          `Synced ${st.verified_plugins ?? 0} plugins & ${st.verified_themes ?? 0} themes (${st.total_indexed_files ?? 0} verified files).`
+        );
+      } else {
+        setSelectiveIntelNotice(res?.result?.reason || res?.message || 'Unable to sync stack hash shards.');
+      }
+      await fetchAudit();
+    } catch (err: any) {
+      setSelectiveIntelNotice(err?.message || 'Unable to sync stack hash shards.');
+    } finally {
+      setSyncingSelectiveIntel(false);
     }
   };
 
@@ -405,6 +432,23 @@ export const PrivacyControlCard = ({
                       {refreshingAdvisories ? 'Updating advisories…' : 'Refresh advisory snapshot'}
                     </button>
                     {advisoryNotice && <p role="status" style={{ margin: 0, color: 'var(--webcare-text-muted)' }}>{advisoryNotice}</p>}
+                  </>
+                )}
+                {ch.id === 'selective_intel_shards' && (
+                  <>
+                    <button
+                      type="button"
+                      className="webcare-firewall-rule-save-btn"
+                      onClick={syncSelectiveIntel}
+                      disabled={disabled || !savedVal || !ch.enabled || syncingSelectiveIntel}
+                    >
+                      {syncingSelectiveIntel ? 'Syncing stack hashes…' : 'Sync installed stack hashes'}
+                    </button>
+                    {selectiveIntelNotice && (
+                      <p role="status" style={{ margin: 0, fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
+                        {selectiveIntelNotice}
+                      </p>
+                    )}
                   </>
                 )}
               </div>

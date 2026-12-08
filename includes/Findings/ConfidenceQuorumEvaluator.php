@@ -111,7 +111,7 @@ final readonly class ConfidenceQuorumEvaluator {
             ? \WebCareProScanner\Scanner\QuorumScorer::extractFeatures($findings, $file_path, $ctx)
             : [];
         $scoreResult = !empty($features)
-            ? \WebCareProScanner\Scanner\QuorumScorer::scoreFeatures($features)
+            ? \WebCareProScanner\Scanner\QuorumScorer::scoreFindings($findings, $file_path, $ctx)
             : null;
         $hasConcreteProof = !empty($features)
             ? \WebCareProScanner\Scanner\QuorumScorer::hasConcreteCompromiseProof($findings, $features)
@@ -124,10 +124,11 @@ final readonly class ConfidenceQuorumEvaluator {
             'known_hash'  => false,
         ];
 
+        $allScopesGuarded = is_array($scoreResult) && !empty($scoreResult['all_scopes_guarded']);
         $is_damped_context = (
             ($features['db_option_source_only'] ?? 0.0) >= 1.0
             || ($features['file_write_sink_only'] ?? 0.0) >= 1.0
-            || (($features['wp_capability_guard'] ?? 0.0) >= 1.0 && ($features['wp_nonce_or_sanitizer'] ?? 0.0) >= 1.0)
+            || ($allScopesGuarded && ($features['wp_capability_guard'] ?? 0.0) >= 1.0 && ($features['wp_nonce_or_sanitizer'] ?? 0.0) >= 1.0)
         );
         $is_vendor_test_dir = !$is_high_risk && (
             str_contains($norm_path, '/vendor/')

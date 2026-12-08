@@ -74,6 +74,70 @@ class PluginIntegrity {
                 continue;
             }
 
+            $component_dir = $is_single_file ? WP_PLUGIN_DIR : (WP_PLUGIN_DIR . '/' . $plugin_dir_name);
+            $dir_slug_for_manifest = $is_single_file ? strtolower(basename($plugin_file, '.php')) : strtolower($plugin_dir_name);
+
+            // 0. Local zero-network WCPSITE1 Stack Manifest verification (covers WP.org AND commercial/premium plugins)
+            if (class_exists(StackManifestVerifier::class)) {
+                $stack_audit = StackManifestVerifier::auditComponentDirectory('plugin', $dir_slug_for_manifest, $version, $component_dir);
+                if (is_array($stack_audit)) {
+                    foreach ($stack_audit['modified_files'] as $mod) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-plugin',
+                            'type'        => 'modified_plugin_file',
+                            'severity'    => !empty($mod['is_executable']) ? 'high' : 'medium',
+                            'confidence'  => 98,
+                            'file_path'   => wp_normalize_path((string) $mod['abs_path']),
+                            'evidence'    => wp_json_encode([
+                                'component_type' => 'plugin',
+                                'plugin_slug'    => $dir_slug_for_manifest,
+                                'version'        => $version,
+                                'rel_path'       => (string) $mod['rel_path'],
+                                'source'         => 'stack_manifest_wcpsite1',
+                                'epoch'          => (int) $stack_audit['source_epoch'],
+                            ]),
+                            'description' => "Modified plugin file detected against Ed25519-verified Stack Manifest: {$dir_slug_for_manifest}/{$mod['rel_path']} (v{$version}).",
+                        ]);
+                    }
+                    foreach ($stack_audit['rogue_files'] as $rogue) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-plugin',
+                            'type'        => 'unknown_plugin_file',
+                            'severity'    => 'high',
+                            'confidence'  => 92,
+                            'file_path'   => wp_normalize_path((string) $rogue['abs_path']),
+                            'evidence'    => wp_json_encode([
+                                'component_type' => 'plugin',
+                                'plugin_slug'    => $dir_slug_for_manifest,
+                                'version'        => $version,
+                                'rel_path'       => (string) $rogue['rel_path'],
+                                'source'         => 'stack_manifest_wcpsite1',
+                            ]),
+                            'description' => "Unexpected executable file found inside verified plugin directory: {$dir_slug_for_manifest}/{$rogue['rel_path']}.",
+                        ]);
+                    }
+                    if (!empty($stack_audit['missing_exec_count'])) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-plugin',
+                            'type'        => 'missing_plugin_executable_files',
+                            'severity'    => 'medium',
+                            'confidence'  => 90,
+                            'file_path'   => wp_normalize_path($component_dir),
+                            'evidence'    => wp_json_encode([
+                                'component_type'      => 'plugin',
+                                'plugin_slug'         => $dir_slug_for_manifest,
+                                'version'             => $version,
+                                'expected_exec_files' => (int) $stack_audit['expected_exec_files'],
+                                'matched_exec_files'  => (int) $stack_audit['matched_exec_files'],
+                                'missing_exec_count'  => (int) $stack_audit['missing_exec_count'],
+                            ]),
+                            'description' => "Plugin {$dir_slug_for_manifest} (v{$version}) is missing {$stack_audit['missing_exec_count']} expected executable file(s).",
+                        ]);
+                    }
+                    continue;
+                }
+            }
+
             // Detect commercial / premium / custom branches in folder naming or plugin title
             $is_premium_or_custom_dir = (bool) preg_match('/(?:^|[-_])(premium|pro|addon|addons|unlimited|disabled|disableds|master|main|dev|backup|old)(?:[-_]|$)/i', $plugin_dir_name);
             $has_premium_title = (bool) preg_match('/\b(premium|pro|unlimited|commercial)\b/i', $plugin_data['Name'] ?? '');
@@ -98,8 +162,6 @@ class PluginIntegrity {
                     }
                 }
             }
-
-            $component_dir = $is_single_file ? WP_PLUGIN_DIR : (WP_PLUGIN_DIR . '/' . $plugin_dir_name);
 
             if (!$checksums) {
                 // Not from WP.org or checksums unavailable (Custom or Premium Plugin)

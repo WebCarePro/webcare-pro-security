@@ -200,20 +200,31 @@ class ChecksumProvider {
             return $cached;
         }
 
-        // 1. Fetch exact theme version zip from WordPress.org to extract pristine release manifest
+        // 1. Fetch exact theme version zip via PrivacyGateway (HTTPS, redirection => 0, <= 32 MB bounded Vault temp file)
         $url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
-        $response = \WebCareProScanner\Core\PrivacyGate::http_request(
-            $url,
-            ['method' => 'HEAD', 'timeout' => 4, 'sslverify' => true],
-            \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS
-        );
-        if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
-            if (class_exists('\ZipArchive')) {
-                if (!function_exists('download_url')) {
-                    require_once ABSPATH . 'wp-admin/includes/file.php';
-                }
-                $tmp_file = download_url($url, 10);
-                if (!is_wp_error($tmp_file)) {
+        if (class_exists('\ZipArchive') && class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)) {
+            $scanner_tmp_dir = class_exists(\WebCareProScanner\Vault\VaultLocator::class)
+                ? \WebCareProScanner\Vault\VaultLocator::getScannerDir()
+                : rtrim(sys_get_temp_dir(), '/\\');
+            if (!is_dir($scanner_tmp_dir)) {
+                wp_mkdir_p($scanner_tmp_dir);
+            }
+            $tmp_file = rtrim(str_replace('\\', '/', $scanner_tmp_dir), '/') . '/theme-chk-' . bin2hex(random_bytes(6)) . '.tmp';
+            try {
+                $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                    \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WP_ORG_CHECKSUMS,
+                    $url,
+                    [
+                        'method'              => 'GET',
+                        'timeout'             => 10,
+                        'sslverify'           => true,
+                        'redirection'         => 0,
+                        'stream'              => true,
+                        'filename'            => $tmp_file,
+                        'limit_response_size' => 33554432, // 32 MB ceiling
+                    ]
+                );
+                if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200 && is_file($tmp_file)) {
                     $zip = new \ZipArchive();
                     if ($zip->open($tmp_file) === true) {
                         $manifest = [];
@@ -228,7 +239,7 @@ class ChecksumProvider {
                                 $rel_name = substr($entry_name, strlen($zip_prefix));
                                 $stream = $zip->getStream($entry_name);
                                 if ($stream) {
-                                    $manifest[$rel_name] = md5(stream_get_contents($stream));
+                                    $manifest[$rel_name] = md5((string) stream_get_contents($stream));
                                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                                     fclose($stream);
                                 } else {
@@ -237,13 +248,15 @@ class ChecksumProvider {
                             }
                         }
                         $zip->close();
-                        wp_delete_file($tmp_file);
                         if (!empty($manifest)) {
                             set_transient($cache_key, $manifest, defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400);
                             self::$theme_checksums_memory[$mem_key] = $manifest;
                             return $manifest;
                         }
                     }
+                }
+            } finally {
+                if (is_file($tmp_file)) {
                     wp_delete_file($tmp_file);
                 }
             }

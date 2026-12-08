@@ -219,6 +219,18 @@ final class IntegrityController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/intel/status', [
+            'methods'             => 'GET',
+            'callback'            => [self::class, 'get_selective_intel_status'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/intel/sync', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'sync_selective_intel_stack'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/integrity/object-cache/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_object_cache_status'],
@@ -727,5 +739,45 @@ final class IntegrityController extends AbstractApiController {
         $result = \WebCareProScanner\Integrity\ObjectCacheIntegritySentinel::resynchronize_and_flush();
 
         return rest_ensure_response($result);
+    }
+
+    /**
+     * Return Selective Stack Hash Intelligence status (Vault manifest, GBDT model, AST skeletons).
+     */
+    public static function get_selective_intel_status(\WP_REST_Request $request) {
+        unset($request);
+        if (!class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => 'Selective Intelligence service is unavailable.',
+            ], 500);
+        }
+
+        return rest_ensure_response([
+            'success' => true,
+            'status'  => \WebCareProScanner\Scanner\SelectiveIntelSync::getStatus(),
+        ]);
+    }
+
+    /**
+     * Trigger opt-in k-anonymous shard sync for the currently installed plugins and themes.
+     */
+    public static function sync_selective_intel_stack(\WP_REST_Request $request) {
+        if (!class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
+            return new \WP_REST_Response([
+                'success' => false,
+                'message' => 'Selective Intelligence service is unavailable.',
+            ], 500);
+        }
+
+        $force  = (bool) $request->get_param('force');
+        $result = \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack(null, $force);
+        $status = \WebCareProScanner\Scanner\SelectiveIntelSync::getStatus();
+
+        return rest_ensure_response([
+            'success' => !empty($result['synced']),
+            'result'  => $result,
+            'status'  => $status,
+        ]);
     }
 }

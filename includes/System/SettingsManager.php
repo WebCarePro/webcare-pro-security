@@ -1175,6 +1175,8 @@ class SettingsManager {
 
             // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
             'privacy_strict_local_mode'           => true,  // Zero outbound bytes leave the server by default
+            'privacy_allow_selective_intel'       => false, // Opt-in k-anonymous Ed25519 stack hash shards from GitHub Pages
+            'selective_intel_auto_delta'          => true,  // Async delta sync on plugin/theme update when channel is enabled
             'privacy_allow_wp_org_checksums'      => false, // api.wordpress.org / downloads.wordpress.org / SVN
             'privacy_allow_cve_bulk_feed'         => false, // CISA KEV & NIST NVD public vulnerability feeds
             'privacy_allow_wpvuln_lookup'         => false, // wpvulnerability.net (sends plugin/theme slugs)
@@ -2190,6 +2192,8 @@ class SettingsManager {
 
         // 4b. 100% Privacy-First Strict Local Mode & Per-Channel Outbound Opt-Ins
         $clean['privacy_strict_local_mode']           = array_key_exists('privacy_strict_local_mode', $merged) ? !empty($merged['privacy_strict_local_mode']) : true;
+        $clean['privacy_allow_selective_intel']       = !empty($merged['privacy_allow_selective_intel']);
+        $clean['selective_intel_auto_delta']          = array_key_exists('selective_intel_auto_delta', $merged) ? !empty($merged['selective_intel_auto_delta']) : true;
         $clean['privacy_allow_wp_org_checksums']      = !empty($merged['privacy_allow_wp_org_checksums']);
         $clean['privacy_allow_cve_bulk_feed']         = !empty($merged['privacy_allow_cve_bulk_feed']);
         $clean['privacy_allow_wpvuln_lookup']         = !empty($merged['privacy_allow_wpvuln_lookup']);

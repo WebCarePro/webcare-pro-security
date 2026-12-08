@@ -83,6 +83,7 @@ final class RestRouter {
 
         // 8. IntegrityController
         'supply-chain'         => Controllers\IntegrityController::class,
+        'intel'                => Controllers\IntegrityController::class,
         'integrity'            => Controllers\IntegrityController::class,
         'snapshots'            => Controllers\IntegrityController::class,
         'baseline'             => Controllers\IntegrityController::class,

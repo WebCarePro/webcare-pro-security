@@ -6,9 +6,12 @@ namespace WebCareProScanner\Api;
 use WebCareProScanner\Cli\WafCliCommand;
 use WebCareProScanner\Edge\EdgeBanBatcher;
 use WebCareProScanner\Edge\FreePlanOrchestrator;
+use WebCareProScanner\Integrity\PluginIntegrity;
+use WebCareProScanner\Integrity\ThemeIntegrity;
 use WebCareProScanner\Kernel\EnvironmentGate;
 use WebCareProScanner\Kernel\PrivacyGateway;
 use WebCareProScanner\Scanner\AdvisoryMatcher;
+use WebCareProScanner\Scanner\SelectiveIntelSync;
 use WebCareProScanner\Vault\VaultLocator;
 
 if (!defined('ABSPATH')) {
@@ -75,6 +78,43 @@ final class CliCommands {
                 'custom_mysql_tables' => 0,
             ];
             \WP_CLI::line(wp_json_encode($out, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare intel status', static function (): void {
+            $status = SelectiveIntelSync::getStatus();
+            \WP_CLI::line(wp_json_encode($status, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare intel sync', static function (array $args, array $assocArgs): void {
+            unset($args);
+            $force = isset($assocArgs['force']);
+            if (!empty($assocArgs['local-dir']) && is_string($assocArgs['local-dir'])) {
+                SelectiveIntelSync::$customLocalFeedDir = $assocArgs['local-dir'];
+            }
+            $res = SelectiveIntelSync::syncInstalledStack(null, $force);
+            \WP_CLI::line(wp_json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare intel verify', static function (): void {
+            $scanId   = 'cli-intel-' . gmdate('YmdHis');
+            $pFind    = (new PluginIntegrity())->verify($scanId);
+            $tFind    = (new ThemeIntegrity())->verify($scanId);
+            $all      = array_merge($pFind, $tFind);
+            $filtered = [];
+            foreach ($all as $f) {
+                $filtered[] = [
+                    'engine'      => $f->engine,
+                    'type'        => $f->type,
+                    'severity'    => $f->severity,
+                    'file_path'   => $f->file_path,
+                    'description' => $f->description,
+                ];
+            }
+            \WP_CLI::line(wp_json_encode([
+                'status'        => SelectiveIntelSync::getStatus(),
+                'finding_count' => count($filtered),
+                'findings'      => $filtered,
+            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
         });
     }
 }

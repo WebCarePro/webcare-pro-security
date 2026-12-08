@@ -188,6 +188,29 @@ final class CleanHashFilter {
             ];
         }
 
+        // Layer 0 (Highest Precedence): Path-bound local Vault WCPSITE1 Stack Manifest.
+        // Modified or rogue files inside a verified package MUST NEVER fall through to un-pathed CleanEcosystemFilter.
+        if (class_exists(\WebCareProScanner\Integrity\StackManifestVerifier::class)) {
+            $stackVerdict = \WebCareProScanner\Integrity\StackManifestVerifier::verifyFile($filePath, $hashes);
+            if ($stackVerdict['status'] === \WebCareProScanner\Integrity\StackManifestVerifier::STATUS_VERIFIED_CLEAN) {
+                return [
+                    'clean'      => true,
+                    'source'     => 'stack_manifest_verified',
+                    'sha256_raw' => $rawHex,
+                ];
+            }
+            if (
+                $stackVerdict['status'] === \WebCareProScanner\Integrity\StackManifestVerifier::STATUS_MODIFIED
+                || $stackVerdict['status'] === \WebCareProScanner\Integrity\StackManifestVerifier::STATUS_ROGUE_UNTRACKED
+            ) {
+                return [
+                    'clean'      => false,
+                    'source'     => $stackVerdict['status'],
+                    'sha256_raw' => $rawHex,
+                ];
+            }
+        }
+
         if (class_exists(ChecksumProvider::class) && ChecksumProvider::is_verified_authentic_file($filePath)) {
             return [
                 'clean'      => true,
@@ -212,7 +235,7 @@ final class CleanHashFilter {
             ) {
                 return [
                     'clean'      => true,
-                    'source'     => 'clean_ecosystem_bin',
+                    'source'     => 'clean_ecosystem_dat',
                     'sha256_raw' => $rawHex,
                 ];
             }

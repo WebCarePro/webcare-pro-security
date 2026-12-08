@@ -48,6 +48,68 @@ class ThemeIntegrity {
         foreach ($themes as $theme_slug => $theme_data) {
             $version = $theme_data->get('Version');
             $theme_dir = $theme_data->get_stylesheet_directory();
+            $norm_theme_slug = strtolower((string) $theme_slug);
+
+            // 0. Local zero-network WCPSITE1 Stack Manifest verification (covers WP.org AND commercial themes)
+            if (class_exists(StackManifestVerifier::class) && is_string($version) && trim($version) !== '') {
+                $stack_audit = StackManifestVerifier::auditComponentDirectory('theme', $norm_theme_slug, $version, $theme_dir);
+                if (is_array($stack_audit)) {
+                    foreach ($stack_audit['modified_files'] as $mod) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-theme',
+                            'type'        => 'modified_theme_file',
+                            'severity'    => !empty($mod['is_executable']) ? 'high' : 'medium',
+                            'confidence'  => 98,
+                            'file_path'   => wp_normalize_path((string) $mod['abs_path']),
+                            'evidence'    => wp_json_encode([
+                                'component_type' => 'theme',
+                                'theme_slug'     => $norm_theme_slug,
+                                'version'        => $version,
+                                'rel_path'       => (string) $mod['rel_path'],
+                                'source'         => 'stack_manifest_wcpsite1',
+                                'epoch'          => (int) $stack_audit['source_epoch'],
+                            ]),
+                            'description' => "Modified theme file detected against Ed25519-verified Stack Manifest: {$norm_theme_slug}/{$mod['rel_path']} (v{$version}).",
+                        ]);
+                    }
+                    foreach ($stack_audit['rogue_files'] as $rogue) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-theme',
+                            'type'        => 'unknown_theme_file',
+                            'severity'    => 'high',
+                            'confidence'  => 92,
+                            'file_path'   => wp_normalize_path((string) $rogue['abs_path']),
+                            'evidence'    => wp_json_encode([
+                                'component_type' => 'theme',
+                                'theme_slug'     => $norm_theme_slug,
+                                'version'        => $version,
+                                'rel_path'       => (string) $rogue['rel_path'],
+                                'source'         => 'stack_manifest_wcpsite1',
+                            ]),
+                            'description' => "Unexpected executable file found inside verified theme directory: {$norm_theme_slug}/{$rogue['rel_path']}.",
+                        ]);
+                    }
+                    if (!empty($stack_audit['missing_exec_count'])) {
+                        $findings[] = new Finding([
+                            'engine'      => 'integrity-theme',
+                            'type'        => 'missing_theme_executable_files',
+                            'severity'    => 'medium',
+                            'confidence'  => 90,
+                            'file_path'   => wp_normalize_path($theme_dir),
+                            'evidence'    => wp_json_encode([
+                                'component_type'      => 'theme',
+                                'theme_slug'          => $norm_theme_slug,
+                                'version'             => $version,
+                                'expected_exec_files' => (int) $stack_audit['expected_exec_files'],
+                                'matched_exec_files'  => (int) $stack_audit['matched_exec_files'],
+                                'missing_exec_count'  => (int) $stack_audit['missing_exec_count'],
+                            ]),
+                            'description' => "Theme {$norm_theme_slug} (v{$version}) is missing {$stack_audit['missing_exec_count']} expected executable file(s).",
+                        ]);
+                    }
+                    continue;
+                }
+            }
 
             $checksums = $this->provider->get_theme_checksums($theme_slug, $version);
 

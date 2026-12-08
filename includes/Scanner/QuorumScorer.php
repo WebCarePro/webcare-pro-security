@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Scanner;
 
 use WebCareProScanner\Findings\Finding;
+use WebCareProScanner\Integrity\VendorSkeletonFilter;
 use WebCareProScanner\Vault\VaultLocator;
 
 if (!defined('ABSPATH')) {
@@ -13,23 +14,22 @@ if (!defined('ABSPATH')) {
 /**
  * QuorumScorer
  *
- * Calibrated 18-feature logistic probability scorer and multi-axis quorum evaluator.
- * Loads OPcache-resident `intelligence/quorum-weights.php` after verifying its detached
- * Ed25519 signature (`quorum-weights.php.sig`) and enforces sign-clamped negative dampeners
- * so clean ecosystem plugins/themes never produce Critical false positives while preserving
- * >= 99.0% recall on webshells, droppers, skimmers, and config hijacks.
+ * Function-scoped 36-feature Monotonic 32-Tree Depth-4 GBDT (`intelligence/quorum-model.php`)
+ * with verified Ed25519 loading and backward-compatible 18-axis linear fallback (`quorum-weights.php`).
+ * Evaluates each execution scope (`Scope #0` top-level vs `Scope #1..K` callables) independently
+ * and takes `max_k P(malicious | scope_k)` so admin guards in one method never mask an injected
+ * top-level backdoor.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class QuorumScorer {
 
     /**
-     * Canonical ordered 18-axis feature names (13 positive threat signals + 5 sign-clamped dampeners).
+     * Legacy 18-axis linear feature names (preserved for linear fallback compatibility).
      *
      * @var list<string>
      */
     public const array FEATURE_NAMES = [
-        // 13 Positive threat features (weights >= 0.0)
         'superglobal_source',
         'direct_code_exec_sink',
         'dynamic_var_fn_invoke',
@@ -43,7 +43,6 @@ final class QuorumScorer {
         'js_skimmer_or_clickfix',
         'stealth_sabotage_hook',
         'corroborated_multi_axis',
-        // 5 Sign-clamped negative dampeners (weights <= 0.0)
         'db_option_source_only',
         'file_write_sink_only',
         'wp_capability_guard',
@@ -51,14 +50,76 @@ final class QuorumScorer {
         'vendor_or_builder_context',
     ];
 
-    public static ?string $customWeightsPath = null;
-    public static ?string $customPublicKeyHex = null;
+    /**
+     * Canonical 36-feature vector for Monotonic 32-Tree Depth-4 GBDT (`wcp_gbdt_v1`).
+     * Indices 0..25 (+1 threat), 26..31 (-1 scope-verified dampeners), 32..35 (0 context).
+     *
+     * @var list<string>
+     */
+    public const array GBDT_FEATURE_NAMES = [
+        'superglobal_source',             // 0  (+1)
+        'direct_code_exec_sink',          // 1  (+1)
+        'tainted_source_to_exec_flow',    // 2  (+1)
+        'dynamic_var_fn_invoke',          // 3  (+1)
+        'callback_exec_sink',             // 4  (+1)
+        'reflection_or_create_fn',        // 5  (+1)
+        'non_php_include_dropper',        // 6  (+1)
+        'encoding_chain_depth',           // 7  (+1)
+        'bitwise_xor_not_invoke',         // 8  (+1)
+        'chr_ord_concat_density',         // 9  (+1)
+        'shannon_entropy_max_window',     // 10 (+1)
+        'long_unbroken_literal_kb',       // 11 (+1)
+        'top_level_scope_exec',           // 12 (+1)
+        'high_risk_path_zone',            // 13 (+1)
+        'public_nopriv_entry_hook',       // 14 (+1)
+        'rogue_admin_or_auth_bypass',     // 15 (+1)
+        'stealth_sabotage_hook',          // 16 (+1)
+        'arbitrary_file_write_tainted',   // 17 (+1)
+        'tainted_raw_sql_sink',           // 18 (+1)
+        'wp72_dangerous_html_tainted',    // 19 (+1)
+        'wp72_abilities_secret_or_exec',  // 20 (+1)
+        'js_skimmer_or_clickfix',         // 21 (+1)
+        'suspicious_c2_egress_endpoint',  // 22 (+1)
+        'chmod_immutable_or_self_heal',   // 23 (+1)
+        'polyglot_binary_magic_header',   // 24 (+1)
+        'corroborated_axis_count',        // 25 (+1)
+        'same_scope_capability_guard',    // 26 (-1)
+        'same_scope_nonce_guard',         // 27 (-1)
+        'same_scope_strict_sanitizer',    // 28 (-1)
+        'verified_ast_vendor_skeleton',   // 29 (-1)
+        'db_option_source_only',          // 30 (-1)
+        'static_template_write_only',     // 31 (-1)
+        'token_count_log2',               // 32 (0)
+        'comment_and_docblock_ratio',     // 33 (0)
+        'oop_class_method_ratio',         // 34 (0)
+        'file_location_tier',             // 35 (0)
+    ];
+
+    /**
+     * Exact monotonicity contract for the 36-feature vector (`+1` non-decreasing, `-1` non-increasing, `0` unconstrained).
+     *
+     * @var list<int>
+     */
+    public const array GBDT_MONOTONE_CONSTRAINTS = [
+        1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+        -1, -1, -1, -1, -1, -1,
+        0, 0, 0, 0,
+    ];
+
+    public static ?string $customWeightsPath    = null;
+    public static ?string $customGbdtModelPath  = null;
+    public static ?string $customPublicKeyHex   = null;
 
     /** @var array<string, mixed>|null */
-    private static ?array $cachedModel = null;
+    private static ?array $cachedModel     = null;
+    /** @var array<string, mixed>|null */
+    private static ?array $cachedGbdtModel = null;
+    private static bool $gbdtModelLoaded   = false;
 
     public static function resetCache(): void {
-        self::$cachedModel = null;
+        self::$cachedModel     = null;
+        self::$cachedGbdtModel = null;
+        self::$gbdtModelLoaded = false;
     }
 
     /**
@@ -87,7 +148,80 @@ final class QuorumScorer {
     }
 
     /**
-     * Return calibrated weights & thresholds (verified via Ed25519 when bundled, or safe built-in defaults).
+     * Resolve path to OPcache-resident 32-tree Monotonic GBDT (`quorum-model.php`).
+     */
+    public static function resolveGbdtModelPath(): string {
+        if (self::$customGbdtModelPath !== null && self::$customGbdtModelPath !== '') {
+            return str_replace('\\', '/', self::$customGbdtModelPath);
+        }
+
+        if (class_exists(VaultLocator::class)) {
+            $vaultModel = rtrim(VaultLocator::getIntelligenceDir(), '/\\') . '/quorum-model.php';
+            if (is_file($vaultModel) && is_readable($vaultModel)) {
+                return $vaultModel;
+            }
+        }
+
+        if (defined('WEBCAREPROSCAN_PATH')) {
+            $bundled = rtrim(str_replace('\\', '/', (string) WEBCAREPROSCAN_PATH), '/') . '/intelligence/quorum-model.php';
+            if (is_file($bundled) && is_readable($bundled)) {
+                return $bundled;
+            }
+        }
+
+        return '';
+    }
+
+    /**
+     * Load Ed25519-verified 32-tree Monotonic GBDT model (`wcp_gbdt_v1`), or null if absent/invalid.
+     *
+     * @return array<string, mixed>|null
+     */
+    public static function loadGbdtModel(): ?array {
+        if (self::$gbdtModelLoaded) {
+            return self::$cachedGbdtModel;
+        }
+        self::$gbdtModelLoaded = true;
+
+        $path = self::resolveGbdtModelPath();
+        if ($path === '' || !is_file($path) || !is_readable($path)) {
+            return self::$cachedGbdtModel = null;
+        }
+
+        $isUnsignedTestOverride = defined('WEBCAREPROSCAN_TESTING')
+            && WEBCAREPROSCAN_TESTING
+            && self::$customGbdtModelPath !== null
+            && self::$customGbdtModelPath !== ''
+            && str_replace('\\', '/', self::$customGbdtModelPath) === $path
+            && (self::$customPublicKeyHex === null || self::$customPublicKeyHex === '')
+            && !is_file($path . '.sig');
+
+        if (!$isUnsignedTestOverride) {
+            $pubKey = (self::$customPublicKeyHex !== null && self::$customPublicKeyHex !== '')
+                ? self::$customPublicKeyHex
+                : CleanHashFilter::getPinnedPublicKeyHex();
+            if (!CleanHashFilter::verifyDetachedEd25519File($path, $pubKey)) {
+                return self::$cachedGbdtModel = null;
+            }
+        }
+
+        // phpcs:ignore WordPressVIPMinimum.Files.IncludingFile.UsingVariable -- Ed25519-verified OPcache-resident GBDT model array.
+        $loaded = @include $path;
+        if (
+            !is_array($loaded)
+            || (string) ($loaded['format'] ?? '') !== 'wcp_gbdt_v1'
+            || empty($loaded['trees'])
+            || !is_array($loaded['trees'])
+        ) {
+            return self::$cachedGbdtModel = null;
+        }
+
+        $loaded['verified_signature'] = !$isUnsignedTestOverride;
+        return self::$cachedGbdtModel = $loaded;
+    }
+
+    /**
+     * Return calibrated linear weights & thresholds (verified via Ed25519 when bundled, or safe built-in defaults).
      *
      * @return array{
      *   version: string,
@@ -116,7 +250,6 @@ final class QuorumScorer {
             : CleanHashFilter::getPinnedPublicKeyHex();
         $verified = CleanHashFilter::verifyDetachedEd25519File($path, $pubKey);
 
-        // Fail closed on unsigned/tampered weights file: fall back to safe built-in defaults rather than loading untrusted PHP
         if (!$verified) {
             self::$cachedModel = $defaults;
             return self::$cachedModel;
@@ -133,7 +266,6 @@ final class QuorumScorer {
         foreach (self::FEATURE_NAMES as $idx => $name) {
             if (isset($loaded['weights'][$name]) && is_numeric($loaded['weights'][$name])) {
                 $val = (float) $loaded['weights'][$name];
-                // Enforce sign constraints: 13 positive features >= 0.0, 5 dampeners <= 0.0
                 $weights[$name] = ($idx < 13) ? max(0.0, $val) : min(0.0, $val);
             }
         }
@@ -158,21 +290,504 @@ final class QuorumScorer {
     }
 
     /**
-     * Extract the 18-feature threat & dampener vector for a file's findings + optional ParsedFileContext.
+     * Extract scope-isolated 36-feature vectors for each execution scope represented in `$findings`
+     * (or a single context vector when `$findings` is empty).
      *
-     * @param Finding[]             $findings
-     * @param string                $filePath
+     * @param Finding[]              $findings
+     * @param string                 $filePath
+     * @param ParsedFileContext|null $ctx
+     * @return list<array{scope_id: int, is_top_level: bool, vector: list<float>}>
+     */
+    public static function extractScopeFeatureVectors36(
+        array $findings,
+        string $filePath,
+        ?ParsedFileContext $ctx = null
+    ): array {
+        if (empty($findings)) {
+            $vec = self::extractSingleScopeVector36([], $filePath, $ctx, 1);
+            return [[
+                'scope_id'     => 0,
+                'is_top_level' => true,
+                'vector'       => $vec,
+            ]];
+        }
+
+        $grouped = [];
+        foreach ($findings as $item) {
+            if (!$item instanceof Finding) {
+                continue;
+            }
+            $line    = ($item->line_number !== null && $item->line_number > 0) ? (int) $item->line_number : 1;
+            $scopeId = 0;
+            $isTop   = true;
+            if ($ctx !== null) {
+                $sc      = $ctx->scopeAtLine($line);
+                $scopeId = $sc['scope_id'];
+                $isTop   = $sc['is_top_level'];
+            }
+            if (!isset($grouped[$scopeId])) {
+                $grouped[$scopeId] = [
+                    'scope_id'     => $scopeId,
+                    'is_top_level' => $isTop,
+                    'min_line'     => $line,
+                    'findings'     => [],
+                ];
+            } else {
+                $grouped[$scopeId]['min_line'] = min($grouped[$scopeId]['min_line'], $line);
+            }
+            $grouped[$scopeId]['findings'][] = $item;
+        }
+
+        $out = [];
+        foreach ($grouped as $bucket) {
+            $out[] = [
+                'scope_id'     => $bucket['scope_id'],
+                'is_top_level' => $bucket['is_top_level'],
+                'vector'       => self::extractSingleScopeVector36(
+                    $bucket['findings'],
+                    $filePath,
+                    $ctx,
+                    $bucket['min_line']
+                ),
+            ];
+        }
+
+        return $out;
+    }
+
+    /**
+     * Extract a single 36-float feature vector (`0..35`) for a file + line scope + findings slice.
+     * Also shared by the offline lab trainer for 100% training/inference parity.
+     *
+     * @param Finding[]              $findings
+     * @param string                 $filePath
+     * @param ParsedFileContext|null $ctx
+     * @param int                    $targetLine
+     * @return list<float>
+     */
+    public static function extractSingleScopeVector36(
+        array $findings,
+        string $filePath,
+        ?ParsedFileContext $ctx = null,
+        int $targetLine = 1
+    ): array {
+        $v         = array_fill(0, 36, 0.0);
+        $normPath  = strtolower(str_replace('\\', '/', $filePath));
+        $isHighRisk = $ctx !== null
+            ? $ctx->isHighRiskZone
+            : self::matchesAny($normPath, ParsedFileContext::HIGH_RISK_MARKERS);
+        $isVendor   = $ctx !== null
+            ? $ctx->isVendorOrBuilderPath
+            : (!$isHighRisk && self::matchesAny($normPath, ParsedFileContext::VENDOR_BUILDER_MARKERS));
+
+        $v[13] = $isHighRisk ? 1.0 : 0.0;
+
+        // Feature 35: file_location_tier (0=core/vendor, 1=plugin/theme, 2=webroot loose, 3=uploads/mu-plugins/tmp)
+        if ($isHighRisk || str_contains($normPath, '/tmp/')) {
+            $v[35] = 3.0;
+        } elseif ($isVendor || str_contains($normPath, '/wp-includes/') || str_contains($normPath, '/wp-admin/')) {
+            $v[35] = 0.0;
+        } elseif (str_contains($normPath, '/wp-content/plugins/') || str_contains($normPath, '/wp-content/themes/')) {
+            $v[35] = 1.0;
+        } else {
+            $v[35] = 2.0;
+        }
+
+        $code = $ctx !== null ? $ctx->commentStrippedCode : '';
+        $raw  = $ctx !== null ? $ctx->rawContent : '';
+
+        if ($ctx !== null) {
+            $v[32] = round(log(max(1, $ctx->nonTriviaTokenCount), 2.0), 4);
+            $v[33] = $ctx->commentRatio;
+            $v[34] = $ctx->oopMethodRatio;
+
+            // Peak 1 KB sliding-window Shannon entropy above 5.8 bits/byte (Feature 10)
+            $rawLen = strlen($raw);
+            if ($rawLen > 0) {
+                $maxEnt = 0.0;
+                $step   = $rawLen > 16384 ? (int) max(1024, floor($rawLen / 16)) : 1024;
+                for ($off = 0; $off < $rawLen; $off += $step) {
+                    $chunk = substr($raw, $off, 1024);
+                    if (strlen($chunk) >= 64) {
+                        $e = ParsedFileContext::shannonEntropy($chunk);
+                        if ($e > $maxEnt) {
+                            $maxEnt = $e;
+                        }
+                    }
+                }
+                if ($maxEnt > 5.8) {
+                    $v[10] = round(min(8.0, $maxEnt), 4);
+                }
+
+                // Feature 11: longest whitespace-free literal in KB
+                if (preg_match_all('/[\'"][^\'"\s]{256,}[\'"]/', $raw, $lm)) {
+                    $longest = 0;
+                    foreach ($lm[0] as $lit) {
+                        $len = strlen($lit);
+                        if ($len > $longest) {
+                            $longest = $len;
+                        }
+                    }
+                    $v[11] = round(min(16.0, $longest / 1024.0), 4);
+                }
+
+                // Feature 24: polyglot binary magic header followed by <?php or <?=
+                $head8 = substr($raw, 0, 8);
+                $hasBinMagic = str_starts_with($head8, 'GIF89a')
+                    || str_starts_with($head8, 'GIF87a')
+                    || str_starts_with($head8, "\x89PNG")
+                    || str_starts_with($head8, "\xFF\xD8\xFF")
+                    || str_starts_with($head8, "\x00\x00\x01\x00");
+                if ($hasBinMagic && (str_contains($raw, '<?php') || str_contains($raw, '<?='))) {
+                    $v[24] = 1.0;
+                }
+            }
+
+            // Static code-level AST signals (used in both runtime and offline lab calibration)
+            if ($code !== '') {
+                if (preg_match('/chr\s*\(|\\\\x[0-9a-fA-F]{2}|\\\\[0-7]{3}/', $code) === 1) {
+                    $chrCount = (int) preg_match_all('/chr\s*\(|\\\\x[0-9a-fA-F]{2}/', $code);
+                    $toks     = max(1, $ctx->nonTriviaTokenCount);
+                    $v[9]     = round(min(3.0, ($chrCount / $toks) * 100.0), 4);
+                }
+                $encHits = 0;
+                foreach (['base64_decode', 'gzinflate', 'gzuncompress', 'str_rot13', 'hex2bin', 'rawurldecode'] as $encFn) {
+                    if (stripos($code, $encFn . '(') !== false) {
+                        $encHits++;
+                    }
+                }
+                if (stripos($code, "pack('H*") !== false || stripos($code, 'pack("H*') !== false) {
+                    $encHits++;
+                }
+                $v[7] = (float) min(4, $encHits);
+
+                if (preg_match('/\bwp_interactivity_as_dangerous_html\s*\(/i', $code) === 1 || preg_match('/\basDangerousHTML\s*\(/i', $code) === 1) {
+                    if (preg_match('/\$_(?:GET|POST|REQUEST|COOKIE)|location\.(?:hash|search)/i', $code) === 1) {
+                        $v[19] = 1.0;
+                    }
+                }
+                if (preg_match('/show_in_abilities[\'"]\s*=>\s*true/i', $code) === 1 && preg_match('/(?:secret|api_key|token|password|private_key)/i', $code) === 1) {
+                    $v[20] = 1.0;
+                }
+                if (preg_match('/\bchmod\s*\([^;]+0444\b/i', $code) === 1 && preg_match('/\b(?:ignore_user_abort|set_time_limit|wp_schedule_event)\s*\(/i', $code) === 1) {
+                    $v[23] = 1.0;
+                }
+            }
+        }
+
+        // Map findings into the 26 positive threat features
+        $hasSuperglobal = false;
+        $hasDbOption    = false;
+        $hasDirectExec  = false;
+        $hasFileWrite   = false;
+        $axes           = [];
+
+        foreach ($findings as $item) {
+            if (!$item instanceof Finding) {
+                continue;
+            }
+            $engine = strtolower((string) $item->engine);
+            $type   = strtolower((string) $item->type);
+            $desc   = strtolower((string) $item->description);
+            $ev     = strtolower((string) $item->evidence);
+            $blob   = $type . ' ' . $desc . ' ' . $ev;
+
+            if (str_contains($engine, 'hash') || str_contains($type, 'known_malware_hash') || str_contains($type, 'timestomp_file_tamper')) {
+                $v[1] = max($v[1], 1.0);
+                $v[2] = 1.0;
+                $axes['hash'] = true;
+            }
+            if (str_contains($type, 'rogue_user_ini') || str_contains($type, 'rogue_subdirectory_htaccess') || str_contains($type, 'executable_in_uploads')) {
+                $v[13] = 1.0;
+                $v[1]  = max($v[1], 1.0);
+                $axes['config'] = true;
+            }
+            if (preg_match('/\$_(?:get|post|request|cookie|files|server)|filter_input|php:\/\/input|getallheaders/i', $blob) === 1) {
+                $hasSuperglobal = true;
+                $v[0]           = max($v[0], 1.0);
+            }
+            if (preg_match('/\b(?:get_option|get_transient|get_site_transient|get_post_meta|get_user_meta)\b/i', $blob) === 1) {
+                $hasDbOption = true;
+            }
+            if (preg_match('/\b(?:eval|assert|system|exec|shell_exec|passthru|proc_open|popen|pcntl_exec|ffi::cdef|ld_preload|php:\/\/filter|convert\.iconv|socket reverse shell|encrypted c2)\b/i', $blob) === 1) {
+                $hasDirectExec = true;
+                $v[1]          = max($v[1], 1.0);
+                $axes['exec']  = true;
+            }
+            if (str_contains($engine, 'taint') || str_contains($type, 'taint') || ($hasSuperglobal && $hasDirectExec)) {
+                $v[2] = 1.0;
+                $axes['taint'] = true;
+            }
+            if (str_contains($blob, 'variable-function') || str_contains($blob, 'variable function') || str_contains($blob, 'dynamic_call') || str_contains($blob, 'first-class callable')) {
+                $v[3] = max($v[3], 1.0);
+                $axes['varfn'] = true;
+            }
+            if (str_contains($blob, 'callback') || str_contains($blob, 'call_user_func') || str_contains($blob, 'ob_start') || str_contains($blob, 'array_map') || str_contains($blob, 'preg_replace_callback')) {
+                $v[4] = max($v[4], 1.0);
+                $axes['callback'] = true;
+            }
+            if (str_contains($blob, 'create_function') || str_contains($blob, 'reflectionfunction') || str_contains($blob, 'reflectionclass') || str_contains($blob, 'unserialize')) {
+                $v[5] = 1.0;
+                $axes['reflect'] = true;
+            }
+            if (str_contains($blob, 'steganographic') || str_contains($blob, 'non-php asset') || str_contains($blob, 'stream wrapper') || str_contains($type, 'embedded_php_in_asset') || str_contains($blob, 'executable php dropper') || str_contains($blob, 'executable file dropper')) {
+                $v[6] = 1.0;
+                $axes['dropper'] = true;
+            }
+            if (str_contains($engine, 'deobfuscator') || str_contains($type, 'obfuscated_malware_payload') || str_contains($blob, 'multi-layer') || str_contains($blob, 'unpacked payload')) {
+                $v[7] = max($v[7], 2.0);
+                $axes['deobf'] = true;
+            }
+            if (str_contains($blob, 'bitwise xor') || str_contains($blob, 'bitwise not') || str_contains($blob, 'unicode tag-plane') || str_contains($blob, 'trojan-source')) {
+                $v[8] = 1.0;
+                $axes['xor'] = true;
+            }
+            if (str_contains($blob, 'wp_insert_user') || str_contains($blob, 'wp_set_auth_cookie') || str_contains($blob, 'default_role') || str_contains($blob, 'users_can_register') || str_contains($blob, 'rogue admin')) {
+                $v[15] = 1.0;
+                $axes['auth'] = true;
+            }
+            if (str_contains($blob, 'plugin-hiding') || str_contains($blob, 'administrator-hiding') || str_contains($blob, 'zombie process') || str_contains($blob, 'doorway cloaker') || str_contains($blob, 'all_plugins') || str_contains($blob, 'pre_user_query')) {
+                $v[16] = 1.0;
+                $axes['stealth'] = true;
+            }
+            if (preg_match('/\b(?:file_put_contents|fwrite|move_uploaded_file|splfileobject)\b/i', $blob) === 1) {
+                $hasFileWrite = true;
+                if ($hasSuperglobal) {
+                    $v[17] = 1.0;
+                    $axes['write'] = true;
+                }
+            }
+            if (str_contains($blob, 'wpdb->query') || str_contains($blob, 'sql injection') || str_contains($blob, 'unprepared sql')) {
+                $v[18] = 1.0;
+                $axes['sqli'] = true;
+            }
+            if (str_contains($blob, 'interactivity') || str_contains($blob, 'asdangeroushtml') || str_contains($blob, 'data-wp-html')) {
+                $v[19] = 1.0;
+                $axes['wp72_html'] = true;
+            }
+            if (str_contains($blob, 'show_in_abilities') || str_contains($blob, 'wp_register_ability')) {
+                $v[20] = 1.0;
+                $axes['wp72_abilities'] = true;
+            }
+            if (str_contains($engine, 'javascript') || str_contains($blob, 'magecart') || str_contains($blob, 'clickfix') || str_contains($blob, 'etherhiding') || str_contains($blob, 'cryptocurrency mining') || str_contains($blob, 'service worker') || str_contains($blob, 'cloaked redirect')) {
+                $v[21] = max($v[21], 1.0);
+                $axes['js'] = true;
+            }
+            if (str_contains($engine, 'url') || str_contains($blob, '.onion') || str_contains($blob, 'telegram') || str_contains($blob, 'discord webhook') || str_contains($blob, 'c2')) {
+                $v[22] = 1.0;
+                $axes['c2'] = true;
+            }
+            if (str_contains($blob, '0444') || str_contains($blob, 'self-heal') || str_contains($blob, 'reinfection')) {
+                $v[23] = 1.0;
+                $axes['selfheal'] = true;
+            }
+            if (str_contains($blob, 'polyglot') || str_contains($blob, 'gif89a')) {
+                $v[24] = 1.0;
+                $axes['polyglot'] = true;
+            }
+        }
+
+        // Scope-isolated guards & top-level / nopriv execution markers (Features 12, 14, 26, 27, 28, 29)
+        $scopeInfo = $ctx !== null ? $ctx->scopeAtLine($targetLine) : [
+            'scope_id'              => 0,
+            'is_top_level'          => true,
+            'is_public_nopriv_hook' => false,
+            'has_capability_guard'  => false,
+            'has_nonce_guard'       => false,
+            'has_sanitizer'         => false,
+        ];
+
+        $hasDangerousSink = ($v[1] > 0.0 || $v[2] > 0.0 || $v[3] > 0.0 || $v[4] > 0.0 || $v[5] > 0.0 || $v[6] > 0.0 || $v[15] > 0.0 || $v[16] > 0.0 || $v[17] > 0.0 || $v[18] > 0.0);
+        if ($scopeInfo['is_top_level'] && $hasDangerousSink) {
+            $v[12] = 1.0;
+            $axes['top_exec'] = true;
+        }
+        if ($scopeInfo['is_public_nopriv_hook']) {
+            $v[14] = 1.0;
+        }
+
+        if (!$isHighRisk) {
+            if ($scopeInfo['has_capability_guard']) {
+                $v[26] = 1.0;
+            }
+            if ($scopeInfo['has_nonce_guard']) {
+                $v[27] = 1.0;
+            }
+            if ($scopeInfo['has_sanitizer']) {
+                $v[28] = 1.0;
+            }
+            // Feature 29: verified_ast_vendor_skeleton — ONLY when Scope #0 has 0 top-level exec tokens
+            if (
+                $ctx !== null
+                && empty($ctx->topLevelScope['has_top_level_exec_token'])
+                && !$scopeInfo['is_top_level']
+                && class_exists(VendorSkeletonFilter::class)
+            ) {
+                $skel = $ctx->computeAstSkeletonHash64();
+                if ($skel !== '' && VendorSkeletonFilter::containsSkeleton64($skel)) {
+                    $v[29] = 1.0;
+                }
+            }
+        }
+
+        if ($hasDbOption && !$hasSuperglobal) {
+            $v[30] = 1.0;
+        }
+        if ($hasFileWrite && !$hasDirectExec && str_contains($normPath, '/wp-content/cache/')) {
+            $v[31] = 1.0;
+        }
+
+        $v[25] = (float) min(8, count($axes));
+        return $v;
+    }
+
+    /**
+     * Evaluate a 36-feature vector through the verified 32-Tree Monotonic GBDT (`wcp_gbdt_v1`),
+     * or through a strictly monotonic 36-feature built-in fallback if no signed model is present.
+     *
+     * @param array<int|string, float|int> $vec36
+     * @param array<string, mixed>|null    $explicitModel
+     * @return array{probability: float, logit: float, recommended_severity: string, model_version: string, engine: string}
+     */
+    public static function scoreGbdtVector(array $vec36, ?array $explicitModel = null): array {
+        $vec = self::normalizeVector36($vec36);
+        $model = $explicitModel ?? self::loadGbdtModel();
+
+        if (is_array($model) && ($model['format'] ?? '') === 'wcp_gbdt_v1' && !empty($model['trees']) && is_array($model['trees'])) {
+            $z = isset($model['base_score']) && is_numeric($model['base_score']) ? (float) $model['base_score'] : -2.2;
+            foreach ($model['trees'] as $tree) {
+                if (!is_array($tree)) {
+                    continue;
+                }
+                $z += self::evaluateSingleTree($tree, $vec);
+            }
+            $prob    = self::sigmoid($z);
+            $critThr = isset($model['critical_threshold']) && is_numeric($model['critical_threshold']) ? (float) $model['critical_threshold'] : 0.85;
+            $highThr = isset($model['high_threshold']) && is_numeric($model['high_threshold']) ? (float) $model['high_threshold'] : 0.65;
+            $medThr  = isset($model['medium_threshold']) && is_numeric($model['medium_threshold']) ? (float) $model['medium_threshold'] : 0.42;
+
+            return [
+                'probability'          => round($prob, 6),
+                'logit'                => round($z, 4),
+                'recommended_severity' => self::severityFromProbability($prob, $critThr, $highThr, $medThr),
+                'model_version'        => (string) ($model['version'] ?? '0.0.1-gbdt'),
+                'engine'               => 'gbdt_v1',
+            ];
+        }
+
+        // Built-in strictly monotonic 36-feature fallback (all +1 weights >= 0, all -1 weights <= 0)
+        $w = [
+            1.15, 2.95, 2.40, 1.55, 1.25, 1.45, 2.85, 0.95, 3.10, 0.85, 0.35, 0.25, 1.65,
+            2.35, 1.30, 2.60, 2.45, 1.40, 2.20, 2.15, 1.90, 2.75, 1.10, 2.30, 2.80, 0.95,
+            -2.10, -1.65, -1.10, -2.60, -2.85, -2.50,
+            0.0, 0.0, 0.0, 0.0,
+        ];
+        $z = -2.45;
+        for ($i = 0; $i < 36; $i++) {
+            $z += $w[$i] * $vec[$i];
+        }
+        $prob = self::sigmoid($z);
+
+        return [
+            'probability'          => round($prob, 6),
+            'logit'                => round($z, 4),
+            'recommended_severity' => self::severityFromProbability($prob, 0.85, 0.65, 0.42),
+            'model_version'        => '0.0.1-builtin-monotonic',
+            'engine'               => 'monotonic_fallback',
+        ];
+    }
+
+    /**
+     * Evaluate all execution scopes present in `$findings` and return `max_k P(malicious | scope_k)`.
+     *
+     * @param Finding[]              $findings
+     * @param string                 $filePath
+     * @param ParsedFileContext|null $ctx
+     * @return array{
+     *   probability: float,
+     *   logit: float,
+     *   recommended_severity: string,
+     *   model_version: string,
+     *   engine: string,
+     *   winning_scope_id: int,
+     *   winning_is_top_level: bool,
+     *   all_scopes_guarded: bool
+     * }
+     */
+    public static function scoreFindings(array $findings, string $filePath, ?ParsedFileContext $ctx = null): array {
+        // If caller explicitly overrode linear $customWeightsPath (unit test), honor linear path
+        if (self::$customWeightsPath !== null && self::$customWeightsPath !== '' && self::$customGbdtModelPath === null) {
+            $lin = self::scoreFeatures(self::extractFeatures($findings, $filePath, $ctx));
+            return [
+                'probability'          => $lin['probability'],
+                'logit'                => $lin['logit'],
+                'recommended_severity' => $lin['recommended_severity'],
+                'model_version'        => $lin['model_version'],
+                'engine'               => 'linear_weights',
+                'winning_scope_id'     => 0,
+                'winning_is_top_level' => true,
+                'all_scopes_guarded'   => false,
+            ];
+        }
+
+        $scopeVecs        = self::extractScopeFeatureVectors36($findings, $filePath, $ctx);
+        $gbdtModel        = self::loadGbdtModel();
+        $best             = null;
+        $allScopesGuarded = !empty($scopeVecs);
+
+        foreach ($scopeVecs as $entry) {
+            $vec = $entry['vector'];
+            if (!($vec[26] >= 1.0 && ($vec[27] >= 1.0 || $vec[28] >= 1.0))) {
+                $allScopesGuarded = false;
+            }
+            $scored = self::scoreGbdtVector($vec, $gbdtModel);
+            if ($best === null || $scored['probability'] > $best['probability']) {
+                $best = [
+                    'probability'          => $scored['probability'],
+                    'logit'                => $scored['logit'],
+                    'recommended_severity' => $scored['recommended_severity'],
+                    'model_version'        => $scored['model_version'],
+                    'engine'               => $scored['engine'],
+                    'winning_scope_id'     => $entry['scope_id'],
+                    'winning_is_top_level' => $entry['is_top_level'],
+                    'all_scopes_guarded'   => false,
+                ];
+            }
+        }
+
+        if ($best === null) {
+            return [
+                'probability'          => 0.0,
+                'logit'                => -10.0,
+                'recommended_severity' => 'info',
+                'model_version'        => '0.0.1',
+                'engine'               => 'none',
+                'winning_scope_id'     => 0,
+                'winning_is_top_level' => true,
+                'all_scopes_guarded'   => false,
+            ];
+        }
+
+        $best['all_scopes_guarded'] = $allScopesGuarded;
+        return $best;
+    }
+
+    /**
+     * Extract the legacy 18-feature threat & dampener vector (now strictly scope-isolated via `scopeAtLine()`).
+     *
+     * @param Finding[]              $findings
+     * @param string                 $filePath
      * @param ParsedFileContext|null $ctx
      * @return array<string, float>
      */
     public static function extractFeatures(array $findings, string $filePath, ?ParsedFileContext $ctx = null): array {
         $f = array_fill_keys(self::FEATURE_NAMES, 0.0);
 
-        $normPath = strtolower(str_replace('\\', '/', $filePath));
+        $normPath   = strtolower(str_replace('\\', '/', $filePath));
         $isHighRisk = $ctx !== null
             ? $ctx->isHighRiskZone
             : self::matchesAny($normPath, ParsedFileContext::HIGH_RISK_MARKERS);
-        $isVendor = $ctx !== null
+        $isVendor   = $ctx !== null
             ? $ctx->isVendorOrBuilderPath
             : (!$isHighRisk && self::matchesAny($normPath, ParsedFileContext::VENDOR_BUILDER_MARKERS));
 
@@ -183,12 +798,12 @@ final class QuorumScorer {
             $f['vendor_or_builder_context'] = 1.0;
         }
 
-        $hasSuperglobalSource  = false;
-        $hasDbOptionSource     = false;
-        $hasDirectExecSink     = false;
-        $hasFileWriteSink      = false;
-        $distinctAxes          = [];
-        $earliestLine          = null;
+        $hasSuperglobalSource = false;
+        $hasDbOptionSource    = false;
+        $hasDirectExecSink    = false;
+        $hasFileWriteSink     = false;
+        $distinctAxes         = [];
+        $earliestLine         = null;
 
         foreach ($findings as $item) {
             if (!$item instanceof Finding) {
@@ -223,8 +838,8 @@ final class QuorumScorer {
             }
 
             if (preg_match('/\b(?:eval|assert|system|exec|shell_exec|passthru|proc_open|popen|pcntl_exec|create_function|ffi::cdef|ld_preload|php:\/\/filter|convert\.iconv|socket reverse shell|encrypted c2)\b/i', $blob) === 1) {
-                $hasDirectExecSink        = true;
-                $distinctAxes['exec']     = true;
+                $hasDirectExecSink    = true;
+                $distinctAxes['exec'] = true;
             }
             if (str_contains($blob, 'executable php dropper') || str_contains($blob, 'executable file dropper')) {
                 $hasDirectExecSink            = true;
@@ -281,7 +896,6 @@ final class QuorumScorer {
             $f['corroborated_multi_axis'] = 1.0;
         }
 
-        // Negative dampeners
         if ($hasDbOptionSource && !$hasSuperglobalSource) {
             $f['db_option_source_only'] = 1.0;
         }
@@ -290,13 +904,8 @@ final class QuorumScorer {
         }
 
         if ($ctx !== null && !$isHighRisk) {
-            $scope = $earliestLine !== null
-                ? $ctx->scopeAtLine($earliestLine)
-                : [
-                    'has_capability_guard' => $ctx->fileHasCapabilityGuard,
-                    'has_nonce_guard'      => $ctx->fileHasNonceGuard,
-                    'has_sanitizer'        => $ctx->fileHasSanitizer,
-                ];
+            $line  = $earliestLine ?? 1;
+            $scope = $ctx->scopeAtLine($line);
             if ($scope['has_capability_guard']) {
                 $f['wp_capability_guard'] = 1.0;
             }
@@ -309,7 +918,7 @@ final class QuorumScorer {
     }
 
     /**
-     * Compute calibrated logistic probability in [0.0, 1.0] and recommended severity tier.
+     * Compute calibrated logistic probability in [0.0, 1.0] and recommended severity tier (legacy 18-axis).
      *
      * @param array<string, float> $features
      * @return array{probability: float, logit: float, recommended_severity: string, model_version: string}
@@ -322,37 +931,21 @@ final class QuorumScorer {
             $z += $weight * (float) ($features[$name] ?? 0.0);
         }
 
-        // Numerically stable logistic sigmoid
-        if ($z >= 0.0) {
-            $prob = 1.0 / (1.0 + exp(-$z));
-        } else {
-            $ez   = exp($z);
-            $prob = $ez / (1.0 + $ez);
-        }
-
-        if ($prob >= $model['critical_threshold']) {
-            $sev = 'critical';
-        } elseif ($prob >= $model['high_threshold']) {
-            $sev = 'high';
-        } elseif ($prob >= $model['medium_threshold']) {
-            $sev = 'medium';
-        } else {
-            $sev = 'info';
-        }
+        $prob = self::sigmoid($z);
 
         return [
             'probability'          => round($prob, 6),
             'logit'                => round($z, 4),
-            'recommended_severity' => $sev,
+            'recommended_severity' => self::severityFromProbability($prob, $model['critical_threshold'], $model['high_threshold'], $model['medium_threshold']),
             'model_version'        => $model['version'],
         ];
     }
 
     /**
-     * Evaluate whether any finding in the set represents hard, un-damped compromise proof
-     * (known malware hash, uploads executable, config hijack, timestomp tamper, direct obfuscated RCE).
+     * Evaluate whether any finding in the set represents hard, un-damped compromise proof.
      *
-     * @param Finding[] $findings
+     * @param Finding[]            $findings
+     * @param array<string, float> $features
      */
     public static function hasConcreteCompromiseProof(array $findings, array $features): bool {
         foreach ($findings as $item) {
@@ -395,25 +988,23 @@ final class QuorumScorer {
             }
         }
 
-        // Direct superglobal -> code exec sink without vendor/test/capability/file-write damping
         if (
-            $features['direct_code_exec_sink'] >= 1.0
-            && $features['file_write_sink_only'] < 1.0
-            && $features['db_option_source_only'] < 1.0
-            && $features['vendor_or_builder_context'] < 1.0
+            ($features['direct_code_exec_sink'] ?? 0.0) >= 1.0
+            && ($features['file_write_sink_only'] ?? 0.0) < 1.0
+            && ($features['db_option_source_only'] ?? 0.0) < 1.0
+            && ($features['vendor_or_builder_context'] ?? 0.0) < 1.0
         ) {
             return true;
         }
 
-        // High-risk path (/uploads/, /mu-plugins/, .suspected) + any execution or dropper signal
         if (
-            $features['high_risk_path_zone'] >= 1.0
+            ($features['high_risk_path_zone'] ?? 0.0) >= 1.0
             && (
-                $features['direct_code_exec_sink'] >= 1.0
-                || $features['dynamic_var_fn_invoke'] >= 1.0
-                || $features['callback_exec_sink'] >= 1.0
-                || $features['non_php_include_dropper'] >= 1.0
-                || $features['encoding_chain_depth'] >= 1.0
+                ($features['direct_code_exec_sink'] ?? 0.0) >= 1.0
+                || ($features['dynamic_var_fn_invoke'] ?? 0.0) >= 1.0
+                || ($features['callback_exec_sink'] ?? 0.0) >= 1.0
+                || ($features['non_php_include_dropper'] ?? 0.0) >= 1.0
+                || ($features['encoding_chain_depth'] ?? 0.0) >= 1.0
             )
         ) {
             return true;
@@ -464,6 +1055,86 @@ final class QuorumScorer {
             'medium_threshold'   => 0.42,
             'verified_signature' => false,
         ];
+    }
+
+    /**
+     * Traverse one packed flat decision tree (`feat`, `thresh`, `left`, `right`, `leaf_values`).
+     * Negative child index `c < 0` addresses `leaf_values[(-c) - 1]`.
+     *
+     * @param array<string, mixed> $tree
+     * @param list<float>          $vec
+     */
+    private static function evaluateSingleTree(array $tree, array $vec): float {
+        $feat  = $tree['feat'] ?? [];
+        $thr   = $tree['thresh'] ?? [];
+        $left  = $tree['left'] ?? [];
+        $right = $tree['right'] ?? [];
+        $leafs = $tree['leaf_values'] ?? [];
+
+        if (!is_array($feat) || empty($feat)) {
+            return is_array($leafs) && isset($leafs[0]) ? (float) $leafs[0] : 0.0;
+        }
+
+        $node = 0;
+        $hops = 0;
+        while ($node >= 0 && $hops < 16) {
+            $hops++;
+            $fIdx = (int) ($feat[$node] ?? 0);
+            $val  = $vec[$fIdx] ?? 0.0;
+            $t    = (float) ($thr[$node] ?? 0.0);
+            $next = ($val <= $t) ? (int) ($left[$node] ?? -1) : (int) ($right[$node] ?? -1);
+            if ($next < 0) {
+                $leafIdx = (-$next) - 1;
+                return isset($leafs[$leafIdx]) ? (float) $leafs[$leafIdx] : 0.0;
+            }
+            $node = $next;
+        }
+
+        return 0.0;
+    }
+
+    /**
+     * @param array<int|string, float|int> $rawVec
+     * @return list<float>
+     */
+    private static function normalizeVector36(array $rawVec): array {
+        $out = array_fill(0, 36, 0.0);
+        if (array_is_list($rawVec)) {
+            $limit = min(36, count($rawVec));
+            for ($i = 0; $i < $limit; $i++) {
+                $out[$i] = (float) $rawVec[$i];
+            }
+            return $out;
+        }
+        foreach (self::GBDT_FEATURE_NAMES as $idx => $name) {
+            if (isset($rawVec[$name])) {
+                $out[$idx] = (float) $rawVec[$name];
+            } elseif (isset($rawVec[$idx])) {
+                $out[$idx] = (float) $rawVec[$idx];
+            }
+        }
+        return $out;
+    }
+
+    private static function sigmoid(float $z): float {
+        if ($z >= 0.0) {
+            return 1.0 / (1.0 + exp(-$z));
+        }
+        $ez = exp($z);
+        return $ez / (1.0 + $ez);
+    }
+
+    private static function severityFromProbability(float $prob, float $critThr, float $highThr, float $medThr): string {
+        if ($prob >= $critThr) {
+            return 'critical';
+        }
+        if ($prob >= $highThr) {
+            return 'high';
+        }
+        if ($prob >= $medThr) {
+            return 'medium';
+        }
+        return 'info';
     }
 
     /**

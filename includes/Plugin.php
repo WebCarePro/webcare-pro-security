@@ -181,6 +181,66 @@ class Plugin {
         add_action('deactivated_plugin', $smart_rule_sync, 20, 1);
         add_action('switch_theme', $smart_rule_sync, 20, 0);
         add_action('upgrader_process_complete', $smart_rule_sync, 20, 0);
+
+        // Opt-in k-anonymous Selective Stack Hash Intelligence delta & weekly sync hooks (0 network in Strict Local Mode)
+        add_action('webcareproscan_selective_intel_sync_event', static function (): void {
+            if (class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
+                \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack(null, false);
+            }
+        });
+        add_action('webcareproscan_selective_intel_delta_worker', static function ($only_components = null): void {
+            if (class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
+                $subset = is_array($only_components) && !empty($only_components) ? $only_components : null;
+                \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack($subset, false);
+            }
+        }, 10, 1);
+        $schedule_selective_intel_delta = static function (mixed $arg1 = null, mixed $arg2 = null): void {
+            if (
+                !class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
+                || !\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_SELECTIVE_INTEL)
+            ) {
+                return;
+            }
+            $s = \WebCareProScanner\System\SettingsManager::get_settings();
+            if (empty($s['selective_intel_auto_delta'])) {
+                return;
+            }
+            $delta = [];
+            $hook  = function_exists('current_filter') ? (string) current_filter() : '';
+            if (($hook === 'activated_plugin' || $hook === 'deleted_plugin') && is_string($arg1) && $arg1 !== '') {
+                $dir = dirname($arg1);
+                $slug = strtolower(($dir === '.' || $dir === '') ? (string) pathinfo($arg1, PATHINFO_FILENAME) : $dir);
+                if ($slug !== '' && $slug !== 'webcare-pro-security') {
+                    $delta[] = ['type' => 'plugin', 'slug' => $slug];
+                }
+            } elseif ($hook === 'upgrader_process_complete' && is_array($arg2)) {
+                $uType = strtolower((string) ($arg2['type'] ?? ''));
+                if ($uType === 'plugin' && !empty($arg2['plugins']) && is_array($arg2['plugins'])) {
+                    foreach ($arg2['plugins'] as $pf) {
+                        if (is_string($pf) && $pf !== '') {
+                            $dir  = dirname($pf);
+                            $slug = strtolower(($dir === '.' || $dir === '') ? (string) pathinfo($pf, PATHINFO_FILENAME) : $dir);
+                            if ($slug !== '' && $slug !== 'webcare-pro-security') {
+                                $delta[] = ['type' => 'plugin', 'slug' => $slug];
+                            }
+                        }
+                    }
+                } elseif ($uType === 'theme' && !empty($arg2['themes']) && is_array($arg2['themes'])) {
+                    foreach ($arg2['themes'] as $th) {
+                        if (is_string($th) && $th !== '') {
+                            $delta[] = ['type' => 'theme', 'slug' => strtolower($th)];
+                        }
+                    }
+                }
+            }
+            if (function_exists('wp_schedule_single_event') && !wp_next_scheduled('webcareproscan_selective_intel_delta_worker', [$delta])) {
+                wp_schedule_single_event(time() + 3, 'webcareproscan_selective_intel_delta_worker', [$delta]);
+            }
+        };
+        add_action('activated_plugin', $schedule_selective_intel_delta, 25, 1);
+        add_action('deleted_plugin', $schedule_selective_intel_delta, 25, 1);
+        add_action('switch_theme', $schedule_selective_intel_delta, 25, 0);
+        add_action('upgrader_process_complete', $schedule_selective_intel_delta, 25, 2);
         if (class_exists(\WebCareProScanner\Core\RuntimeConfigCache::class)) {
             \WebCareProScanner\Core\RuntimeConfigCache::register_invalidation_hooks();
             $rt_cfg = \WebCareProScanner\Core\RuntimeConfigCache::load_for_request();

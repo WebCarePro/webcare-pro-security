@@ -21,6 +21,7 @@ if (!defined('ABSPATH')) {
 final class PrivacyGateway {
 
     public const string CHANNEL_WP_ORG_CHECKSUMS      = PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS;
+    public const string CHANNEL_SELECTIVE_INTEL       = PrivacyGate::CHANNEL_SELECTIVE_INTEL;
     public const string CHANNEL_CVE_BULK_FEED         = PrivacyGate::CHANNEL_CVE_BULK_FEED;
     public const string CHANNEL_WPVULN_LOOKUP         = PrivacyGate::CHANNEL_WPVULN_LOOKUP;
     public const string CHANNEL_ADVISORY_FEED         = PrivacyGate::CHANNEL_CVE_BULK_FEED;

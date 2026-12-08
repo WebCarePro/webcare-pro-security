@@ -97,7 +97,7 @@ final class ScanIndex {
     }
 
     /**
-     * Compute unsigned 32-bit engine epoch reflecting rule version + clean-ecosystem.dat + quorum-weights.php digests.
+     * Compute unsigned 32-bit engine epoch reflecting rule version + signed intelligence & selective stack digests.
      */
     public static function computeEngineEpoch(): int {
         $parts = [
@@ -120,6 +120,33 @@ final class ScanIndex {
             $wSig    = $weightsPath . '.sig';
             if (is_file($wSig)) {
                 $parts[] = trim((string) @file_get_contents($wSig));
+            }
+        }
+
+        $modelPath = QuorumScorer::resolveGbdtModelPath();
+        if ($modelPath !== '' && is_file($modelPath)) {
+            $parts[] = 'gbdt:' . (int) @filesize($modelPath) . ':' . (int) @filemtime($modelPath);
+            $mSig    = $modelPath . '.sig';
+            if (is_file($mSig)) {
+                $parts[] = trim((string) @file_get_contents($mSig));
+            }
+        }
+
+        if (class_exists(\WebCareProScanner\Integrity\VendorSkeletonFilter::class)) {
+            $skelPath = \WebCareProScanner\Integrity\VendorSkeletonFilter::resolveIndexPath();
+            if ($skelPath !== '' && is_file($skelPath)) {
+                $parts[] = 'skel:' . (int) @filesize($skelPath) . ':' . (int) @filemtime($skelPath);
+                $sSig    = $skelPath . '.sig';
+                if (is_file($sSig)) {
+                    $parts[] = trim((string) @file_get_contents($sSig));
+                }
+            }
+        }
+
+        if (class_exists(\WebCareProScanner\Integrity\StackManifestVerifier::class)) {
+            $stackPath = \WebCareProScanner\Integrity\StackManifestVerifier::resolveManifestPath();
+            if ($stackPath !== '' && is_file($stackPath)) {
+                $parts[] = 'stack:' . (int) @filesize($stackPath) . ':' . (int) @filemtime($stackPath);
             }
         }
 

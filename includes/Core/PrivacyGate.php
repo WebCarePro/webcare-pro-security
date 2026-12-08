@@ -22,6 +22,7 @@ if (!defined('ABSPATH')) {
 final readonly class PrivacyGate {
 
     public const string CHANNEL_WP_ORG_CHECKSUMS      = 'wp_org_checksums';
+    public const string CHANNEL_SELECTIVE_INTEL       = 'selective_intel_shards';
     public const string CHANNEL_CVE_BULK_FEED         = 'cve_bulk_feed';
     public const string CHANNEL_WPVULN_LOOKUP         = 'wpvuln_lookup';
     public const string CHANNEL_THREAT_INTEL_IP       = 'threat_intel_ip';
@@ -97,6 +98,21 @@ final readonly class PrivacyGate {
                 'disclosure'              => __('Sends WordPress version or plugin/theme slugs and versions to WordPress.org to verify official file checksums or download clean repair packages.', 'webcare-pro-security'),
                 'risk_level'              => 'moderate',
             ],
+            self::CHANNEL_SELECTIVE_INTEL => [
+                'id'                      => self::CHANNEL_SELECTIVE_INTEL,
+                'label'                   => __('Anonymous Stack Hash Sync (GitHub Pages)', 'webcare-pro-security'),
+                'setting_key'             => 'privacy_allow_selective_intel',
+                'fallback_setting_keys'   => [],
+                'hosts'                   => [
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed k-anonymous hash shards, not an offloaded asset.
+                    'webcarepro.github.io',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed k-anonymous hash shards, not an offloaded asset.
+                    'intel.webcarepro.dev',
+                ],
+                'allow_custom_https_host' => false,
+                'disclosure'              => __('Fetches Ed25519-signed k-anonymous 3-hex prefix hash shards from GitHub Pages for your installed plugins and themes. Exact plugin/theme slugs, versions, and site URLs are never sent.', 'webcare-pro-security'),
+                'risk_level'              => 'low',
+            ],
             self::CHANNEL_CVE_BULK_FEED => [
                 'id'                      => self::CHANNEL_CVE_BULK_FEED,
                 'label'                   => __('Public Vulnerability Catalogs and Signed Advisory Downloads', 'webcare-pro-security'),
@@ -108,6 +124,10 @@ final readonly class PrivacyGate {
                     'cisa.gov',
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in, signed advisory JSON.
                     'raw.githubusercontent.com',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in, signed advisory JSON.
+                    'webcarepro.github.io',
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in, signed advisory JSON.
+                    'intel.webcarepro.dev',
                 ],
                 'allow_custom_https_host' => false,
                 'disclosure'              => __('Downloads public catalogs from CISA and NIST NVD, or the same signed WebCare Pro advisory snapshot from GitHub for every site. The signed snapshot request sends no installed component names, versions, or site URL.', 'webcare-pro-security'),
