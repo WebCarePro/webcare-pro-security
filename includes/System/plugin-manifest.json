@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.3",
-  "generated_at": "2026-12-08T05:57:34.079Z",
+  "generated_at": "2026-12-08T06:02:24.928Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -553,12 +553,12 @@
       "size": 95215
     },
     "includes/Firewall/AdvisorySnapshotRefresh.php": {
-      "sha256": "225392a46b60b05922c126a9d98b8b549dae98a51825601fb875641d2f02902b",
-      "size": 2610
+      "sha256": "52075f0d71c8edfe5bb5d2c7f8a9ff3ffcbd891b55c80ca4ebf54f4b3b2a26db",
+      "size": 4705
     },
     "includes/Firewall/AdvisorySnapshotStore.php": {
-      "sha256": "42cadac3333ef71e9b62cc9ebb0f616ae10f3c4577dfc9a2da817339ea6cb21c",
-      "size": 27362
+      "sha256": "a443e4292e396a7da9954c9a84292451b1ae395bc099f278c5790e8101aaad6f",
+      "size": 30536
     },
     "includes/Firewall/BotReconDefense.php": {
       "sha256": "0d6b972f1373ff6fe7940ebf97d168ceeab467993ad777e718c83c5dd5374b7e",

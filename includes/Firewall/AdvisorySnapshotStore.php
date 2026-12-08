@@ -33,6 +33,18 @@ final class AdvisorySnapshotStore {
 
     private static ?string $testing_dir_override = null;
 
+    /** @var array<string, mixed>|null */
+    private static ?array $memoized_snapshot = null;
+    private static string $memoized_key = '';
+
+    /**
+     * Clear per-request in-memory snapshot cache.
+     */
+    public static function reset_memory_cache(): void {
+        self::$memoized_snapshot = null;
+        self::$memoized_key      = '';
+    }
+
     /**
      * Resolve the private storage directory for advisory snapshots.
      */
@@ -59,6 +71,7 @@ final class AdvisorySnapshotStore {
      */
     public static function set_testing_dir(?string $dir): void {
         self::$testing_dir_override = $dir;
+        self::reset_memory_cache();
     }
 
     /**
@@ -468,6 +481,7 @@ final class AdvisorySnapshotStore {
         ];
 
         update_option(self::OPTION_META, $meta, false);
+        self::reset_memory_cache();
 
         return [
             'success' => true,
@@ -489,18 +503,34 @@ final class AdvisorySnapshotStore {
         if ($size === false || $size <= 0 || $size > self::MAX_SNAPSHOT_BYTES || !self::can_decode_snapshot($size)) {
             return null;
         }
+        $meta = get_option(self::OPTION_META, []);
+        $digest = is_array($meta) ? ($meta['sha256'] ?? null) : null;
+        if (!is_string($digest)) {
+            return null;
+        }
+
+        $mtime     = @filemtime($path) ?: 0;
+        $cache_key = $path . '|' . $mtime . '|' . $size . '|' . $digest;
+        if ($cache_key === self::$memoized_key && self::$memoized_snapshot !== null) {
+            return self::$memoized_snapshot;
+        }
+
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
         $raw = @file_get_contents($path, false, null, 0, $size + 1);
         if (!is_string($raw) || strlen($raw) !== $size) {
             return null;
         }
-        $meta = get_option(self::OPTION_META, []);
-        $digest = is_array($meta) ? ($meta['sha256'] ?? null) : null;
-        if (!is_string($digest) || !hash_equals($digest, hash('sha256', $raw))) {
+        if (!hash_equals($digest, hash('sha256', $raw))) {
             return null;
         }
         $decoded = json_decode($raw, true, 32);
-        return is_array($decoded) ? $decoded : null;
+        if (!is_array($decoded)) {
+            return null;
+        }
+
+        self::$memoized_key      = $cache_key;
+        self::$memoized_snapshot = $decoded;
+        return self::$memoized_snapshot;
     }
 
     private static function can_decode_snapshot(int $bytes): bool {
@@ -669,6 +699,69 @@ final class AdvisorySnapshotStore {
             'advisories'         => $affected,
             'unknown_advisories' => $unknown,
             'withdrawn_count'    => $withdrawn_count,
+        ];
+    }
+
+    /**
+     * Batch-evaluate a complete local WordPress inventory (core, plugins, themes) against the
+     * memoized local advisory snapshot with zero outbound HTTP requests.
+     *
+     * @param array<int, array{type: string, slug: string, version: string}> $components
+     * @return array{
+     *     coverage_status: string,
+     *     total_components: int,
+     *     affected_count: int,
+     *     unaffected_count: int,
+     *     unknown_count: int,
+     *     results: array<int, array<string, mixed>>
+     * }
+     */
+    public static function scan_inventory(array $components): array {
+        $status_info = self::get_status();
+        $results     = [];
+        $affected    = 0;
+        $unaffected  = 0;
+        $unknown     = 0;
+
+        foreach ($components as $comp) {
+            if (!is_array($comp)) {
+                continue;
+            }
+            $type    = (string) ($comp['type'] ?? 'plugin');
+            $slug    = (string) ($comp['slug'] ?? '');
+            $version = (string) ($comp['version'] ?? '');
+            if ($slug === '' || $version === '') {
+                continue;
+            }
+
+            $match = self::match_component($type, $slug, $version);
+            $st    = (string) ($match['status'] ?? 'unknown');
+            if ($st === 'affected') {
+                $affected++;
+            } elseif ($st === 'unaffected') {
+                $unaffected++;
+            } else {
+                $unknown++;
+            }
+
+            $results[] = [
+                'type'            => $type,
+                'slug'            => $slug,
+                'version'         => $version,
+                'status'          => $st,
+                'coverage_status' => (string) ($match['coverage_status'] ?? 'unknown'),
+                'advisories'      => $match['advisories'] ?? [],
+                'withdrawn_count' => (int) ($match['withdrawn_count'] ?? 0),
+            ];
+        }
+
+        return [
+            'coverage_status'  => (string) ($status_info['coverage_status'] ?? 'unknown'),
+            'total_components' => count($results),
+            'affected_count'   => $affected,
+            'unaffected_count' => $unaffected,
+            'unknown_count'    => $unknown,
+            'results'          => $results,
         ];
     }
 }

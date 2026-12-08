@@ -1,0 +1,63 @@
+name: Build Signed Advisory Feed
+
+on:
+  schedule:
+    - cron: '0 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-advisory-snapshot:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout main repository
+        uses: actions/checkout@v4
+
+      - name: Setup PHP 8.3
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          extensions: openssl, sodium, json
+
+      - name: Compile and sign advisory snapshot
+        env:
+          WEBCARE_ADVISORY_SIGNING_KEY: ${{ secrets.WEBCARE_ADVISORY_SIGNING_KEY }}
+          WEBCARE_ADVISORY_KEY_ID: ${{ vars.WEBCARE_ADVISORY_KEY_ID || 'wcp-adv-2026' }}
+        run: |
+          if [ -z "$WEBCARE_ADVISORY_SIGNING_KEY" ]; then
+            echo "WEBCARE_ADVISORY_SIGNING_KEY secret is not configured; skipping feed publish."
+            exit 0
+          fi
+          mkdir -p feed-out
+          php scripts/build-advisory-snapshot.php \
+            --out=feed-out/advisory-snapshot.json \
+            --key-id="$WEBCARE_ADVISORY_KEY_ID"
+
+      - name: Publish to advisory-feed branch if updated
+        if: env.WEBCARE_ADVISORY_SIGNING_KEY != ''
+        env:
+          WEBCARE_ADVISORY_SIGNING_KEY: ${{ secrets.WEBCARE_ADVISORY_SIGNING_KEY }}
+        run: |
+          if [ ! -f feed-out/advisory-snapshot.json ]; then
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --heads origin advisory-feed >/dev/null 2>&1; then
+            git fetch origin advisory-feed
+            git checkout -B advisory-feed origin/advisory-feed
+          else
+            git checkout --orphan advisory-feed
+            git rm -rf . >/dev/null 2>&1 || true
+          fi
+          cp feed-out/advisory-snapshot.json ./advisory-snapshot.json
+          rm -rf feed-out
+          git add advisory-snapshot.json
+          if git diff --cached --quiet; then
+            echo "No advisory snapshot changes to publish."
+            exit 0
+          fi
+          git commit -m "chore(advisory): publish signed advisory snapshot"
+          git push origin advisory-feed
