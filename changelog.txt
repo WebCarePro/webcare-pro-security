@@ -1,5 +1,6 @@
 v:0.0.3 - 2026-12-08
 - Register the dashboard status summary on direct REST requests and fail database backups when a table definition cannot be read. Confirm empty tables by querying their rows during the backup.
+- Read dashboard scan coverage from recorded file outcomes and report incomplete coverage when file records are missing.
 - Use request-data flow when checking PHP stream-wrapper registration in complete files, so unrelated form fields do not trigger critical malware alerts.
 - Ignore documented PHP calls when scoring obfuscated payloads, while preserving executable calls and their source line numbers.
 - Harden scan queue integrity (S1): verify queue writes and durable EOF markers, persist queue metadata atomically, and return explicit `ready`/`exhausted`/`unreadable`/`corrupted` states so lost or unreadable queues never finalize a scan as clean.

@@ -3058,7 +3058,7 @@ final class SystemController extends AbstractApiController {
         // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
         $row = $wpdb->get_row(
             $wpdb->prepare(
-                "SELECT id, status, completed_at, total_files, scanned_files, issues_found, summary_json FROM `{$table_scans}` WHERE status != %s ORDER BY id DESC LIMIT 1",
+                "SELECT id, status, completed_at, total_files, scanned_files, issues_found FROM `{$table_scans}` WHERE status != %s ORDER BY id DESC LIMIT 1",
                 'running'
             ),
             ARRAY_A
@@ -3069,18 +3069,16 @@ final class SystemController extends AbstractApiController {
             return $empty;
         }
 
-        $summary = [];
-        if (!empty($row['summary_json']) && is_string($row['summary_json']) && json_validate($row['summary_json'])) {
-            $decoded = json_decode($row['summary_json'], true);
-            if (is_array($decoded)) {
-                $summary = $decoded;
-            }
-        }
-
-        $coverage = is_array($summary['coverage'] ?? null) ? $summary['coverage'] : [];
-        $partial  = (int) ($coverage['partial'] ?? ($summary['partial_files'] ?? 0));
-        $skipped  = (int) ($coverage['skipped'] ?? ($summary['skipped_files'] ?? 0));
-        $errors   = (int) ($coverage['error'] ?? ($coverage['errors'] ?? ($summary['error_files'] ?? 0)));
+        $table_files = $wpdb->prefix . 'webcareproscan_scan_files';
+        // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.InterpolatedNotPrepared, PluginCheck.Security.DirectDB.UnescapedDBParameter
+        $coverage = $wpdb->get_row($wpdb->prepare(
+            "SELECT COUNT(*) AS recorded, SUM(status = 'partial') AS partial, SUM(status = 'skipped_by_policy') AS skipped, SUM(status IN ('engine_error', 'unreadable')) AS errors FROM `{$table_files}` WHERE scan_id = %d",
+            (int) $row['id']
+        ), ARRAY_A);
+        // phpcs:enable
+        $partial  = (int) ($coverage['partial'] ?? 0);
+        $skipped  = (int) ($coverage['skipped'] ?? 0);
+        $errors   = (int) ($coverage['errors'] ?? 0);
         $status   = (string) ($row['status'] ?? 'completed');
 
         return [
@@ -3091,7 +3089,9 @@ final class SystemController extends AbstractApiController {
             'total_files'       => (int) ($row['total_files'] ?? 0),
             'scanned_files'     => (int) ($row['scanned_files'] ?? 0),
             'issues_found'      => (int) ($row['issues_found'] ?? 0),
-            'coverage_complete' => ($status === 'completed' && $partial === 0 && $errors === 0),
+            'coverage_complete' => $status === 'completed' && is_array($coverage)
+                && (int) ($coverage['recorded'] ?? 0) >= (int) $row['total_files']
+                && $partial === 0 && $skipped === 0 && $errors === 0,
             'partial_files'     => $partial,
             'skipped_files'     => $skipped,
             'error_files'       => $errors,
