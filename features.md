@@ -251,6 +251,7 @@ Most website hacks don't happen because someone guessed your password; they happ
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Curated CVE Advisory Database:** Scans installed WordPress core, active/inactive plugins, and themes against an offline-resilient vulnerability database.
 - **Granular Vulnerability Metadata:** Displays official Common Vulnerabilities and Exposures identifiers (e.g., `CVE-2024-XXXX`), standardized CVSS risk ratings (0.0 to 10.0), affected versions, patched versions, and direct links to official NIST NVD advisories.
+- **Signed advisory snapshots:** Import offline with `wp webcare cve import-snapshot <file>`. When a publisher snapshot is available and its public key is pinned in `WEBCARE_ADVISORY_PUBLIC_KEYS`, enable the public vulnerability feed in Privacy settings and use **Refresh advisory snapshot** or `wp webcare cve refresh-snapshot`. The GitHub feed request uses the same URL and headers for every installation. Package names, versions, and the site URL stay local. The feed host receives ordinary connection metadata. Strict Local Mode leaves offline import available and blocks the download.
 - **Interactive Vulnerabilities Management Hub:** Filter by component type (Core, Plugins, Themes) or status (Vulnerable, Outdated, Clean). Includes 1-click update links to native WordPress update screens (`update-core.php`) and a detailed CVE forensic breakdown modal.
 
 ---

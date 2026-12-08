@@ -1,4 +1,5 @@
 v:0.0.3 - 2026-12-08
+- Add an opt-in signed advisory download from a common feed URL. Inventory stays local, and failed or older downloads preserve the current snapshot.
 - Verify release manifests against independently pinned signing keys, distinguish manifest trust from file matches, and require verified signatures for GitHub file restores.
 - Commit backup archive bytes and session checkpoints under one writer lock, discard interrupted append data on retry, and publish only completed archives. Cancellation uses the same lock as backup steps.
 - Limit database backup preflight and exports to approved tables by default, preserve the full signed and unsigned integer key range, and use deterministic ordering for composite and keyless tables.

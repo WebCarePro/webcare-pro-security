@@ -47,6 +47,7 @@ final class WafCliCommand {
         \WP_CLI::add_command('webcare baseline create', [self::class, 'cmd_baseline_create']);
         \WP_CLI::add_command('webcare cve status', [self::class, 'cmd_cve_status']);
         \WP_CLI::add_command('webcare cve import-snapshot', [self::class, 'cmd_cve_import_snapshot']);
+        \WP_CLI::add_command('webcare cve refresh-snapshot', [self::class, 'cmd_cve_refresh_snapshot']);
     }
 
     /**
@@ -689,6 +690,16 @@ final class WafCliCommand {
         } else {
             \WP_CLI::error((string) ($res['error'] ?? 'Advisory snapshot import failed.'));
         }
+    }
+
+    /** Download and verify the public signed advisory snapshot. */
+    public static function cmd_cve_refresh_snapshot(): void {
+        $result = \WebCareProScanner\Firewall\AdvisorySnapshotRefresh::refresh();
+        if (!$result['success']) {
+            \WP_CLI::error($result['error']);
+            return;
+        }
+        \WP_CLI::success(!empty($result['unchanged']) ? 'The local advisory snapshot is current.' : 'Signed advisory snapshot imported.');
     }
 
     /**

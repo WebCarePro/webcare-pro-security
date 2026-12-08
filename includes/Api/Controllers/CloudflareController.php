@@ -56,6 +56,12 @@ final class CloudflareController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
+        register_rest_route($namespace, '/threat-intel/advisory-snapshot/refresh', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'refresh_advisory_snapshot'],
+            'permission_callback' => $permission,
+        ]);
+
         register_rest_route($namespace, '/cloudflare/status', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_cloudflare_status'],
@@ -896,6 +902,10 @@ final class CloudflareController extends AbstractApiController {
             'success'  => true,
             'snapshot' => $status,
         ]);
+    }
+
+    public static function refresh_advisory_snapshot(\WP_REST_Request $request): \WP_REST_Response {
+        return rest_ensure_response(\WebCareProScanner\Firewall\AdvisorySnapshotRefresh::refresh());
     }
 
     /**

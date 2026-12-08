@@ -340,7 +340,7 @@ final class AdvisorySnapshotStore {
      * @param bool $allow_unsigned
      * @return array{success: bool, error?: string, meta?: array<string, mixed>}
      */
-    public static function import_snapshot_json(string $raw_json, bool $allow_unsigned = false): array {
+    public static function import_snapshot_json(string $raw_json, bool $allow_unsigned = false, bool $require_newer = false): array {
         $bytes = strlen($raw_json);
         if ($bytes === 0 || $bytes > self::MAX_SNAPSHOT_BYTES) {
             return [
@@ -349,14 +349,17 @@ final class AdvisorySnapshotStore {
             ];
         }
 
-        if (!json_validate($raw_json)) {
+        if (!self::can_decode_snapshot($bytes)) {
+            return ['success' => false, 'error' => 'Insufficient PHP memory to verify the advisory snapshot.'];
+        }
+        if (!json_validate($raw_json, 32)) {
             return [
                 'success' => false,
                 'error'   => 'Advisory snapshot is not valid JSON.',
             ];
         }
 
-        $decoded = json_decode($raw_json, true);
+        $decoded = json_decode($raw_json, true, 32);
         if (!is_array($decoded)) {
             return [
                 'success' => false,
@@ -364,7 +367,7 @@ final class AdvisorySnapshotStore {
             ];
         }
 
-        $verification = self::verify_snapshot($decoded, $allow_unsigned);
+        $verification = self::verify_snapshot($decoded, $allow_unsigned && !$require_newer);
         if (!$verification['valid']) {
             return [
                 'success' => false,
@@ -380,12 +383,48 @@ final class AdvisorySnapshotStore {
             ];
         }
 
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Stable lock for offline and online snapshot replacement.
+        $lock = @fopen($storage_dir . DIRECTORY_SEPARATOR . '.advisory-snapshot.lock', 'c');
+        if ($lock === false) {
+            return ['success' => false, 'error' => 'Unable to lock advisory snapshot storage.'];
+        }
+        try {
+            if (!@flock($lock, LOCK_EX | LOCK_NB)) {
+                return ['success' => false, 'error' => 'Another advisory import is in progress.'];
+            }
+            return self::commit_snapshot($raw_json, $decoded, $verification, $require_newer);
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Closing releases the import lock.
+            fclose($lock);
+        }
+    }
+
+    private static function commit_snapshot(string $raw_json, array $decoded, array $verification, bool $require_newer): array {
         $target_path = self::get_snapshot_path();
+        $digest = hash('sha256', $raw_json);
+        if ($require_newer) {
+            $published_at = (int) $decoded['generated_at'];
+            if ($published_at > time() + 300) {
+                return ['success' => false, 'error' => 'The advisory timestamp is ahead of the server clock.'];
+            }
+            $previous = get_option(self::OPTION_META, []);
+            if (is_file($target_path) && is_array($previous) && !empty($previous['verified_signature'])) {
+                if (($previous['sha256'] ?? '') === $digest) {
+                    if (@hash_file('sha256', $target_path) === $digest) {
+                        return ['success' => true, 'meta' => $previous, 'unchanged' => true];
+                    }
+                } elseif ($published_at <= (int) ($previous['generated_at'] ?? 0)) {
+                    return ['success' => false, 'error' => 'The downloaded snapshot is older than or conflicts with the local snapshot.'];
+                }
+            }
+        }
+
+        $storage_dir = self::get_storage_dir();
         $tmp_path    = $storage_dir . DIRECTORY_SEPARATOR . '.advisory-snapshot-' . bin2hex(random_bytes(8)) . '.tmp';
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
         $written = @file_put_contents($tmp_path, $raw_json, LOCK_EX);
-        if ($written === false || $written !== $bytes) {
+        if ($written === false || $written !== strlen($raw_json)) {
             if (file_exists($tmp_path)) {
                 wp_delete_file($tmp_path);
             }
@@ -424,7 +463,7 @@ final class AdvisorySnapshotStore {
             'entry_count'        => count($decoded['advisories']),
             'key_id'             => $verification['key_id'],
             'verified_signature' => $verification['verified_signature'],
-            'sha256'             => hash('sha256', $raw_json),
+            'sha256'             => $digest,
             'sources'            => $sources,
         ];
 
@@ -447,16 +486,25 @@ final class AdvisorySnapshotStore {
             return null;
         }
         $size = @filesize($path);
-        if ($size === false || $size <= 0 || $size > self::MAX_SNAPSHOT_BYTES) {
+        if ($size === false || $size <= 0 || $size > self::MAX_SNAPSHOT_BYTES || !self::can_decode_snapshot($size)) {
             return null;
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($path);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+        $raw = @file_get_contents($path, false, null, 0, $size + 1);
+        if (!is_string($raw) || strlen($raw) !== $size) {
             return null;
         }
-        $decoded = json_decode($raw, true);
+        $meta = get_option(self::OPTION_META, []);
+        $digest = is_array($meta) ? ($meta['sha256'] ?? null) : null;
+        if (!is_string($digest) || !hash_equals($digest, hash('sha256', $raw))) {
+            return null;
+        }
+        $decoded = json_decode($raw, true, 32);
         return is_array($decoded) ? $decoded : null;
+    }
+
+    private static function can_decode_snapshot(int $bytes): bool {
+        return $bytes * 48 < \WebCareProScanner\Core\MemoryGuard::get_remaining_budget_bytes(0.65);
     }
 
     /**
@@ -487,6 +535,9 @@ final class AdvisorySnapshotStore {
 
         $generated_at = (int) $meta['generated_at'];
         $stale = ($generated_at <= 0) || ((time() - $generated_at) > $stale_ttl_seconds);
+        $key_id = (string) ($meta['key_id'] ?? '');
+        $trusted = !empty($meta['verified_signature']) && isset(self::get_trusted_public_keys()[$key_id])
+            && !in_array($key_id, self::get_revoked_key_ids(), true);
 
         return [
             'has_snapshot'       => true,
@@ -494,10 +545,10 @@ final class AdvisorySnapshotStore {
             'generated_at'       => $generated_at,
             'imported_at'        => (int) ($meta['imported_at'] ?? 0),
             'entry_count'        => (int) ($meta['entry_count'] ?? 0),
-            'key_id'             => (string) ($meta['key_id'] ?? ''),
-            'verified_signature' => !empty($meta['verified_signature']),
+            'key_id'             => $key_id,
+            'verified_signature' => $trusted,
             'stale'              => $stale,
-            'coverage_status'    => $stale ? 'stale' : 'verified',
+            'coverage_status'    => $trusted ? ($stale ? 'stale' : 'verified') : 'unknown',
             'sources'            => is_array($meta['sources'] ?? null) ? $meta['sources'] : [],
         ];
     }
@@ -525,7 +576,7 @@ final class AdvisorySnapshotStore {
         string $installed_version
     ): array {
         $status_info = self::get_status();
-        $snapshot = self::load_snapshot();
+        $snapshot = $status_info['verified_signature'] ? self::load_snapshot() : null;
 
         if (!$status_info['has_snapshot'] || $snapshot === null || !is_array($snapshot['advisories'] ?? null)) {
             return [

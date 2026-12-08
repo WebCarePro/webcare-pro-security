@@ -69,16 +69,17 @@ final readonly class PrivacyGate {
             ],
             self::CHANNEL_CVE_BULK_FEED => [
                 'id'                      => self::CHANNEL_CVE_BULK_FEED,
-                'label'                   => __('CISA KEV & NIST NVD Vulnerability Feeds', 'webcare-pro-security'),
+                'label'                   => __('Public Vulnerability Catalogs and Signed Advisory Downloads', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_cve_bulk_feed',
                 'fallback_setting_keys'   => [],
                 'hosts'                   => [
                     'services.nvd.nist.gov',
                     'www.cisa.gov',
                     'cisa.gov',
+                    'raw.githubusercontent.com',
                 ],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Downloads public vulnerability catalogs from CISA and NIST NVD for local CVE matching.', 'webcare-pro-security'),
+                'disclosure'              => __('Downloads public catalogs from CISA and NIST NVD, or the same signed WebCare Pro advisory snapshot from GitHub for every site. The signed snapshot request sends no installed component names, versions, or site URL.', 'webcare-pro-security'),
                 'risk_level'              => 'low',
             ],
             self::CHANNEL_WPVULN_LOOKUP => [

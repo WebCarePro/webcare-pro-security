@@ -134,6 +134,8 @@ export const PrivacyControlCard = ({
   const [report, setReport] = useState<PrivacyAuditReport | null>(null);
   const [loading, setLoading] = useState<boolean>(true);
   const [error, setError] = useState<string | null>(null);
+  const [refreshingAdvisories, setRefreshingAdvisories] = useState(false);
+  const [advisoryNotice, setAdvisoryNotice] = useState('');
 
   const strictLocalMode =
     settings.privacy_strict_local_mode !== undefined
@@ -162,6 +164,25 @@ export const PrivacyControlCard = ({
   useEffect(() => {
     fetchAudit();
   }, [fetchAudit]);
+
+  const refreshAdvisories = async () => {
+    setRefreshingAdvisories(true);
+    setAdvisoryNotice('');
+    try {
+      const result = await apiRequest({
+        path: '/webcare-pro-security/v1/threat-intel/advisory-snapshot/refresh',
+        method: 'POST',
+      });
+      setAdvisoryNotice(result?.success
+        ? (result.unchanged ? 'The local advisory snapshot is current.' : 'Signed advisory snapshot updated.')
+        : (result?.error || 'Unable to update the advisory snapshot.'));
+      await fetchAudit();
+    } catch (err: any) {
+      setAdvisoryNotice(err?.message || 'Unable to update the advisory snapshot.');
+    } finally {
+      setRefreshingAdvisories(false);
+    }
+  };
 
   const formatTimestamp = (ts: number | null): string => {
     if (!ts) return 'Never contacted';
@@ -371,12 +392,21 @@ export const PrivacyControlCard = ({
                       ? 'Sends Site Metadata'
                       : ch.risk_level === 'moderate'
                       ? 'Scoped API / Version'
-                      : 'Public Feed / Anonymous'}
+                      : 'Public Feed'}
                   </span>
                   <code style={{ fontSize: '11px', color: 'var(--webcare-text-muted)' }}>
                     {ch.hosts.length > 0 ? ch.hosts.slice(0, 2).join(', ') + (ch.hosts.length > 2 ? ` +${ch.hosts.length - 2}` : '') : 'Owner HTTPS URL'}
                   </code>
                 </div>
+                {ch.id === 'cve_bulk_feed' && (
+                  <>
+                    <button type="button" className="webcare-firewall-rule-save-btn" onClick={refreshAdvisories}
+                      disabled={disabled || !savedVal || !ch.enabled || refreshingAdvisories}>
+                      {refreshingAdvisories ? 'Updating advisories…' : 'Refresh advisory snapshot'}
+                    </button>
+                    {advisoryNotice && <p role="status" style={{ margin: 0, color: 'var(--webcare-text-muted)' }}>{advisoryNotice}</p>}
+                  </>
+                )}
               </div>
             );
           })}
