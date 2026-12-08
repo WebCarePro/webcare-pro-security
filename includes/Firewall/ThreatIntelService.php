@@ -208,14 +208,16 @@ class ThreatIntelService {
             ];
 
             foreach ($feed_urls as $url) {
-                if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP)) {
-                    continue;
-                }
-                $response = wp_safe_remote_get($url, [
-                    'timeout'    => 10,
-                    'sslverify'  => true,
-                    'user-agent' => 'WebCare-Pro-Security',
-                ]);
+                $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                    \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_THREAT_INTEL_IP,
+                    $url,
+                    [
+                        'method'     => 'GET',
+                        'timeout'    => 10,
+                        'sslverify'  => true,
+                        'user-agent' => 'WebCare-Pro-Security',
+                    ]
+                );
 
                 if (!is_wp_error($response) && wp_remote_retrieve_response_code($response) === 200) {
                     $body = wp_remote_retrieve_body($response);

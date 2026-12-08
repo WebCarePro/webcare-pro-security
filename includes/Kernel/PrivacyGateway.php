@@ -20,17 +20,24 @@ if (!defined('ABSPATH')) {
  */
 final class PrivacyGateway {
 
-    public const string CHANNEL_WP_ORG_CHECKSUMS      = 'wp_org_checksums';
-    public const string CHANNEL_CVE_BULK_FEED         = 'cve_bulk_feed';
-    public const string CHANNEL_WPVULN_LOOKUP         = 'wpvuln_lookup';
-    public const string CHANNEL_ADVISORY_FEED         = 'advisory_feed';
-    public const string CHANNEL_CLOUDFLARE_EDGE       = 'cloudflare_edge';
-    public const string CHANNEL_AI_ASSISTANT          = 'ai_assistant';
-    public const string CHANNEL_WEBHOOK_NOTIFICATIONS = 'webhook_notifications';
-    public const string CHANNEL_HIBP_K_ANON           = 'hibp_k_anonymity';
-    public const string CHANNEL_SITE_DIAGNOSTICS      = 'site_diagnostics';
-    public const string CHANNEL_VISITOR_DNS           = 'visitor_dns';
-    public const string CHANNEL_EMAIL_DELIVERY        = 'email_delivery';
+    public const string CHANNEL_WP_ORG_CHECKSUMS      = PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS;
+    public const string CHANNEL_CVE_BULK_FEED         = PrivacyGate::CHANNEL_CVE_BULK_FEED;
+    public const string CHANNEL_WPVULN_LOOKUP         = PrivacyGate::CHANNEL_WPVULN_LOOKUP;
+    public const string CHANNEL_ADVISORY_FEED         = PrivacyGate::CHANNEL_CVE_BULK_FEED;
+    public const string CHANNEL_THREAT_INTEL_IP       = PrivacyGate::CHANNEL_THREAT_INTEL_IP;
+    public const string CHANNEL_CRAWLER_FEEDS         = PrivacyGate::CHANNEL_CRAWLER_FEEDS;
+    public const string CHANNEL_HIBP_RANGE            = PrivacyGate::CHANNEL_HIBP_RANGE;
+    public const string CHANNEL_HIBP_K_ANON           = PrivacyGate::CHANNEL_HIBP_RANGE;
+    public const string CHANNEL_SELF_DEFENSE_MANIFEST = PrivacyGate::CHANNEL_SELF_DEFENSE_MANIFEST;
+    public const string CHANNEL_CLOUDFLARE_EDGE       = PrivacyGate::CHANNEL_CLOUDFLARE_EDGE;
+    public const string CHANNEL_AI_BYOK               = PrivacyGate::CHANNEL_AI_BYOK;
+    public const string CHANNEL_AI_ASSISTANT          = PrivacyGate::CHANNEL_AI_BYOK;
+    public const string CHANNEL_USER_WEBHOOKS         = PrivacyGate::CHANNEL_USER_WEBHOOKS;
+    public const string CHANNEL_WEBHOOK_NOTIFICATIONS = PrivacyGate::CHANNEL_USER_WEBHOOKS;
+    public const string CHANNEL_SITE_DIAGNOSTICS      = PrivacyGate::CHANNEL_SITE_DIAGNOSTICS;
+    public const string CHANNEL_VISITOR_DNS           = PrivacyGate::CHANNEL_VISITOR_DNS;
+    public const string CHANNEL_EMAIL                 = PrivacyGate::CHANNEL_EMAIL;
+    public const string CHANNEL_EMAIL_DELIVERY        = PrivacyGate::CHANNEL_EMAIL;
 
     /**
      * Check whether a destination host is a private, loopback, metadata, or obfuscated SSRF target.

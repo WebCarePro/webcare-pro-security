@@ -1114,17 +1114,18 @@ class NotificationDispatcher {
 
         $payload = WebhookService::sanitize_webhook_payload($payload);
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_USER_WEBHOOKS)) {
-            return false;
-        }
-
-        $resp = wp_safe_remote_post($url, [
-            'timeout'     => 8,
-            'blocking'    => false, // Non-blocking async dispatch for maximum performance
-            'headers'     => ['Content-Type' => 'application/json'],
-            'body'        => wp_json_encode($payload),
-            'data_format' => 'body',
-        ]);
+        $resp = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WEBHOOK_NOTIFICATIONS,
+            $url,
+            [
+                'method'      => 'POST',
+                'timeout'     => 8,
+                'blocking'    => false, // Non-blocking async dispatch for maximum performance
+                'headers'     => ['Content-Type' => 'application/json'],
+                'body'        => wp_json_encode($payload),
+                'data_format' => 'body',
+            ]
+        );
         if (is_wp_error($resp)) {
             return false;
         }

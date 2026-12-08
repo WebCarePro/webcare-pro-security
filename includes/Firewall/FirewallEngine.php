@@ -317,6 +317,41 @@ class FirewallEngine {
     }
 
     /**
+     * Detect authenticated WordPress 7.2+ `/wp-admin/` screen prefetch requests
+     * (`Sec-Purpose: prefetch` or `Purpose: prefetch`) so normal admin navigation
+     * prefetch bursts never increment velocity limits or behavioral threat scores.
+     */
+    public static function is_authenticated_admin_prefetch(\WebCareProScanner\Contracts\RequestContext $ctx): bool {
+        if (strtoupper($ctx->method) !== 'GET') {
+            return false;
+        }
+        if (!function_exists('is_user_logged_in') || !is_user_logged_in()) {
+            return false;
+        }
+
+        $path = strtolower((string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?: $ctx->uri));
+        if (!str_contains($path, '/wp-admin/') || str_ends_with($path, '/admin-ajax.php')) {
+            return false;
+        }
+
+        $sec_purpose = '';
+        foreach (['sec-purpose', 'purpose'] as $hdr) {
+            if (!empty($ctx->headers[$hdr]) && is_string($ctx->headers[$hdr])) {
+                $sec_purpose .= ' ' . strtolower($ctx->headers[$hdr]);
+            }
+        }
+        foreach (['HTTP_SEC_PURPOSE', 'HTTP_PURPOSE'] as $srv) {
+            if (!empty($ctx->server[$srv]) && is_string($ctx->server[$srv])) {
+                $sec_purpose .= ' ' . strtolower($ctx->server[$srv]);
+            } elseif (!empty($_SERVER[$srv]) && is_string($_SERVER[$srv])) {
+                $sec_purpose .= ' ' . strtolower(sanitize_text_field(wp_unslash($_SERVER[$srv])));
+            }
+        }
+
+        return str_contains($sec_purpose, 'prefetch');
+    }
+
+    /**
      * Check if the incoming request is made by a verified authenticated WordPress administrator.
      *
      * @return bool
@@ -3407,16 +3442,18 @@ class FirewallEngine {
         $suffix = substr($hash, 5);
 
         $url = 'https://api.pwnedpasswords.com/range/' . $prefix;
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_HIBP_RANGE)) {
-            return false;
-        }
-        $response = wp_safe_remote_get($url, [
-            'timeout'   => 3,
-            'sslverify' => true,
-            'headers'   => [
-                'User-Agent' => 'WEBCARE-Security-Scanner-Password-Sentinel/1.0',
-            ],
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_HIBP_K_ANON,
+            $url,
+            [
+                'method'    => 'GET',
+                'timeout'   => 3,
+                'sslverify' => true,
+                'headers'   => [
+                    'User-Agent' => 'WEBCARE-Security-Scanner-Password-Sentinel/1.0',
+                ],
+            ]
+        );
 
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
             // Fail open if HIBP API is unreachable to prevent locking out legitimate admins

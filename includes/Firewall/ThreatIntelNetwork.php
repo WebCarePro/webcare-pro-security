@@ -127,7 +127,19 @@ class ThreatIntelNetwork {
         $tor_exits = [];
 
         foreach ($feeds as $feed_id => $feed) {
-            if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed((string) $feed['url'], \WebCareProScanner\Core\PrivacyGate::CHANNEL_THREAT_INTEL_IP)) {
+            $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_THREAT_INTEL_IP,
+                (string) $feed['url'],
+                [
+                    'method'             => 'GET',
+                    'timeout'            => 7,
+                    'sslverify'          => true,
+                    'reject_unsafe_urls' => true,
+                    'redirection'        => 0,
+                    'user-agent'         => 'WebCarePro-ThreatIntel/1.0',
+                ]
+            );
+            if (is_wp_error($response) && $response->get_error_code() === 'webcare_privacy_blocked') {
                 $synced_feeds[$feed_id] = [
                     'name'         => $feed['name'],
                     'provider'     => $feed['provider'],
@@ -137,13 +149,6 @@ class ThreatIntelNetwork {
                 ];
                 continue;
             }
-            $response = wp_safe_remote_get($feed['url'], [
-                'timeout'            => 7,
-                'sslverify'          => true,
-                'reject_unsafe_urls' => true,
-                'redirection'        => 2,
-                'user-agent'         => 'WebCarePro-ThreatIntel/1.0',
-            ]);
 
             $feed_count = 0;
             $feed_status = 'error';

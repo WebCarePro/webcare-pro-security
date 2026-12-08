@@ -156,7 +156,9 @@ class BlockDirectiveSanitizer {
         }
 
         self::$audited_count++;
-        $detections = self::audit_content($content_param);
+        $unprivileged_user = function_exists('is_user_logged_in') && is_user_logged_in()
+            && function_exists('current_user_can') && !current_user_can('unfiltered_html');
+        $detections = self::audit_content($content_param, $unprivileged_user);
 
         // If non-admin submits critical prototype pollution or raw script execution in directives
         if (!empty($detections) && !current_user_can('manage_options')) {
@@ -248,9 +250,10 @@ class BlockDirectiveSanitizer {
 
     /**
      * Determine whether a WordPress 7.2+ data-wp-html directive value attempts raw HTML injection,
-     * expression execution, or prototype pollution instead of referencing a valid Interactivity store path.
+     * expression execution, untrusted local `context.*` binding, non-core namespace injection by
+     * unprivileged users, or prototype pollution instead of referencing a valid Interactivity store path.
      */
-    private static function is_hostile_html_directive_value(string $raw_val): bool {
+    private static function is_hostile_html_directive_value(string $raw_val, bool $require_core_namespace = false): bool {
         $decoded = trim(self::decode_directive_value($raw_val));
         if ($decoded === '') {
             return true;
@@ -266,10 +269,17 @@ class BlockDirectiveSanitizer {
         ) {
             return true;
         }
+        // WordPress 7.2 invariant ("context selects, state supplies"): never allow data-wp-html to bind to untrusted local context.*
+        if (preg_match('/(?:^|::|\.)context(?:\.|$)/i', $decoded) === 1) {
+            return true;
+        }
         foreach (self::DANGEROUS_EXPRESSION_PATTERNS as $pattern) {
             if (preg_match($pattern, $decoded) === 1) {
                 return true;
             }
+        }
+        if ($require_core_namespace) {
+            return preg_match('/^core(?:\/[a-zA-Z0-9_-]+)?::[a-zA-Z_$][a-zA-Z0-9_$.]*$/', $decoded) !== 1;
         }
         // Valid Interactivity API reference path: optional namespace/sub:: plus dotted identifier path
         return preg_match('/^(?:[a-zA-Z0-9_\/-]+::)?[a-zA-Z_$][a-zA-Z0-9_$.]*$/', $decoded) !== 1;
@@ -368,12 +378,14 @@ class BlockDirectiveSanitizer {
             $content
         );
 
-        // 3b. Sanitize WordPress 7.2+ data-wp-html (Raw HTML Injection & Store Path Integrity Guard)
+        // 3b. Sanitize WordPress 7.2+ data-wp-html (Raw HTML Injection, Context Sink & Store Path Integrity Guard)
+        $require_core_namespace = function_exists('is_user_logged_in') && is_user_logged_in()
+            && function_exists('current_user_can') && !current_user_can('unfiltered_html');
         $content = preg_replace_callback(
             '/\b(data-wp-html)\s*=\s*(?:(["\'])((?:\\\\.|(?!\2).)*)\2|([^\s"\'=<>`]+))/is',
-            function ($matches) use (&$modified, &$threats) {
+            function ($matches) use (&$modified, &$threats, $require_core_namespace) {
                 $raw_val = isset($matches[3]) && $matches[3] !== '' ? $matches[3] : ($matches[4] ?? '');
-                if (self::is_hostile_html_directive_value($raw_val)) {
+                if (self::is_hostile_html_directive_value($raw_val, $require_core_namespace)) {
                     $decoded   = self::decode_directive_value($raw_val);
                     $modified  = true;
                     $threats[] = [
@@ -389,6 +401,24 @@ class BlockDirectiveSanitizer {
             },
             $content
         );
+
+        // 3c. WordPress 7.2 Removed `data-wp-ignore` Hydration Guard: strip legacy attribute so inner directives are never bypassed
+        if (stripos($content, 'data-wp-ignore') !== false) {
+            $content = preg_replace_callback(
+                '/\s*\bdata-wp-ignore(?:\s*=\s*(?:(["\'])((?:\\\\.|(?!\1).)*)\1|[^\s"\'=<>`]+))?/is',
+                function ($matches) use (&$modified, &$threats) {
+                    $modified  = true;
+                    $threats[] = [
+                        'type'    => 'deprecated_hydrated_wp_ignore',
+                        'attr'    => 'data-wp-ignore',
+                        'value'   => '',
+                        'snippet' => trim($matches[0]),
+                    ];
+                    return '';
+                },
+                $content
+            );
+        }
 
         // 4. Sanitize Block Bindings Targeting Sensitive Meta Keys
         if (str_contains($content, '"bindings"') && str_contains($content, '"core/post-meta"')) {
@@ -465,9 +495,16 @@ class BlockDirectiveSanitizer {
 
                 // Guard WordPress 7.2+ data-wp-html via native WP_HTML_Tag_Processor
                 $html_val = $processor->get_attribute('data-wp-html');
-                if (is_string($html_val) && self::is_hostile_html_directive_value($html_val)) {
+                if (is_string($html_val) && self::is_hostile_html_directive_value($html_val, $require_core_namespace)) {
                     $processor->remove_attribute('data-wp-html');
                     $processor->set_attribute('data-wp-html-neutralized', '');
+                    $tag_processor_modified = true;
+                    $modified = true;
+                }
+
+                // Strip removed WP 7.2 data-wp-ignore attribute cleanly via WP_HTML_Tag_Processor
+                if ($processor->get_attribute('data-wp-ignore') !== null) {
+                    $processor->remove_attribute('data-wp-ignore');
                     $tag_processor_modified = true;
                     $modified = true;
                 }
@@ -490,12 +527,16 @@ class BlockDirectiveSanitizer {
      * @param string $content
      * @return array List of detections.
      */
-    public static function audit_content(string $content): array {
+    public static function audit_content(string $content, ?bool $require_core_namespace = null): array {
         $detections = [];
 
         if (empty($content) || !is_string($content)) {
             return $detections;
         }
+        $enforce_core_ns = $require_core_namespace ?? (
+            function_exists('is_user_logged_in') && is_user_logged_in()
+            && function_exists('current_user_can') && !current_user_can('unfiltered_html')
+        );
 
         // 1. Audit data-wp-on--*
         if (preg_match_all('/\b(data-wp-on--[a-zA-Z0-9_-]+)\s*=\s*(["\'])((?:\\\\.|(?!\2).)*)\2/is', $content, $matches, PREG_SET_ORDER)) {
@@ -557,16 +598,30 @@ class BlockDirectiveSanitizer {
         if (preg_match_all('/\b(data-wp-html)\s*=\s*(?:(["\'])((?:\\\\.|(?!\2).)*)\2|([^\s"\'=<>`]+))/is', $content, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
                 $raw_val = isset($m[3]) && $m[3] !== '' ? $m[3] : ($m[4] ?? '');
-                if (self::is_hostile_html_directive_value($raw_val)) {
+                if (self::is_hostile_html_directive_value($raw_val, $enforce_core_ns)) {
                     $detections[] = [
                         'type'       => 'interactivity_hostile_html_directive',
                         'snippet'    => substr($m[0], 0, 140),
-                        'desc'       => 'Hostile raw HTML, expression, or prototype-pollution payload detected inside WordPress 7.2 data-wp-html directive.',
+                        'desc'       => 'Hostile raw HTML, untrusted context binding, expression, or prototype-pollution payload detected inside WordPress 7.2 data-wp-html directive.',
                         'severity'   => 'critical',
                         'confidence' => 98,
                     ];
                 }
             }
+        }
+
+        // 3c. Audit removed WordPress 7.2 `data-wp-ignore` wrapping active Interactivity directives (hydrated in WP 7.2+)
+        if (
+            preg_match('/\bdata-wp-ignore\b/i', $content) === 1
+            && preg_match('/\bdata-wp-(?:on--[a-z0-9_-]+|html|init|watch|run)\b/i', $content) === 1
+        ) {
+            $detections[] = [
+                'type'       => 'deprecated_hydrated_wp_ignore',
+                'snippet'    => 'data-wp-ignore',
+                'desc'       => 'Legacy data-wp-ignore attribute wraps active Interactivity API directives that WordPress 7.2+ now hydrates automatically.',
+                'severity'   => 'high',
+                'confidence' => 92,
+            ];
         }
 
         // 4. Audit Block Bindings targeting sensitive post meta

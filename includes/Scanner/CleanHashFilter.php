@@ -199,7 +199,13 @@ final class CleanHashFilter {
         if ($rawHex !== '' && class_exists(CleanEcosystemFilter::class)) {
             $raw128 = substr($rawHex, 0, 32);
             $lf128  = substr($lfHex, 0, 32);
-            $pubKey = self::getPinnedPublicKeyHex();
+            $isUnsignedTest = defined('WEBCAREPROSCAN_TESTING')
+                && WEBCAREPROSCAN_TESTING
+                && CleanEcosystemFilter::$custom_index_path !== null
+                && CleanEcosystemFilter::$custom_index_path !== ''
+                && CleanEcosystemFilter::$custom_public_key_hex === null
+                && self::$testPublicKeyHex === null;
+            $pubKey = $isUnsignedTest ? '' : self::getPinnedPublicKeyHex();
             if (
                 CleanEcosystemFilter::contains_hex_prefix($raw128, null, $pubKey !== '' ? $pubKey : null)
                 || ($lf128 !== $raw128 && CleanEcosystemFilter::contains_hex_prefix($lf128, null, $pubKey !== '' ? $pubKey : null))

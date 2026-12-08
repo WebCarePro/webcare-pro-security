@@ -277,21 +277,26 @@ class FileScanner {
         // Single O(1) memoized Layer 1 (WordPress.org checksums) + Layer 2 (local SHA-256 baseline) check.
         // Runs AFTER Step 3c (.htaccess/.user.ini/php.ini) so config hijacks are never bypassed.
         $is_verified_authentic = \WebCareProScanner\Integrity\ChecksumProvider::is_verified_authentic_file($file_path);
+        $is_verified_clean_ecosystem = !$is_verified_authentic
+            && class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)
+            && !\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($file_path)
+            && \WebCareProScanner\Scanner\CleanHashFilter::isKnownClean($file_path);
+        $skip_deep_malware_heuristics = ($is_verified_authentic || $is_verified_clean_ecosystem);
 
         // 4. PHP Heuristic Malware Scan (Single-Pass ParsedFileContext for <= 512 KB files)
         $this->last_scan_coverage = [
             'status'  => 'complete',
-            'reason'  => $is_verified_authentic ? 'verified_authentic' : '',
+            'reason'  => $is_verified_authentic ? 'verified_authentic' : ($is_verified_clean_ecosystem ? 'clean_ecosystem_bin' : ''),
             'engines' => [],
         ];
         $parsed_ctx = null;
         $is_php_like_ext = in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif', 'inc', 'module', 'suspected', 'shtml'], true);
-        if (!$is_verified_authentic && $is_php_like_ext && ($do_backdoors || $do_urls) && class_exists(\WebCareProScanner\Scanner\ParsedFileContext::class)) {
+        if (!$skip_deep_malware_heuristics && $is_php_like_ext && ($do_backdoors || $do_urls) && class_exists(\WebCareProScanner\Scanner\ParsedFileContext::class)) {
             $parsed_ctx = \WebCareProScanner\Scanner\ParsedFileContext::fromFile($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
         }
 
         try {
-            if (!$is_verified_authentic && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
+            if (!$skip_deep_malware_heuristics && $this->heuristic_engine !== null && ($do_known_malware || $do_backdoors || $do_urls)) {
                 try {
                     $malware_findings = $this->heuristic_engine->scan_file($file_path, $scan_id, $custom_options, $parsed_ctx);
                     if (!empty($malware_findings)) {
@@ -318,7 +323,7 @@ class FileScanner {
             }
 
             // 5. Client-Side JavaScript & Inline Script Threat Scan (ClickFix, EtherHiding, Magecart, Skimmers)
-            if (!$is_verified_authentic && ($do_backdoors || $do_urls)) {
+            if (!$skip_deep_malware_heuristics && ($do_backdoors || $do_urls)) {
                 $norm_lower = strtolower($norm_path);
                 $is_plugin_or_theme_php = in_array($ext, ['php', 'phtml', 'inc'], true)
                     && (str_contains($norm_lower, '/wp-content/plugins/') || str_contains($norm_lower, '/wp-content/themes/'))
@@ -451,7 +456,7 @@ class FileScanner {
             }
 
             // 5b. Dedicated URL Threat Intel on standalone JS files when scan_malicious_urls is active
-            if (!$is_verified_authentic && $do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
+            if (!$skip_deep_malware_heuristics && $do_urls && $this->url_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true) && is_readable($file_path) && filesize($file_path) <= 4194304) {
                 if (!\WebCareProScanner\Integrity\ChecksumProvider::is_authentic_known_library($file_path)) {
                     $seen_js_urls = [];
                     \WebCareProScanner\Core\MemoryGuard::stream_overlapping_chunks(

@@ -303,11 +303,9 @@ final class ScanIndex {
     }
 
     /**
-     * Read record at exact 0-based index via single fseek + 64-byte read.
-     *
-     * @return array{path_key96: string, mtime_sec: int, size_low32: int, inode_low32: int, perms_mode: int, verdict: int, flags: int, sha256_raw: string}|null
+     * Read raw 64-byte record at exact 0-based index.
      */
-    public function readAt(int $index): ?array {
+    public function readRawAt(int $index): ?string {
         if (!$this->valid || !is_resource($this->readHandle) || $index < 0 || $index >= $this->recordCount) {
             return null;
         }
@@ -317,6 +315,16 @@ final class ScanIndex {
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
         $raw = @fread($this->readHandle, self::RECORD_BYTES);
+        return (is_string($raw) && strlen($raw) === self::RECORD_BYTES) ? $raw : null;
+    }
+
+    /**
+     * Read record at exact 0-based index via single fseek + 64-byte read.
+     *
+     * @return array{path_key96: string, mtime_sec: int, size_low32: int, inode_low32: int, perms_mode: int, verdict: int, flags: int, sha256_raw: string}|null
+     */
+    public function readAt(int $index): ?array {
+        $raw = $this->readRawAt($index);
         return is_string($raw) ? self::unpackRecord($raw) : null;
     }
 
@@ -866,9 +874,320 @@ final class ScanIndex {
         }
     }
 
+    /**
+     * Sort, deduplicate (latest record wins), and atomically commit an unsorted binary journal
+     * of 64-byte `WCPSCAN3` delta records (`wcpscan3-delta.bin`) using bounded 8,192-record
+     * external sort runs.
+     *
+     * - When `$replaceEntireBaseline` is true (Full / Complete scan), the sorted delta replaces
+     *   `scan-index.idx.php` atomically.
+     * - When `$replaceEntireBaseline` is false (Quick / Targeted / Custom scan), the sorted delta
+     *   is stream-merged with the existing valid same-epoch `scan-index.idx.php` so untouched
+     *   baseline records are preserved while delta records override matching `path_key96` entries.
+     */
+    public static function mergeDeltaAndCommit(
+        string $deltaRecordsPath,
+        int $engineEpoch,
+        bool $replaceEntireBaseline,
+        ?string $indexPath = null,
+        int $runLimit = self::EXT_SORT_RUN_SIZE
+    ): bool {
+        if ($deltaRecordsPath === '' || !is_file($deltaRecordsPath) || !is_readable($deltaRecordsPath)) {
+            return false;
+        }
+
+        $deltaSize = @filesize($deltaRecordsPath);
+        if ($deltaSize === false || ($deltaSize % self::RECORD_BYTES) !== 0) {
+            return false;
+        }
+
+        $target = ($indexPath !== null && $indexPath !== '') ? $indexPath : self::getIndexPath();
+        $dir    = dirname($target);
+        if (!is_dir($dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                wp_mkdir_p($dir);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                @mkdir($dir, 0750, true);
+            }
+        }
+
+        $existing = self::open($target);
+        $prevSeq  = $existing->isValid() ? $existing->getScanSeq() : 0;
+        $canMergeBaseline = !$replaceEntireBaseline
+            && $existing->isValid()
+            && $existing->getEngineEpoch() === $engineEpoch
+            && $existing->getRecordCount() > 0;
+
+        if ($deltaSize === 0) {
+            $existing->close();
+            if (!$replaceEntireBaseline) {
+                return true;
+            }
+            return self::writeRecordsAtomic([], $engineEpoch, $prevSeq + 1, $target);
+        }
+
+        $runTag   = bin2hex(random_bytes(4));
+        $runSize  = max(64, $runLimit);
+        $runFiles = [];
+        $tmpFiles = [];
+
+        try {
+            // 1. Partition unsorted delta records into bounded sorted binary runs (latest wins within run)
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+            $inFp = @fopen($deltaRecordsPath, 'rb');
+            if (!is_resource($inFp)) {
+                $existing->close();
+                return false;
+            }
+
+            $runMap = [];
+            $flushRun = static function () use (&$runMap, &$runFiles, $dir, $runTag): bool {
+                if (empty($runMap)) {
+                    return true;
+                }
+                ksort($runMap, SORT_STRING);
+                $runPath = $dir . '/wcpscan3-run-' . $runTag . '-' . count($runFiles) . '.bin';
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                $rfp = @fopen($runPath, 'wb');
+                if (!is_resource($rfp)) {
+                    return false;
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($runPath, 0600);
+                try {
+                    foreach ($runMap as $rec) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                        if (@fwrite($rfp, $rec) !== self::RECORD_BYTES) {
+                            return false;
+                        }
+                    }
+                    @fflush($rfp);
+                } finally {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($rfp);
+                }
+                $runFiles[] = $runPath;
+                $runMap     = [];
+                return true;
+            };
+
+            try {
+                while (!feof($inFp)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                    $rec = @fread($inFp, self::RECORD_BYTES);
+                    if (!is_string($rec) || $rec === '') {
+                        break;
+                    }
+                    if (strlen($rec) !== self::RECORD_BYTES) {
+                        return false;
+                    }
+                    $key96          = substr($rec, 0, 12);
+                    $runMap[$key96] = $rec;
+                    if (count($runMap) >= $runSize) {
+                        if (!$flushRun()) {
+                            return false;
+                        }
+                    }
+                }
+                if (!$flushRun()) {
+                    return false;
+                }
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($inFp);
+            }
+
+            if (empty($runFiles)) {
+                $existing->close();
+                return $replaceEntireBaseline
+                    ? self::writeRecordsAtomic([], $engineEpoch, $prevSeq + 1, $target)
+                    : true;
+            }
+
+            // 2. K-way merge sorted runs into a single deduplicated delta stream (newer run wins on tie)
+            if (count($runFiles) === 1) {
+                $sortedDeltaPath = $runFiles[0];
+            } else {
+                $sortedDeltaPath = $dir . '/wcpscan3-delta-sorted-' . $runTag . '.bin';
+                $tmpFiles[]      = $sortedDeltaPath;
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                $mergedFp = @fopen($sortedDeltaPath, 'wb');
+                if (!is_resource($mergedFp)) {
+                    return false;
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($sortedDeltaPath, 0600);
+
+                $handles = [];
+                try {
+                    $heap = new class extends \SplMinHeap {
+                        #[\Override]
+                        protected function compare(mixed $value1, mixed $value2): int {
+                            $cmp = strcmp((string) $value2['key'], (string) $value1['key']);
+                            if ($cmp !== 0) {
+                                return $cmp;
+                            }
+                            // Higher run index = newer write, extracted first so latest wins
+                            return ((int) $value1['run']) <=> ((int) $value2['run']);
+                        }
+                    };
+
+                    foreach ($runFiles as $idx => $rPath) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                        $h = @fopen($rPath, 'rb');
+                        if (!is_resource($h)) {
+                            return false;
+                        }
+                        $handles[$idx] = $h;
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                        $firstRec = @fread($h, self::RECORD_BYTES);
+                        if (is_string($firstRec) && strlen($firstRec) === self::RECORD_BYTES) {
+                            $heap->insert([
+                                'key' => substr($firstRec, 0, 12),
+                                'rec' => $firstRec,
+                                'run' => $idx,
+                            ]);
+                        }
+                    }
+
+                    $lastKey = null;
+                    while (!$heap->isEmpty()) {
+                        $item = $heap->extract();
+                        if ($lastKey !== $item['key']) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($mergedFp, (string) $item['rec']) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            $lastKey = (string) $item['key'];
+                        }
+                        $rIdx = (int) $item['run'];
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                        $nextRec = @fread($handles[$rIdx], self::RECORD_BYTES);
+                        if (is_string($nextRec) && strlen($nextRec) === self::RECORD_BYTES) {
+                            $heap->insert([
+                                'key' => substr($nextRec, 0, 12),
+                                'rec' => $nextRec,
+                                'run' => $rIdx,
+                            ]);
+                        }
+                    }
+                    @fflush($mergedFp);
+                } finally {
+                    foreach ($handles as $h) {
+                        if (is_resource($h)) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                            @fclose($h);
+                        }
+                    }
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($mergedFp);
+                }
+            }
+
+            // 3. Stream-merge with existing valid same-epoch baseline when running Quick / Targeted scans
+            if ($canMergeBaseline) {
+                $bodyPath   = $dir . '/wcpscan3-merged-' . $runTag . '.body';
+                $tmpFiles[] = $bodyPath;
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                $bodyFp = @fopen($bodyPath, 'wb');
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                $deltaFp = @fopen($sortedDeltaPath, 'rb');
+                if (!is_resource($bodyFp) || !is_resource($deltaFp)) {
+                    if (is_resource($bodyFp)) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                        @fclose($bodyFp);
+                    }
+                    if (is_resource($deltaFp)) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                        @fclose($deltaFp);
+                    }
+                    return false;
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($bodyPath, 0600);
+
+                try {
+                    $baseIdx   = 0;
+                    $baseCount = $existing->getRecordCount();
+                    $baseRec   = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                    $deltaRec = @fread($deltaFp, self::RECORD_BYTES);
+                    if (!is_string($deltaRec) || strlen($deltaRec) !== self::RECORD_BYTES) {
+                        $deltaRec = null;
+                    }
+
+                    while ($baseRec !== null || $deltaRec !== null) {
+                        if ($baseRec === null) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($bodyFp, (string) $deltaRec) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                            $next     = @fread($deltaFp, self::RECORD_BYTES);
+                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
+                            continue;
+                        }
+                        if ($deltaRec === null) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($bodyFp, $baseRec) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
+                            continue;
+                        }
+
+                        $cmp = strcmp(substr($baseRec, 0, 12), substr($deltaRec, 0, 12));
+                        if ($cmp < 0) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($bodyFp, $baseRec) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
+                        } elseif ($cmp > 0) {
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($bodyFp, $deltaRec) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                            $next     = @fread($deltaFp, self::RECORD_BYTES);
+                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
+                        } else {
+                            // Exact match on path_key96: delta overrides baseline
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                            if (@fwrite($bodyFp, $deltaRec) !== self::RECORD_BYTES) {
+                                return false;
+                            }
+                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
+                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
+                            $next     = @fread($deltaFp, self::RECORD_BYTES);
+                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
+                        }
+                    }
+                    @fflush($bodyFp);
+                } finally {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($deltaFp);
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                    @fclose($bodyFp);
+                }
+            } else {
+                $bodyPath = $sortedDeltaPath;
+            }
+
+            // Close existing read handle BEFORE atomic rename (critical for Windows + POSIX safety)
+            $existing->close();
+
+            return self::commitBodyAtomic($bodyPath, $engineEpoch, $prevSeq + 1, $target);
+        } finally {
+            $existing->close();
+            self::cleanupRunFiles(array_values(array_unique(array_merge($runFiles, $tmpFiles))));
+        }
+    }
+
     private static function resolveHmacKey(): string {
         if (class_exists(SecretVault::class)) {
-            $derived = SecretVault::getKey('wcpscan3-index');
+            $derived = SecretVault::deriveSubkey('wcpscan3-index', 32);
             if ($derived !== '') {
                 return $derived;
             }

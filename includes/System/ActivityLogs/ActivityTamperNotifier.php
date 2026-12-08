@@ -167,16 +167,17 @@ class ActivityTamperNotifier {
             return;
         }
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($webhook_url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_USER_WEBHOOKS)) {
-            return;
-        }
-
-        wp_safe_remote_post($webhook_url, [
-            'blocking' => false,
-            'body'     => json_encode($payload),
-            'headers'  => ['Content-Type' => 'application/json'],
-            'timeout'  => 5,
-        ]);
+        \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WEBHOOK_NOTIFICATIONS,
+            $webhook_url,
+            [
+                'method'   => 'POST',
+                'blocking' => false,
+                'body'     => json_encode($payload),
+                'headers'  => ['Content-Type' => 'application/json'],
+                'timeout'  => 5,
+            ]
+        );
     }
 
     /**

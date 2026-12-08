@@ -1403,7 +1403,7 @@ class SettingsManager {
             'auto_suppress_whitelisted'          => true,
 
             // 14. Model Context Protocol (MCP) Agent Service Surface
-            'mcp_enabled'                        => true,
+            'mcp_enabled'                        => false,
             'mcp_dcr_enabled'                    => false,
             'mcp_dcr_pairing_until'              => 0,
             'mcp_token'                          => '',

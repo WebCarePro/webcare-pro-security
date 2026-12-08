@@ -689,6 +689,7 @@ class UpdateScanner {
             }
         }
 
+        self::merge_signed_advisory_matcher_cves($cves, 'core', 'wordpress', (string) $version);
         self::merge_nist_vault_cves($cves, 'core', 'wordpress', (string) $version);
         self::merge_wpvulnerability_cves($cves, 'core', 'wordpress', (string) $version, 'WordPress Core');
 
@@ -757,6 +758,7 @@ class UpdateScanner {
             }
         }
 
+        self::merge_signed_advisory_matcher_cves($cves, 'plugin', $canon_slug, (string) $version);
         self::merge_threat_intel_cves($cves, $canon_slug, (string) $version);
         self::merge_nist_vault_cves($cves, 'plugin', $canon_slug, (string) $version);
         self::merge_wpvulnerability_cves($cves, 'plugin', $canon_slug, (string) $version, (string) $name);
@@ -820,12 +822,73 @@ class UpdateScanner {
             }
         }
 
+        self::merge_signed_advisory_matcher_cves($cves, 'theme', (string) $slug, (string) $version);
         self::merge_threat_intel_cves($cves, (string) $slug, (string) $version);
         self::merge_nist_vault_cves($cves, 'theme', (string) $slug, (string) $version);
         self::merge_wpvulnerability_cves($cves, 'theme', (string) $slug, (string) $version, (string) $name);
 
         set_transient($cache_key, $cves, self::CACHE_TTL);
         return $cves;
+    }
+
+    /**
+     * Merge offline Ed25519-verified advisories from bundled `intelligence/advisories-seed.bin`
+     * (and Vault `advisories-live.bin`) via AdvisoryMatcher with zero outbound network calls.
+     */
+    private static function merge_signed_advisory_matcher_cves(array &$cves, string $componentType, string $slug, string $installedVersion): void {
+        if ($slug === '' || $installedVersion === '' || !class_exists(\WebCareProScanner\Scanner\AdvisoryMatcher::class)) {
+            return;
+        }
+
+        $res = \WebCareProScanner\Scanner\AdvisoryMatcher::matchComponent($componentType, $slug, $installedVersion);
+        if (($res['verdict'] ?? '') !== 'affected' || empty($res['matches']) || !is_array($res['matches'])) {
+            return;
+        }
+
+        $seen = [];
+        foreach ($cves as $existing) {
+            if (!empty($existing['cve_id'])) {
+                $seen[strtoupper((string) $existing['cve_id'])] = true;
+            }
+        }
+
+        foreach ($res['matches'] as $adv) {
+            if (!is_array($adv)) {
+                continue;
+            }
+            $id = strtoupper(trim((string) ($adv['cve_id'] ?? ($adv['id'] ?? ''))));
+            if ($id === '' || isset($seen[$id])) {
+                continue;
+            }
+            $seen[$id] = true;
+
+            $bounds    = is_array($adv['version_bounds'] ?? null) ? $adv['version_bounds'] : [];
+            $fixed     = (string) ($adv['fixed_in'] ?? ($adv['fixed_version'] ?? ($bounds['fixed'] ?? '')));
+            $severity  = strtolower((string) ($adv['severity'] ?? 'high'));
+            $cvss      = isset($adv['cvss']) && is_numeric($adv['cvss']) ? (float) $adv['cvss'] : ($severity === 'critical' ? 9.1 : ($severity === 'high' ? 7.5 : 5.3));
+            $title     = trim((string) ($adv['title'] ?? ''));
+            if ($title === '') {
+                $title = sprintf('%s (%s)', $id, $slug);
+            }
+            $reference = trim((string) ($adv['reference'] ?? ''));
+            if ($reference === '' && str_starts_with($id, 'CVE-')) {
+                $reference = "https://nvd.nist.gov/vuln/detail/{$id}";
+            }
+            $details = trim((string) ($adv['description'] ?? ($adv['summary'] ?? $title)));
+
+            $cves[] = [
+                'cve_id'        => $id,
+                'title'         => $title,
+                'severity'      => $severity,
+                'cvss'          => $cvss,
+                'fixed_in'      => $fixed,
+                'fixed_version' => $fixed,
+                'kev'           => !empty($adv['kev']),
+                'source'        => 'signed_local_advisory',
+                'reference'     => $reference,
+                'cve_details'   => $details,
+            ];
+        }
     }
 
     /**

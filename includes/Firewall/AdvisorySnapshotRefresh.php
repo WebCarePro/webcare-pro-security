@@ -40,14 +40,19 @@ final class AdvisorySnapshotRefresh {
             }
         }
 
-        $response = wp_safe_remote_get(self::URL, [
-            'timeout'             => 15,
-            'redirection'         => 0,
-            'decompress'          => false,
-            'limit_response_size' => $limit + 1,
-            'user-agent'          => 'WebCarePro-AdvisoryFeed',
-            'headers'             => $headers,
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CVE_BULK_FEED,
+            self::URL,
+            [
+                'method'              => 'GET',
+                'timeout'             => 15,
+                'redirection'         => 0,
+                'decompress'          => false,
+                'limit_response_size' => $limit + 1,
+                'user-agent'          => 'WebCarePro-AdvisoryFeed',
+                'headers'             => $headers,
+            ]
+        );
         if (is_wp_error($response)) {
             return ['success' => false, 'error' => __('The signed advisory download is unavailable. The last imported snapshot has been retained.', 'webcare-pro-security')];
         }

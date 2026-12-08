@@ -394,23 +394,28 @@ class CVEIntelligenceService {
 
         // 3. Fetch from Upstream NVD API
         $url = 'https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=' . rawurlencode($cve_id);
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
-            return [
-                'cve_id'          => $cve_id,
-                'source'          => 'local_privacy_gate',
-                'skipped_privacy' => true,
-                'error'           => __('Remote NVD lookup blocked by Privacy Gate.', 'webcare-pro-security'),
-            ];
-        }
-        $response = wp_safe_remote_get($url, [
-            'timeout'    => 12,
-            'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',
-            'headers'    => [
-                'Accept' => 'application/json',
-            ],
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CVE_BULK_FEED,
+            $url,
+            [
+                'method'     => 'GET',
+                'timeout'    => 12,
+                'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',
+                'headers'    => [
+                    'Accept' => 'application/json',
+                ],
+            ]
+        );
 
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                return [
+                    'cve_id'          => $cve_id,
+                    'source'          => 'local_privacy_gate',
+                    'skipped_privacy' => true,
+                    'error'           => __('Remote NVD lookup blocked by Privacy Gate.', 'webcare-pro-security'),
+                ];
+            }
             return [
                 'success' => false,
                 'message' => sprintf(
@@ -1162,13 +1167,19 @@ class CVEIntelligenceService {
         }
 
         $url = 'https://api.wordpress.org/plugins/info/1.2/?action=plugin_information&request[slug]=' . rawurlencode($slug);
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
+        $resp = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WP_ORG_CHECKSUMS,
+            $url,
+            [
+                'method'     => 'GET',
+                'timeout'    => 6,
+                'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',
+            ]
+        );
+
+        if (is_wp_error($resp) && $resp->get_error_code() === 'webcare_privacy_blocked') {
             return '';
         }
-        $resp = wp_safe_remote_get($url, [
-            'timeout'    => 6,
-            'user-agent' => 'WEBCARE-Security-Scanner/1.26.0 (WordPress Security Engine)',
-        ]);
 
         if (is_wp_error($resp) || wp_remote_retrieve_response_code($resp) !== 200) {
             set_transient($transient_key, '', 86400); // Cache empty for 1 day

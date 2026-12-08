@@ -97,10 +97,11 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
             return null;
         }
 
-        // 1. Exemption: Authenticated administrators, editors, builders, and loopbacks
+        // 1. Exemption: Authenticated administrators, editors, builders, admin screen prefetching (WP 7.2), and loopbacks
         if (
             FirewallEngine::is_authenticated_administrator() ||
             FirewallEngine::is_authenticated_editor_or_builder() ||
+            FirewallEngine::is_authenticated_admin_prefetch($ctx) ||
             ClientIpResolver::is_server_origin_or_loopback($ctx->ip)
         ) {
             return null;

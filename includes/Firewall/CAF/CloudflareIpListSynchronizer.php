@@ -565,19 +565,25 @@ class CloudflareIpListSynchronizer {
 
         if (class_exists(\WebCareProScanner\Scan\ScanBackgroundWorker::class)) {
             $resp = \WebCareProScanner\Scan\ScanBackgroundWorker::send_self_loopback_post($body, 4.0);
-        } elseif (function_exists('wp_safe_remote_post')) {
+        } elseif (class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)) {
             $ajax_url = admin_url('admin-ajax.php');
-            if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($ajax_url)) {
+            $resp = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                '',
+                $ajax_url,
+                [
+                    'method'      => 'POST',
+                    'timeout'     => 4.0,
+                    'blocking'    => true,
+                    'redirection' => 0,
+                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                    'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                    'body'        => $body,
+                ],
+                true
+            );
+            if (is_wp_error($resp) && $resp->get_error_code() === 'webcare_privacy_blocked') {
                 return false;
             }
-            $resp = wp_safe_remote_post($ajax_url, [
-                'timeout'     => 4.0,
-                'blocking'    => true,
-                'redirection' => 0,
-                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                'body'        => $body,
-            ]);
         } else {
             return false;
         }
@@ -2116,8 +2122,8 @@ class CloudflareIpListSynchronizer {
                                     $op_meta['status'] = 'awaiting_list_verification';
                                     $op_meta['last_error'] = 'Cloudflare batch DELETE succeeded without operation_id';
                                     unset($op_meta['operation_id']); // Do not poll stale completed ID
-                                    if (class_exists('\\WebCareProScanner\\Audit\\AuditLogger')) {
-                                        \WebCareProScanner\Audit\AuditLogger::log_event(
+                                    if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                                        \WebCareProScanner\System\AuditLogger::log_event(
                                             'CF_ASYNC_DELETE_MISSING_OP_ID',
                                             'Cloudflare batch DELETE succeeded without operation_id. Scheduled direct list verification on next tick.'
                                         );
@@ -2131,8 +2137,8 @@ class CloudflareIpListSynchronizer {
                         } else {
                             // Already submitted 5 attempts, and verification still confirmed items present
                             $op_meta['status'] = 'failed_terminal';
-                            if (class_exists('\\WebCareProScanner\\Audit\\AuditLogger')) {
-                                \WebCareProScanner\Audit\AuditLogger::log_event(
+                            if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                                \WebCareProScanner\System\AuditLogger::log_event(
                                     'CF_ASYNC_DELETE_FAILED_TERMINAL',
                                     sprintf('Cloudflare async delete reached max retry limit (5) with %d confirmed present IP(s): %s', count($confirmed_present_items), implode(', ', array_column($confirmed_present_items, 'ip')))
                                 );

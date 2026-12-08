@@ -133,9 +133,13 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
         }
 
         // 2b. WordPress 7.2 core/users-query user-enumeration lockdown (GET or POST /run)
-        $block_user_enum = array_key_exists('block_user_enumeration', $global)
-            ? !empty($global['block_user_enumeration'])
-            : true;
+        $block_user_enum = true;
+        if (array_key_exists('waf_block_rest_user_enum', $global)) {
+            $block_user_enum = !empty($global['waf_block_rest_user_enum']);
+        }
+        if (array_key_exists('block_user_enumeration', $global)) {
+            $block_user_enum = $block_user_enum && !empty($global['block_user_enumeration']);
+        }
         if (
             $ability_low === 'core/users-query'
             && $block_user_enum
@@ -160,7 +164,7 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
         }
 
         // 2c. WordPress 7.2 core/settings-get defense-in-depth administrator boundary
-        if ($ability_low === 'core/settings-get') {
+        if ($ability_low === 'core/settings-get' && !in_array('core/settings-get', $allow_public, true)) {
             $is_admin = $is_logged_in && function_exists('current_user_can') && current_user_can('manage_options');
             if (!$is_admin) {
                 return WafVerdict::block(
@@ -274,7 +278,7 @@ final readonly class AbilitiesApiShield implements WafEvaluatorInterface {
      */
     public static function isSecretSettingName(string $optionName): bool {
         return preg_match(
-            '/(?:^|[_-])(?:api[_-]?key|secret|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|private[_-]?key|client[_-]?secret|webhook[_-]?secret|signing[_-]?key)(?:$|[_-])/i',
+            '/(?:secret|api[_-]?key|private[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|password|passwd|client[_-]?secret|webhook[_-]?secret|signing[_-]?key)/i',
             trim($optionName)
         ) === 1;
     }

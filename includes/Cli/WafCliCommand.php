@@ -552,7 +552,7 @@ final class WafCliCommand {
     public static function cmd_scan(array $args = [], array $assoc_args = []): void {
         $sub = strtolower((string) ($args[0] ?? 'run'));
         if ($sub === 'status') {
-            $latest = \WebCareProScanner\Scan\ScanState::get_latest_scan();
+            $latest = \WebCareProScanner\Vault\SqliteVault::getLatestScan();
             if (($assoc_args['format'] ?? '') === 'json') {
                 \WP_CLI::line((string) wp_json_encode($latest ?? ['status' => 'none'], JSON_PRETTY_PRINT));
                 return;
@@ -567,7 +567,7 @@ final class WafCliCommand {
                 (string) ($latest['status'] ?? 'unknown'),
                 (int) ($latest['scanned_files'] ?? 0),
                 (int) ($latest['total_files'] ?? 0),
-                (int) ($latest['issues_count'] ?? 0)
+                (int) ($latest['issues_found'] ?? ($latest['issues_count'] ?? 0))
             ));
             return;
         }

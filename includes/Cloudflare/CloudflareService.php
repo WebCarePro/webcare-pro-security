@@ -72,21 +72,24 @@ class CloudflareService {
             $args['body'] = wp_json_encode($body);
         }
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)) {
-            $privacy_msg = __('Cloudflare API request blocked by Strict Local Mode. Enable the Cloudflare Edge privacy channel in Settings → Privacy & Outbound Channels (or disable Strict Local Mode) to connect Cloudflare.', 'webcare-pro-security');
-            return [
-                'success'         => false,
-                'status'          => 0,
-                'privacy_blocked' => true,
-                'error'           => $privacy_msg,
-                'message'         => $privacy_msg,
-                'errors'          => [['message' => $privacy_msg]],
-            ];
-        }
-
-        $response = wp_safe_remote_request($url, $args);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE,
+            $url,
+            $args
+        );
 
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                $privacy_msg = __('Cloudflare API request blocked by Strict Local Mode. Enable the Cloudflare Edge privacy channel in Settings → Privacy & Outbound Channels (or disable Strict Local Mode) to connect Cloudflare.', 'webcare-pro-security');
+                return [
+                    'success'         => false,
+                    'status'          => 0,
+                    'privacy_blocked' => true,
+                    'error'           => $privacy_msg,
+                    'message'         => $privacy_msg,
+                    'errors'          => [['message' => $privacy_msg]],
+                ];
+            }
             return [
                 'success' => false,
                 'errors'  => [['message' => $response->get_error_message()]],

@@ -210,10 +210,8 @@ final class ClientIpTrust {
     }
 
     private static function getPinnedMetadataPublicKeyHex(): string {
-        if (class_exists('\\WebCareProScanner\\Integrity\\CleanEcosystemFilter')
-            && defined('\\WebCareProScanner\\Integrity\\CleanEcosystemFilter::EMBEDDED_PUBLIC_KEY_HEX')
-        ) {
-            return (string) \WebCareProScanner\Integrity\CleanEcosystemFilter::EMBEDDED_PUBLIC_KEY_HEX;
+        if (class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)) {
+            return \WebCareProScanner\Scanner\CleanHashFilter::getPinnedPublicKeyHex();
         }
         return '';
     }

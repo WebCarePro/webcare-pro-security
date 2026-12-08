@@ -222,13 +222,19 @@ class PluginSelfDefense {
             }
             $real_path = $item->getPathname();
             $rel_path = str_replace([$plugin_dir . DIRECTORY_SEPARATOR, $plugin_dir . '/'], '', $real_path);
-            $rel_path = str_replace('\\', '/', $rel_path);
+            $rel_path = ltrim(str_replace('\\', '/', $rel_path), '/');
 
             // Skip developer & temporary files
-            if (preg_match('#^(\.git|tests|node_modules|dist|tmp|\.DS_Store)#i', $rel_path)) {
+            if (preg_match('#^(?:\.git|\.github|\.agents|\.gemini|\.phpunit\.cache|tests|vendor|node_modules|scripts|src|dist|tmp|scratch|\.system_generated|\.DS_Store)(?:/|$)#i', $rel_path)) {
                 continue;
             }
-            if (substr($rel_path, -4) === '.map' || substr($rel_path, -4) === '.log' || preg_match('#^assets/(icon|banner)-\d+x\d+\.(png|jpg)$#i', $rel_path)) {
+            if (
+                in_array($rel_path, ['.gitignore', '.gitattributes', '.editorconfig', 'composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'phpunit.xml', 'phpunit.xml.dist', 'tsconfig.json', 'webpack.config.js', 'AGENTS.md', 'how_to_unlock.md', 'README.md', 'changelog.txt', 'version.json', 'features.md', 'compose.yaml', 'uploads.ini'], true)
+                || (!str_contains($rel_path, '/') && str_ends_with(strtolower($rel_path), '.md'))
+            ) {
+                continue;
+            }
+            if (in_array($rel_path, [ReleaseManifest::PATH, ReleaseManifest::SIGNATURE_PATH], true) || substr($rel_path, -4) === '.map' || substr($rel_path, -4) === '.log' || substr($rel_path, -4) === '.zip' || preg_match('#^assets/(icon|banner)-\d+x\d+\.(png|jpg)$#i', $rel_path)) {
                 continue;
             }
 
@@ -265,7 +271,13 @@ class PluginSelfDefense {
                 $rel_path = ltrim(str_replace('\\', '/', $rel_path), '/');
 
                 // Skip dev folders, node_modules, temp files
-                if (preg_match('#^(\.git|tests|node_modules|dist|tmp|\.system_generated|\.DS_Store)#i', $rel_path)) {
+                if (preg_match('#^(?:\.git|\.github|\.agents|\.gemini|\.phpunit\.cache|tests|vendor|node_modules|scripts|src|dist|tmp|scratch|\.system_generated|\.DS_Store)(?:/|$)#i', $rel_path)) {
+                    continue;
+                }
+                if (
+                    in_array($rel_path, ['.gitignore', '.gitattributes', '.editorconfig', 'composer.json', 'composer.lock', 'package.json', 'package-lock.json', 'phpunit.xml', 'phpunit.xml.dist', 'tsconfig.json', 'webpack.config.js', 'AGENTS.md', 'how_to_unlock.md', 'README.md', 'changelog.txt', 'version.json', 'features.md', 'compose.yaml', 'uploads.ini'], true)
+                    || (!str_contains($rel_path, '/') && str_ends_with(strtolower($rel_path), '.md'))
+                ) {
                     continue;
                 }
                 if (in_array($rel_path, [ReleaseManifest::PATH, ReleaseManifest::SIGNATURE_PATH], true) || substr($rel_path, -4) === '.map' || substr($rel_path, -4) === '.log' || substr($rel_path, -4) === '.zip' || preg_match('#^assets/(icon|banner)-\d+x\d+\.(png|jpg)$#i', $rel_path)) {
@@ -417,14 +429,16 @@ class PluginSelfDefense {
         $tag = rawurlencode('v' . WEBCAREPROSCAN_VERSION);
         // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Downloads only the manifest and its detached JSON signature for attestation.
         $url = 'https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/refs/tags/' . $tag . '/' . $relative;
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_SELF_DEFENSE_MANIFEST)) {
-            return null;
-        }
-        $response = wp_safe_remote_get($url, [
-            'timeout' => 12,
-            'redirection' => 0,
-            'limit_response_size' => $max_bytes + 1,
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_SELF_DEFENSE_MANIFEST,
+            $url,
+            [
+                'method'              => 'GET',
+                'timeout'             => 12,
+                'redirection'         => 0,
+                'limit_response_size' => $max_bytes + 1,
+            ]
+        );
         if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
             return null;
         }

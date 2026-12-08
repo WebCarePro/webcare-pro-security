@@ -534,9 +534,13 @@ class AdaptiveRateLimiter {
             return ['allowed' => true, 'bucket' => self::BUCKET_GLOBAL, 'limit' => 0, 'window' => 0, 'current' => 0, 'retry_after' => 0, 'identity_key' => '', 'exempt' => true];
         }
 
-        // Exempt logged-in administrators, store managers, and editor/builders
+        // Exempt logged-in administrators, store managers, editor/builders, and WP 7.2 authenticated /wp-admin/ prefetch GETs
         if (class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')) {
-            if (FirewallEngine::is_authenticated_administrator() || FirewallEngine::is_authenticated_editor_or_builder()) {
+            if (
+                FirewallEngine::is_authenticated_administrator()
+                || FirewallEngine::is_authenticated_editor_or_builder()
+                || FirewallEngine::is_authenticated_admin_prefetch($ctx)
+            ) {
                 return ['allowed' => true, 'bucket' => self::BUCKET_GLOBAL, 'limit' => 0, 'window' => 0, 'current' => 0, 'retry_after' => 0, 'identity_key' => '', 'exempt' => true];
             }
         }

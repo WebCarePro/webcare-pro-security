@@ -92,7 +92,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             || FirewallEngine::is_authenticated_administrator();
         $is_builder = FirewallEngine::is_authenticated_editor_or_builder();
 
-        if ($is_admin || $is_builder) {
+        if ($is_admin || $is_builder || FirewallEngine::is_authenticated_admin_prefetch($ctx)) {
             return null;
         }
 

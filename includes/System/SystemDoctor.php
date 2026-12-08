@@ -689,17 +689,19 @@ final class SystemDoctor {
                     : strlen($site_abspath_norm);
                 $rel_script = ltrim(substr($compiled_norm, $prefix_len), '/\\');
                 $script_url = home_url('/' . $rel_script);
-                $http_res   = !\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($script_url)
-                    ? new \WP_Error('webcare_privacy_blocked', 'Non-loopback probe blocked.')
-                    : (function_exists('wp_safe_remote_get')
-                        ? wp_safe_remote_get($script_url, [
-                            'timeout'     => 3,
-                            'redirection' => 0,
-                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                            'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                            'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
-                        ])
-                        : null);
+                $http_res   = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                    '',
+                    $script_url,
+                    [
+                        'method'      => 'GET',
+                        'timeout'     => 3,
+                        'redirection' => 0,
+                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                        'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                        'user-agent'  => 'WEBCARE-Doctor-Probe/1.0',
+                    ],
+                    true
+                );
                 if ($http_res && !is_wp_error($http_res)) {
                     $probe_http_code = (int) wp_remote_retrieve_response_code($http_res);
                 }
@@ -773,6 +775,38 @@ final class SystemDoctor {
             'required'    => __('Synchronized with active policy', 'webcare-pro-security'),
             'fix_action'  => $is_preload_stale ? 'recompile_micro_waf' : '',
             'fix_label'   => $is_preload_stale ? __('Recompile Manifest & Micro-WAF', 'webcare-pro-security') : '',
+        ];
+
+        // 21. WordPress 7.2 Abilities API Secret Setting Exposure Audit (`show_in_abilities => true`)
+        $exposed_ability_secrets = class_exists(\WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::class)
+            ? \WebCareProScanner\Firewall\NextGen\AbilitiesApiShield::auditExposedSecretSettings()
+            : [];
+        $exposed_names = array_values(array_filter(array_map(
+            static fn(array $row): string => (string) ($row['option'] ?? ($row['option_name'] ?? '')),
+            $exposed_ability_secrets
+        )));
+        $checks['wp72_abilities_secret_exposure'] = [
+            'id'              => 'wp72_abilities_secret_exposure',
+            'title'           => __('WP 7.2 Abilities API Secret Exposure Audit', 'webcare-pro-security'),
+            'category'        => 'security',
+            'status'          => empty($exposed_names) ? 'pass' : 'warn',
+            'severity'        => empty($exposed_names) ? 'info' : 'high',
+            'message'         => empty($exposed_names)
+                ? __('No secret-named WordPress settings are registered with show_in_abilities enabled.', 'webcare-pro-security')
+                : sprintf(
+                    /* translators: %s: Comma-separated list of exposed secret option names */
+                    __('Secret-like option(s) registered with show_in_abilities enabled: %s', 'webcare-pro-security'),
+                    implode(', ', $exposed_names)
+                ),
+            'current'         => empty($exposed_names)
+                ? __('0 exposed secret settings', 'webcare-pro-security')
+                : sprintf(
+                    /* translators: %d: Number of exposed secret settings */
+                    __('%d exposed secret setting(s)', 'webcare-pro-security'),
+                    count($exposed_names)
+                ),
+            'required'        => __('0 secret settings exposed to Abilities API', 'webcare-pro-security'),
+            'exposed_options' => $exposed_names,
         ];
 
         // Compute overall score

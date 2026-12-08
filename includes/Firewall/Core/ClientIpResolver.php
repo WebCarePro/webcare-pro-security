@@ -573,19 +573,21 @@ class ClientIpResolver {
      * @return bool True if CIDRs were refreshed, false otherwise.
      */
     public static function refresh_cloudflare_cidrs(): bool {
-        if (
-            // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR list for proxy IP validation, not an offloaded frontend asset.
-            !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v4', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
-            // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR list for proxy IP validation, not an offloaded frontend asset.
-            || !\WebCareProScanner\Core\PrivacyGate::is_host_allowed('https://www.cloudflare.com/ips-v6', \WebCareProScanner\Core\PrivacyGate::CHANNEL_CLOUDFLARE_EDGE)
-        ) {
+        // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
+        $v4_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE,
+            'https://www.cloudflare.com/ips-v4',
+            ['method' => 'GET', 'timeout' => 5]
+        );
+        if (is_wp_error($v4_res)) {
             return false;
         }
-
         // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
-        $v4_res = wp_safe_remote_get('https://www.cloudflare.com/ips-v4', ['timeout' => 5]);
-        // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Official Cloudflare plain-text Anycast CIDR IP list endpoint, not an offloaded asset
-        $v6_res = wp_safe_remote_get('https://www.cloudflare.com/ips-v6', ['timeout' => 5]);
+        $v6_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE,
+            'https://www.cloudflare.com/ips-v6',
+            ['method' => 'GET', 'timeout' => 5]
+        );
 
         if (is_wp_error($v4_res) || is_wp_error($v6_res)) {
             return false;

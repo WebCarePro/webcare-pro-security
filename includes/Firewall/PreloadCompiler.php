@@ -256,7 +256,8 @@ final class PreloadCompiler {
     }
 
     public static function deactivate(): bool {
-        return MicroWafCompiler::deactivate();
+        $res = MicroWafCompiler::uninstall_preload();
+        return is_array($res) ? !empty($res['success']) : (bool) $res;
     }
 
     public static function isActiveInRuntime(): bool {

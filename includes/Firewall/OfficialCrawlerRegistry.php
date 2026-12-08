@@ -726,12 +726,15 @@ final class OfficialCrawlerRegistry {
             'sslverify'   => true,
         ];
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CRAWLER_FEEDS)) {
-            return ['success' => false, 'cidrs' => [], 'error' => __('Blocked by Privacy Gate (Strict Local Mode).', 'webcare-pro-security')];
-        }
-
-        $response = wp_safe_remote_get($url, $args);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CRAWLER_FEEDS,
+            $url,
+            array_merge(['method' => 'GET'], $args)
+        );
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                return ['success' => false, 'cidrs' => [], 'error' => __('Blocked by Privacy Gate (Strict Local Mode).', 'webcare-pro-security')];
+            }
             return ['success' => false, 'cidrs' => [], 'error' => $response->get_error_message()];
         }
 

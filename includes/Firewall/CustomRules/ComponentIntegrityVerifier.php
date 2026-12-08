@@ -836,7 +836,8 @@ class ComponentIntegrityVerifier {
 
         $cache_key     = 'webcareproscan_theme_chk_v3_' . sanitize_title($slug) . '_' . $version;
         $cached        = get_transient($cache_key);
-        $is_core_theme = str_starts_with(strtolower($slug), 'twenty');
+        $slug_lower    = strtolower($slug);
+        $is_core_theme = ($slug_lower === 'ipsum' || str_starts_with($slug_lower, 'twenty'));
         $provider      = new ChecksumProvider();
         $checksums     = null;
         $source        = "downloads.wordpress.org/theme/{$slug}.{$version}.zip";

@@ -26,7 +26,20 @@ final class SignatureEvaluator {
      * @param array<string, mixed>|null $settings
      */
     public static function evaluate(RequestContext $ctx, ?array $settings = null): ?WafVerdict {
-        $cfg = $settings ?? (class_exists(SettingsManager::class) ? SettingsManager::get_settings() : []);
-        return ExploitSignatureEngine::evaluate_request_context($ctx, $cfg);
+        if ($settings === null) {
+            return (new ExploitSignatureEngine())->evaluate_runtime_request($ctx);
+        }
+        $match = ExploitSignatureEngine::evaluate_rules($settings, false, $ctx);
+        if (!is_array($match)) {
+            return null;
+        }
+        return WafVerdict::block(
+            (string) ($match['id'] ?? 'WAF-EXPLOIT-SIG'),
+            (string) ($match['description'] ?? 'Exploit signature matched.'),
+            [
+                'category'    => (string) ($match['category'] ?? 'Exploit Signature'),
+                'status_code' => 403,
+            ]
+        );
     }
 }

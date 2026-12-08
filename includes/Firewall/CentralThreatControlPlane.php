@@ -165,17 +165,21 @@ final class CentralThreatControlPlane {
             $headers['If-Modified-Since'] = $cached_mod;
         }
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed(self::CISA_KEV_FEED_URL, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
-            return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
-        }
-
-        $response = wp_safe_remote_get(self::CISA_KEV_FEED_URL, [
-            'timeout'    => 15,
-            'user-agent' => 'WebCare-Pro-Security',
-            'headers'    => $headers,
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CVE_BULK_FEED,
+            self::CISA_KEV_FEED_URL,
+            [
+                'method'     => 'GET',
+                'timeout'    => 15,
+                'user-agent' => 'WebCare-Pro-Security',
+                'headers'    => $headers,
+            ]
+        );
 
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+            }
             return [
                 'success' => false,
                 'count'   => 0,
@@ -281,19 +285,23 @@ final class CentralThreatControlPlane {
             'resultsPerPage'   => 50,
         ], self::NVD_CVE_FEED_URL);
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_CVE_BULK_FEED)) {
-            return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
-        }
-
-        $response = wp_safe_remote_get($url, [
-            'timeout'    => 15,
-            'user-agent' => 'WebCare-Pro-Security',
-            'headers'    => [
-                'Accept' => 'application/json',
-            ],
-        ]);
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CVE_BULK_FEED,
+            $url,
+            [
+                'method'     => 'GET',
+                'timeout'    => 15,
+                'user-agent' => 'WebCare-Pro-Security',
+                'headers'    => [
+                    'Accept' => 'application/json',
+                ],
+            ]
+        );
 
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+            }
             return [
                 'success' => false,
                 'count'   => 0,

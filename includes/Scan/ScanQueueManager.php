@@ -374,7 +374,7 @@ class ScanQueueManager {
      * @param int $bytes_consumed Byte count consumed in disk mode
      * @return int Remaining count
      */
-    public static function advance($scan_id, int $processed_count, int $bytes_consumed = 0): int {
+    public static function advance($scan_id, int $processed_count, int $bytes_consumed = 0, bool $auto_cleanup = true): int {
         $meta = self::get_meta($scan_id);
         if (!$meta) {
             // Legacy transient fallback
@@ -410,7 +410,9 @@ class ScanQueueManager {
                 // Confirm the durable __WEBCARE_QUEUE_EOF__ marker BEFORE cleanup (S1)
                 if (self::is_exhausted_with_eof($scan_id)) {
                     set_transient('webcareproscan_queue_eof_verified_' . $scan_id, 1, HOUR_IN_SECONDS);
-                    self::cleanup($scan_id);
+                    if ($auto_cleanup) {
+                        self::cleanup($scan_id);
+                    }
                 }
             }
 
@@ -423,7 +425,14 @@ class ScanQueueManager {
             array_splice($queue, 0, $processed_count);
             $remaining = count($queue);
             if ($remaining === 0) {
-                self::cleanup($scan_id);
+                set_transient('webcareproscan_queue_eof_verified_' . $scan_id, 1, HOUR_IN_SECONDS);
+                if ($auto_cleanup) {
+                    self::cleanup($scan_id);
+                } else {
+                    delete_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id);
+                    $meta['processed_count'] = (int) ($meta['processed_count'] ?? 0) + $processed_count;
+                    set_transient(self::TRANSIENT_META_PREFIX . $scan_id, $meta, 12 * HOUR_IN_SECONDS);
+                }
                 return 0;
             }
             set_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id, $queue, 12 * HOUR_IN_SECONDS);

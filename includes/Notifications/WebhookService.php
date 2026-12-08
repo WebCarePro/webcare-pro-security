@@ -350,20 +350,24 @@ class WebhookService {
         $payload = self::sanitize_webhook_payload($payload);
         $timeout = $is_manual_test ? 4 : 5;
 
-        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_USER_WEBHOOKS)) {
-            return ['success' => false, 'code' => 0, 'message' => __('Webhook dispatch blocked by Strict Local Mode.', 'webcare-pro-security')];
-        }
-
-        // Use wp_safe_remote_post to validate IP boundaries and avoid private intranet SSRF
-        $response = wp_safe_remote_post($url, [
-            'timeout'     => $timeout,
-            'blocking'    => true,
-            'headers'     => ['Content-Type' => 'application/json'],
-            'body'        => wp_json_encode($payload),
-            'data_format' => 'body',
-        ]);
+        // Route through PrivacyGateway to enforce Strict Local Mode, redirection => 0, and SSRF IP boundaries
+        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WEBHOOK_NOTIFICATIONS,
+            $url,
+            [
+                'method'      => 'POST',
+                'timeout'     => $timeout,
+                'blocking'    => true,
+                'headers'     => ['Content-Type' => 'application/json'],
+                'body'        => wp_json_encode($payload),
+                'data_format' => 'body',
+            ]
+        );
 
         if (is_wp_error($response)) {
+            if ($response->get_error_code() === 'webcare_privacy_blocked') {
+                return ['success' => false, 'code' => 0, 'message' => __('Webhook dispatch blocked by Strict Local Mode.', 'webcare-pro-security')];
+            }
             return [
                 'success' => false,
                 'code'    => 500,

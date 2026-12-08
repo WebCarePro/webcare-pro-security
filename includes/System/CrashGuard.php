@@ -58,7 +58,7 @@ class CrashGuard {
         register_shutdown_function([__CLASS__, 'handle_fatal_shutdown']);
 
         // Admin recovery notices & manual escape routes
-        if (is_admin()) {
+        if (function_exists('is_admin') && is_admin()) {
             add_action('admin_notices', [__CLASS__, 'render_admin_notice']);
             add_action('admin_post_' . self::ACTION_RESET, [__CLASS__, 'handle_reset_action']);
             add_action('admin_post_' . self::ACTION_DEACTIVATE, [__CLASS__, 'handle_self_deactivation']);
@@ -702,5 +702,12 @@ class CrashGuard {
 
         wp_safe_redirect($target_url);
         exit;
+    }
+
+    /**
+     * Non-blocking site health check used by TransactionalRemediation after vault restoration.
+     */
+    public static function verify_site_health_probe(): bool {
+        return !self::is_safe_mode_active();
     }
 }

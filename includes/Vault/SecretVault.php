@@ -69,6 +69,6 @@ final class SecretVault {
      * @return array<string, mixed>
      */
     public static function decryptFile(string $sourcePath, string $destPath): array {
-        return \WebCareProScanner\Security\SecretVault::decrypt_file_from_vault($sourcePath, $destPath);
+        return \WebCareProScanner\Security\SecretVault::decrypt_vault_to_file($sourcePath, $destPath);
     }
 }

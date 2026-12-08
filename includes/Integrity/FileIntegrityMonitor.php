@@ -1319,7 +1319,7 @@ class FileIntegrityMonitor {
         $no_update_themes = (!empty($update_themes) && is_object($update_themes) && !empty($update_themes->no_update)) ? $update_themes->no_update : [];
 
         $bundled_themes = [
-            'twentytwentyfive', 'twentytwentyfour', 'twentytwentythree', 'twentytwentytwo',
+            'ipsum', 'twentytwentyfive', 'twentytwentyfour', 'twentytwentythree', 'twentytwentytwo',
             'twentytwentyone', 'twentytwenty', 'twentynineteen', 'twentyseventeen',
             'twentysixteen', 'twentyfifteen', 'twentyfourteen', 'twentythirteen',
             'twentytwelve', 'twentyeleven', 'twentyten'
@@ -1408,5 +1408,21 @@ class FileIntegrityMonitor {
 
         set_transient($cache_key, $result, 6 * HOUR_IN_SECONDS);
         return $result;
+    }
+
+    /**
+     * Schedule an asynchronous FIM baseline refresh after verified plugin/theme/core upgrades.
+     *
+     * @param array<string, mixed> $hook_extra
+     */
+    public static function schedule_immediate_baseline_sync(array $hook_extra = []): void {
+        if (function_exists('delete_transient')) {
+            delete_transient('webcareproscan_custom_components_v2');
+        }
+        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_single_event')) {
+            if (!wp_next_scheduled('webcareproscan_fim_baseline_sync')) {
+                wp_schedule_single_event(time() + 15, 'webcareproscan_fim_baseline_sync', [$hook_extra]);
+            }
+        }
     }
 }

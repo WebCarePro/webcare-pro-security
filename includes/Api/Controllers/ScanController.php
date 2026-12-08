@@ -729,6 +729,31 @@ final class ScanController extends AbstractApiController {
             $open_issues        = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
             $last_checkpoint_at = microtime(true);
 
+            // Wire WCPSCAN3 incremental lstat()/hash fast-skip index & bounded binary delta journal
+            $scan_index            = class_exists(\WebCareProScanner\Scanner\ScanIndex::class) ? \WebCareProScanner\Scanner\ScanIndex::open() : null;
+            $engine_epoch          = class_exists(\WebCareProScanner\Scanner\ScanIndex::class) ? \WebCareProScanner\Scanner\ScanIndex::computeEngineEpoch() : 0;
+            $use_incremental_index = ($scan_index !== null) && empty($batch_custom_options['force_full_rescan']);
+            $session_dir           = \WebCareProScanner\Scan\ScanQueueManager::get_session_dir($scan_id, true);
+            $delta_journal_path    = (is_string($session_dir) && $session_dir !== '') ? ($session_dir . '/wcpscan3-delta.bin') : '';
+            $delta_fp              = null;
+            $append_delta_record   = static function (string $rec64) use (&$delta_fp, $delta_journal_path): void {
+                if ($delta_journal_path === '' || strlen($rec64) !== \WebCareProScanner\Scanner\ScanIndex::RECORD_BYTES) {
+                    return;
+                }
+                if (!is_resource($delta_fp)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+                    $delta_fp = @fopen($delta_journal_path, 'ab');
+                    if (is_resource($delta_fp)) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                        @chmod($delta_journal_path, 0600);
+                    }
+                }
+                if (is_resource($delta_fp)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+                    @fwrite($delta_fp, $rec64);
+                }
+            };
+
             foreach ($files_to_process as $idx => $filepath) {
                 // Adaptive breathing and resource headroom check before each file (always advance at least 1 file)
                 if ($processed_count > 0 && $governor->throttle_and_check()) {
@@ -758,9 +783,96 @@ final class ScanController extends AbstractApiController {
                     $batch_finished_cleanly = true;
                     return new \WP_Error('scan_journal_write_failed', __('Could not record scan progress in private storage.', 'webcare-pro-security'), ['status' => 500]);
                 }
-                $findings = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
-                $scan_coverage = $file_scanner->get_last_scan_coverage();
-                $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
+
+                $rel_for_index = class_exists(\WebCareProScanner\Scanner\ScanIndex::class)
+                    ? \WebCareProScanner\Scanner\ScanIndex::toRelativePath($filepath, ABSPATH)
+                    : ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
+                $findings        = [];
+                $coverage_status = 'complete';
+
+                if ($use_incremental_index) {
+                    $cand = $scan_index->evaluateCandidate($filepath, $rel_for_index, $engine_epoch, false);
+                    if ($cand['action'] === 'fast_skip_lstat' || $cand['action'] === 'fast_skip_hash') {
+                        $findings        = [];
+                        $coverage_status = 'complete';
+                        if (is_string($cand['record'])) {
+                            $append_delta_record($cand['record']);
+                        }
+                    } elseif ($cand['action'] === 'timestomp_tamper') {
+                        $deep_findings   = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
+                        $scan_coverage   = $file_scanner->get_last_scan_coverage();
+                        $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
+                        $findings        = array_merge(
+                            ($cand['finding'] instanceof \WebCareProScanner\Findings\Finding) ? [$cand['finding']] : [],
+                            $deep_findings
+                        );
+                        if (is_string($cand['record'])) {
+                            $append_delta_record($cand['record']);
+                        }
+                    } else {
+                        $findings        = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
+                        $scan_coverage   = $file_scanner->get_last_scan_coverage();
+                        $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
+                        if (
+                            $cand['stat'] !== null
+                            && $coverage_status === 'complete'
+                            && (!class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)
+                                || (!\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($filepath)
+                                    && !\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($rel_for_index)))
+                        ) {
+                            $sha256_raw = (isset($cand['sha256_raw']) && strlen($cand['sha256_raw']) === 32)
+                                ? $cand['sha256_raw']
+                                : (string) (@hash_file('sha256', $filepath, true) ?: '');
+                            if (strlen($sha256_raw) === 32) {
+                                $verdict = empty($findings)
+                                    ? \WebCareProScanner\Scanner\ScanIndex::VERDICT_CLEAN_VERIFIED
+                                    : \WebCareProScanner\Scanner\ScanIndex::VERDICT_FLAGGED;
+                                $append_delta_record(\WebCareProScanner\Scanner\ScanIndex::packRecord(
+                                    \WebCareProScanner\Scanner\ScanIndex::pathKey96($rel_for_index),
+                                    (int) $cand['stat']['mtime'],
+                                    (int) $cand['stat']['size'],
+                                    (int) $cand['stat']['ino'],
+                                    (int) $cand['stat']['mode'],
+                                    $verdict,
+                                    0,
+                                    $sha256_raw
+                                ));
+                            }
+                        }
+                    }
+                } else {
+                    $findings        = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
+                    $scan_coverage   = $file_scanner->get_last_scan_coverage();
+                    $coverage_status = (string) ($scan_coverage['status'] ?? 'complete');
+                    if (
+                        $scan_index !== null
+                        && $coverage_status === 'complete'
+                        && (!class_exists(\WebCareProScanner\Scanner\CleanHashFilter::class)
+                            || (!\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($filepath)
+                                && !\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($rel_for_index)))
+                    ) {
+                        $st = @lstat($filepath);
+                        if (is_array($st)) {
+                            $sha256_raw = (string) (@hash_file('sha256', $filepath, true) ?: '');
+                            if (strlen($sha256_raw) === 32) {
+                                $verdict = empty($findings)
+                                    ? \WebCareProScanner\Scanner\ScanIndex::VERDICT_CLEAN_VERIFIED
+                                    : \WebCareProScanner\Scanner\ScanIndex::VERDICT_FLAGGED;
+                                $append_delta_record(\WebCareProScanner\Scanner\ScanIndex::packRecord(
+                                    \WebCareProScanner\Scanner\ScanIndex::pathKey96($rel_for_index),
+                                    max(0, (int) ($st['mtime'] ?? 0)),
+                                    ((int) ($st['size'] ?? 0)) & 0xFFFFFFFF,
+                                    ((int) ($st['ino'] ?? 0)) & 0xFFFFFFFF,
+                                    ((int) ($st['mode'] ?? 0)) & 07777,
+                                    $verdict,
+                                    0,
+                                    $sha256_raw
+                                ));
+                            }
+                        }
+                    }
+                }
+
                 $rel_path = ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
                 $file_size = @filesize($filepath) ?: 0;
                 $file_status = self::resolve_recorded_file_status($findings, $coverage_status);
@@ -846,7 +958,7 @@ final class ScanController extends AbstractApiController {
                         }
                         $batch_files_records = [];
                     }
-                    $cp_remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $delta_count, $delta_bytes);
+                    $cp_remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $delta_count, $delta_bytes, false);
                     $checkpointed_count = $processed_count;
                     $checkpointed_bytes = $bytes_consumed;
                     $last_checkpoint_at = microtime(true);
@@ -891,10 +1003,17 @@ final class ScanController extends AbstractApiController {
                 $batch_files_records = [];
             }
 
+            if (is_resource($delta_fp)) {
+                @fflush($delta_fp);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($delta_fp);
+                $delta_fp = null;
+            }
+
             $final_delta_count = max(0, $processed_count - $checkpointed_count);
             $final_delta_bytes = max(0, $bytes_consumed - $checkpointed_bytes);
             if ($final_delta_count > 0 || $checkpointed_count === 0) {
-                $remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $final_delta_count, $final_delta_bytes);
+                $remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $final_delta_count, $final_delta_bytes, false);
             } else {
                 $remaining = \WebCareProScanner\Scan\ScanQueueManager::get_remaining_count($scan_id);
             }
@@ -955,6 +1074,29 @@ final class ScanController extends AbstractApiController {
                 return new \WP_Error('scan_ownership_lost', __('Scan progress update rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
             }
 
+            if ($is_finished) {
+                if ($scan_index !== null) {
+                    $scan_index->close();
+                    $scan_index = null;
+                }
+                if (
+                    $delta_journal_path !== ''
+                    && is_file($delta_journal_path)
+                    && class_exists(\WebCareProScanner\Scanner\ScanIndex::class)
+                    && \WebCareProScanner\Scan\ScanQueueManager::is_exhausted_with_eof($scan_id)
+                ) {
+                    $scan_target_eff         = (string) ($scan_row['scan_target'] ?? 'plugins_themes');
+                    $file_limit_eff          = (int) apply_filters('webcareproscan_file_limit', 0, $scan_target_eff);
+                    $replace_entire_baseline = in_array($scan_target_eff, ['full', 'filesystem_only'], true) && $file_limit_eff === 0;
+                    \WebCareProScanner\Scanner\ScanIndex::mergeDeltaAndCommit(
+                        $delta_journal_path,
+                        $engine_epoch,
+                        $replace_entire_baseline
+                    );
+                }
+                \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
+            }
+
             $elapsed_sec = ($start_micro && is_numeric($start_micro)) ? max(0.1, microtime(true) - (float) $start_micro) : 0.0;
             $telemetry = self::get_realtime_resource_stats(
                 $batch_start,
@@ -981,6 +1123,13 @@ final class ScanController extends AbstractApiController {
                 'telemetry'      => $telemetry,
             ]);
         } finally {
+            if (isset($delta_fp) && is_resource($delta_fp)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+                @fclose($delta_fp);
+            }
+            if (isset($scan_index) && $scan_index instanceof \WebCareProScanner\Scanner\ScanIndex) {
+                $scan_index->close();
+            }
             $batch_finished_cleanly = true;
             ScanLock::release_batch_lock($batch_worker_token);
         }
@@ -2855,12 +3004,11 @@ final class ScanController extends AbstractApiController {
                     $svn_urls[] = 'https://plugins.svn.wordpress.org/' . $enc_slug . '/trunk/readme.txt';
 
                     foreach ($svn_urls as $url) {
-                        if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-                            continue;
-                        }
-                        $response = function_exists('wp_safe_remote_get')
-                            ? wp_safe_remote_get($url, ['timeout' => 4, 'sslverify' => true, 'headers' => ['User-Agent' => 'WordPress/' . get_bloginfo('version')]])
-                            : false;
+                        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WP_ORG_CHECKSUMS,
+                            $url,
+                            ['method' => 'GET', 'timeout' => 4, 'sslverify' => true, 'headers' => ['User-Agent' => 'WordPress/' . get_bloginfo('version')]]
+                        );
 
                         if (!is_wp_error($response) && is_array($response)) {
                             $code = wp_remote_retrieve_response_code($response);
@@ -2903,12 +3051,11 @@ final class ScanController extends AbstractApiController {
                     $candidates[] = 'https://themes.svn.wordpress.org/' . $enc_theme . '/' . $enc_ver . '/changelog.txt';
                 }
                 foreach ($candidates as $url) {
-                    if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_WP_ORG_CHECKSUMS)) {
-                        continue;
-                    }
-                    $response = function_exists('wp_safe_remote_get')
-                        ? wp_safe_remote_get($url, ['timeout' => 4, 'sslverify' => true])
-                        : false;
+                    $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                        \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WP_ORG_CHECKSUMS,
+                        $url,
+                        ['method' => 'GET', 'timeout' => 4, 'sslverify' => true]
+                    );
                     if (!is_wp_error($response) && is_array($response)) {
                         $code = wp_remote_retrieve_response_code($response);
                         if ($code === 200) {

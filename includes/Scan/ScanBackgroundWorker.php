@@ -216,18 +216,24 @@ final class ScanBackgroundWorker {
             }
         }
         try {
-            $resp = wp_safe_remote_post($ajax_url, [
-                'timeout'     => $is_testing ? 1 : max(1.0, $timeout_seconds),
-                'blocking'    => !$is_testing,
-                'redirection' => 0,
-                // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                'sslverify'   => apply_filters('https_local_ssl_verify', false),
-                'headers'     => [
-                    'X-WebCare-Loopback' => '1',
-                    'User-Agent'         => 'WordPress/' . ($GLOBALS['wp_version'] ?? '7.0') . '; ' . (function_exists('home_url') ? home_url('/') : 'localhost'),
+            $resp = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                '',
+                $ajax_url,
+                [
+                    'method'      => 'POST',
+                    'timeout'     => $is_testing ? 1 : max(1.0, $timeout_seconds),
+                    'blocking'    => !$is_testing,
+                    'redirection' => 0,
+                    // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                    'sslverify'   => apply_filters('https_local_ssl_verify', false),
+                    'headers'     => [
+                        'X-WebCare-Loopback' => '1',
+                        'User-Agent'         => 'WordPress/' . ($GLOBALS['wp_version'] ?? '7.0') . '; ' . (function_exists('home_url') ? home_url('/') : 'localhost'),
+                    ],
+                    'body'        => $body,
                 ],
-                'body'        => $body,
-            ]);
+                true
+            );
 
             // Docker / reverse-proxy fallback: if localhost:<non-80-port> fails with cURL error 7 (connection refused),
             // retry internally against port 80 using SERVER_ADDR (when same-origin) or the parsed host without the mapped port.
@@ -254,18 +260,24 @@ final class ScanBackgroundWorker {
                 $internal_url = $ajax_scheme . '://' . $internal_host . $ajax_path;
                 if (\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($internal_url)) {
                     $host_header = $target_host . ':' . $target_port;
-                    $resp        = wp_safe_remote_post($internal_url, [
-                        'timeout'     => max(1.0, $timeout_seconds),
-                        'blocking'    => true,
-                        'redirection' => 0,
-                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
-                        'sslverify'   => false,
-                        'headers'     => [
-                            'Host'               => $host_header,
-                            'X-WebCare-Loopback' => '1',
+                    $resp        = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                        '',
+                        $internal_url,
+                        [
+                            'method'      => 'POST',
+                            'timeout'     => max(1.0, $timeout_seconds),
+                            'blocking'    => true,
+                            'redirection' => 0,
+                            // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Standard WordPress core filter for local loopback requests
+                            'sslverify'   => false,
+                            'headers'     => [
+                                'Host'               => $host_header,
+                                'X-WebCare-Loopback' => '1',
+                            ],
+                            'body'        => $body,
                         ],
-                        'body'        => $body,
-                    ]);
+                        true
+                    );
                 }
             }
 

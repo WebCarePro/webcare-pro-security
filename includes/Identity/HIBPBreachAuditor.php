@@ -44,18 +44,24 @@ class HIBPBreachAuditor {
 
         if ($body === false) {
             $url = 'https://api.pwnedpasswords.com/range/' . $prefix;
-            if (!\WebCareProScanner\Core\PrivacyGate::is_host_allowed($url, \WebCareProScanner\Core\PrivacyGate::CHANNEL_HIBP_RANGE)) {
+            $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_HIBP_K_ANON,
+                $url,
+                [
+                    'method'      => 'GET',
+                    'timeout'     => 3,
+                    'redirection' => 0,
+                    'sslverify'   => true,
+                    'user-agent'  => 'WEBCARE-Security-Scanner/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.25.0'),
+                    'headers'     => [
+                        'Add-Padding' => 'true', // Mitigates response size side-channel leakage
+                    ],
+                ]
+            );
+
+            if (is_wp_error($response) && $response->get_error_code() === 'webcare_privacy_blocked') {
                 return ['breached' => false, 'is_breached' => false, 'count' => 0, 'pwned_count' => 0, 'skipped_privacy' => true];
             }
-            $response = wp_safe_remote_get($url, [
-                'timeout'     => 3,
-                'redirection' => 0,
-                'sslverify'   => true,
-                'user-agent'  => 'WEBCARE-Security-Scanner/' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.25.0'),
-                'headers'     => [
-                    'Add-Padding' => 'true', // Mitigates response size side-channel leakage
-                ],
-            ]);
 
             if (is_wp_error($response) || wp_remote_retrieve_response_code($response) !== 200) {
                 // If API is unreachable or rate-limited, safely fail open to not break legitimate user logins

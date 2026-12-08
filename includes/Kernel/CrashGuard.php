@@ -23,8 +23,8 @@ final class CrashGuard {
     public const int DEFAULT_SAFE_MODE_SECONDS = 900;
 
     public static function register(): void {
-        if (class_exists(SystemCrashGuard::class) && method_exists(SystemCrashGuard::class, 'init')) {
-            SystemCrashGuard::init();
+        if (class_exists(SystemCrashGuard::class)) {
+            SystemCrashGuard::register_protection();
         }
     }
 
@@ -40,9 +40,11 @@ final class CrashGuard {
      * @return array<string, mixed>
      */
     public static function activateSafeMode(int $durationSeconds = self::DEFAULT_SAFE_MODE_SECONDS): array {
-        $minutes = max(1, min(120, (int) ceil(max(60, $durationSeconds) / 60)));
-        if (class_exists(RescueAssistantManager::class) && method_exists(RescueAssistantManager::class, 'pause_waf')) {
-            $res = RescueAssistantManager::pause_waf($minutes);
+        if (class_exists(RescueAssistantManager::class)) {
+            $res = RescueAssistantManager::pause_strict_firewall_15m();
+            if (is_wp_error($res)) {
+                return ['paused' => false, 'error' => $res->get_error_message()];
+            }
             return is_array($res) ? $res : ['paused' => true];
         }
         return ['paused' => false];
@@ -52,8 +54,8 @@ final class CrashGuard {
      * @return array<string, mixed>
      */
     public static function clearSafeMode(): array {
-        if (class_exists(RescueAssistantManager::class) && method_exists(RescueAssistantManager::class, 'resume_waf')) {
-            $res = RescueAssistantManager::resume_waf();
+        if (class_exists(RescueAssistantManager::class)) {
+            $res = RescueAssistantManager::resume_strict_firewall();
             return is_array($res) ? $res : ['paused' => false];
         }
         return ['paused' => false];

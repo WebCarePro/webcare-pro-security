@@ -29,7 +29,7 @@ if (!defined('ABSPATH')) {
  */
 final readonly class WordPress72SurfaceEvaluator implements WafEvaluatorInterface {
 
-    public const int DEFAULT_RANDOM_LIMIT_PER_MIN = 20;
+    public const int DEFAULT_RANDOM_LIMIT_PER_MIN = 15;
 
     #[\Override]
     public function get_module_id(): string {
@@ -110,7 +110,7 @@ final readonly class WordPress72SurfaceEvaluator implements WafEvaluatorInterfac
         $win = VelocityLimiter::checkWindow('wp72_random', $ctx->ip, $limit, 60);
         if (!$win['allowed']) {
             return WafVerdict::block(
-                'WAF-WP72-RANDOM-FLOOD',
+                'WAF-WP72-RANDOM-CACHE-BUST-FLOOD',
                 __('Rate limit exceeded on WordPress 7.2 random content redirect endpoint.', 'webcare-pro-security'),
                 [
                     'category'    => 'WP 7.2 Surface Defense',

@@ -229,8 +229,8 @@ class SiteCapabilityProfiler {
             } elseif ($is_child) {
                 $classification = 'custom_child_theme';
             } else {
-                // If it starts with standard default themes (twentytwenty...)
-                if (strpos($theme_slug_lower, 'twenty') === 0) {
+                // If it matches official WordPress Core default themes (ipsum, twentytwenty...)
+                if ($theme_slug_lower === 'ipsum' || str_starts_with($theme_slug_lower, 'twenty')) {
                     $classification = 'official_core_theme';
                     $vendor_label   = 'WordPress Core Default';
                 } else {

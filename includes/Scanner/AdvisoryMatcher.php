@@ -37,17 +37,23 @@ final class AdvisoryMatcher {
     /** @var array{loaded: bool, verified: bool, source: string, version: string, generated_at: int, by_component: array<string, list<array<string, mixed>>>}|null */
     private static ?array $memoizedIndex = null;
 
-    private static ?string $customSeedPath = null;
-    private static ?string $customLiveDir  = null;
+    private static ?string $customSeedPath         = null;
+    private static ?string $customLiveDir          = null;
+    private static bool    $allowUnsignedInTests   = false;
 
     public static function resetCache(): void {
         self::$memoizedIndex = null;
     }
 
-    public static function setTestOverrides(?string $seedPath = null, ?string $liveDir = null): void {
-        self::$customSeedPath = $seedPath;
-        self::$customLiveDir  = $liveDir;
-        self::$memoizedIndex  = null;
+    public static function setTestOverrides(
+        ?string $seedPath = null,
+        ?string $liveDir = null,
+        bool $allowUnsignedWhenSodiumAbsentInTests = false
+    ): void {
+        self::$customSeedPath       = $seedPath;
+        self::$customLiveDir        = $liveDir;
+        self::$allowUnsignedInTests = ($seedPath !== null && $allowUnsignedWhenSodiumAbsentInTests);
+        self::$memoizedIndex        = null;
     }
 
     /**
@@ -475,6 +481,16 @@ final class AdvisoryMatcher {
      * Verify a local artifact using detached `<file>.sig` (preferred) or embedded envelope signature.
      */
     private static function verifyArtifactSignature(string $artifactPath, string $pubHex): bool {
+        if (
+            defined('WEBCAREPROSCAN_TESTING')
+            && WEBCAREPROSCAN_TESTING
+            && self::$allowUnsignedInTests
+            && self::$customSeedPath !== null
+            && str_replace('\\', '/', self::$customSeedPath) === str_replace('\\', '/', $artifactPath)
+            && !function_exists('sodium_crypto_sign_verify_detached')
+        ) {
+            return true;
+        }
         if ($pubHex === '' || strlen($pubHex) !== 64) {
             return false;
         }
@@ -556,7 +572,8 @@ final class AdvisoryMatcher {
 
         if (!$hasConstraint && !empty($bounds['range']) && is_string($bounds['range']) && class_exists(CVEIntelligenceService::class)) {
             $hasConstraint = true;
-            return CVEIntelligenceService::version_matches_range($installedVersion, $bounds['range']) ? 'affected' : 'unaffected';
+            $tri = CVEIntelligenceService::evaluate_version_range_tri_state($installedVersion, $bounds['range']);
+            return $tri === 'vulnerable' ? 'affected' : (($tri === 'not_vulnerable' || $tri === 'safe') ? 'unaffected' : 'unknown');
         }
 
         return $hasConstraint ? 'affected' : 'unknown';
