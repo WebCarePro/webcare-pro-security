@@ -1,6 +1,7 @@
 import { Component, createRoot, render } from '@wordpress/element';
 import '../utils/domPatch';
 import { SetupWizard } from '../components/SetupWizard';
+import { ConfirmModalHost } from '../components/ui/ConfirmModal';
 import { apiRequest } from '../utils/api';
 import { AlertCircle, RefreshCw } from 'lucide-react';
 
@@ -112,6 +113,7 @@ function mountWizard() {
   const app = (
     <WizardErrorBoundary>
       <SetupWizard apiRequest={apiRequest} />
+      <ConfirmModalHost />
     </WizardErrorBoundary>
   );
 
