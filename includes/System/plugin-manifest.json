@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-09T21:38:21.068Z",
+  "generated_at": "2026-12-09T22:08:07.219Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -1213,8 +1213,8 @@
       "size": 11237
     },
     "includes/Scanner/SelectiveIntelSync.php": {
-      "sha256": "1698b4398ff8b8f57a3700d7d9f6cf69dcc566eec0b8c759d26bcc2c392c470b",
-      "size": 47324
+      "sha256": "4ce40f24273c0c7adffd96355dbe48f98d1065db3cbaaeb2ea84c728f278af85",
+      "size": 49887
     },
     "includes/Security/AtomicNonceStore.php": {
       "sha256": "bbd025af20b95212ef7c2d5b9706f13b8808a25072bc39e7b7938824632db7d8",

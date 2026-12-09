@@ -21,6 +21,7 @@ $opts           = WcpLabCommon::parseArgs($argv);
 $warehousePath  = (string) ($opts['warehouse'] ?? '/opt/wcp-lab/warehouse/catalog.sqlite');
 $localDirs      = (string) ($opts['local-dirs'] ?? '');
 $commercialZips = (string) ($opts['commercial-zips'] ?? '');
+$commercialDirs = (string) ($opts['commercial-dirs'] ?? '');
 $crawlWpOrg     = !empty($opts['crawl-wporg']);
 $maxPlugins       = max(0, (int) ($opts['max-plugins'] ?? 40000));
 $maxThemes        = max(0, (int) ($opts['max-themes'] ?? 10000));
@@ -102,6 +103,13 @@ if ($commercialZips !== '' && is_dir($commercialZips)) {
                 'path'   => $zipPath,
             ];
         }
+    }
+}
+
+// 2B. Discover extracted commercial plugin/theme directories & nested zips (--commercial-dirs=/opt/wcp-lab/corpus-premium-gpl/extracted)
+if ($commercialDirs !== '' && is_dir($commercialDirs)) {
+    foreach (discoverCommercialExtractedJobs($commercialDirs) as $cJob) {
+        $jobs[] = $cJob;
     }
 }
 
@@ -836,6 +844,87 @@ function normalizeHeaderVersion(string $raw): string {
     $v = (string) preg_replace('/\s.*$/', '', $v);
     $v = ltrim($v, 'vV');
     return $v !== '' ? $v : '1.0.0';
+}
+
+/**
+ * Recursively discover genuine commercial plugin/theme directories and nested release ZIPs inside
+ * `/opt/wcp-lab/corpus-premium-gpl/extracted` (handling `somepluginspro`, `unzip-*`, and `*-wp-package`).
+ *
+ * @return list<array<string, mixed>>
+ */
+function discoverCommercialExtractedJobs(string $rootDir, int $depth = 0): array {
+    $jobs = [];
+    if ($depth > 3 || !is_dir($rootDir)) {
+        return $jobs;
+    }
+
+    $entries = scandir($rootDir);
+    if (!is_array($entries)) {
+        return $jobs;
+    }
+
+    foreach ($entries as $entry) {
+        if ($entry === '.' || $entry === '..' || $entry === '__MACOSX' || str_starts_with($entry, '.')) {
+            continue;
+        }
+        $full = rtrim($rootDir, '/') . '/' . $entry;
+        if (is_file($full) && str_ends_with(strtolower($entry), '.zip') && !str_starts_with(strtolower($entry), 'documentation')) {
+            $jobs[] = [
+                'mode'   => 'zip',
+                'type'   => 'auto',
+                'slug'   => '',
+                'source' => 'commercial',
+                'path'   => $full,
+            ];
+            continue;
+        }
+        if (!is_dir($full)) {
+            continue;
+        }
+
+        // Check if $full itself is a theme root (style.css with Theme Name:)
+        $style = $full . '/style.css';
+        if (is_file($style)) {
+            $head = (string) @file_get_contents($style, false, null, 0, 8192);
+            if (preg_match('/^\s*\*?\s*Theme\s+Name\s*:/mi', $head) === 1) {
+                $jobs[] = [
+                    'mode'   => 'dir',
+                    'type'   => 'theme',
+                    'slug'   => strtolower($entry),
+                    'source' => 'commercial',
+                    'path'   => $full,
+                ];
+                continue;
+            }
+        }
+
+        // Check if $full itself is a plugin root (*.php with Plugin Name:)
+        $isPlugin = false;
+        foreach (glob($full . '/*.php') ?: [] as $php) {
+            $head = (string) @file_get_contents($php, false, null, 0, 8192);
+            if (preg_match('/^\s*\*?\s*Plugin\s+Name\s*:/mi', $head) === 1) {
+                $jobs[] = [
+                    'mode'   => 'dir',
+                    'type'   => 'plugin',
+                    'slug'   => strtolower($entry),
+                    'source' => 'commercial',
+                    'path'   => $full,
+                ];
+                $isPlugin = true;
+                break;
+            }
+        }
+        if ($isPlugin) {
+            continue;
+        }
+
+        // Otherwise descend into wrapper directory (e.g., unzip-first-*, *-wp-package, bundled-plugins)
+        foreach (discoverCommercialExtractedJobs($full, $depth + 1) as $subJob) {
+            $jobs[] = $subJob;
+        }
+    }
+
+    return $jobs;
 }
 
 /**

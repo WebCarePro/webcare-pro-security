@@ -785,19 +785,39 @@ final class SelectiveIntelSync {
     /**
      * Collect installed plugins and themes (excluding WebCare Pro itself).
      *
+     * @param array<string, array<string, mixed>>|null $pluginsOverride
+     * @param array<string, mixed>|null                $themesOverride
      * @return list<array{type: string, dir_slug: string, version: string, is_single_file: bool, candidate_slugs: list<string>}>
      */
-    public static function collectInstalledInventory(): array {
+    public static function collectInstalledInventory(
+        ?array $pluginsOverride = null,
+        ?array $themesOverride = null,
+        ?object $updatePluginsOverride = null
+    ): array {
         $items = [];
 
-        if (!function_exists('get_plugins') && defined('ABSPATH') && is_file(ABSPATH . 'wp-admin/includes/plugin.php')) {
+        if ($pluginsOverride === null && !function_exists('get_plugins') && defined('ABSPATH') && is_file(ABSPATH . 'wp-admin/includes/plugin.php')) {
             require_once ABSPATH . 'wp-admin/includes/plugin.php';
         }
 
-        $updatePlugins = function_exists('get_site_transient') ? get_site_transient('update_plugins') : null;
+        $updatePlugins = $updatePluginsOverride ?? (function_exists('get_site_transient') ? get_site_transient('update_plugins') : null);
 
-        if (function_exists('get_plugins')) {
-            foreach (get_plugins() as $pluginFile => $data) {
+        $allPlugins = $pluginsOverride ?? (function_exists('get_plugins') ? get_plugins() : null);
+        if (is_array($allPlugins)) {
+            $installedDirSlugs = [];
+            foreach ($allPlugins as $pluginFile => $data) {
+                if (!is_string($pluginFile) || !is_array($data)) {
+                    continue;
+                }
+                $dName    = dirname($pluginFile);
+                $isSingle = ($dName === '.' || $dName === '');
+                $dSlug    = strtolower($isSingle ? (string) pathinfo($pluginFile, PATHINFO_FILENAME) : $dName);
+                if ($dSlug !== '') {
+                    $installedDirSlugs[$dSlug] = true;
+                }
+            }
+
+            foreach ($allPlugins as $pluginFile => $data) {
                 if (!is_string($pluginFile) || !is_array($data)) {
                     continue;
                 }
@@ -816,12 +836,13 @@ final class SelectiveIntelSync {
                 if (is_object($updatePlugins)) {
                     $uSlug = $updatePlugins->no_update[$pluginFile]->slug
                         ?? ($updatePlugins->response[$pluginFile]->slug ?? '');
-                    if (is_string($uSlug) && trim($uSlug) !== '') {
-                        $candidates[] = strtolower(trim($uSlug));
+                    $uSlug = is_string($uSlug) ? strtolower(trim($uSlug)) : '';
+                    if ($uSlug !== '' && $uSlug !== $dirSlug && self::isSafeCandidateAlias($dirSlug, $uSlug, $installedDirSlugs, false)) {
+                        $candidates[] = $uSlug;
                     }
                 }
                 $td = strtolower(trim((string) ($data['TextDomain'] ?? '')));
-                if ($td !== '' && !in_array($td, $candidates, true)) {
+                if ($td !== '' && $td !== $dirSlug && self::isSafeCandidateAlias($dirSlug, $td, $installedDirSlugs, true)) {
                     $candidates[] = $td;
                 }
 
@@ -835,8 +856,9 @@ final class SelectiveIntelSync {
             }
         }
 
-        if (function_exists('wp_get_themes')) {
-            foreach (wp_get_themes() as $themeSlug => $themeObj) {
+        $allThemes = $themesOverride ?? (function_exists('wp_get_themes') ? wp_get_themes() : null);
+        if (is_array($allThemes)) {
+            foreach ($allThemes as $themeSlug => $themeObj) {
                 if (!is_string($themeSlug) || !is_object($themeObj) || !method_exists($themeObj, 'get')) {
                     continue;
                 }
@@ -856,6 +878,37 @@ final class SelectiveIntelSync {
         }
 
         return $items;
+    }
+
+    /**
+     * Prevent commercial/Pro plugins (which commonly reuse a free plugin's TextDomain) from
+     * falling back to the free package manifest and falsely flagging Pro files as rogue/modified.
+     *
+     * @param array<string, bool> $installedDirSlugs
+     */
+    private static function isSafeCandidateAlias(
+        string $dirSlug,
+        string $candidate,
+        array $installedDirSlugs,
+        bool $isTextDomainFallback
+    ): bool {
+        if ($candidate === '' || $candidate === $dirSlug || isset($installedDirSlugs[$candidate])) {
+            return false;
+        }
+        if (str_starts_with($dirSlug, $candidate . '-') && preg_match('/-(?:pro|premium|security|plus|addon|addons|extension|extensions|agency|business|enterprise|vip)\b/', $dirSlug) === 1) {
+            return false;
+        }
+        if (preg_match('/-(?:pro|premium|security|plus|agency|enterprise)$/', $dirSlug) === 1
+            && !str_ends_with($candidate, '-pro')
+            && !str_ends_with($candidate, '-premium')
+            && !str_ends_with($candidate, '-security')
+        ) {
+            return false;
+        }
+        if ($isTextDomainFallback) {
+            return preg_match('/^' . preg_quote($candidate, '/') . '-(?:\d|v\d|main|master|trunk)/', $dirSlug) === 1;
+        }
+        return true;
     }
 
     /**
