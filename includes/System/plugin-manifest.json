@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-08T23:16:03.968Z",
+  "generated_at": "2026-12-09T21:38:21.068Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -1449,11 +1449,11 @@
       "size": 129
     },
     "intelligence/clean-ecosystem.dat": {
-      "sha256": "f6bf22f955f53c9b070224a12e685a26d876acd24b25df7b9e8e8afea900d205",
+      "sha256": "b9b40a104402a9a9f4ea4bb57581fc292a6d2408f44e9eb6dbc2a3017cd0de77",
       "size": 240016
     },
     "intelligence/clean-ecosystem.dat.sig": {
-      "sha256": "c7841cdafebb8c7e57d92b16a08d55beae5c8ace4f0fc8fe39c2916c8f1c19fb",
+      "sha256": "a224a821c6d63c816c308bd3c8010881a5f46318002715dc0ad81e15a556210d",
       "size": 129
     },
     "intelligence/cloudflare-ips.php": {
@@ -1465,11 +1465,11 @@
       "size": 28
     },
     "intelligence/quorum-model.php": {
-      "sha256": "10fa72a145d46af498965d052358f9fc22426462403ef13cbaf6c49c52ece32e",
+      "sha256": "681bb031563894de0680ffa592f35a9efe49756fcb4feeeae62cea1571d87f2a",
       "size": 12499
     },
     "intelligence/quorum-model.php.sig": {
-      "sha256": "36a6ee3734cc83b7cabe4ceed2d0312d27d8bf71b4edae46524860fc7be5cc8c",
+      "sha256": "c07242e857129994f50b8dd211805c0e8ddf40ecf4d75f85fac333bb666a7b69",
       "size": 129
     },
     "intelligence/quorum-weights.php": {
@@ -1481,11 +1481,11 @@
       "size": 129
     },
     "intelligence/vendor-skeletons.dat": {
-      "sha256": "705c7e60a26997227849bd5f1b4c7473579edb1b42d84f5297a7eb1c416c095d",
-      "size": 27456
+      "sha256": "0ee0a296d4a8bf33a417fcd79fb96701416fb2e9ec07a31507e15236c98ba053",
+      "size": 126072
     },
     "intelligence/vendor-skeletons.dat.sig": {
-      "sha256": "18ded2783210098dc1f2594fccc5708be6950db3cabaf6fb29bc39e1fc2e537e",
+      "sha256": "8a02b508a3d59dcbc775f76c92190f78537b579401dcc7c9a371e9eea146448f",
       "size": 129
     },
     "languages/index.php": {

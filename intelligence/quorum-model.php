@@ -10,7 +10,7 @@ return [
     'format'             => 'wcp_gbdt_v1',
     'version'            => '0.0.1',
     'backend'            => 'pure-monotonic-cart-gbdt',
-    'generated_at_utc'   => '2026-12-08T19:54:46Z',
+    'generated_at_utc'   => '2026-12-09T21:32:37Z',
     'base_score'         => -2.810256,
     'critical_threshold' => 0.75,
     'high_threshold'     => 0.58,
