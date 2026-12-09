@@ -105,6 +105,23 @@ class FileScanner {
             return $findings;
         }
 
+        // Self-Exclusion: Never scan WebCare Pro's own private Vault, ring buffers, or Micro-WAF storage
+        if (class_exists('\\WebCareProScanner\\Vault\\VaultLocator')) {
+            $vault_root = str_replace('\\', '/', untrailingslashit(\WebCareProScanner\Vault\VaultLocator::resolveRoot()));
+            if ($vault_root !== '' && ($norm_path === $vault_root || str_starts_with($norm_path, $vault_root . '/'))) {
+                $this->last_scan_coverage['status'] = 'skipped_by_policy';
+                $this->last_scan_coverage['reason'] = 'self_excluded_vault';
+                return $findings;
+            }
+        }
+        if (
+            preg_match('#/(?:\.?webcare-vault-[a-z0-9-]+|webcare-waf)(?:/|$)#i', $norm_path) === 1
+        ) {
+            $this->last_scan_coverage['status'] = 'skipped_by_policy';
+            $this->last_scan_coverage['reason'] = 'self_excluded_vault';
+            return $findings;
+        }
+
         // Respect user-defined excluded paths / patterns
         if (class_exists('\\WebCareProScanner\\System\\SettingsManager') && \WebCareProScanner\System\SettingsManager::is_path_excluded($norm_path)) {
             $this->last_scan_coverage['status'] = 'skipped_by_policy';

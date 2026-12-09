@@ -122,6 +122,7 @@ class SerializedDataScanner {
                 str_starts_with($clean_class, 'PMXI_') ||
                 str_starts_with($clean_class, 'WpOrg\\Requests\\') ||
                 str_starts_with($clean_class, 'Gravity_Forms\\') ||
+                str_starts_with($clean_class, 'Frm') ||
                 str_starts_with($clean_class, 'WooCommerce\\') ||
                 str_starts_with($clean_class, 'Elementor\\') ||
                 str_starts_with($clean_class, 'WpProQuiz_Model_')

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-09T22:08:07.219Z",
+  "generated_at": "2026-12-09T22:13:35.429Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -485,16 +485,16 @@
       "size": 26621
     },
     "includes/Database/OptionScanner.php": {
-      "sha256": "427f6034647c1a39d15cad9d0a5f737b3da11bd875467bde83ac25736775afae",
-      "size": 16582
+      "sha256": "99ecf72b444ad840f001442ea82215ce189b3d353d2d11662020b5e5afcf8d8e",
+      "size": 16669
     },
     "includes/Database/RogueAdminAnomalyDetector.php": {
       "sha256": "14362f8092c47c67c286316c391898d1f9c10300e5d8b1290bec1af13798decc",
       "size": 18464
     },
     "includes/Database/SerializedDataScanner.php": {
-      "sha256": "4673120c2743c0949a6c627c4ac9e59610557907ad6c01750185f26a9d4a07de",
-      "size": 10851
+      "sha256": "503852a21fca37146ed830e5942fdff44243a330810699217805fff8bb64eaea",
+      "size": 10907
     },
     "includes/Database/SnippetCodeAuditor.php": {
       "sha256": "f7ccfaffa2db99d092677dd7505ca500ca8fbcf95deabfdb37aa7a623493c109",
@@ -529,8 +529,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "b3ad14b84596d3f7582bed263d11b06904297c7018c6e2ff33de2ef539fc6c05",
-      "size": 40052
+      "sha256": "0b2d9cfec834306b5db423c92f4fba5d74890b0710bf49db0d827ca441186dad",
+      "size": 40992
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "10eec591e0d9f16019927d5befd6905d364014726d2914b0a0c616aeb24aab01",

@@ -169,8 +169,8 @@ class OptionScanner {
             foreach ($cron_data as $timestamp => $hooks) {
                 if (!is_array($hooks)) continue;
                 foreach ($hooks as $hook => $details) {
-                    // Check for eval or base64 patterns in hook name
-                    if (preg_match('/(eval|base64|assert|passthru|shell_exec|system)/i', $hook)) {
+                    // Check for eval or base64 patterns at token boundaries in hook name (never substrings like 'revalidate')
+                    if (preg_match('/(?:^|[^a-z0-9])(eval|base64|assert|passthru|shell_exec|system)(?:$|[^a-z0-9])/i', $hook)) {
                         $findings[] = new Finding([
                             'engine'      => 'database-options',
                             'type'        => 'suspicious_cron_hook',
