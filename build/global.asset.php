@@ -7,6 +7,6 @@ return array(
 	'dependencies' => array(
 		
 	),
-	'version' => '89421d873c2aaf2cbb7f',
+	'version' => '4a513119258d9a92f0c2',
 	'handle' => 'scripts-global'
 );

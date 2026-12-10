@@ -19740,6 +19740,11 @@ button[style*="background: linear-gradient"] {
   color: #34d399;
   border-color: rgba(16, 185, 129, 0.4);
 }
+.webcare-firewall-rule-save-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
 
 /* Role Enforce Chips */
 .webcare-firewall-role-chip {

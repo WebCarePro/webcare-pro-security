@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-10T17:42:53.134Z",
+  "generated_at": "2026-12-10T19:52:45.789Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -73,16 +73,16 @@
       "size": 2165
     },
     "build/global-rtl.css": {
-      "sha256": "64f708d2211881295448dd29f2091784da07902cbb49007b024d62903e6e89f7",
-      "size": 779416
+      "sha256": "5025e398c36c30f373075f8e8c0dd11b2fb8a7d8d17c09190e609f90e256b64d",
+      "size": 779508
     },
     "build/global.asset.php": {
-      "sha256": "725e40b566725cafd66b7e34d189d043a3d8a668dc66f683803863a16950d8bd",
+      "sha256": "393d13261eb3602df0ceeb5f12fb15d27408c28f78c33ff5a29ee50c2068fc94",
       "size": 166
     },
     "build/global.css": {
-      "sha256": "303eb9a4f5cbe763e32f8491ea0154a51fa382beae14c03d7bb318715d1097e8",
-      "size": 779167
+      "sha256": "f96d4efe754934ab222984fb387883630df5413f5f441aa19c928b8ea502258d",
+      "size": 779259
     },
     "build/global.js": {
       "sha256": "01e80e36b86a8a17118afef2b210901f828af04d4b156330b9e2650d58a8ab6f",
@@ -157,7 +157,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "eac127a81c455fbcc0848707762dab7ea2f33abaf25c84d839219a4790021cca",
+      "sha256": "a12397afe35b5f77bd038a910a77d86f8cfb43441b3fb532afff78048f0c2c36",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -165,8 +165,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "0ae462527d6d329edd9f39989bac1f6fe0e76730dcf796488a81760ff7a706ee",
-      "size": 3226354
+      "sha256": "71b4388aa9e659822ffe4c773d04c5fcad8e46d39aab359c9f1a73291f993bfb",
+      "size": 3227307
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -257,8 +257,8 @@
       "size": 108539
     },
     "includes/Api/Controllers/RemediationController.php": {
-      "sha256": "26102e545ed929c74be59bfb61e85e9aa4fa7289d2cf2261e6f3c58019ae949c",
-      "size": 44687
+      "sha256": "7c5d31a1fe9a55ca97c23a507db3d292c5eebca603417b3a2ef5b97f18034816",
+      "size": 45377
     },
     "includes/Api/Controllers/ScanController.php": {
       "sha256": "66b8c6d3a37feac24bb457d630a94d8b33fe051daf5d22ace61a9a1a649c6a0e",
@@ -1109,8 +1109,8 @@
       "size": 1589
     },
     "includes/Remediation/SurgicalDisinfector.php": {
-      "sha256": "e2b8d52e62f1ea814b78cd14c99dced5ddc5d34ec1602ba047aa500cd5b33f85",
-      "size": 20061
+      "sha256": "6c719e6eba41d2b3b10b33dc64bda914f47f43c95a95e7261810e36d64013669",
+      "size": 26149
     },
     "includes/Remediation/TransactionalRemediation.php": {
       "sha256": "ebbf2799b58f5e2a24d81b213ff50a4a121f882bf38345c740ad0b855e4b7c4a",

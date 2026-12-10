@@ -982,14 +982,25 @@ final class RemediationController extends AbstractApiController {
         $params    = $request->get_json_params() ?: [];
         $file_path = sanitize_text_field((string) ($params['file_path'] ?? ''));
         $confirmed = !empty($params['confirmed']);
+        $issue_id  = !empty($params['issue_id']) ? (int) $params['issue_id'] : null;
         $resolved  = self::resolve_contained_abspath_file($file_path);
         if ($resolved === null) {
             return new \WP_Error('invalid_path', __('File path must exist inside the WordPress installation root.', 'webcare-pro-security'), ['status' => 400]);
         }
 
-        return rest_ensure_response(
-            \WebCareProScanner\Remediation\SurgicalDisinfector::disinfect($resolved, $confirmed, true)
-        );
+        $res = \WebCareProScanner\Remediation\SurgicalDisinfector::disinfect($resolved, $confirmed, true);
+        if (!empty($res['success']) && class_exists(\WebCareProScanner\Vault\SqliteVault::class)) {
+            if ($issue_id) {
+                \WebCareProScanner\Vault\SqliteVault::updateFinding($issue_id, ['status' => 'repaired']);
+            }
+            $normalized = function_exists('wp_normalize_path') ? wp_normalize_path($resolved) : str_replace('\\', '/', $resolved);
+            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(
+                ['file_paths' => [$resolved, $normalized], 'status_not' => 'repaired'],
+                ['status' => 'repaired']
+            );
+        }
+
+        return rest_ensure_response($res);
     }
 
     private static function resolve_contained_abspath_file(string $file_path): ?string {

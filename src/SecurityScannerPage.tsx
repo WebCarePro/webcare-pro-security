@@ -348,7 +348,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         ...prev,
         loading: false,
         preview: res,
-        error: res?.success === false ? (res?.message || 'Surgical preview could not isolate an injection.') : null,
+        error: res?.success === false ? (res?.message || res?.error || 'Surgical preview could not isolate an injection.') : null,
       }));
     } catch (err: any) {
       setSurgicalModal((prev) => ({
@@ -367,7 +367,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       const res = await apiRequest({
         path: '/webcare-pro-security/v1/remediation/surgical-apply',
         method: 'POST',
-        data: { file_path: issue.file_path, confirmed: true },
+        data: { file_path: issue.file_path, issue_id: issue.id || null, confirmed: true },
       });
       if (res?.success) {
         showGlobalToast('success', res?.message || 'Surgical disinfection applied with vault snapshot & Pulse verification.');
@@ -377,7 +377,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
         setSurgicalModal((prev) => ({
           ...prev,
           applying: false,
-          error: res?.message || 'Surgical disinfection failed and was safely rolled back.',
+          error: res?.message || res?.error || 'Surgical disinfection failed and was safely rolled back.',
         }));
       }
     } catch (err: any) {
@@ -2801,8 +2801,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </button>
                           )}
 
-                          {/* 3.5 Preview-First Surgical Clean (for PHP malware/taint findings) */}
-                          {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && !isUnknownFile && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                          {/* 3.5 Preview-First Surgical Clean (for PHP malware/taint/modified findings; exclude pure config/permissions warnings) */}
+                          {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && issue.engine !== 'wordpress-config' && issue.type !== 'unsafe_permissions' && !String(issue.type || '').startsWith('wp_debug') && !String(issue.type || '').includes('missing_') && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
                             <button
                               type="button"
                               className="webcare-btn-micro"
@@ -3684,7 +3684,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 3.6 Preview-First Surgical Clean */}
-                                {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && !isUnknownFile && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                                {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && issue.engine !== 'wordpress-config' && issue.type !== 'unsafe_permissions' && !String(issue.type || '').startsWith('wp_debug') && !String(issue.type || '').includes('missing_') && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
                                   <button
                                     type="button"
                                     className="webcare-btn-micro"
@@ -4441,16 +4441,23 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               {surgicalModal.preview && (
                 <div className="webcare-firewall-section-group" style={{ padding: '14px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
                   <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                    <span className={`webcare-badge-pill ${surgicalModal.preview.syntax_valid ? 'webcare-badge-success' : 'webcare-badge-danger'}`}>
-                      PHP Syntax: {surgicalModal.preview.syntax_valid ? 'Valid (TOKEN_PARSE)' : 'Invalid'}
-                    </span>
+                    {typeof surgicalModal.preview.syntax_valid === 'boolean' && (
+                      <span className={`webcare-badge-pill ${surgicalModal.preview.syntax_valid ? 'webcare-badge-success' : 'webcare-badge-danger'}`}>
+                        PHP Syntax: {surgicalModal.preview.syntax_valid ? 'Valid (TOKEN_PARSE)' : 'Invalid'}
+                      </span>
+                    )}
                     <span className="webcare-badge-pill webcare-badge-info">
-                      Injections Matched: {surgicalModal.preview.stripped_count ?? (surgicalModal.preview.removed_regions?.length ?? 0)}
+                      Injections Matched: {surgicalModal.preview.stripped_count ?? surgicalModal.preview.removed_blocks?.length ?? surgicalModal.preview.removed_regions?.length ?? 0}
                     </span>
+                    {typeof surgicalModal.preview.bytes_removed === 'number' && surgicalModal.preview.bytes_removed > 0 && (
+                      <span className="webcare-badge-pill webcare-badge-info">
+                        Bytes Stripped: {surgicalModal.preview.bytes_removed}
+                      </span>
+                    )}
                   </div>
-                  {surgicalModal.preview.diff_preview && (
+                  {(surgicalModal.preview.diff_preview || surgicalModal.preview.cleaned_preview) && (
                     <pre style={{ margin: 0, padding: '12px', borderRadius: '6px', overflowX: 'auto', fontSize: '11.5px', maxHeight: '260px', background: 'var(--webcare-bg-deep)', color: 'var(--webcare-text-main)' }}>
-                      {String(surgicalModal.preview.diff_preview)}
+                      {String(surgicalModal.preview.diff_preview || surgicalModal.preview.cleaned_preview)}
                     </pre>
                   )}
                   <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
@@ -4472,7 +4479,14 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               <button
                 type="button"
                 className="webcare-firewall-rule-save-btn"
-                disabled={surgicalModal.loading || surgicalModal.applying || !surgicalModal.preview?.success || !surgicalModal.preview?.syntax_valid}
+                disabled={surgicalModal.loading || surgicalModal.applying || !surgicalModal.preview?.success || !surgicalModal.preview?.cleanable || !surgicalModal.preview?.syntax_valid}
+                title={
+                  surgicalModal.loading
+                    ? 'Analyzing file...'
+                    : (!surgicalModal.preview?.success || !surgicalModal.preview?.cleanable)
+                    ? 'Cannot apply: no safe injectable block could be isolated (use Code Diff, Quarantine, or Restore Official Copy)'
+                    : 'Apply verified surgical disinfection with automatic rollback protection'
+                }
                 onClick={handleConfirmSurgicalApply}
               >
                 {surgicalModal.applying ? 'Applying & Checking Pulse...' : 'Confirm & Apply Surgical Clean'}
