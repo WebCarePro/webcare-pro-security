@@ -84,7 +84,9 @@ class WeeklyDigestEngine {
         $has_woo         = !empty($telemetry['has_woocommerce']);
         $dashboard_url   = esc_url(admin_url('admin.php?page=webcare-pro-security'));
 
+        $ob_level = ob_get_level();
         ob_start();
+        try {
         ?>
         <!DOCTYPE html>
         <html>
@@ -167,6 +169,11 @@ class WeeklyDigestEngine {
         </body>
         </html>
         <?php
-        return ob_get_clean();
+            return (string) ob_get_clean();
+        } finally {
+            while (ob_get_level() > $ob_level) {
+                ob_end_clean();
+            }
+        }
     }
 }

@@ -46,7 +46,7 @@ class ActivityRateLimiter {
      * @return string
      */
     public static function get_bucket_path(): string {
-        return ActivityStorage::get_log_dir() . '/.rate-buckets.json.php';
+        return ActivityStorage::get_log_dir() . '/.rate-buckets.json';
     }
 
     /**
@@ -168,7 +168,7 @@ class ActivityRateLimiter {
     private static function write_bucket_file($fp, array $buckets): void {
         ftruncate($fp, 0);
         rewind($fp);
-        $json = ActivityStorage::PHP_HEADER_STUB . json_encode($buckets, JSON_UNESCAPED_SLASHES);
+        $json = (string) wp_json_encode($buckets, JSON_UNESCAPED_SLASHES);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
         fwrite($fp, $json);
         fflush($fp);

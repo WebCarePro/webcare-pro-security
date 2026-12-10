@@ -375,6 +375,9 @@ class PathValidator {
         if (defined('WP_PLUGIN_DIR')) {
             $roots[] = WP_PLUGIN_DIR;
         }
+        if (defined('WPMU_PLUGIN_DIR')) {
+            $roots[] = WPMU_PLUGIN_DIR;
+        }
         if (function_exists('get_theme_root')) {
             $roots[] = get_theme_root();
         }

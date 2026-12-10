@@ -53,7 +53,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
 
     public function boot(): void {
         add_filter('rest_post_dispatch', [__CLASS__, 'filter_rest_response'], 999, 3);
-        add_action('template_redirect', [__CLASS__, 'start_guest_output_buffer'], -999);
+        add_filter('wp_template_enhancement_output_buffer', [__CLASS__, 'filter_template_output_buffer'], 999);
     }
 
     public function get_settings_defaults(): array {
@@ -442,11 +442,11 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
     }
 
     /**
-     * Start output buffer on guest public requests.
+     * Determine whether the current public frontend request is eligible for outbound DLP inspection.
      */
-    public static function start_guest_output_buffer(): void {
+    private static function should_inspect_public_response(bool $check_headers_sent = true): bool {
         if (self::is_dlp_disabled()) {
-            return;
+            return false;
         }
 
         if (
@@ -456,31 +456,54 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             || (function_exists('is_admin') && is_admin())
             || (function_exists('is_user_logged_in') && is_user_logged_in())
         ) {
-            return;
+            return false;
         }
 
-        // Exempt WordPress / Elementor heartbeat AJAX calls from HTML output buffering
+        // Exempt WordPress / Elementor heartbeat AJAX calls from HTML output inspection
         if (
             (class_exists(\WebCareProScanner\Kernel\RouteClassifier::class) && \WebCareProScanner\Kernel\RouteClassifier::isHeartbeatRequest())
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Route-level heartbeat exemption before output buffering
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Route-level heartbeat exemption before output inspection
             || (isset($_REQUEST['action']) && is_string($_REQUEST['action']) && strtolower(trim(sanitize_key(wp_unslash($_REQUEST['action'])))) === 'heartbeat')
         ) {
-            return;
+            return false;
         }
 
-        // Never buffer file download endpoints (WooCommerce, EDD, attachments)
+        // Never buffer or alter file download endpoints (WooCommerce, EDD, attachments)
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         if (!empty($_GET['download_file']) || !empty($_GET['eddfile']) || !empty($_GET['wc-api'])) {
+            return false;
+        }
+
+        if (($check_headers_sent && headers_sent()) || self::has_excluded_response_headers()) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Legacy entrypoint kept side-effect free (registers standardized template buffer filter without opening an output buffer).
+     */
+    public static function start_guest_output_buffer(): void {
+        if (!self::should_inspect_public_response(true)) {
             return;
         }
 
-        // Skip buffering if headers were already sent or queued headers declare a binary/compressed/download stream
-        if (headers_sent() || self::has_excluded_response_headers()) {
-            return;
+        if (function_exists('add_filter') && !has_filter('wp_template_enhancement_output_buffer', [__CLASS__, 'filter_template_output_buffer'])) {
+            add_filter('wp_template_enhancement_output_buffer', [__CLASS__, 'filter_template_output_buffer'], 999);
+        }
+    }
+
+    /**
+     * Inspect public template output via WordPress core's standardized template enhancement buffer filter.
+     */
+    public static function filter_template_output_buffer(string $buffer): string {
+        if ($buffer === '' || !self::should_inspect_public_response(false)) {
+            return $buffer;
         }
 
         self::reset_stream_state();
-        ob_start([__CLASS__, 'filter_guest_output_buffer'], self::STREAM_CHUNK_BYTES);
+        return self::filter_guest_output_buffer($buffer, PHP_OUTPUT_HANDLER_START | PHP_OUTPUT_HANDLER_FINAL);
     }
 
     /**

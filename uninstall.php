@@ -246,13 +246,13 @@ if ($webcareproscan_delete_data) {
 
         // 4. Purge Ghost Admin canary user and any canary tripwire accounts
         if (function_exists('get_user_by')) {
-            $webcare_canary_user = get_user_by('login', 'webcare_canary_admin');
-            if ($webcare_canary_user instanceof \WP_User) {
+            $webcareproscan_canary_user = get_user_by('login', 'webcare_canary_admin');
+            if ($webcareproscan_canary_user instanceof \WP_User) {
                 if (!function_exists('wp_delete_user')) {
                     require_once ABSPATH . 'wp-admin/includes/user.php';
                 }
                 if (function_exists('wp_delete_user')) {
-                    wp_delete_user($webcare_canary_user->ID);
+                    wp_delete_user($webcareproscan_canary_user->ID);
                 }
             }
         }

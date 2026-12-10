@@ -214,13 +214,18 @@ final class SystemDoctor {
             ? \WebCareProScanner\Firewall\WafFileLogger::ensure_directory_secured()
             : (file_exists($log_storage_dir . '/.htaccess') && file_exists($log_storage_dir . '/index.php'));
 
-        // Symlink-aware and normalized filesystem directory boundary check
+        // Symlink-aware and normalized filesystem directory boundary check (supports relocated web roots)
+        $doc_root_raw      = isset($_SERVER['DOCUMENT_ROOT']) ? sanitize_text_field(wp_unslash((string) $_SERVER['DOCUMENT_ROOT'])) : '';
+        $web_root_base     = ($doc_root_raw !== '' && is_dir($doc_root_raw)) ? $doc_root_raw : ABSPATH;
         $real_storage      = @realpath($log_storage_dir) ?: $log_storage_dir;
         $real_abspath      = @realpath(ABSPATH) ?: ABSPATH;
+        $real_web_root     = @realpath($web_root_base) ?: $web_root_base;
         $real_storage_norm = rtrim(wp_normalize_path($real_storage), '/');
         $real_abspath_norm = rtrim(wp_normalize_path($real_abspath), '/');
+        $real_webroot_norm = rtrim(wp_normalize_path($real_web_root), '/');
 
-        $is_outside_webroot = !str_starts_with($real_storage_norm . '/', $real_abspath_norm . '/');
+        $is_outside_webroot = !str_starts_with($real_storage_norm . '/', $real_abspath_norm . '/')
+            && !str_starts_with($real_storage_norm . '/', $real_webroot_norm . '/');
 
         $waf_prot_status   = 'fail';
         $waf_prot_message  = '';
@@ -449,9 +454,6 @@ final class SystemDoctor {
         ];
 
         // 7. Conflicting Security / Dual-WAF Plugins
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
         $active_plugins = (array) get_option('active_plugins', []);
         $detected_conflicts = [];
         foreach (self::KNOWN_SECURITY_CONFLICTS as $slug => $name) {
@@ -660,7 +662,8 @@ final class SystemDoctor {
         $mw_exp_label    = '';
         $mw_exp_snippet  = '';
 
-        $legacy_docroot_waf_path = wp_normalize_path($waf_parent_dir . '/micro-waf-compiled.php');
+        $docroot_waf_dir = wp_normalize_path((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf');
+        $legacy_docroot_waf_path = $docroot_waf_dir . '/micro-waf-compiled.php';
         $has_legacy_docroot_waf  = $waf_outside_docroot
             && wp_normalize_path($compiled_waf_path) !== $legacy_docroot_waf_path
             && file_exists($legacy_docroot_waf_path)

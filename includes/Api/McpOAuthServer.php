@@ -1510,6 +1510,25 @@ final class McpOAuthServer {
         return $base_url . $sep . http_build_query($filtered, '', '&', PHP_QUERY_RFC3986);
     }
 
+    private static function render_enqueued_oauth_styles(string $handle, string $css): string {
+        if (!function_exists('wp_register_style') || !function_exists('wp_add_inline_style') || !function_exists('wp_print_styles')) {
+            return '';
+        }
+        $ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+        wp_register_style($handle, false, [], $ver);
+        wp_add_inline_style($handle, $css);
+        $ob_level = ob_get_level();
+        ob_start();
+        try {
+            wp_print_styles($handle);
+            return (string) ob_get_clean();
+        } finally {
+            while (ob_get_level() > $ob_level) {
+                ob_end_clean();
+            }
+        }
+    }
+
     /**
      * Render clean, escaped, frame-protected OAuth 2.1 consent UI.
      *
@@ -1527,15 +1546,18 @@ final class McpOAuthServer {
         /* translators: 1: AI client name, 2: site name */
         $subtitle = sprintf(esc_html__('%1$s is requesting OAuth 2.1 access to WebCare Pro Security MCP on %2$s.', 'webcare-pro-security'), esc_html($ctx['client_name']), esc_html($site_name));
 
-        return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-            . '<title>' . esc_html__('Authorize WebCare Pro MCP Access', 'webcare-pro-security') . '</title>'
-            . '<style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}'
+        $css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}'
             . '.card{background:#0f172a;border:1px solid rgba(255,255,255,.12);border-radius:14px;max-width:460px;width:100%;padding:28px;box-shadow:0 20px 50px rgba(0,0,0,.45)}'
             . 'h1{font-size:19px;margin:0 0 8px;color:#fff}p{font-size:13.5px;color:#cbd5e1;line-height:1.5;margin:0 0 18px}'
             . '.box{background:#1e293b;border:1px solid rgba(255,255,255,.08);border-radius:10px;padding:14px;font-size:12.5px;margin-bottom:20px}'
             . '.row{display:flex;justify-content:space-between;gap:10px;padding:4px 0}.lbl{color:#94a3b8}.val{color:#f8fafc;font-weight:600;word-break:break-all;text-align:right}'
             . '.btns{display:flex;gap:10px}.btn{flex:1;padding:10px 14px;border-radius:8px;font-size:13px;font-weight:700;border:none;cursor:pointer}'
-            . '.allow{background:#4f46e5;color:#fff}.allow:hover{background:#4338ca}.deny{background:#1e293b;color:#cbd5e1;border:1px solid rgba(255,255,255,.14)}</style></head><body>'
+            . '.allow{background:#4f46e5;color:#fff}.allow:hover{background:#4338ca}.deny{background:#1e293b;color:#cbd5e1;border:1px solid rgba(255,255,255,.14)}';
+        $style_html = self::render_enqueued_oauth_styles('webcareproscan-mcp-oauth-consent', $css);
+
+        return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            . '<title>' . esc_html__('Authorize WebCare Pro MCP Access', 'webcare-pro-security') . '</title>'
+            . $style_html . '</head><body>'
             . '<div class="card">'
             . '<h1>' . esc_html__('Authorize WebCare Pro MCP Access', 'webcare-pro-security') . '</h1>'
             . '<p>' . $subtitle . '</p>'
@@ -1565,11 +1587,14 @@ final class McpOAuthServer {
      * Render clean HTML error response without redirecting to unverified callback URLs.
      */
     private static function render_error_html(string $error, string $description): string {
+        $css = 'body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}'
+            . '.card{background:#0f172a;border:1px solid rgba(239,68,68,.4);border-radius:14px;max-width:460px;width:100%;padding:28px}'
+            . 'h1{font-size:18px;margin:0 0 8px;color:#f87171}p{font-size:13.5px;color:#cbd5e1;line-height:1.5;margin:0}code{color:#38bdf8}';
+        $style_html = self::render_enqueued_oauth_styles('webcareproscan-mcp-oauth-error', $css);
+
         return '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
             . '<title>' . esc_html__('WebCare Pro MCP OAuth Error', 'webcare-pro-security') . '</title>'
-            . '<style>body{font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;background:#090d16;color:#f1f5f9;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:20px}'
-            . '.card{background:#0f172a;border:1px solid rgba(239,68,68,.4);border-radius:14px;max-width:460px;width:100%;padding:28px}'
-            . 'h1{font-size:18px;margin:0 0 8px;color:#f87171}p{font-size:13.5px;color:#cbd5e1;line-height:1.5;margin:0}code{color:#38bdf8}</style></head><body>'
+            . $style_html . '</head><body>'
             . '<div class="card"><h1>' . esc_html__('OAuth Authorization Error', 'webcare-pro-security') . '</h1>'
             . '<p><strong>' . esc_html($error) . ':</strong> ' . esc_html($description) . '</p></div></body></html>';
     }

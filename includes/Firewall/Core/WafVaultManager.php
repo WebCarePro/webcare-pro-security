@@ -58,8 +58,8 @@ final class WafVaultManager {
      * @return string
      */
     public static function get_vault_dir_readonly(): string {
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
-        return wp_normalize_path(rtrim($base, '/\\') . '/' . self::get_scoped_vault_rel());
+        $root = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(false);
+        return wp_normalize_path(rtrim($root, '/\\') . '/vault');
     }
 
     /**
@@ -68,8 +68,8 @@ final class WafVaultManager {
      * @return string
      */
     public static function get_vault_dir(): string {
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
-        $dir  = wp_normalize_path(rtrim($base, '/\\') . '/' . self::get_scoped_vault_rel());
+        $root = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(true);
+        $dir  = wp_normalize_path(rtrim($root, '/\\') . '/vault');
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         if (!is_dir($dir)) {
@@ -86,7 +86,7 @@ final class WafVaultManager {
     }
 
     /**
-     * Ensure .htaccess and index.php security guards exist in the vault directory.
+     * Ensure .htaccess, web.config, and index.html security guards exist in the vault directory.
      *
      * @param string $dir
      */
@@ -110,9 +110,17 @@ final class WafVaultManager {
             @chmod($htaccess, 0600);
         }
 
-        // Hardening 2: PHP index with tamper repair
-        $index = $dir . '/index.php';
-        $index_content = "<?php\n// Silence is golden.\n";
+        // Hardening 2: IIS web.config deny guard
+        $web_config = $dir . '/web.config';
+        $web_config_content = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><authorization><deny users=\"*\"/></authorization></system.webServer></configuration>\n";
+        if (!file_exists($web_config)) {
+            @file_put_contents($web_config, $web_config_content, LOCK_EX);
+            @chmod($web_config, 0600);
+        }
+
+        // Hardening 3: Passive HTML index guard (data-only, no PHP file generation)
+        $index = $dir . '/index.html';
+        $index_content = "<!-- Silence is golden. -->\n";
         $current_index = file_exists($index) ? (string) @file_get_contents($index) : '';
         if ($current_index !== $index_content) {
             @file_put_contents($index, $index_content, LOCK_EX);

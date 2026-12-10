@@ -764,7 +764,8 @@ class ServerSecurityEngine {
         $probe_filename = '.webcare_probe_' . bin2hex(random_bytes(8)) . '.php';
         $test_probe_file = !empty($upload_dir['basedir']) ? untrailingslashit($upload_dir['basedir']) . '/' . $probe_filename : '';
         $args['redirection'] = 0;
-        $uploads_probe_url = home_url('/wp-content/uploads/' . $probe_filename);
+        $uploads_base_url = (!empty($upload_dir['baseurl']) ? trailingslashit((string) $upload_dir['baseurl']) : trailingslashit(content_url('uploads')));
+        $uploads_probe_url = $uploads_base_url . $probe_filename;
         $uploads_code = 0;
         $uploads_body = '';
         $uploads_blocked = true;

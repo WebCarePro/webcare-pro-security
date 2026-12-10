@@ -440,7 +440,7 @@ final class SmartRuleCatalog {
                 'id'                        => 'SMART-FORMS-SAFE-MODE',
                 'setting_key'               => 'waf_forms_safe_mode',
                 'rule_class'                => SmartRuleClass::ScopedCompatibilityExemption->value,
-                'title'                     => 'Smart Form Plugin Shield & False-Positive Immunity',
+                'title'                     => 'Smart Form Plugin Shield & Compatibility Mode',
                 'badge'                     => 'FORMS',
                 'description'               => 'Normalizes message fields and protects legitimate AJAX/REST form submissions from false positives.',
                 'requires_ecosystems'       => ['forms'],

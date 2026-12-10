@@ -41,8 +41,6 @@ class Plugin {
             $is_installing  = (function_exists('wp_installing') && wp_installing()) || (defined('WP_INSTALLING') && WP_INSTALLING);
 
             if ($is_pcp_sandbox || $is_installing) {
-                remove_all_actions('update_option_blogname');
-                remove_all_actions('update_option_blogdescription');
                 if ($is_pcp_sandbox && function_exists('wp_doing_ajax') && wp_doing_ajax()) {
                     global $wpdb;
                     if (isset($wpdb) && is_object($wpdb) && method_exists($wpdb, 'hide_errors')) {

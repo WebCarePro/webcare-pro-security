@@ -345,7 +345,7 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
      * Persist per-IP kill-chain stage bitmask over a 15-minute window.
      */
     public static function record_ip_stage(string $ip, int $stage_bit): int {
-        $key  = 'wcp_ic_' . substr(md5($ip), 0, 16);
+        $key  = 'webcareproscan_ic_' . substr(md5($ip), 0, 16);
         $mask = (int) get_transient($key);
         $next = $mask | $stage_bit;
         if ($next !== $mask || $mask === 0) {

@@ -71,7 +71,7 @@ final class AtomicNonce {
         $now    = self::now();
         $expAt  = $now + $ttl;
         $digest = self::digest($namespace, $nonce);
-        $key    = 'wcp_n_' . $digest;
+        $key    = 'webcareproscan_n_' . $digest;
 
         // Tier 1: External persistent object cache (Redis / Memcached)
         if (self::useExtObjectCache()) {
@@ -158,7 +158,7 @@ final class AtomicNonce {
 
         $now    = self::now();
         $digest = self::digest($namespace, $nonce);
-        $key    = 'wcp_n_' . $digest;
+        $key    = 'webcareproscan_n_' . $digest;
 
         if (self::useExtObjectCache()) {
             $found = false;
@@ -191,7 +191,7 @@ final class AtomicNonce {
         }
 
         $digest = self::digest($namespace, $nonce);
-        $key    = 'wcp_n_' . $digest;
+        $key    = 'webcareproscan_n_' . $digest;
 
         if (self::useExtObjectCache()) {
             $found = false;

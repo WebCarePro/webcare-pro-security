@@ -76,14 +76,10 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
     }
 
     /**
-     * Safely resolve translatable string respecting early-boot conditions.
+     * Resolve whether WordPress translation APIs are initialized for literal gettext helpers.
      */
-    private static function translatable_string(string $string): string {
-        if (function_exists('did_action') && did_action('init')) {
-            // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText
-            return __($string, 'webcare-pro-security');
-        }
-        return $string;
+    private static function can_translate(): bool {
+        return function_exists('did_action') && did_action('init') && function_exists('__');
     }
 
     /**
@@ -257,7 +253,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                         WafAction::RateLimit,
                         'WAF-ADMIN-AJAX-BURST',
                         sprintf(
-                            self::translatable_string('Client exceeded rate threshold (%d requests/min) on admin-ajax.php.'),
+                            /* translators: %1$d: Maximum requests per minute on admin-ajax.php */
+                            self::can_translate() ? __('Client exceeded rate threshold (%1$d requests/min) on admin-ajax.php.', 'webcare-pro-security') : 'Client exceeded rate threshold (%1$d requests/min) on admin-ajax.php.',
                             $effective_limit
                         ),
                         [
@@ -336,7 +333,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                 'name'        => 'Guest Endpoint Missing Action Probe (Rule #36)',
                 'category'    => 'Protocol Defense',
                 'description' => sprintf(
-                    self::translatable_string('Unauthenticated hit to %s without an action parameter.'),
+                    /* translators: %1$s: WordPress endpoint name */
+                    self::can_translate() ? __('Unauthenticated hit to %1$s without an action parameter.', 'webcare-pro-security') : 'Unauthenticated hit to %1$s without an action parameter.',
                     $endpoint_name
                 ),
                 'match_type'  => 'Missing Action Probe',
@@ -479,7 +477,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             'name'        => 'Unregistered Guest Action Probe (Rule #36)',
             'category'    => 'Behavioral Defense',
             'description' => sprintf(
-                self::translatable_string('Unregistered action "%s" invoked by guest on %s.'),
+                /* translators: 1: AJAX action name, 2: WordPress endpoint name */
+                self::can_translate() ? __('Unregistered action "%1$s" invoked by guest on %2$s.', 'webcare-pro-security') : 'Unregistered action "%1$s" invoked by guest on %2$s.',
                 esc_html($action),
                 $endpoint_name
             ),
@@ -531,7 +530,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             'id'          => 'WAF-XMLRPC-DISABLED',
             'name'        => 'XML-RPC Access Prohibited',
             'category'    => 'XML-RPC Disabled',
-            'description' => self::translatable_string('XML-RPC request blocked by administrator security policy.'),
+            'description' => self::can_translate() ? __('XML-RPC request blocked by administrator security policy.', 'webcare-pro-security') : 'XML-RPC request blocked by administrator security policy.',
             'match_type'  => 'Endpoint Block',
             'match_value' => 'xmlrpc.php',
             'payload'     => 'xmlrpc.php invocation',
@@ -546,7 +545,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         return new WafVerdict(
             WafAction::Block,
             'WAF-XMLRPC-DISABLED',
-            self::translatable_string('XML-RPC services are disabled on this WordPress installation by WebCare Pro Security.'),
+            self::can_translate() ? __('XML-RPC services are disabled on this WordPress installation by WebCare Pro Security.', 'webcare-pro-security') : 'XML-RPC services are disabled on this WordPress installation by WebCare Pro Security.',
             [
                 'category'    => 'XML-RPC Disabled',
                 'status_code' => 403,
@@ -565,7 +564,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         string $post_action
     ): WafVerdict {
         $endpoint_name = str_contains($clean_path, 'admin-post.php') ? 'admin-post.php' : 'admin-ajax.php';
-        $desc = self::translatable_string('Conflicting GET and POST `action` parameters detected (request_order smuggling attempt).');
+        $desc = self::can_translate() ? __('Conflicting GET and POST `action` parameters detected (request_order smuggling attempt).', 'webcare-pro-security') : 'Conflicting GET and POST `action` parameters detected (request_order smuggling attempt).';
         $rule = [
             'id'          => 'WAF-AJAX-ACTION-SMUGGLING',
             'name'        => 'AJAX Action Parameter Smuggling Defense',
@@ -629,7 +628,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         }
 
         if ($has_auth_type_confusion) {
-            $desc_fmt = self::translatable_string('Non-scalar array submitted for authentication credential (%s) to induce type-confusion or error state.');
+            /* translators: %1$s: Authentication credential field name */
+            $desc_fmt = self::can_translate() ? __('Non-scalar array submitted for authentication credential (%1$s) to induce type-confusion or error state.', 'webcare-pro-security') : 'Non-scalar array submitted for authentication credential (%1$s) to induce type-confusion or error state.';
             $rule = [
                 'id'          => 'WAF-AUTH-TYPE-CONFUSION',
                 'name'        => 'Authentication Array Type-Confusion Trap (Rule #49)',
@@ -700,7 +700,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                         'name'        => 'Prohibited Database Manager Plugin Installation',
                         'category'    => 'Security Policy Enforcement',
                         'description' => sprintf(
-                            self::translatable_string('Attempted installation of database manager / phpMyAdmin plugin ("%s") was blocked.'),
+                            /* translators: %1$s: Plugin slug */
+                            self::can_translate() ? __('Attempted installation of database manager / phpMyAdmin plugin ("%1$s") was blocked.', 'webcare-pro-security') : 'Attempted installation of database manager / phpMyAdmin plugin ("%1$s") was blocked.',
                             esc_html($req_slug)
                         ),
                         'match_type'  => 'Plugin Installation Policy',
@@ -742,7 +743,8 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
                         'name'        => 'Prohibited File Manager Plugin Installation',
                         'category'    => 'Security Policy Enforcement',
                         'description' => sprintf(
-                            self::translatable_string('Attempted installation of file manager plugin ("%s") was blocked.'),
+                            /* translators: %1$s: Plugin slug */
+                            self::can_translate() ? __('Attempted installation of file manager plugin ("%1$s") was blocked.', 'webcare-pro-security') : 'Attempted installation of file manager plugin ("%1$s") was blocked.',
                             esc_html($req_slug)
                         ),
                         'match_type'  => 'Plugin Installation Policy',
@@ -782,7 +784,7 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             return false;
         }
         $now = time();
-        $key = 'wcp_empty_ajax_' . md5($ip);
+        $key = 'webcareproscan_empty_ajax_' . md5($ip);
 
         if (function_exists('apcu_fetch') && function_exists('apcu_store') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOL)) {
             $ok   = false;

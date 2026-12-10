@@ -30,9 +30,9 @@ class WebAuthnManager {
      * Bootstrap WebAuthn Manager.
      */
     public static function init(): void {
-        // Handle login page injection and WebAuthn browser ceremony scripts
+        // Handle login page injection and WebAuthn browser ceremony scripts via WordPress enqueue API
         add_action('login_form', [__CLASS__, 'render_login_passkey_prompt']);
-        add_action('login_footer', [__CLASS__, 'render_login_passkey_scripts']);
+        add_action('login_enqueue_scripts', [__CLASS__, 'render_login_passkey_scripts']);
     }
 
     /**
@@ -1126,20 +1126,47 @@ class WebAuthnManager {
     }
 
     /**
-     * Render passkey authentication scripts on login page.
+     * Enqueue passkey authentication script cleanly via WordPress script queue on wp-login.php.
      */
     public static function render_login_passkey_scripts(): void {
+        if (!function_exists('wp_register_script') || !function_exists('wp_enqueue_script') || !function_exists('wp_add_inline_script')) {
+            return;
+        }
+
         $options_url = esc_url_raw(rest_url('webcare-pro-security/v1/auth/webauthn/login-options'));
         $verify_url  = esc_url_raw(rest_url('webcare-pro-security/v1/auth/webauthn/login-verify'));
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Reading public standard login redirect_to parameter on wp-login.php
         $requested_redirect = isset($_GET['redirect_to']) ? esc_url_raw(wp_unslash($_GET['redirect_to'])) : '';
         $validated_redirect = !empty($requested_redirect) ? wp_validate_redirect($requested_redirect, admin_url()) : admin_url();
         $default_redirect = esc_url_raw($validated_redirect);
-        ?>
-        <script>
-        (function() {
+
+        $config = [
+            'optionsUrl'      => $options_url,
+            'verifyUrl'       => $verify_url,
+            'defaultRedirect' => $default_redirect,
+            'i18n'            => [
+                'unsupported' => __('WebAuthn Passkeys are not supported by this browser, or require HTTPS.', 'webcare-pro-security'),
+                'httpsReq'    => __('Passkeys require a secure HTTPS connection or localhost.', 'webcare-pro-security'),
+                'connecting'  => __('Connecting to Windows Hello / Passkey...', 'webcare-pro-security'),
+                'initFailed'  => __('Failed to initialize passkey challenge.', 'webcare-pro-security'),
+                'cancelled'   => __('Authentication cancelled by user.', 'webcare-pro-security'),
+                'verifying'   => __('Verifying credential signature...', 'webcare-pro-security'),
+                'verifyFail'  => __('Biometric verification failed.', 'webcare-pro-security'),
+                'success'     => __('Authenticated! Redirecting...', 'webcare-pro-security'),
+                'authFailed'  => __('Passkey authentication failed.', 'webcare-pro-security'),
+                'timedOut'    => __('Windows Hello / Passkey prompt was cancelled or timed out.', 'webcare-pro-security'),
+            ],
+        ];
+
+        $ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+        wp_register_script('webcareproscan-webauthn-login', '', [], $ver, ['in_footer' => true]);
+        wp_enqueue_script('webcareproscan-webauthn-login');
+
+        $js = '(function() {' . "\n"
+            . 'var cfg = ' . wp_json_encode($config) . ';' . "\n"
+            . <<<'JS'
             var btn = document.getElementById('webcare-passkey-login-btn');
-            if (!btn) return;
+            if (!btn || !cfg) return;
 
             var isSupported = !!(window.PublicKeyCredential && navigator.credentials && navigator.credentials.get);
 
@@ -1189,34 +1216,32 @@ class WebAuthnManager {
                 e.preventDefault();
 
                 if (!isSupported) {
-                    showNotice('<?php echo esc_js(__('WebAuthn Passkeys are not supported by this browser, or require HTTPS.', 'webcare-pro-security')); ?>', false);
+                    showNotice(cfg.i18n.unsupported, false);
                     return;
                 }
 
                 if (!window.isSecureContext) {
-                    showNotice('<?php echo esc_js(__('Passkeys require a secure HTTPS connection or localhost.', 'webcare-pro-security')); ?>', false);
+                    showNotice(cfg.i18n.httpsReq, false);
                     return;
                 }
 
-                // Abort any prior pending ceremony to prevent "A request is already pending"
                 if (activeAbortCtrl) {
                     try {
                         activeAbortCtrl.abort();
-                    } catch (e) {}
+                    } catch (errAbort) {}
                     activeAbortCtrl = null;
                 }
                 activeAbortCtrl = new AbortController();
 
                 var origHtml = btn.innerHTML;
                 btn.disabled = true;
-                btn.innerHTML = '<span style="display: inline-block;">⏳</span> <?php echo esc_js(__('Connecting to Windows Hello / Passkey...', 'webcare-pro-security')); ?>';
+                btn.textContent = '\u23F3 ' + cfg.i18n.connecting;
 
                 var userLoginInput = document.getElementById('user_login');
                 var username = userLoginInput ? userLoginInput.value.trim() : '';
 
                 try {
-                    // 1. Fetch challenge and options from REST endpoint
-                    var optRes = await fetch('<?php echo esc_url($options_url); ?>', {
+                    var optRes = await fetch(cfg.optionsUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({ username: username }),
@@ -1225,7 +1250,7 @@ class WebAuthnManager {
                     var optData = await optRes.json();
 
                     if (!optData || !optData.success || !optData.options) {
-                        throw new Error(optData && optData.message ? optData.message : '<?php echo esc_js(__('Failed to initialize passkey challenge.', 'webcare-pro-security')); ?>');
+                        throw new Error(optData && optData.message ? optData.message : cfg.i18n.initFailed);
                     }
 
                     var opts = optData.options;
@@ -1239,22 +1264,19 @@ class WebAuthnManager {
                             };
                         });
                     } else {
-                        // Allow discoverable/resident credentials (e.g. Windows Hello passwordless)
                         delete opts.allowCredentials;
                     }
 
-                    // 2. Prompt native Windows Hello / biometric authenticator
-                    var assertion = await navigator.credentials.get({ 
+                    var assertion = await navigator.credentials.get({
                         publicKey: opts,
                         signal: activeAbortCtrl.signal
                     });
                     if (!assertion) {
-                        throw new Error('<?php echo esc_js(__('Authentication cancelled by user.', 'webcare-pro-security')); ?>');
+                        throw new Error(cfg.i18n.cancelled);
                     }
 
-                    btn.innerHTML = '<span>🔑</span> <?php echo esc_js(__('Verifying credential signature...', 'webcare-pro-security')); ?>';
+                    btn.textContent = '\uD83D\uDD11 ' + cfg.i18n.verifying;
 
-                    // 3. Prepare assertion payload
                     var assertionPayload = {
                         id: assertion.id,
                         type: assertion.type,
@@ -1266,8 +1288,7 @@ class WebAuthnManager {
                         }
                     };
 
-                    // 4. Verify assertion on server and authenticate session
-                    var verifyRes = await fetch('<?php echo esc_url($verify_url); ?>', {
+                    var verifyRes = await fetch(cfg.verifyUrl, {
                         method: 'POST',
                         headers: { 'Content-Type': 'application/json' },
                         body: JSON.stringify({
@@ -1279,32 +1300,28 @@ class WebAuthnManager {
                     var verifyData = await verifyRes.json();
 
                     if (!verifyData || !verifyData.success) {
-                        throw new Error(verifyData && verifyData.message ? verifyData.message : '<?php echo esc_js(__('Biometric verification failed.', 'webcare-pro-security')); ?>');
+                        throw new Error(verifyData && verifyData.message ? verifyData.message : cfg.i18n.verifyFail);
                     }
 
                     btn.style.background = '#46b450';
                     btn.style.color = '#ffffff';
                     btn.style.borderColor = '#46b450';
-                    btn.innerHTML = '✓ <?php echo esc_js(__('Authenticated! Redirecting...', 'webcare-pro-security')); ?>';
+                    btn.textContent = '\u2713 ' + cfg.i18n.success;
 
-                    var redirectTo = verifyData.redirect_url || '<?php echo esc_url($default_redirect); ?>';
-                    window.location.href = redirectTo;
-
+                    window.location.href = verifyData.redirect_url || cfg.defaultRedirect;
                 } catch (err) {
                     if (err.name === 'AbortError') {
-                        // Suppress manual abort notifications
                         btn.disabled = false;
                         btn.innerHTML = origHtml;
                         return;
                     }
 
-                    console.error('Passkey login error:', err);
                     btn.disabled = false;
                     btn.innerHTML = origHtml;
 
-                    var msg = err.message || '<?php echo esc_js(__('Passkey authentication failed.', 'webcare-pro-security')); ?>';
+                    var msg = err.message || cfg.i18n.authFailed;
                     if (err.name === 'NotAllowedError') {
-                        msg = '<?php echo esc_js(__('Windows Hello / Passkey prompt was cancelled or timed out.', 'webcare-pro-security')); ?>';
+                        msg = cfg.i18n.timedOut;
                     }
                     showNotice(msg, false);
                 } finally {
@@ -1312,7 +1329,7 @@ class WebAuthnManager {
                 }
             });
         })();
-        </script>
-        <?php
+JS;
+        wp_add_inline_script('webcareproscan-webauthn-login', $js);
     }
 }

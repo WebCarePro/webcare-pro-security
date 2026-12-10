@@ -233,11 +233,9 @@ final class ViolationResponder {
             $contact_url = home_url('/');
         }
 
-        // Safe translation wrapper that guards against premature _load_textdomain_just_in_time notices
+        // Safe translation flag that guards against premature _load_textdomain_just_in_time notices
         // when blocks execute during early plugins_loaded priority 0 before WordPress core fires 'init'.
-        $can_translate = function_exists('did_action') && did_action('init');
-        // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText
-        $t = static fn(string $text) => $can_translate ? esc_html__($text, 'webcare-pro-security') : $text;
+        $can_translate = function_exists('did_action') && did_action('init') && function_exists('esc_html__');
 
         // 1. E-Commerce & Checkout AJAX handler (WooCommerce, SureCart, EDD)
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Low-level firewall intercept inspects query parameters to determine structured JSON error formatting
@@ -247,16 +245,18 @@ final class ViolationResponder {
             if (!headers_sent()) {
                 header('Content-Type: application/json; charset=utf-8');
             }
-            /* translators: 1: Security notice label, 2: Security explanation, 3: Support reference code label, 4: Support reference code */
+            /* translators: 1: Security notice label, 2: Security explanation, 3: Support reference code label, 4: Support reference code, 5: Contact link HTML */
             $ajax_msg = sprintf(
                 '<div class="woocommerce-error" role="alert"><strong>%1$s</strong> %2$s<br/><span style="font-size:12px;opacity:0.9;">%3$s <strong>%4$s</strong></span>%5$s</div>',
-                $is_warning ? $t('Security Warning:') : $t('Security Notice:'),
                 $is_warning
-                    ? $t('Unusual activity detected. If you continue sending repeated invalid requests, your session may be temporarily held.')
-                    : $t('Your connection was temporarily held to protect this site.'),
-                $t('Customer Support Reference Code:'),
+                    ? ($can_translate ? esc_html__('Security Warning:', 'webcare-pro-security') : 'Security Warning:')
+                    : ($can_translate ? esc_html__('Security Notice:', 'webcare-pro-security') : 'Security Notice:'),
+                $is_warning
+                    ? ($can_translate ? esc_html__('Unusual activity detected. If you continue sending repeated invalid requests, your session may be temporarily held.', 'webcare-pro-security') : 'Unusual activity detected. If you continue sending repeated invalid requests, your session may be temporarily held.')
+                    : ($can_translate ? esc_html__('Your connection was temporarily held to protect this site.', 'webcare-pro-security') : 'Your connection was temporarily held to protect this site.'),
+                $can_translate ? esc_html__('Customer Support Reference Code:', 'webcare-pro-security') : 'Customer Support Reference Code:',
                 esc_html($ref_code),
-                !empty($contact_url) ? sprintf('<br/><a href="%s" target="_blank" style="display:inline-block;margin-top:6px;font-weight:700;text-decoration:underline;">%s &rarr;</a>', esc_url($contact_url), $t('Contact Store Support')) : ''
+                !empty($contact_url) ? sprintf('<br/><a href="%s" target="_blank" style="display:inline-block;margin-top:6px;font-weight:700;text-decoration:underline;">%s &rarr;</a>', esc_url($contact_url), $can_translate ? esc_html__('Contact Store Support', 'webcare-pro-security') : 'Contact Store Support') : ''
             );
             echo wp_json_encode([
                 'result'        => 'failure',
@@ -269,8 +269,8 @@ final class ViolationResponder {
                 'is_warning'    => $is_warning,
                 'contact_url'   => $contact_url,
                 'error'         => $is_warning
-                    ? $t('Security warning active. Continued unauthorized attempts will result in an IP ban.')
-                    : $t('Security checkpoint active. Please quote reference code to support.'),
+                    ? ($can_translate ? esc_html__('Security warning active. Continued unauthorized attempts will result in an IP ban.', 'webcare-pro-security') : 'Security warning active. Continued unauthorized attempts will result in an IP ban.')
+                    : ($can_translate ? esc_html__('Security checkpoint active. Please quote reference code to support.', 'webcare-pro-security') : 'Security checkpoint active. Please quote reference code to support.'),
             ]);
             if (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) {
                 return false;
@@ -296,8 +296,8 @@ final class ViolationResponder {
                     ? 'webcareproscan_rate_limited'
                     : ($is_warning ? 'webcareproscan_warning_checkpoint' : 'webcareproscan_access_denied'),
                 'message'       => $is_warning
-                    ? $t('Security Warning: Unusual activity detected. Continued unauthorized requests will result in an automated IP lockout.')
-                    : $t('Your connection was temporarily held to protect this website against automated abusive traffic or invalid requests.'),
+                    ? ($can_translate ? esc_html__('Security Warning: Unusual activity detected. Continued unauthorized requests will result in an automated IP lockout.', 'webcare-pro-security') : 'Security Warning: Unusual activity detected. Continued unauthorized requests will result in an automated IP lockout.')
+                    : ($can_translate ? esc_html__('Your connection was temporarily held to protect this website against automated abusive traffic or invalid requests.', 'webcare-pro-security') : 'Your connection was temporarily held to protect this website against automated abusive traffic or invalid requests.'),
                 'data'          => [
                     'status'      => $status_code,
                     'is_warning'  => $is_warning,
@@ -349,19 +349,19 @@ final class ViolationResponder {
         $btn_bg      = $is_warning ? '#d97706' : '#4f46e5';
 
         $headline = $is_warning
-            ? $t('Security Notice: Action Warning')
-            : $t('Protected by WebCare Pro Security');
+            ? ($can_translate ? esc_html__('Security Notice: Action Warning', 'webcare-pro-security') : 'Security Notice: Action Warning')
+            : ($can_translate ? esc_html__('Protected by WebCare Pro Security', 'webcare-pro-security') : 'Protected by WebCare Pro Security');
 
         /* translators: %s: Site name */
         $subheadline = sprintf($can_translate ? esc_html__('Automated safety checkpoint on %s', 'webcare-pro-security') : 'Automated safety checkpoint on %s', esc_html($site_name));
 
         $primary_desc = $is_warning
-            ? $t('Unusual activity was detected from your connection. If you continue sending repeated invalid requests, your IP address will be temporarily banned.')
-            : $t('Your connection was temporarily held to protect this website against automated abusive traffic or repeated invalid requests.');
+            ? ($can_translate ? esc_html__('Unusual activity was detected from your connection. If you continue sending repeated invalid requests, your IP address will be temporarily banned.', 'webcare-pro-security') : 'Unusual activity was detected from your connection. If you continue sending repeated invalid requests, your IP address will be temporarily banned.')
+            : ($can_translate ? esc_html__('Your connection was temporarily held to protect this website against automated abusive traffic or repeated invalid requests.', 'webcare-pro-security') : 'Your connection was temporarily held to protect this website against automated abusive traffic or repeated invalid requests.');
 
         $appeal_text = $is_warning
-            ? $t('Are you a legitimate visitor or customer experiencing an issue? Share this reference code with the site owner or support contact to resolve it right away.')
-            : $t('Are you a legitimate customer having trouble checking out or logging in? Share this code with the site owner or support contact to restore access in 1 click.');
+            ? ($can_translate ? esc_html__('Are you a legitimate visitor or customer experiencing an issue? Share this reference code with the site owner or support contact to resolve it right away.', 'webcare-pro-security') : 'Are you a legitimate visitor or customer experiencing an issue? Share this reference code with the site owner or support contact to resolve it right away.')
+            : ($can_translate ? esc_html__('Are you a legitimate customer having trouble checking out or logging in? Share this code with the site owner or support contact to restore access in 1 click.', 'webcare-pro-security') : 'Are you a legitimate customer having trouble checking out or logging in? Share this code with the site owner or support contact to restore access in 1 click.');
 
         // Strike counter indicator for progressive warnings
         $strike_html = '';
@@ -377,11 +377,11 @@ final class ViolationResponder {
                 '<div style="width:%6$d%%; height:100%%; background:#f59e0b; border-radius:3px;"></div>' .
                 '</div>' .
                 '</div>',
-                $t('Security Warning Level:'),
+                $can_translate ? esc_html__('Security Warning Level:', 'webcare-pro-security') : 'Security Warning Level:',
                 $strike_current,
                 $strike_max,
                 $strike_remain,
-                $t('attempt(s) remaining before temporary 15-min pause'),
+                $can_translate ? esc_html__('attempt(s) remaining before temporary 15-min pause', 'webcare-pro-security') : 'attempt(s) remaining before temporary 15-min pause',
                 $pct
             );
         }
@@ -431,31 +431,31 @@ final class ViolationResponder {
             $strike_html,
             $primary_desc,
             $ref_border,
-            $t('Customer Support Reference Code'),
+            $can_translate ? esc_html__('Customer Support Reference Code', 'webcare-pro-security') : 'Customer Support Reference Code',
             $ref_color,
             esc_html($ref_code),
-            $t('Quote to Support'),
+            $can_translate ? esc_html__('Quote to Support', 'webcare-pro-security') : 'Quote to Support',
             $appeal_text,
-            $t('Incident ID'),
+            $can_translate ? esc_html__('Incident ID', 'webcare-pro-security') : 'Incident ID',
             esc_html($incident_id),
-            $t('Client IP'),
+            $can_translate ? esc_html__('Client IP', 'webcare-pro-security') : 'Client IP',
             esc_html($client_ip),
-            $t('Defense Category'),
+            $can_translate ? esc_html__('Defense Category', 'webcare-pro-security') : 'Defense Category',
             $rule_cat,
-            $t('Timestamp'),
+            $can_translate ? esc_html__('Timestamp', 'webcare-pro-security') : 'Timestamp',
             esc_html(gmdate('Y-m-d H:i:s \U\T\C')),
             esc_url($contact_url),
             $btn_bg,
-            $t('Contact Site Support'),
+            $can_translate ? esc_html__('Contact Site Support', 'webcare-pro-security') : 'Contact Site Support',
             esc_url(home_url('/')),
-            $t('Return to Home'),
-            $t('WebCare Pro Security Suite • Zero-Trust Perimeter Defense')
+            $can_translate ? esc_html__('Return to Home', 'webcare-pro-security') : 'Return to Home',
+            $can_translate ? esc_html__('WebCare Pro Security Suite • Zero-Trust Perimeter Defense', 'webcare-pro-security') : 'WebCare Pro Security Suite • Zero-Trust Perimeter Defense'
         );
 
         // Emit standalone HTTP status block HTML page without invoking query-dependent hooks or wp_die()
         $page_title = ($status_code === 429)
-            ? $t('429 Too Many Requests - Rate Limit Checkpoint')
-            : $t('403 Forbidden - Security Shield Block');
+            ? ($can_translate ? esc_html__('429 Too Many Requests - Rate Limit Checkpoint', 'webcare-pro-security') : '429 Too Many Requests - Rate Limit Checkpoint')
+            : ($can_translate ? esc_html__('403 Forbidden - Security Shield Block', 'webcare-pro-security') : '403 Forbidden - Security Shield Block');
         self::emit_standalone_block_html($message, $page_title, $status_code);
 
         return false;

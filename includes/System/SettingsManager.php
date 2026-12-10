@@ -1266,7 +1266,7 @@ class SettingsManager {
             'form_max_submits_per_window'       => 5,
             'form_flood_window_minutes'         => 10,
             'form_content_filtering'            => true,
-            'form_max_urls_allowed'             => 2,  // Smart Form Plugin Shield & False-Positive Immunity (CF7, WPForms, Gravity, Fluent Forms, etc.)
+            'form_max_urls_allowed'             => 2,  // Smart Form Plugin Shield & Compatibility Mode (CF7, WPForms, Gravity, Fluent Forms, etc.)
             'form_campaign_fingerprinting_enabled' => true, // Privacy-preserving cross-IP form spam campaign fingerprinting
             'form_quarantine_enabled'           => true,  // Recoverable 14-day quarantine vault for filtered contact/comment spam
             'form_shadow_drop_campaigns'        => false, // Optional soft HTTP 200 shadow-drop disposition for confirmed multi-IP spam campaigns

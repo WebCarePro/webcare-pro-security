@@ -289,7 +289,9 @@ class UserRemediationManager {
             return ['success' => false, 'error' => 'Failed to create pre-action auto-backup snapshot before deletion. Aborting for safety.'];
         }
 
-        require_once ABSPATH . 'wp-admin/includes/user.php';
+        if (!function_exists('wp_delete_user')) {
+            require_once ABSPATH . 'wp-admin/includes/user.php';
+        }
 
         $deleted = wp_delete_user($user_id, $reassign_to);
         if (!$deleted) {
@@ -655,7 +657,9 @@ class UserRemediationManager {
         if (!$deleted && file_exists($target['filepath'])) {
             global $wp_filesystem;
             if (empty($wp_filesystem)) {
-                require_once ABSPATH . 'wp-admin/includes/file.php';
+                if (!function_exists('WP_Filesystem')) {
+                    require_once ABSPATH . 'wp-admin/includes/file.php';
+                }
                 WP_Filesystem();
             }
             if ($wp_filesystem) {

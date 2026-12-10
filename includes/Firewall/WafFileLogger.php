@@ -1677,7 +1677,7 @@ class WafFileLogger {
      */
     public static function increment_surge_counter(int $window_seconds = 60): int {
         $now = time();
-        $key = 'wcp_waf_surge_60s';
+        $key = 'webcareproscan_waf_surge_60s';
 
         if (function_exists('apcu_fetch') && function_exists('apcu_store') && filter_var(ini_get('apc.enabled'), FILTER_VALIDATE_BOOL)) {
             $ok   = false;

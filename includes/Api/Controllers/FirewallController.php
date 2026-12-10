@@ -2246,7 +2246,7 @@ final class FirewallController extends AbstractApiController {
         $learning_observations = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_OBSERVATIONS, []);
         $synthesized_exemptions = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_SYNTHESIZED, []);
 
-        $pow_enforced_ips = get_option('webcare_pow_enforced_ips', []);
+        $pow_enforced_ips = get_option('webcareproscan_pow_enforced_ips', []);
 
         return rest_ensure_response([
             'success'                => true,
@@ -2325,7 +2325,7 @@ final class FirewallController extends AbstractApiController {
             ], 400);
         }
 
-        $enforced = get_option('webcare_pow_enforced_ips', []);
+        $enforced = get_option('webcareproscan_pow_enforced_ips', []);
         if (!is_array($enforced)) {
             $enforced = [];
         }
@@ -2340,7 +2340,7 @@ final class FirewallController extends AbstractApiController {
             unset($enforced[$ip]);
         }
 
-        update_option('webcare_pow_enforced_ips', $enforced, false);
+        update_option('webcareproscan_pow_enforced_ips', $enforced, false);
 
         return rest_ensure_response([
             'success' => true,

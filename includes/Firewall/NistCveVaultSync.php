@@ -160,11 +160,15 @@ class NistCveVaultSync {
     }
 
     private static function get_vault_file_path(): string {
-        $upload_dir = wp_upload_dir();
-        $base = !empty($upload_dir['basedir']) ? $upload_dir['basedir'] : WP_CONTENT_DIR . '/uploads';
+        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
+        $fallback_base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/uploads' : ABSPATH . 'wp-content/uploads';
+        $base = !empty($upload_dir['basedir']) ? (string) $upload_dir['basedir'] : $fallback_base;
         $dir = wp_normalize_path(rtrim($base, '/\\') . '/webcare-vault');
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
+        }
+        if (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
         }
         return $dir . '/' . self::VAULT_FILE;
     }

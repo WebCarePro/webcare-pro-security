@@ -545,9 +545,10 @@ class AffiliateSecurityEngine {
                 self::log_affiliate_incident(
                     'WAF-AFFILIATE-SELF-REFERRAL',
                     'Affiliate Self-Referral Commission Fraud Shield (Rule #43)',
-                    self::translate_or_fallback(
-                        'Self-referral checkout attempt detected from IP %1$s matching affiliate cookie/account. Visit tracking suppressed cleanly without disrupting checkout.',
-                        [$ctx->ip]
+                    sprintf(
+                        /* translators: %1$s: Client IP address */
+                        self::can_translate() ? __('Self-referral checkout attempt detected from IP %1$s matching affiliate cookie/account. Visit tracking suppressed cleanly without disrupting checkout.', 'webcare-pro-security') : 'Self-referral checkout attempt detected from IP %1$s matching affiliate cookie/account. Visit tracking suppressed cleanly without disrupting checkout.',
+                        $ctx->ip
                     ),
                     'Self-Referral Checkout Correlation',
                     $ctx->ip,
@@ -578,9 +579,11 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-COOKIE-STUFF',
                 'Affiliate Cookie-Stuffing & Prefetch Visit Shield (Rule #43)',
-                self::translate_or_fallback(
-                    'Suppressed non-navigation affiliate referral tracking (%1$s) from IP %2$s to block cookie-stuffing pixels and speculative prefetches.',
-                    [$stuff_reason, $ctx->ip]
+                sprintf(
+                    /* translators: 1: Speculative prefetch reason, 2: Client IP address */
+                    self::can_translate() ? __('Suppressed non-navigation affiliate referral tracking (%1$s) from IP %2$s to block cookie-stuffing pixels and speculative prefetches.', 'webcare-pro-security') : 'Suppressed non-navigation affiliate referral tracking (%1$s) from IP %2$s to block cookie-stuffing pixels and speculative prefetches.',
+                    $stuff_reason,
+                    $ctx->ip
                 ),
                 'Fetch Metadata / Prefetch Cookie-Stuffing',
                 $stuff_reason,
@@ -597,9 +600,11 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SELF-REFERRAL',
                 'Affiliate Self-Referral Commission Fraud Shield (Rule #43)',
-                self::translate_or_fallback(
-                    'Self-referral click or signup correlation detected from IP %1$s on parameter %2$s. Affiliate visit attribution suppressed.',
-                    [$ctx->ip, $first_key]
+                sprintf(
+                    /* translators: 1: Client IP address, 2: Referral parameter name */
+                    self::can_translate() ? __('Self-referral click or signup correlation detected from IP %1$s on parameter %2$s. Affiliate visit attribution suppressed.', 'webcare-pro-security') : 'Self-referral click or signup correlation detected from IP %1$s on parameter %2$s. Affiliate visit attribution suppressed.',
+                    $ctx->ip,
+                    $first_key
                 ),
                 'Self-Referral Attribution Correlation',
                 $first_key,
@@ -618,9 +623,11 @@ class AffiliateSecurityEngine {
                     || str_contains($ctx->cleanUri, '/wp-json/')
                     || str_contains($ctx->cleanUri, 'admin-ajax.php');
 
-                $desc = self::translate_or_fallback(
-                    'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Challenged suspicious bot and suppressed visit attribution.',
-                    [$ctx->ip, $max_enum_ids]
+                $desc = sprintf(
+                    /* translators: 1: Client IP address, 2: Maximum distinct referral IDs allowed */
+                    self::can_translate() ? __('Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Challenged suspicious bot and suppressed visit attribution.', 'webcare-pro-security') : 'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Challenged suspicious bot and suppressed visit attribution.',
+                    $ctx->ip,
+                    $max_enum_ids
                 );
 
                 if ($is_api_surface) {
@@ -666,9 +673,11 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-CLICK-FLOOD',
                 'Affiliate Referral Click-Flood & Database Bloat Shield (Rule #43)',
-                self::translate_or_fallback(
-                    'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.',
-                    [$ctx->ip, $max_clicks]
+                sprintf(
+                    /* translators: 1: Client IP address, 2: Maximum clicks per minute allowed */
+                    self::can_translate() ? __('High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.', 'webcare-pro-security') : 'High-velocity referral click flood from IP %1$s exceeded safety threshold (%2$d clicks/min). Suppressed database visit logging to prevent table bloat and click-fraud.',
+                    $ctx->ip,
+                    $max_clicks
                 ),
                 'Referral Velocity Limit',
                 $ctx->ip,
@@ -681,16 +690,10 @@ class AffiliateSecurityEngine {
     }
 
     /**
-     * Format a message safely with WordPress translation when init has fired, or raw English early in boot.
-     *
-     * @param string $template
-     * @param array<int, scalar> $args
+     * Resolve whether WordPress translation APIs are initialized for literal gettext calls.
      */
-    private static function translate_or_fallback(string $template, array $args): string {
-        $can_translate = function_exists('did_action') && did_action('init') && function_exists('__');
-        // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText -- Centralized internal formatter for pre-init firewall messages.
-        $msg = $can_translate ? __($template, 'webcare-pro-security') : $template;
-        return vsprintf($msg, $args);
+    private static function can_translate(): bool {
+        return function_exists('did_action') && did_action('init') && function_exists('__');
     }
 
     /**
@@ -917,9 +920,11 @@ class AffiliateSecurityEngine {
                 self::log_affiliate_incident(
                     'WAF-AFFILIATE-ENUMERATION',
                     'Affiliate Referral ID Enumeration Shield (Rule #43)',
-                    self::translate_or_fallback(
-                        'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Suppressed visit attribution.',
-                        [$client_ip, $max_enum_ids]
+                    sprintf(
+                        /* translators: 1: Client IP address, 2: Maximum distinct referral IDs allowed */
+                        self::can_translate() ? __('Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Suppressed visit attribution.', 'webcare-pro-security') : 'Affiliate ID enumeration burst detected from IP %1$s (%2$d+ distinct referral codes in 60s). Suppressed visit attribution.',
+                        $client_ip,
+                        $max_enum_ids
                     ),
                     'Distinct Referral ID Burst',
                     $client_ip,
@@ -1385,9 +1390,10 @@ class AffiliateSecurityEngine {
             if (!$is_logged_in) {
                 return WafVerdict::block(
                     'WAF-AFFILIATE-PAYOUT-ABUSE',
-                    self::translate_or_fallback(
-                        'Unauthenticated request to privileged affiliate payout or batch AJAX handler (%1$s) blocked.',
-                        [$ajax_action]
+                    sprintf(
+                        /* translators: %1$s: Privileged AJAX action name */
+                        self::can_translate() ? __('Unauthenticated request to privileged affiliate payout or batch AJAX handler (%1$s) blocked.', 'webcare-pro-security') : 'Unauthenticated request to privileged affiliate payout or batch AJAX handler (%1$s) blocked.',
+                        $ajax_action
                     ),
                     [
                         'category'    => 'Affiliate Defense',
@@ -1424,9 +1430,11 @@ class AffiliateSecurityEngine {
             if (!$has_base_cap || $paid_missing_cap) {
                 return WafVerdict::block(
                     'WAF-AFFILIATE-PAYOUT-ABUSE',
-                    self::translate_or_fallback(
-                        'Insufficient privileges for sensitive affiliate financial AJAX action (%1$s) from IP %2$s.',
-                        [$ajax_action, $ctx->ip]
+                    sprintf(
+                        /* translators: 1: Privileged AJAX action name, 2: Client IP address */
+                        self::can_translate() ? __('Insufficient privileges for sensitive affiliate financial AJAX action (%1$s) from IP %2$s.', 'webcare-pro-security') : 'Insufficient privileges for sensitive affiliate financial AJAX action (%1$s) from IP %2$s.',
+                        $ajax_action,
+                        $ctx->ip
                     ),
                     [
                         'category'    => 'Affiliate Defense',
@@ -1456,9 +1464,11 @@ class AffiliateSecurityEngine {
             if ($exceeded) {
                 return WafVerdict::rate_limit(
                     'WAF-AFFILIATE-PAYOUT-ABUSE',
-                    self::translate_or_fallback(
-                        'Excessive affiliate payout mutation velocity from IP %1$s (%2$s). Request throttled for financial safety.',
-                        [$ctx->ip, $clean_route]
+                    sprintf(
+                        /* translators: 1: Client IP address, 2: Route path */
+                        self::can_translate() ? __('Excessive affiliate payout mutation velocity from IP %1$s (%2$s). Request throttled for financial safety.', 'webcare-pro-security') : 'Excessive affiliate payout mutation velocity from IP %1$s (%2$s). Request throttled for financial safety.',
+                        $ctx->ip,
+                        $clean_route
                     ),
                     [
                         'category'    => 'Affiliate Defense',
@@ -2063,9 +2073,11 @@ class AffiliateSecurityEngine {
     private static function conversion_block_verdict(RequestContext $ctx, string $reason): WafVerdict {
         return WafVerdict::block(
             'WAF-AFFILIATE-PAYOUT-ABUSE',
-            self::translate_or_fallback(
-                'Blocked unverified affiliate conversion submission from IP %1$s (%2$s).',
-                [$ctx->ip, $reason]
+            sprintf(
+                /* translators: 1: Client IP address, 2: Block reason */
+                self::can_translate() ? __('Blocked unverified affiliate conversion submission from IP %1$s (%2$s).', 'webcare-pro-security') : 'Blocked unverified affiliate conversion submission from IP %1$s (%2$s).',
+                $ctx->ip,
+                $reason
             ),
             [
                 'category'    => 'Affiliate Defense',
@@ -2347,9 +2359,10 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SPOOF',
                 'Affiliate Direct Link Tracking Heuristic Armor (Rule #43)',
-                self::translate_or_fallback(
-                    'Dropped direct link attribution from automated or HEAD probe (%1$s).',
-                    [$ua !== '' ? substr($ua, 0, 80) : 'empty-ua']
+                sprintf(
+                    /* translators: %1$s: Truncated User-Agent string */
+                    self::can_translate() ? __('Dropped direct link attribution from automated or HEAD probe (%1$s).', 'webcare-pro-security') : 'Dropped direct link attribution from automated or HEAD probe (%1$s).',
+                    $ua !== '' ? substr($ua, 0, 80) : 'empty-ua'
                 ),
                 'Direct Link Headless / Prefetch Heuristic',
                 substr($ua !== '' ? $ua : 'empty-ua', 0, 60),
@@ -2365,7 +2378,11 @@ class AffiliateSecurityEngine {
                 self::log_affiliate_incident(
                     'WAF-AFFILIATE-SPOOF',
                     'Affiliate Direct Link Tracking Heuristic Armor (Rule #43)',
-                    self::translate_or_fallback('Dropped direct link attribution during speculative browser prefetch (%1$s).', [$pval]),
+                    sprintf(
+                        /* translators: %1$s: Prefetch header value */
+                        self::can_translate() ? __('Dropped direct link attribution during speculative browser prefetch (%1$s).', 'webcare-pro-security') : 'Dropped direct link attribution during speculative browser prefetch (%1$s).',
+                        $pval
+                    ),
                     'Direct Link Speculative Prefetch',
                     $pval,
                     'Prefetch: ' . $pval,
@@ -2381,9 +2398,11 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SPOOF',
                 'Affiliate Direct Link Tracking Heuristic Armor (Rule #43)',
-                self::translate_or_fallback(
-                    'Dropped direct link attribution due to Fetch Metadata mismatch (dest=%1$s, site=%2$s).',
-                    [$sec_dest !== '' ? $sec_dest : 'unset', $sec_site !== '' ? $sec_site : 'unset']
+                sprintf(
+                    /* translators: 1: Sec-Fetch-Dest header value, 2: Sec-Fetch-Site header value */
+                    self::can_translate() ? __('Dropped direct link attribution due to Fetch Metadata mismatch (dest=%1$s, site=%2$s).', 'webcare-pro-security') : 'Dropped direct link attribution due to Fetch Metadata mismatch (dest=%1$s, site=%2$s).',
+                    $sec_dest !== '' ? $sec_dest : 'unset',
+                    $sec_site !== '' ? $sec_site : 'unset'
                 ),
                 'Direct Link Fetch Metadata Mismatch',
                 $sec_dest !== '' ? $sec_dest : $sec_site,
@@ -2401,9 +2420,10 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SPOOF',
                 'Affiliate Direct Link Tracking Heuristic Armor (Rule #43)',
-                self::translate_or_fallback(
-                    'Dropped direct link attribution with missing or self-loopback Referer (%1$s).',
-                    [$referer_host !== '' ? $referer_host : 'missing']
+                sprintf(
+                    /* translators: %1$s: Referer host or missing */
+                    self::can_translate() ? __('Dropped direct link attribution with missing or self-loopback Referer (%1$s).', 'webcare-pro-security') : 'Dropped direct link attribution with missing or self-loopback Referer (%1$s).',
+                    $referer_host !== '' ? $referer_host : 'missing'
                 ),
                 'Direct Link Invalid Referer Domain',
                 $referer_host !== '' ? $referer_host : 'missing',
@@ -2441,9 +2461,10 @@ class AffiliateSecurityEngine {
                 self::log_affiliate_incident(
                     'WAF-AFFILIATE-SPOOF',
                     'Affiliate Direct Link Tracking Heuristic Armor (Rule #43)',
-                    self::translate_or_fallback(
-                        'Dropped direct link attribution because Referer host (%1$s) did not match approved affiliate domain.',
-                        [$referer_host]
+                    sprintf(
+                        /* translators: %1$s: Referer host */
+                        self::can_translate() ? __('Dropped direct link attribution because Referer host (%1$s) did not match approved affiliate domain.', 'webcare-pro-security') : 'Dropped direct link attribution because Referer host (%1$s) did not match approved affiliate domain.',
+                        $referer_host
                     ),
                     'Direct Link Unapproved Referer Domain',
                     $referer_host,
@@ -2477,32 +2498,35 @@ class AffiliateSecurityEngine {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SPAM-REG',
                 'Affiliate Registration Anti-Spam Gate (Rule #43)',
-                self::translate_or_fallback(
-                    'Blocked automated affiliate signup from headless/CLI client (%1$s) on IP %2$s.',
-                    [$ua !== '' ? substr($ua, 0, 60) : 'empty-ua', $client_ip]
+                sprintf(
+                    /* translators: 1: Truncated User-Agent string, 2: Client IP address */
+                    self::can_translate() ? __('Blocked automated affiliate signup from headless/CLI client (%1$s) on IP %2$s.', 'webcare-pro-security') : 'Blocked automated affiliate signup from headless/CLI client (%1$s) on IP %2$s.',
+                    $ua !== '' ? substr($ua, 0, 60) : 'empty-ua',
+                    $client_ip
                 ),
                 'Headless Bot Signup',
                 substr($ua !== '' ? $ua : 'empty-ua', 0, 60),
                 "IP: {$client_ip} UA: " . substr($ua, 0, 80),
                 'blocked'
             );
-            return self::translate_or_fallback('Automated affiliate registration attempts are not permitted.', []);
+            return self::can_translate() ? __('Automated affiliate registration attempts are not permitted.', 'webcare-pro-security') : 'Automated affiliate registration attempts are not permitted.';
         }
 
         if (self::track_scoped_velocity(self::TRANSIENT_REG_PREFIX, 'affiliate_reg', $client_ip, 3, 3600, true)) {
             self::log_affiliate_incident(
                 'WAF-AFFILIATE-SPAM-REG',
                 'Affiliate Registration Anti-Spam Gate (Rule #43)',
-                self::translate_or_fallback(
-                    'Affiliate registration rate limit exceeded from IP %1$s (max 3/hour).',
-                    [$client_ip]
+                sprintf(
+                    /* translators: %1$s: Client IP address */
+                    self::can_translate() ? __('Affiliate registration rate limit exceeded from IP %1$s (max 3/hour).', 'webcare-pro-security') : 'Affiliate registration rate limit exceeded from IP %1$s (max 3/hour).',
+                    $client_ip
                 ),
                 'Affiliate Signup Velocity Limit',
                 $client_ip,
                 "IP: {$client_ip}",
                 'blocked'
             );
-            return self::translate_or_fallback('Too many affiliate registration attempts from your IP. Please try again later.', []);
+            return self::can_translate() ? __('Too many affiliate registration attempts from your IP. Please try again later.', 'webcare-pro-security') : 'Too many affiliate registration attempts from your IP. Please try again later.';
         }
 
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Registration firewall gate runs alongside plugin form validation.
@@ -2513,16 +2537,18 @@ class AffiliateSecurityEngine {
                 self::log_affiliate_incident(
                     'WAF-AFFILIATE-SPAM-REG',
                     'Affiliate Registration Anti-Spam Gate (Rule #43)',
-                    self::translate_or_fallback(
-                        'Blocked affiliate registration using disposable email domain (%1$s) from IP %2$s.',
-                        [$domain, $client_ip]
+                    sprintf(
+                        /* translators: 1: Disposable email domain, 2: Client IP address */
+                        self::can_translate() ? __('Blocked affiliate registration using disposable email domain (%1$s) from IP %2$s.', 'webcare-pro-security') : 'Blocked affiliate registration using disposable email domain (%1$s) from IP %2$s.',
+                        $domain,
+                        $client_ip
                     ),
                     'Disposable Email Provider',
                     $domain,
                     "IP: {$client_ip} Domain: {$domain}",
                     'blocked'
                 );
-                return self::translate_or_fallback('Disposable or temporary email addresses are not permitted for affiliate registration.', []);
+                return self::can_translate() ? __('Disposable or temporary email addresses are not permitted for affiliate registration.', 'webcare-pro-security') : 'Disposable or temporary email addresses are not permitted for affiliate registration.';
             }
         }
 

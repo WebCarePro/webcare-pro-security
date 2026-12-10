@@ -661,7 +661,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
         }
 
         // 3. Durable bounded transient fallback (cross-request tracking)
-        $transient_key = 'wc_ai_h_' . substr(hash('xxh128', $key), 0, 16);
+        $transient_key = 'webcareproscan_ai_h_' . substr(hash('xxh128', $key), 0, 16);
         $val = get_transient($transient_key);
         $count = ($val !== false && is_numeric($val)) ? ((int) $val + 1) : 1;
         set_transient($transient_key, $count, $window_seconds);

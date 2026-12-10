@@ -2245,7 +2245,7 @@ class ModularFirewallSynthesizer {
      * Lightweight 60-second sliding counter for Modular WAF rule rate limits.
      */
     private static function is_modular_rate_limited(string $rule_id, string $ip, int $limit_per_min): bool {
-        $key   = 'wcp_mod_rl_' . substr(md5($rule_id . '|' . $ip), 0, 16);
+        $key   = 'webcareproscan_mod_rl_' . substr(md5($rule_id . '|' . $ip), 0, 16);
         $count = (int) get_transient($key);
         if ($count >= $limit_per_min) {
             return true;

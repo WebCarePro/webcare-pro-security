@@ -41,16 +41,16 @@ final readonly class SurgicalDisinfector {
         }
 
         $real_file = realpath($file_path);
-        $real_root = defined('ABSPATH') ? realpath(ABSPATH) : false;
-        if ($real_file === false || $real_root === false) {
+        if ($real_file === false) {
+            return null;
+        }
+
+        $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
+        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($real_file, $wp_roots)) {
             return null;
         }
 
         $norm_file = str_replace('\\', '/', $real_file);
-        $norm_root = rtrim(str_replace('\\', '/', $real_root), '/') . '/';
-        if (!str_starts_with($norm_file, $norm_root)) {
-            return null;
-        }
 
         // Never permit disinfecting files inside WebCare Pro Security's own plugin directory
         if (defined('WEBCAREPROSCAN_PATH')) {

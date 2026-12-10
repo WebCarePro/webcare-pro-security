@@ -1914,7 +1914,9 @@ class BotReconDefense {
             ? $referer_url
             : (function_exists('home_url') ? home_url('/') : '/');
 
+        $ob_level = ob_get_level();
         ob_start();
+        try {
         ?>
         <!DOCTYPE html>
         <html lang="en">
@@ -2072,7 +2074,12 @@ class BotReconDefense {
         </body>
         </html>
         <?php
-        return (string) ob_get_clean();
+            return (string) ob_get_clean();
+        } finally {
+            while (ob_get_level() > $ob_level) {
+                ob_end_clean();
+            }
+        }
     }
 
     public static function render_webcrypto_challenge(string $ip, string $ua): void {

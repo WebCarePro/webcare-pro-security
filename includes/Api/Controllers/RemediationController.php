@@ -1004,17 +1004,15 @@ final class RemediationController extends AbstractApiController {
     }
 
     private static function resolve_contained_abspath_file(string $file_path): ?string {
-        if ($file_path === '') {
+        if ($file_path === '' || is_link($file_path)) {
             return null;
         }
-        $real_root = realpath(ABSPATH);
         $real_file = realpath($file_path);
-        if ($real_root === false || $real_file === false || !is_file($real_file)) {
+        if ($real_file === false || !is_file($real_file)) {
             return null;
         }
-        $norm_root = rtrim(str_replace('\\', '/', $real_root), '/') . '/';
-        $norm_file = str_replace('\\', '/', $real_file);
-        if (!str_starts_with($norm_file, $norm_root)) {
+        $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
+        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($real_file, $wp_roots)) {
             return null;
         }
         return $real_file;

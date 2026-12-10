@@ -205,21 +205,20 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Terms of Service: https://github.com/stamparm/ipsum/blob/master/README.md
 * Privacy Policy: https://github.com/stamparm/ipsum
 
-17. GitHub Content Delivery (Self-Defense Integrity Attestation)
-* Service: GitHub, Inc. / Microsoft Corporation (https://github.com).
-* Purpose: Checks plugin self-defense cryptographic manifest attestation against official repository releases.
-* Data Sent: None (outbound GET request to fetch public plugin release manifest).
-* When: On remote integrity verification or refresh with the GitHub manifest channel enabled. The bundled integrity manifest is available for local checks.
-* Terms of Service: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
-* Privacy Policy: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
+17. FireHOL Public IP Blocklists (Optional Threat Intelligence Feed)
+* Service: FireHOL Blocklist IPsets (https://iplists.firehol.org and https://github.com/firehol/blocklist-ipsets).
+* Purpose: Downloads public CIDR/IP threat lists (such as `firehol_level1.netset`) to block known abusive networks locally when the administrator enables threat intelligence feeds.
+* Data Sent: HTTP GET requests to download the public list files. No WordPress site URL, user data, or visitor data is sent.
+* When: Disabled by default. Runs only when Strict Local Mode is off and both the Threat Intelligence IP feed channel and feature are explicitly enabled.
+* License / Terms: https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/README.md (GPL-2.0+ public IP blocklists; https://github.com/firehol/blocklist-ipsets)
 
-18. Domain Reputation & DNSBL Threat Providers (Spamhaus, SURBL, SpamCop) (Optional)
-* Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.org, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net, and other configured DNS blocklists).
+18. Domain Reputation & DNSBL Threat Providers (Spamhaus, SURBL, SpamCop, Barracuda) (Optional)
+* Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.com, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net).
 * Purpose: Queries domain and host IP reputation against public DNSBL zones to alert administrators if the site domain or server IP has been blacklisted for malware or spam distribution.
-* Data Sent: DNS queries can disclose the site’s domain name or resolved IP address to the resolver and reputation provider.
-* When: During enabled reputation monitoring or scans that run the DNS reputation audit, including full audits, only when Strict Local Mode is disabled. Under Strict Local Mode, external DNSBL lookups are suppressed.
-* Spamhaus Terms: https://www.spamhaus.org/terms-of-use/
-* Spamhaus Privacy: https://www.spamhaus.org/privacy-policy/
+* Data Sent: DNS queries can disclose the site domain name or resolved IP address to the configured DNS resolver and DNSBL provider.
+* When: Disabled by default (`privacy_allow_site_diagnostics = false`). Runs only when the administrator explicitly enables Site DNS and TLS Diagnostics and Strict Local Mode is off.
+* Spamhaus Terms of Use: https://www.spamhaus.com/terms-and-conditions/ (DNSBL Usage: https://www.spamhaus.org/organization/dnsblusage/)
+* Spamhaus Privacy Notice: https://www.spamhaus.com/privacy-notice/
 * SURBL Terms: https://www.surbl.org/terms-of-use
 * SpamCop Privacy: https://www.spamcop.net/fom-serve/cache/37.html
 
@@ -227,8 +226,8 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: WPVulnerability (https://www.wpvulnerability.net).
 * Purpose: Queries publicly documented CVE advisories and affected version ranges for installed WordPress plugins and themes.
 * Data Sent: The component type and public slug for eligible plugin, theme, or core lookups.
-* When: During enabled vulnerability lookups when both the WPVulnerability feature and its Privacy channel are enabled.
-* Terms of Service: https://www.wpvulnerability.com/terms/
+* When: Disabled by default. Runs only during vulnerability lookups when both the WPVulnerability feature and its Privacy channel are explicitly enabled.
+* Legal / Terms: https://www.robotstxt.es/legal/
 * Privacy Policy: https://www.wpvulnerability.com/privacy/
 
 20. CISA Known Exploited Vulnerabilities Catalog
@@ -238,12 +237,18 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * When: When the feed is enabled and refreshed.
 * Privacy Policy: https://www.cisa.gov/privacy-policy
 
-21. Official Crawler IP Feeds
-* Service: Public lists from Google, Bing, Apple, DuckDuckGo, OpenAI, Perplexity, and Mojeek.
-* Purpose: Refreshes published IP ranges used to verify search and AI crawlers.
-* Data Sent: Requests for public IP range files.
-* When: When the crawler feed channel is enabled and its lists need refreshing.
-* Provider pages: https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot, https://www.bing.com/toolbox/bingbot.json, https://support.apple.com/en-us/119829, https://duckduckgo.com/duckduckgo-help-pages/results/duckduckbot/, https://platform.openai.com/docs/bots, https://docs.perplexity.ai/guides/bots, https://www.mojeek.com/bot.html
+21. Official Crawler IP Feeds (Google, Bing, Apple, DuckDuckGo, OpenAI, Perplexity, Mojeek) (Optional)
+* Service: Public verified crawler IP JSON feeds published by Google (`googlebot.json`), Microsoft Bing (`bingbot.json`), Apple (`applebot.json`), DuckDuckGo (`duckduckbot.json`, `duckassistbot.json`), OpenAI (`searchbot.json` / `chatgpt-user.json` / `gptbot.json`), Perplexity (`perplexitybot.json`), and Mojeek (`mojeekbot.json`).
+* Purpose: Refreshes official IP ranges used to verify legitimate search and AI crawlers locally in the firewall without trusting spoofed User-Agent headers.
+* Data Sent: Standard outbound HTTPS GET requests to fetch public JSON IP range files. No site visitor data or user credentials are sent.
+* When: Disabled by default. Runs only when Strict Local Mode is off and the Verified Search & AI Crawler IP Feeds channel is explicitly enabled.
+* Google Terms & Privacy: https://policies.google.com/terms and https://policies.google.com/privacy (Crawler docs: https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot)
+* Bing (Microsoft) Privacy & Services Agreement: https://www.microsoft.com/en-us/privacy/privacystatement and https://www.microsoft.com/en-us/servicesagreement/
+* Apple Terms & Privacy: https://www.apple.com/legal/internet-services/terms/site.html and https://www.apple.com/legal/privacy/
+* DuckDuckGo Terms & Privacy: https://duckduckgo.com/terms and https://duckduckgo.com/privacy
+* OpenAI Terms & Privacy: https://openai.com/policies/terms-of-use/ and https://openai.com/policies/privacy-policy/
+* Perplexity Terms & Privacy: https://www.perplexity.ai/hub/legal/terms-of-service and https://www.perplexity.ai/hub/legal/privacy-policy
+* Mojeek Terms & Privacy: https://www.mojeek.com/about/terms.html and https://www.mojeek.com/about/privacy.html
 
 22. WebCare Pro Selective Intelligence CDN (Optional)
 * Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcarepro.github.io/webcare-intelligence/v1 and https://intel.webcarepro.dev).

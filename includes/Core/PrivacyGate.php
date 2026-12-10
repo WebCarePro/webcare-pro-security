@@ -195,15 +195,12 @@ final readonly class PrivacyGate {
             ],
             self::CHANNEL_SELF_DEFENSE_MANIFEST => [
                 'id'                      => self::CHANNEL_SELF_DEFENSE_MANIFEST,
-                'label'                   => __('Remote Self-Defense Manifest Refresh', 'webcare-pro-security'),
+                'label'                   => __('Local Self-Defense Manifest Verification', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_self_defense_manifest',
                 'fallback_setting_keys'   => [],
-                'hosts'                   => [
-                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Hostname allowlist entry for opt-in security feeds/API, not an offloaded frontend asset.
-                    'raw.githubusercontent.com',
-                ],
+                'hosts'                   => [],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Fetches the signed plugin integrity manifest from GitHub. Local bundled manifest checks remain active even when disabled.', 'webcare-pro-security'),
+                'disclosure'              => __('Verifies plugin files offline against the bundled signed manifest without making external network requests.', 'webcare-pro-security'),
                 'risk_level'              => 'low',
             ],
             self::CHANNEL_CLOUDFLARE_EDGE => [
@@ -673,28 +670,94 @@ final readonly class PrivacyGate {
     }
 
     /**
-     * Resolve the WAF vault storage root per AGENTS.md Section 4.2.
+     * Resolve the isolated uploads storage vault root for plugin state and ledger files.
      */
-    public static function resolve_storage_root(): string {
+    public static function resolve_storage_root(bool $create = true): string {
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && trim(WEBCARE_WAF_STORAGE_DIR) !== '') {
             $root = rtrim(str_replace('\\', '/', trim(WEBCARE_WAF_STORAGE_DIR)), '/');
             if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
-                $root .= '/sites/' . (int) get_current_blog_id();
+                $blog_id = (int) get_current_blog_id();
+                if ($blog_id > 1) {
+                    $root .= '/sites/' . $blog_id;
+                }
             }
             return $root;
         }
 
-        $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (defined('ABSPATH') ? ABSPATH . 'wp-content' : '');
-        if ($content_dir === '') {
-            return '';
+        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir(null, $create) : [];
+        if (is_array($upload_dir) && empty($upload_dir['error']) && !empty($upload_dir['basedir'])) {
+            $base = (string) $upload_dir['basedir'];
+        } else {
+            $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (defined('ABSPATH') ? ABSPATH . 'wp-content' : '');
+            if ($content_dir === '') {
+                return '';
+            }
+            $base = rtrim(str_replace('\\', '/', $content_dir), '/') . '/uploads';
         }
 
-        $root = rtrim(str_replace('\\', '/', $content_dir), '/') . '/webcare-waf';
+        $token = function_exists('get_option') ? (string) get_option('webcareproscan_storage_vault_token', '') : '';
+        if ($token === '' || !preg_match('/^[a-zA-Z0-9_-]{8,64}$/', $token)) {
+            if ($create && function_exists('update_option')) {
+                $token = 'vault-' . bin2hex(random_bytes(8));
+                update_option('webcareproscan_storage_vault_token', $token, false);
+            } else {
+                $token = 'vault';
+            }
+        }
+
+        $root = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-pro-security/' . $token;
         if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
-            $root .= '/sites/' . (int) get_current_blog_id();
+            $blog_id = (int) get_current_blog_id();
+            if ($blog_id > 1) {
+                $root .= '/sites/' . $blog_id;
+            }
         }
 
         return $root;
+    }
+
+    /**
+     * Create a protected data-only directory in uploads with Apache, IIS/web.config, and index guards.
+     */
+    public static function ensure_protected_dir(string $dir): void {
+        if ($dir === '') {
+            return;
+        }
+
+        if (!is_dir($dir)) {
+            if (function_exists('wp_mkdir_p')) {
+                wp_mkdir_p($dir);
+            } else {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
+                @mkdir($dir, 0750, true);
+            }
+        }
+
+        if (!is_dir($dir)) {
+            return;
+        }
+
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        @chmod($dir, 0750);
+
+        $htaccess = $dir . '/.htaccess';
+        if (!file_exists($htaccess)) {
+            @file_put_contents($htaccess, "# WebCare Pro Security - Deny Direct HTTP Access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n", LOCK_EX);
+            @chmod($htaccess, 0600);
+        }
+
+        $web_config = $dir . '/web.config';
+        if (!file_exists($web_config)) {
+            @file_put_contents($web_config, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><authorization><deny users=\"*\"/></authorization></system.webServer></configuration>\n", LOCK_EX);
+            @chmod($web_config, 0600);
+        }
+
+        $index_html = $dir . '/index.html';
+        if (!file_exists($index_html)) {
+            @file_put_contents($index_html, "<!-- Silence is golden. -->\n", LOCK_EX);
+            @chmod($index_html, 0600);
+        }
+        // phpcs:enable
     }
 
     /**
@@ -722,30 +785,7 @@ final readonly class PrivacyGate {
      * Create the state directory with restrictive permissions and web-access guards.
      */
     private static function ensure_state_directory(string $dir): void {
-        if (!is_dir($dir)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-            @mkdir($dir, 0750, true);
-        }
-
-        if (!is_dir($dir)) {
-            return;
-        }
-
-        $htaccess = $dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess, "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($htaccess, 0600);
-        }
-
-        $index = $dir . '/index.php';
-        if (!file_exists($index)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($index, 0600);
-        }
+        self::ensure_protected_dir($dir);
     }
 
     /**

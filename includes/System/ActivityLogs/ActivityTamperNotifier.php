@@ -18,7 +18,7 @@ if (!defined('ABSPATH')) {
  */
 class ActivityTamperNotifier {
 
-    const ALERT_FILE = '.tamper-alert.json.php';
+    const ALERT_FILE = '.tamper-alert.json';
     const THROTTLE_HOURS = 6;
 
     /**
@@ -208,7 +208,7 @@ class ActivityTamperNotifier {
      */
     private static function write_alert_state(array $state): void {
         $path = self::get_alert_file_path();
-        $json = ActivityStorage::PHP_HEADER_STUB . json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        $json = (string) wp_json_encode($state, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         @file_put_contents($path, $json, LOCK_EX);
     }
 

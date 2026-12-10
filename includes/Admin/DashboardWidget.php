@@ -31,11 +31,118 @@ final class DashboardWidget {
             return;
         }
 
+        self::enqueue_styles();
+
         wp_add_dashboard_widget(
             'webcareproscan_security_overview',
             esc_html__('WebCare Pro — Security Overview', 'webcare-pro-security'),
             [self::class, 'render']
         );
+    }
+
+    /**
+     * Enqueue Dashboard Widget styles cleanly via WordPress style queue.
+     */
+    public static function enqueue_styles(): void {
+        if (!function_exists('wp_register_style') || !function_exists('wp_enqueue_style') || !function_exists('wp_add_inline_style')) {
+            return;
+        }
+        $ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+        wp_register_style('webcareproscan-dashboard-widget', false, [], $ver);
+        wp_enqueue_style('webcareproscan-dashboard-widget');
+        $css = <<<'CSS'
+.webcare-widget-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-bottom: 12px;
+    border-bottom: 1px solid #e2e8f0;
+    margin-bottom: 12px;
+}
+.webcare-status-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 9999px;
+    font-size: 12px;
+    font-weight: 600;
+}
+.webcare-status-protected {
+    background: #ecfdf5;
+    color: #047857;
+    border: 1px solid #a7f3d0;
+}
+.webcare-status-safe {
+    background: #fffbeb;
+    color: #b45309;
+    border: 1px solid #fde68a;
+}
+.webcare-privacy-tag {
+    font-size: 11px;
+    color: #64748b;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+.webcare-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 8px;
+    margin-bottom: 14px;
+}
+.webcare-kpi-box {
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 6px;
+    padding: 10px 8px;
+    text-align: center;
+}
+.webcare-kpi-num {
+    font-size: 18px;
+    font-weight: 700;
+    line-height: 1.2;
+    margin-bottom: 2px;
+}
+.webcare-kpi-label {
+    font-size: 11px;
+    color: #64748b;
+    font-weight: 500;
+    line-height: 1.3;
+}
+.webcare-widget-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding-top: 10px;
+    border-top: 1px solid #e2e8f0;
+}
+.webcare-widget-links {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 12px;
+}
+.webcare-widget-links a {
+    color: #4f46e5;
+    text-decoration: none;
+    font-weight: 500;
+}
+.webcare-widget-links a:hover {
+    text-decoration: underline;
+    color: #4338ca;
+}
+@media (max-width: 480px) {
+    .webcare-kpi-grid {
+        grid-template-columns: 1fr;
+    }
+}
+CSS;
+        wp_add_inline_style('webcareproscan-dashboard-widget', $css);
     }
 
     /**
@@ -75,98 +182,6 @@ final class DashboardWidget {
 
         ?>
         <div class="webcare-widget-wrapper" style="margin: -6px -12px -12px; padding: 14px 16px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen-Sans, Ubuntu, Cantarell, sans-serif;">
-            <style>
-                .webcare-widget-header {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    flex-wrap: wrap;
-                    gap: 8px;
-                    padding-bottom: 12px;
-                    border-bottom: 1px solid #e2e8f0;
-                    margin-bottom: 12px;
-                }
-                .webcare-status-pill {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 6px;
-                    padding: 4px 10px;
-                    border-radius: 9999px;
-                    font-size: 12px;
-                    font-weight: 600;
-                }
-                .webcare-status-protected {
-                    background: #ecfdf5;
-                    color: #047857;
-                    border: 1px solid #a7f3d0;
-                }
-                .webcare-status-safe {
-                    background: #fffbeb;
-                    color: #b45309;
-                    border: 1px solid #fde68a;
-                }
-                .webcare-privacy-tag {
-                    font-size: 11px;
-                    color: #64748b;
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 4px;
-                }
-                .webcare-kpi-grid {
-                    display: grid;
-                    grid-template-columns: repeat(3, 1fr);
-                    gap: 8px;
-                    margin-bottom: 14px;
-                }
-                .webcare-kpi-box {
-                    background: #f8fafc;
-                    border: 1px solid #e2e8f0;
-                    border-radius: 6px;
-                    padding: 10px 8px;
-                    text-align: center;
-                }
-                .webcare-kpi-num {
-                    font-size: 18px;
-                    font-weight: 700;
-                    line-height: 1.2;
-                    margin-bottom: 2px;
-                }
-                .webcare-kpi-label {
-                    font-size: 11px;
-                    color: #64748b;
-                    font-weight: 500;
-                    line-height: 1.3;
-                }
-                .webcare-widget-footer {
-                    display: flex;
-                    align-items: center;
-                    justify-content: space-between;
-                    flex-wrap: wrap;
-                    gap: 8px;
-                    padding-top: 10px;
-                    border-top: 1px solid #e2e8f0;
-                }
-                .webcare-widget-links {
-                    display: inline-flex;
-                    align-items: center;
-                    gap: 12px;
-                    font-size: 12px;
-                }
-                .webcare-widget-links a {
-                    color: #4f46e5;
-                    text-decoration: none;
-                    font-weight: 500;
-                }
-                .webcare-widget-links a:hover {
-                    text-decoration: underline;
-                    color: #4338ca;
-                }
-                @media (max-width: 480px) {
-                    .webcare-kpi-grid {
-                        grid-template-columns: 1fr;
-                    }
-                }
-            </style>
 
             <!-- 1. Header Status Strip -->
             <div class="webcare-widget-header">

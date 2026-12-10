@@ -345,7 +345,10 @@ class AttackSimulationEngine {
                 'category'     => 'Execution Armor',
                 'description'  => 'Probes for executable PHP files directly inside the public media uploads folder.',
                 'method'       => 'GET',
-                'url'          => add_query_arg(['webcare_drill_token' => $token], home_url('/wp-content/uploads/drill_probe.php')),
+                'url'          => add_query_arg(
+                    ['webcare_drill_token' => $token],
+                    (!empty(wp_upload_dir()['baseurl']) ? trailingslashit((string) wp_upload_dir()['baseurl']) : trailingslashit(content_url('uploads'))) . 'drill_probe.php'
+                ),
                 'risk_if_open' => 'Webshell execution, remote Trojan backdoor deployment, and full server compromise.',
             ],
             [

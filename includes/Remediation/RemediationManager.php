@@ -670,7 +670,9 @@ class RemediationManager {
         // Attempt chmod using WP_Filesystem where available
         global $wp_filesystem;
         if (empty($wp_filesystem)) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
+            if (!function_exists('WP_Filesystem')) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
             WP_Filesystem();
         }
         if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {
@@ -909,7 +911,9 @@ class RemediationManager {
 
         global $wp_filesystem;
         if (empty($wp_filesystem)) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
+            if (!function_exists('WP_Filesystem')) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
             WP_Filesystem();
         }
 
@@ -1117,7 +1121,9 @@ class RemediationManager {
 
         global $wp_filesystem;
         if (empty($wp_filesystem)) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
+            if (!function_exists('WP_Filesystem')) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
             WP_Filesystem();
         }
         if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {
@@ -1226,7 +1232,9 @@ class RemediationManager {
 
         global $wp_filesystem;
         if (empty($wp_filesystem)) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
+            if (!function_exists('WP_Filesystem')) {
+                require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
             WP_Filesystem();
         }
         if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'chmod')) {

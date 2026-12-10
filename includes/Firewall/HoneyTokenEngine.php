@@ -620,7 +620,7 @@ class HoneyTokenEngine {
         }
 
         // Fast path: if already seeded, skip to prevent overhead on every request
-        if (get_option('_webcareproscan_canary_admin_planted', false)) {
+        if (get_option('webcareproscan_canary_admin_planted', false)) {
             return;
         }
 
@@ -635,7 +635,7 @@ class HoneyTokenEngine {
                 if (!get_user_meta($existing->ID, self::CANARY_USER_META, true)) {
                     \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($existing->ID, self::CANARY_USER_META, 1);
                 }
-                update_option('_webcareproscan_canary_admin_planted', time(), false);
+                update_option('webcareproscan_canary_admin_planted', time(), false);
                 return;
             }
 
@@ -657,7 +657,7 @@ class HoneyTokenEngine {
             if (!is_wp_error($user_id)) {
                 \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, self::CANARY_USER_META, 1);
                 \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, '_webcareproscan_canary_created', time());
-                update_option('_webcareproscan_canary_admin_planted', time(), false);
+                update_option('webcareproscan_canary_admin_planted', time(), false);
 
                 if (class_exists(AuditLogger::class)) {
                     AuditLogger::log(
@@ -851,7 +851,7 @@ class HoneyTokenEngine {
      */
     public static function reseed_db_canaries(): array {
         delete_option(self::OPTION_CANARY_DB_PLANTED);
-        delete_option('_webcareproscan_canary_admin_planted');
+        delete_option('webcareproscan_canary_admin_planted');
 
         self::$internal_audit_bypass = true;
         try {
@@ -895,13 +895,13 @@ class HoneyTokenEngine {
 
                 // 2. Delete canary options
                 delete_option(self::OPTION_CANARY_DB_PLANTED);
-                delete_option('_webcareproscan_canary_admin_planted');
+                delete_option('webcareproscan_canary_admin_planted');
                 foreach (self::CANARY_HONEY_OPTIONS as $k) {
                     delete_option($k);
                 }
                 // Direct query purge for any canary options
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s OR option_name = %s', $options_tbl, '_webcareproscan_canary_%', 'webcareproscan_canary_db_planted'));
+                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s OR option_name IN (%s, %s)', $options_tbl, '_webcareproscan_canary_%', 'webcareproscan_canary_db_planted', 'webcareproscan_canary_admin_planted'));
             }
         } finally {
             self::$internal_audit_bypass = false;

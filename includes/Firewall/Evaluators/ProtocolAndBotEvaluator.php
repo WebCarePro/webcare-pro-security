@@ -66,14 +66,10 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     }
 
     /**
-     * Safely resolve translatable string respecting early-boot conditions.
+     * Resolve whether WordPress translation APIs are initialized for literal gettext helpers.
      */
-    private static function translatable_string(string $string): string {
-        if (function_exists('did_action') && did_action('init')) {
-            // phpcs:ignore WordPress.WP.I18n.NonSingularStringLiteralText
-            return __($string, 'webcare-pro-security');
-        }
-        return $string;
+    private static function can_translate(): bool {
+        return function_exists('did_action') && did_action('init') && function_exists('__');
     }
 
     public function evaluate_runtime_request(RequestContext $ctx): ?WafVerdict {
@@ -184,7 +180,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 }
                 return WafVerdict::rate_limit(
                     'WAF-RATE-LIMIT-THROTTLED',
-                    self::translatable_string(sprintf('Too many %s requests. Velocity threshold reached.', esc_html($bucket))),
+                    sprintf(
+                        /* translators: %1$s: Rate-limit bucket identifier */
+                        self::can_translate() ? __('Too many %1$s requests. Velocity threshold reached.', 'webcare-pro-security') : 'Too many %1$s requests. Velocity threshold reached.',
+                        esc_html($bucket)
+                    ),
                     array_merge([
                         'category'    => 'Velocity Defense',
                         'status_code' => 429,
@@ -201,12 +201,12 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
             && CommerceSessionGuard::has_active_shopper_session();
         $is_temp_unblocked = $client_ip !== '' && function_exists('get_transient') && (bool) get_transient('webcareproscan_temp_allow_' . md5($client_ip));
         $pow_ips = (!$protected_flow && !AutomaticBanPolicy::is_customer_site() && !$is_verified_jetpack && !$is_verified_shopper && !$is_temp_unblocked)
-            ? get_option('webcare_pow_enforced_ips', []) : [];
+            ? get_option('webcareproscan_pow_enforced_ips', []) : [];
         if (is_array($pow_ips) && isset($pow_ips[$client_ip])) {
             $pow_exp = (int) ($pow_ips[$client_ip]['expires_at'] ?? 0);
             if ($pow_exp > 0 && time() > $pow_exp) {
                 unset($pow_ips[$client_ip]);
-                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcare_pow_enforced_ips', $pow_ips, false);
+                \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_pow_enforced_ips', $pow_ips, false);
             } elseif (class_exists(BotReconDefense::class)) {
                 $has_clearance = BotReconDefense::has_valid_clearance_cookie($client_ip, $ctx->userAgent)
                     || BotReconDefense::verify_and_clear_pow_header($client_ip, $ctx->userAgent);
@@ -221,7 +221,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                     if ($is_json) {
                         return WafVerdict::rate_limit(
                             'WAF-SUSPICIOUS-IP-RATELIMIT',
-                            self::translatable_string('Suspicious IP address. WebCrypto PoW clearance required.'),
+                            self::can_translate() ? __('Suspicious IP address. WebCrypto PoW clearance required.', 'webcare-pro-security') : 'Suspicious IP address. WebCrypto PoW clearance required.',
                             [
                                 'category'    => 'Bot Defense',
                                 'status_code' => 429,
@@ -231,7 +231,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
                     return WafVerdict::challenge(
                         'WAF-SUSPICIOUS-IP-POW-CHALLENGE',
-                        self::translatable_string('Suspicious IP address. WebCrypto Proof-of-Work challenge required.'),
+                        self::can_translate() ? __('Suspicious IP address. WebCrypto Proof-of-Work challenge required.', 'webcare-pro-security') : 'Suspicious IP address. WebCrypto Proof-of-Work challenge required.',
                         [
                             'category' => 'Bot Defense',
                         ]
@@ -277,8 +277,10 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $inactive_plugins = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_plugins']) ? array_keys($cached_snapshot['inactive_plugins']) : [];
 
                 if (in_array($target_slug, $inactive_plugins, true)) {
-                    $desc = self::translatable_string(
-                        sprintf('Request targets deactivated plugin "%s". Direct requests to inactive components are strictly blocked.', esc_html($target_slug))
+                    $desc = sprintf(
+                        /* translators: %1$s: Inactive plugin slug */
+                        self::can_translate() ? __('Request targets deactivated plugin "%1$s". Direct requests to inactive components are strictly blocked.', 'webcare-pro-security') : 'Request targets deactivated plugin "%1$s". Direct requests to inactive components are strictly blocked.',
+                        esc_html($target_slug)
                     );
                     return new WafVerdict(
                         'block',
@@ -297,8 +299,10 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $inactive_themes = is_array($cached_snapshot) && !empty($cached_snapshot['inactive_themes']) ? array_keys($cached_snapshot['inactive_themes']) : [];
 
                 if (in_array($target_theme, $inactive_themes, true)) {
-                    $desc = self::translatable_string(
-                        sprintf('Request targets inactive theme "%s". Direct requests to inactive themes are strictly blocked.', esc_html($target_theme))
+                    $desc = sprintf(
+                        /* translators: %1$s: Inactive theme slug */
+                        self::can_translate() ? __('Request targets inactive theme "%1$s". Direct requests to inactive themes are strictly blocked.', 'webcare-pro-security') : 'Request targets inactive theme "%1$s". Direct requests to inactive themes are strictly blocked.',
+                        esc_html($target_theme)
                     );
                     return new WafVerdict(
                         'block',
@@ -346,7 +350,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                 $has_ref = trim($ctx->referer) !== '';
 
                 if (!$has_ua && !$has_ref) {
-                    $desc = self::translatable_string('Automated POST payload rejected: Both User-Agent and Referer headers were missing or empty.');
+                    $desc = self::can_translate() ? __('Automated POST payload rejected: Both User-Agent and Referer headers were missing or empty.', 'webcare-pro-security') : 'Automated POST payload rejected: Both User-Agent and Referer headers were missing or empty.';
                     return new WafVerdict(
                         'block',
                         'WAF-EMPTY-POST-UA-REFERER',
@@ -399,7 +403,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                             return new WafVerdict(
                                 'block',
                                 'WAF-EMPTY-USER-AGENT',
-                                self::translatable_string('Automated blank User-Agent reconnaissance against restricted WordPress subsystem blocked.'),
+                                self::can_translate() ? __('Automated blank User-Agent reconnaissance against restricted WordPress subsystem blocked.', 'webcare-pro-security') : 'Automated blank User-Agent reconnaissance against restricted WordPress subsystem blocked.',
                                 array_merge([
                                     'category'      => 'Bot Defense',
                                     'status_code'   => 403,
@@ -420,7 +424,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                             return new WafVerdict(
                                 'block',
                                 'WAF-EMPTY-USER-AGENT',
-                                self::translatable_string('Automated HEAD request rejected: User-Agent header was missing or empty.'),
+                                self::can_translate() ? __('Automated HEAD request rejected: User-Agent header was missing or empty.', 'webcare-pro-security') : 'Automated HEAD request rejected: User-Agent header was missing or empty.',
                                 [
                                     'category'    => 'Bot Defense',
                                     'status_code' => 403,
@@ -437,7 +441,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                             if ($is_json) {
                                 return WafVerdict::rate_limit(
                                     'WAF-EMPTY-UA-JSON-RATELIMIT',
-                                    self::translatable_string('Blank User-Agent rejected on API surface. Please retry with standard client headers.'),
+                                    self::can_translate() ? __('Blank User-Agent rejected on API surface. Please retry with standard client headers.', 'webcare-pro-security') : 'Blank User-Agent rejected on API surface. Please retry with standard client headers.',
                                     [
                                         'category'    => 'Bot Defense',
                                         'status_code' => 429,
@@ -447,14 +451,14 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
                             return WafVerdict::challenge(
                                 'WAF-EMPTY-USER-AGENT',
-                                self::translatable_string('Automated request without User-Agent header requires verification.'),
+                                self::can_translate() ? __('Automated request without User-Agent header requires verification.', 'webcare-pro-security') : 'Automated request without User-Agent header requires verification.',
                                 [
                                     'category'    => 'Bot Defense',
                                     'status_code' => 429,
                                 ]
                             );
                         } else {
-                            $desc = self::translatable_string('Automated request rejected: The HTTP User-Agent header was missing or blank.');
+                            $desc = self::can_translate() ? __('Automated request rejected: The HTTP User-Agent header was missing or blank.', 'webcare-pro-security') : 'Automated request rejected: The HTTP User-Agent header was missing or blank.';
                             return new WafVerdict(
                                 'block',
                                 'WAF-EMPTY-USER-AGENT',
@@ -941,7 +945,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                     return new WafVerdict(
                         'block',
                         'WAF-CROSS-SITE-POST-ANOMALY',
-                        self::translatable_string('Cross-site POST request lacking a verified WordPress nonce or trusted Origin was rejected.'),
+                        self::can_translate() ? __('Cross-site POST request lacking a verified WordPress nonce or trusted Origin was rejected.', 'webcare-pro-security') : 'Cross-site POST request lacking a verified WordPress nonce or trusted Origin was rejected.',
                         [
                             'category'       => 'Protocol Anomaly Defense',
                             'status_code'    => 403,
@@ -1046,7 +1050,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         if ($corroboration >= 2 || !empty($settings['waf_strict_sec_fetch_pow'])) {
             return WafVerdict::challenge(
                 'WAF-SEC-FETCH-POW',
-                self::translatable_string('Automated browser impersonation missing modern Fetch Metadata headers requires verification.'),
+                self::can_translate() ? __('Automated browser impersonation missing modern Fetch Metadata headers requires verification.', 'webcare-pro-security') : 'Automated browser impersonation missing modern Fetch Metadata headers requires verification.',
                 [
                     'category'      => 'Protocol Anomaly Defense',
                     'status_code'   => 429,

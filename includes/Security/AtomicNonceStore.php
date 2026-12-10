@@ -25,7 +25,7 @@ final class AtomicNonceStore {
     public const int    MAX_TTL                = AtomicNonce::MAX_TTL;
     public const int    PRUNE_BATCH_LIMIT      = 128;
     public const int    PRUNE_THROTTLE_SECONDS = 60;
-    public const string PRUNE_THROTTLE_KEY     = 'wcp_nonce_prune_last_run';
+    public const string PRUNE_THROTTLE_KEY     = 'webcareproscan_nonce_prune_last_run';
 
     /**
      * Atomically consume a nonce.

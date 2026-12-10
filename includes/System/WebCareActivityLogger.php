@@ -234,7 +234,7 @@ class WebCareActivityLogger {
                 'target_segment' => $target_segment,
                 'timestamp'      => time(),
             ];
-            $journal_json = ActivityStorage::PHP_HEADER_STUB . json_encode($journal_payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            $journal_json = (string) wp_json_encode($journal_payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
             $wal_bytes = @file_put_contents(ActivityStorage::get_journal_path(), $journal_json, LOCK_EX);
             if ($wal_bytes === false || $wal_bytes === 0) {
                 ActivityStorage::release_lock($lock2_fp);
@@ -288,14 +288,14 @@ class WebCareActivityLogger {
      * @param string $message
      */
     public static function mark_degraded_state(string $code, string $message): void {
-        $status_file = ActivityStorage::get_log_dir() . '/.status.json.php';
+        $status_file = ActivityStorage::get_log_dir() . '/status.json';
         $data = [
             'code'           => $code,
             'degraded'       => true,
             'message'        => substr($message, 0, 255),
             'updated_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        $json = ActivityStorage::PHP_HEADER_STUB . json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        $json = (string) wp_json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         @file_put_contents($status_file, $json, LOCK_EX);
     }
 
@@ -303,14 +303,14 @@ class WebCareActivityLogger {
      * Clear degraded operational state after successful verification.
      */
     public static function clear_degraded_state(): void {
-        $status_file = ActivityStorage::get_log_dir() . '/.status.json.php';
+        $status_file = ActivityStorage::get_log_dir() . '/status.json';
         $data = [
             'code'           => null,
             'degraded'       => false,
             'message'        => 'Logging engine is healthy.',
             'updated_at_utc' => gmdate('Y-m-d\TH:i:s\Z'),
         ];
-        $json = ActivityStorage::PHP_HEADER_STUB . json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        $json = (string) wp_json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         @file_put_contents($status_file, $json, LOCK_EX);
     }
 
@@ -349,9 +349,9 @@ class WebCareActivityLogger {
 
         $dir = ActivityStorage::get_log_dir();
         if ($date && preg_match('/^\d{4}-\d{2}-\d{2}$/', $date)) {
-            $files = glob($dir . '/activity-' . $date . '-*.json.php');
+            $files = glob($dir . '/activity-' . $date . '-*.json');
         } else {
-            $files = glob($dir . '/activity-*-*.json.php');
+            $files = glob($dir . '/activity-*-*.json');
         }
         if (empty($files)) {
             return [
@@ -472,7 +472,7 @@ class WebCareActivityLogger {
         }
 
         $dir = ActivityStorage::get_log_dir();
-        $files = glob($dir . '/activity-*-*.json.php');
+        $files = glob($dir . '/activity-*-*.json');
         $checkpoints = ActivityRetention::read_checkpoints();
 
         if (empty($files) && empty($checkpoints)) {
@@ -497,7 +497,7 @@ class WebCareActivityLogger {
                 // Verify previous link
                 if (($chk['previous_checkpoint_hash'] ?? '') !== $prev_chk_hash) {
                     ActivityTamperNotifier::trigger('incomplete_history', [
-                        'file'   => '.checkpoints.json.php',
+                        'file'   => '.checkpoints.json',
                         'reason' => 'Checkpoint chain link broken',
                         'seq'    => $chk['checkpoint_seq'] ?? 0,
                     ]);
@@ -518,7 +518,7 @@ class WebCareActivityLogger {
 
                 if (!hash_equals($recomputed_chk_hash, $recorded_hash)) {
                     ActivityTamperNotifier::trigger('tampering_detected', [
-                        'file'   => '.checkpoints.json.php',
+                        'file'   => '.checkpoints.json',
                         'reason' => 'Checkpoint self-hash mismatch',
                         'seq'    => $chk['checkpoint_seq'] ?? 0,
                     ]);

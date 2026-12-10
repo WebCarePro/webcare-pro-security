@@ -29,12 +29,7 @@ class ActivityStorage {
     public static function get_log_dir(): string {
         $upload_dir = wp_upload_dir();
         $dir = trailingslashit($upload_dir['basedir']) . 'webcare-pro-security/.activity-logs';
-        if (!file_exists($dir)) {
-            wp_mkdir_p($dir);
-            // Place web access protection files
-            @file_put_contents($dir . '/index.php', "<?php\n// Silence is golden.\nexit;\n");
-            @file_put_contents($dir . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-        }
+        \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($dir);
         return $dir;
     }
 
@@ -44,7 +39,7 @@ class ActivityStorage {
      * @return string
      */
     public static function get_chain_state_path(): string {
-        return self::get_log_dir() . '/.chain-state.json.php';
+        return self::get_log_dir() . '/.chain-state.json';
     }
 
     /**
@@ -53,7 +48,7 @@ class ActivityStorage {
      * @return string
      */
     public static function get_journal_path(): string {
-        return self::get_log_dir() . '/.journal.json.php';
+        return self::get_log_dir() . '/.journal.json';
     }
 
     /**
@@ -139,8 +134,8 @@ class ActivityStorage {
             'latest_hash'    => (string) $hash,
             'updated_at'     => time(),
         ];
-        $json = self::PHP_HEADER_STUB . json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-        $tmp_file = self::get_chain_state_path() . '.tmp.' . uniqid('', true);
+        $json = json_encode($payload, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        $tmp_file = self::get_chain_state_path() . '.tmp.' . bin2hex(random_bytes(6));
         $res = @file_put_contents($tmp_file, $json, LOCK_EX);
         if ($res === false) {
             return false;
@@ -171,7 +166,7 @@ class ActivityStorage {
         }
 
         // Find existing segments for today
-        $pattern = $dir . '/activity-' . $today . '-*.json.php';
+        $pattern = $dir . '/activity-' . $today . '-*.json';
         $files = glob($pattern);
         if (!empty($files)) {
             sort($files);
@@ -183,10 +178,10 @@ class ActivityStorage {
             }
 
             // Segment full: extract segment number and roll over
-            if (preg_match('/activity-\d{4}-\d{2}-\d{2}-(\d{3})\.json\.php$/', $latest, $m)) {
+            if (preg_match('/activity-\d{4}-\d{2}-\d{2}-(\d{3})\.json$/', $latest, $m)) {
                 $next_num = intval($m[1]) + 1;
                 if ($next_num <= self::MAX_DAILY_SEGMENTS) {
-                    return sprintf('activity-%s-%03d.json.php', $today, $next_num);
+                    return sprintf('activity-%s-%03d.json', $today, $next_num);
                 }
                 // Cap reached; return latest segment to prevent runaway file spam
                 return $latest;
@@ -194,7 +189,7 @@ class ActivityStorage {
         }
 
         // First segment of the day
-        return sprintf('activity-%s-001.json.php', $today);
+        return sprintf('activity-%s-001.json', $today);
     }
 
     /**
@@ -229,11 +224,7 @@ class ActivityStorage {
             return false;
         }
 
-        // Write header stub if creating a new partition file
-        if ($is_new) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($fp, self::PHP_HEADER_STUB);
-        }
+        // Pure JSON lines without PHP code stub inside deny-protected uploads directory
 
         $written = 0;
         $length = strlen($line);

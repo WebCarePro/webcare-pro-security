@@ -201,7 +201,9 @@ final class ScanController extends AbstractApiController {
             return new \WP_REST_Response(['success' => false, 'message' => __('You cannot delete your own currently logged-in account.', 'webcare-pro-security')], 400);
         }
 
-        require_once ABSPATH . 'wp-admin/includes/user.php';
+        if (!function_exists('wp_delete_user')) {
+            require_once ABSPATH . 'wp-admin/includes/user.php';
+        }
         $deleted = wp_delete_user($user_id, get_current_user_id());
         if (!$deleted) {
             return new \WP_REST_Response(['success' => false, 'message' => __('Failed to delete user.', 'webcare-pro-security')], 500);
@@ -1380,14 +1382,19 @@ final class ScanController extends AbstractApiController {
                     return (new UpdateScanner())->scan((string) $scan_id);
                 }, $all_deep_findings, $engine_diagnostics);
 
-                self::run_isolated_audit_engine($scan_id, 'reputation', 'Reputation & DNSBL Checks', static function () use ($scan_id) {
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Reputation Intel: Verifying domain blocklists, Google Safe Browsing, and spamvertising...', 120);
-                    return self::audit_reputation_checks((string) $scan_id, [
-                        'check_domain_blocklist' => true,
-                        'check_spamvertised'     => true,
-                        'check_spam_ip'          => true,
-                    ]);
-                }, $all_deep_findings, $engine_diagnostics);
+                if (
+                    class_exists(\WebCareProScanner\Core\PrivacyGate::class)
+                    && \WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')
+                ) {
+                    self::run_isolated_audit_engine($scan_id, 'reputation', 'Reputation & DNSBL Checks', static function () use ($scan_id) {
+                        set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Reputation Intel: Verifying domain blocklists, Google Safe Browsing, and spamvertising...', 120);
+                        return self::audit_reputation_checks((string) $scan_id, [
+                            'check_domain_blocklist' => true,
+                            'check_spamvertised'     => true,
+                            'check_spam_ip'          => true,
+                        ]);
+                    }, $all_deep_findings, $engine_diagnostics);
+                }
 
                 // System, Exposure, Vault CVE, Credential Leak, FIM Drift & Script Drift Audits on Complete Scans
                 if ($target === 'full') {
@@ -3100,7 +3107,7 @@ final class ScanController extends AbstractApiController {
         }
 
         // --- STEP 2: Fallback to reading the locally installed version changelog ---
-        if (!empty($target_dir) && PathValidator::is_inside_root($target_dir, ABSPATH)) {
+        if (!empty($target_dir) && PathValidator::is_inside_any_root($target_dir, PathValidator::get_wordpress_roots())) {
             $changelog = self::detect_component_changelog($target_dir);
             if ($changelog['has_changelog']) {
                 $file_path = $changelog['full_path'];
@@ -5770,8 +5777,12 @@ final class ScanController extends AbstractApiController {
             );
         }
 
-        // 17. Reputation Checks (Domain blocklist, spamvertised, spam IP)
-        if (!empty($custom_options['check_domain_blocklist']) || !empty($custom_options['check_spamvertised']) || !empty($custom_options['check_spam_ip'])) {
+        // 17. Reputation Checks (Domain blocklist, spamvertised, spam IP) — strict opt-in only
+        if (
+            (!empty($custom_options['check_domain_blocklist']) || !empty($custom_options['check_spamvertised']) || !empty($custom_options['check_spam_ip']))
+            && class_exists(\WebCareProScanner\Core\PrivacyGate::class)
+            && \WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns')
+        ) {
             self::run_isolated_audit_engine($scan_id, 'reputation', 'Domain & IP Reputation Checks', static fn() => self::audit_reputation_checks((string) $scan_id, $custom_options), $findings, $engine_diagnostics);
         }
 
@@ -6505,6 +6516,25 @@ final class ScanController extends AbstractApiController {
     }
 
     /**
+     * Resolve a single DNS A record strictly through PrivacyGate so Strict Local Mode
+     * and unconsented sites never emit outbound DNSBL queries.
+     */
+    private static function query_dnsbl_a_record(string $hostname): ?string {
+        $records = \WebCareProScanner\Core\PrivacyGate::safe_dns_get_record(
+            $hostname,
+            DNS_A,
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS
+        );
+        if (!empty($records[0]['ip']) && is_string($records[0]['ip'])) {
+            return $records[0]['ip'];
+        }
+        return \WebCareProScanner\Core\PrivacyGate::safe_gethostbyname(
+            $hostname,
+            \WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS
+        );
+    }
+
+    /**
      * Reputation checks (Domain blocklist, Spamvertised, Spam IP)
      */
     public static function audit_reputation_checks(string $scan_id, array $opts): array {
@@ -6528,7 +6558,7 @@ final class ScanController extends AbstractApiController {
         if (!empty($opts['check_domain_blocklist']) && !empty($host) && (!$is_local_host || !empty($test_host))) {
             // Forward lookup format: {domain}.dbl.spamhaus.org
             $dbl_query = "{$host}.dbl.spamhaus.org";
-            $ip = @gethostbyname($dbl_query);
+            $ip = self::query_dnsbl_a_record($dbl_query);
             // 127.0.1.2..127.0.1.106 indicates legitimate Spamhaus DBL listing; 127.0.1.255 / 127.255.255.x indicates resolver error/IP query
             if ($ip && $ip !== $dbl_query && str_starts_with($ip, '127.0.1.') && $ip !== '127.0.1.255') {
                 $findings[] = new \WebCareProScanner\Findings\Finding([
@@ -6547,7 +6577,7 @@ final class ScanController extends AbstractApiController {
         // CRITICAL: 127.0.0.1 on SURBL means "Query Refused (public DNS resolver blocked)", NOT listed! Real listings are bitmask >= 127.0.0.2.
         if (!empty($opts['check_spamvertised']) && !empty($host) && (!$is_local_host || !empty($test_host))) {
             $surbl_query = "{$host}.multi.surbl.org";
-            $surbl_res = @gethostbyname($surbl_query);
+            $surbl_res = self::query_dnsbl_a_record($surbl_query);
             if ($surbl_res && $surbl_res !== $surbl_query && str_starts_with($surbl_res, '127.0.0.') && $surbl_res !== '127.0.0.1') {
                 $findings[] = new \WebCareProScanner\Findings\Finding([
                     'engine'      => 'reputation',
@@ -6565,17 +6595,17 @@ final class ScanController extends AbstractApiController {
         if (!empty($opts['check_spam_ip'])) {
             $test_ip = apply_filters('webcareproscan_test_reputation_ip', $opts['test_ip'] ?? null);
             $raw_srv_ip = isset($_SERVER['SERVER_ADDR']) ? sanitize_text_field((string) wp_unslash($_SERVER['SERVER_ADDR'])) : '';
-            $server_ip = !empty($test_ip) ? $test_ip : ($raw_srv_ip ?: gethostbyname($host ?: 'localhost'));
+            $server_ip = !empty($test_ip) ? $test_ip : ($raw_srv_ip ?: self::query_dnsbl_a_record((string) ($host ?: 'localhost')));
 
-            $is_valid_ipv4 = filter_var($server_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
-            $is_public_ipv4 = filter_var($server_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
+            $is_valid_ipv4 = is_string($server_ip) && filter_var($server_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) !== false;
+            $is_public_ipv4 = is_string($server_ip) && filter_var($server_ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4 | FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) !== false;
 
             if ($is_valid_ipv4 && ($is_public_ipv4 || !empty($test_ip))) {
                 $rev_ip = implode('.', array_reverse(explode('.', $server_ip)));
 
                 // 3.1 Spamcop SCBL (127.0.0.2 is listed)
                 $spamcop_query = "{$rev_ip}.bl.spamcop.net";
-                $sc_res = @gethostbyname($spamcop_query);
+                $sc_res = self::query_dnsbl_a_record($spamcop_query);
                 if ($sc_res && $sc_res !== $spamcop_query && $sc_res === '127.0.0.2') {
                     $findings[] = new \WebCareProScanner\Findings\Finding([
                         'engine'      => 'reputation',
@@ -6590,7 +6620,7 @@ final class ScanController extends AbstractApiController {
 
                 // 3.2 Barracuda Reputation Network (BRBL — 127.0.0.2 is listed)
                 $barracuda_query = "{$rev_ip}.b.barracudacentral.org";
-                $bc_res = @gethostbyname($barracuda_query);
+                $bc_res = self::query_dnsbl_a_record($barracuda_query);
                 if ($bc_res && $bc_res !== $barracuda_query && $bc_res === '127.0.0.2') {
                     $findings[] = new \WebCareProScanner\Findings\Finding([
                         'engine'      => 'reputation',
@@ -6605,7 +6635,7 @@ final class ScanController extends AbstractApiController {
 
                 // 3.3 Spamhaus ZEN (127.0.0.2..11 are SBL/CSS/XBL/PBL listings; 127.255.255.* are open-resolver error codes)
                 $zen_query = "{$rev_ip}.zen.spamhaus.org";
-                $zen_res = @gethostbyname($zen_query);
+                $zen_res = self::query_dnsbl_a_record($zen_query);
                 if ($zen_res && $zen_res !== $zen_query && in_array($zen_res, ['127.0.0.2', '127.0.0.3', '127.0.0.4', '127.0.0.9', '127.0.0.10', '127.0.0.11'], true)) {
                     $findings[] = new \WebCareProScanner\Findings\Finding([
                         'engine'      => 'reputation',

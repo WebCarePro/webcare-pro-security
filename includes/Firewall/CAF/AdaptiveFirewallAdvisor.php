@@ -918,6 +918,6 @@ final class AdaptiveFirewallAdvisor {
 			delete_option( 'webcareproscan_vpatch_pending_cf_sync' );
 		}
 
-		update_option( 'webcare_cf_last_auto_sync_time', time(), false );
+		update_option( 'webcareproscan_cf_last_auto_sync_time', time(), false );
 	}
 }

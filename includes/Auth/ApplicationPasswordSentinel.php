@@ -687,7 +687,7 @@ class ApplicationPasswordSentinel {
      */
     public static function revoke_password(int $user_id, string $uuid): bool {
         if (!class_exists(\WP_Application_Passwords::class)) {
-            require_once ABSPATH . 'wp-includes/class-wp-application-passwords.php';
+            return false;
         }
 
         $user = function_exists('get_userdata') ? get_userdata($user_id) : null;
@@ -720,7 +720,7 @@ class ApplicationPasswordSentinel {
      */
     public static function revoke_all_for_user(int $user_id): bool {
         if (!class_exists(\WP_Application_Passwords::class)) {
-            require_once ABSPATH . 'wp-includes/class-wp-application-passwords.php';
+            return false;
         }
 
         $user = function_exists('get_userdata') ? get_userdata($user_id) : null;

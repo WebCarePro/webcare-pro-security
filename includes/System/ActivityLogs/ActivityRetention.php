@@ -25,7 +25,7 @@ class ActivityRetention {
      * @return string
      */
     public static function get_checkpoint_path(): string {
-        return ActivityStorage::get_log_dir() . '/.checkpoints.json.php';
+        return ActivityStorage::get_log_dir() . '/.checkpoints.json';
     }
 
     /**
@@ -114,7 +114,7 @@ class ActivityRetention {
      */
     public static function prune_expired_partitions(): array {
         $dir = ActivityStorage::get_log_dir();
-        $pattern = $dir . '/activity-*-*.json.php';
+        $pattern = $dir . '/activity-*-*.json';
         $files = glob($pattern);
         if (empty($files)) {
             return ['pruned_count' => 0, 'files' => []];
@@ -125,7 +125,7 @@ class ActivityRetention {
 
         foreach ($files as $file_path) {
             $filename = basename($file_path);
-            if (preg_match('/activity-(\d{4}-\d{2}-\d{2})-\d{3}\.json\.php$/', $filename, $m)) {
+            if (preg_match('/activity-(\d{4}-\d{2}-\d{2})-\d{3}\.json$/', $filename, $m)) {
                 $partition_date = $m[1];
                 if (self::is_partition_eligible_for_prune($partition_date)) {
                     $result = self::prune_single_partition($file_path, $filename);
@@ -250,13 +250,6 @@ class ActivityRetention {
 
         flock($fp, LOCK_EX);
         $write_ok = true;
-        if ($is_new) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            $header_bytes = fwrite($fp, ActivityStorage::PHP_HEADER_STUB);
-            if ($header_bytes === false) {
-                $write_ok = false;
-            }
-        }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
         $line_bytes = fwrite($fp, $line);
         if ($line_bytes === false || $line_bytes === 0) {

@@ -1002,9 +1002,15 @@ class RescueAssistantManager {
             $snapshot_id = \WebCareProScanner\SupplyChain\UpdateGatekeeperEngine::create_rollback_snapshot($slug, $source_dir);
         }
 
-        require_once ABSPATH . 'wp-admin/includes/file.php';
-        require_once ABSPATH . 'wp-admin/includes/misc.php';
-        require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+        if (!function_exists('WP_Filesystem')) {
+            require_once ABSPATH . 'wp-admin/includes/file.php';
+        }
+        if (!function_exists('save_mod_rewrite_rules')) {
+            require_once ABSPATH . 'wp-admin/includes/misc.php';
+        }
+        if (!class_exists(\Plugin_Upgrader::class)) {
+            require_once ABSPATH . 'wp-admin/includes/class-wp-upgrader.php';
+        }
         wp_update_plugins();
 
         $skin     = new \Automatic_Upgrader_Skin();

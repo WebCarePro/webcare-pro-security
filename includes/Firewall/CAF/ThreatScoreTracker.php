@@ -550,7 +550,7 @@ class ThreatScoreTracker {
      * Mark IP in the PoW enforcement registry with pruning and strict retention cap.
      */
     private static function mark_for_pow_challenge(string $ip): void {
-        $raw = get_option('webcare_pow_enforced_ips', []);
+        $raw = get_option('webcareproscan_pow_enforced_ips', []);
         $now = time();
         $pow_ips = self::prune_pow_registry(is_array($raw) ? $raw : [], $now);
 
@@ -564,7 +564,7 @@ class ThreatScoreTracker {
             'marked_at'  => $now,
             'expires_at' => $now + 3600, // 1 hour PoW requirement
         ];
-        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcare_pow_enforced_ips', $pow_ips, false);
+        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_pow_enforced_ips', $pow_ips, false);
     }
 
     /**
@@ -1014,7 +1014,7 @@ class ThreatScoreTracker {
     public static function get_telemetry(): array {
         $high_risk = get_option(self::OPTION_HIGH_RISK_IPS, []);
         $now = time();
-        $pow_ips_raw = get_option('webcare_pow_enforced_ips', []);
+        $pow_ips_raw = get_option('webcareproscan_pow_enforced_ips', []);
         $pow_ips = self::prune_pow_registry(is_array($pow_ips_raw) ? $pow_ips_raw : [], $now);
 
         $active_high_risk = [];

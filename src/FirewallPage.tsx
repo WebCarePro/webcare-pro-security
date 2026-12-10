@@ -4885,7 +4885,7 @@ export const FirewallPage = ({
                   </div>
                   )}
 
-                  {/* Smart Rule: Smart Form Plugin Shield & False-Positive Immunity (Shown ONLY when Forms plugin detected) */}
+                  {/* Smart Rule: Smart Form Plugin Shield & Compatibility Mode (Shown ONLY when Forms plugin detected) */}
                   {isFormsDetected && (
                   <div className="webcare-firewall-rule-card" style={{
                     display: 'flex',
@@ -4917,7 +4917,7 @@ export const FirewallPage = ({
                               FORMS
                             </span>
                             <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                              Smart Form Plugin Shield & False-Positive Immunity
+                              Smart Form Plugin Shield & Compatibility Mode
                             </strong>
                             {status?.forms_telemetry?.is_active ? (
                               <span className="webcare-smart-shield-pill-detected-emerald">
@@ -4931,7 +4931,7 @@ export const FirewallPage = ({
                             )}
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
-                            Guarantees 100% false-positive immunity for Contact Form 7, WPForms, Fluent Forms, Gravity Forms, Ninja Forms, Formidable Forms, WS Form, and HappyForms. Automatically exempts form AJAX actions and REST endpoints (<code style={{ color: '#059669', fontSize: '10px' }}>/wp-json/contact-form-7/v1/</code>, <code style={{ color: '#059669', fontSize: '10px' }}>wpforms_submit</code>, <code style={{ color: '#059669', fontSize: '10px' }}>fluentform_submit</code>) from admin-ajax rate limiting, empty referrer drops, and heuristically normalizes customer message fields (<code style={{ color: '#059669', fontSize: '10px' }}>your-message</code>, <code style={{ color: '#059669', fontSize: '10px' }}>message</code>) so innocent punctuation never trips SQLi rules.
+                            Protects legitimate form submissions from Contact Form 7, WPForms, Fluent Forms, Gravity Forms, Ninja Forms, Formidable Forms, WS Form, and HappyForms. Automatically exempts known form AJAX actions and REST endpoints (<code style={{ color: '#059669', fontSize: '10px' }}>/wp-json/contact-form-7/v1/</code>, <code style={{ color: '#059669', fontSize: '10px' }}>wpforms_submit</code>, <code style={{ color: '#059669', fontSize: '10px' }}>fluentform_submit</code>) from admin-ajax rate limiting and empty-referrer drops, and normalizes common message fields (<code style={{ color: '#059669', fontSize: '10px' }}>your-message</code>, <code style={{ color: '#059669', fontSize: '10px' }}>message</code>) to reduce false positives on SQLi heuristics.
                           </div>
                         </div>
                       </label>

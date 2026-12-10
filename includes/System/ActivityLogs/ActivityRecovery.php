@@ -193,9 +193,10 @@ class ActivityRecovery {
      */
     public static function quarantine_damaged_tail(string $file_path, string $damaged_bytes, string $reason): string {
         $q_dir = self::get_quarantine_dir();
+        \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($q_dir);
         $timestamp = gmdate('Ymd_His');
         $file_base = sanitize_file_name(basename($file_path));
-        $dump_file = sprintf('%s/%s_%s.dump', $q_dir, $timestamp, $file_base);
+        $dump_file = sprintf('%s/%s_%s_%s.dump', $q_dir, $timestamp, $file_base, bin2hex(random_bytes(8)));
 
         $dump_data = [
             'damaged_bytes_b64' => base64_encode($damaged_bytes),
@@ -205,7 +206,10 @@ class ActivityRecovery {
             'reason'            => $reason,
         ];
 
-        @file_put_contents($dump_file, ActivityStorage::PHP_HEADER_STUB . json_encode($dump_data, JSON_PRETTY_PRINT));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @file_put_contents($dump_file, (string) wp_json_encode($dump_data, JSON_PRETTY_PRINT), LOCK_EX);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($dump_file, 0600);
         return $dump_file;
     }
 }

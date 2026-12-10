@@ -42,13 +42,26 @@ class BehavioralVaultManager {
      *
      * @return string|null Absolute directory path, or null if uploads basedir is unavailable.
      */
+    private static function get_unguessable_folder_name(bool $create = false): string {
+        $folder = function_exists('get_option') ? (string) get_option('webcareproscan_behavioral_vault_folder', '') : '';
+        if ($folder !== '' && preg_match('/^\.?behavioral-[a-f0-9]{16}$/', $folder)) {
+            return $folder;
+        }
+        if ($create && function_exists('update_option')) {
+            $folder = '.behavioral-' . bin2hex(random_bytes(8));
+            update_option('webcareproscan_behavioral_vault_folder', $folder, false);
+            return $folder;
+        }
+        return self::VAULT_FOLDER;
+    }
+
     private static function resolve_vault_dir(): ?string {
         $upload_dir = wp_upload_dir(null, false);
         if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
             return null;
         }
 
-        return wp_normalize_path(rtrim((string) $upload_dir['basedir'], '/\\') . '/' . self::VAULT_FOLDER);
+        return wp_normalize_path(rtrim((string) $upload_dir['basedir'], '/\\') . '/' . dirname(self::VAULT_FOLDER) . '/' . self::get_unguessable_folder_name(false));
     }
 
     /**
@@ -64,7 +77,7 @@ class BehavioralVaultManager {
             throw new \RuntimeException(esc_html("Behavioral Intelligence Vault requires a functional WordPress uploads directory: {$err}"));
         }
         $base = $upload_dir['basedir'];
-        $vault_dir = wp_normalize_path(rtrim($base, '/\\') . '/' . self::VAULT_FOLDER);
+        $vault_dir = wp_normalize_path(rtrim($base, '/\\') . '/' . dirname(self::VAULT_FOLDER) . '/' . self::get_unguessable_folder_name(true));
 
         if (!is_dir($vault_dir)) {
             if (!wp_mkdir_p($vault_dir)) {
@@ -79,25 +92,12 @@ class BehavioralVaultManager {
     }
 
     /**
-     * Ensure vault directory is fortified against direct HTTP exposure with .htaccess and index.php.
+     * Ensure vault directory is fortified against direct HTTP exposure with .htaccess, web.config, and index.html.
      *
      * @param string $dir
      */
     private static function lockdown_vault_directory(string $dir): void {
-        $htaccess = rtrim($dir, '/\\') . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            $rules = "# WebCare Pro Behavioral Intelligence Vault - Direct Access Prohibited\n" .
-                     "Options -Indexes\n" .
-                     "<IfModule mod_authz_core.c>\n" .
-                     "    Require all denied\n" .
-                     "</IfModule>\n";
-            @file_put_contents($htaccess, $rules);
-        }
-
-        $index = rtrim($dir, '/\\') . '/index.php';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
-        }
+        \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($dir);
     }
 
     /**
