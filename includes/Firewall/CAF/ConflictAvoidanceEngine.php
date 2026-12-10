@@ -159,10 +159,13 @@ final class ConflictAvoidanceEngine {
 		}
 
 		// 8. Data-Driven 50K Learned Behavioral Contracts (WCPCAF1 offline pack + WCPPKG1 TLV 0x03)
-		$learned_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+		$learned_contracts = (
+			class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+			&& method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
+		)
 			? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
 			: [];
-		if (empty($learned_contracts) && class_exists(BehaviorPackReader::class)) {
+		if (empty($learned_contracts) && class_exists(BehaviorPackReader::class) && method_exists(BehaviorPackReader::class, 'lookupMany')) {
 			$canon_ids = [];
 			foreach ($active_slugs as $plug_slug) {
 				$canon_ids[] = 'plugin:' . strtolower((string) $plug_slug);

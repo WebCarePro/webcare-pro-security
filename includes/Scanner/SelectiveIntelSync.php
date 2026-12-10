@@ -96,7 +96,10 @@ final class SelectiveIntelSync {
         $summary     = StackManifestVerifier::getSummary();
         $gbdt        = QuorumScorer::loadGbdtModel();
         $skelCount   = class_exists(VendorSkeletonFilter::class) ? VendorSkeletonFilter::getVerifiedCount() : 0;
-        $cafCount    = class_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class)
+        $cafCount    = (
+            class_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class)
+            && method_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class, 'getVerifiedCount')
+        )
             ? \WebCareProScanner\Firewall\CAF\BehaviorPackReader::getVerifiedCount()
             : 0;
         $epoch       = (int) FastStateStore::get(self::STATE_NAMESPACE, 'highest_seen_epoch', 0);

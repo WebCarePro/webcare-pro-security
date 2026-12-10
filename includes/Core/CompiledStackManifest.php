@@ -494,6 +494,9 @@ final class CompiledStackManifest {
             ];
         }
 
+        self::$request_cache   = null;
+        self::$contracts_cache = null;
+
         return [
             'success' => true,
             'path'    => $target_file,
@@ -590,7 +593,10 @@ final class CompiledStackManifest {
      * @return array<string, mixed>
      */
     public static function load(bool $auto_compile = true, bool $diagnostic_read = true): array {
-        if ($auto_compile && self::$request_cache !== null) {
+        $cached_needs_caf_upgrade = self::$request_cache !== null
+            && !self::$recompiled_this_request
+            && !array_key_exists('caf_contracts', self::$request_cache);
+        if ($auto_compile && self::$request_cache !== null && !$cached_needs_caf_upgrade) {
             return self::$request_cache;
         }
 
@@ -689,7 +695,7 @@ final class CompiledStackManifest {
             $manifest_version = (string) ($result['plugin_version'] ?? '');
             $manifest_hash    = (string) ($result['required_evaluators_hash'] ?? '');
 
-            if ($manifest_version !== $current_version || $manifest_hash !== $current_hash) {
+            if ($manifest_version !== $current_version || $manifest_hash !== $current_hash || !array_key_exists('caf_contracts', $result)) {
                 self::$recompiled_this_request = true;
                 $compile_res = self::compile();
                 if (!empty($compile_res['success'])) {
@@ -699,6 +705,7 @@ final class CompiledStackManifest {
                     $fresh_data = @include $path;
                     if (is_array($fresh_data)) {
                         $result = $fresh_data;
+                        self::$contracts_cache = null;
                     }
                 }
             }
@@ -887,11 +894,17 @@ final class CompiledStackManifest {
         }
         $canonical_ids = array_values(array_unique($canonical_ids));
 
-        $merged = class_exists(BehaviorPackReader::class)
+        $merged = (
+            class_exists(BehaviorPackReader::class)
+            && method_exists(BehaviorPackReader::class, 'lookupMany')
+        )
             ? BehaviorPackReader::lookupMany($canonical_ids)
             : [];
 
-        if (class_exists(SelectiveIntelSync::class)) {
+        if (
+            class_exists(SelectiveIntelSync::class)
+            && method_exists(SelectiveIntelSync::class, 'loadVerifiedRouteProfiles')
+        ) {
             $synced = SelectiveIntelSync::loadVerifiedRouteProfiles();
             if (is_array($synced) && is_array($synced['caf_behaviors'] ?? null)) {
                 foreach ($synced['caf_behaviors'] as $canon => $beh) {
@@ -918,7 +931,11 @@ final class CompiledStackManifest {
             }
             $c        = $merged[$canon];
             $eco_mask = (int) ($c['e'] ?? 0);
-            if ($eco_mask > 0 && class_exists(BehaviorPackReader::class)) {
+            if (
+                $eco_mask > 0
+                && class_exists(BehaviorPackReader::class)
+                && method_exists(BehaviorPackReader::class, 'decodeEcosystemMask')
+            ) {
                 foreach (BehaviorPackReader::decodeEcosystemMask($eco_mask) as $eco_tag) {
                     $learned_eco[$eco_tag] = true;
                 }

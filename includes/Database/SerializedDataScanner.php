@@ -109,7 +109,10 @@ class SerializedDataScanner {
                 ];
             }
 
-            $caf_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            $caf_contracts = (
+                class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
+            )
                 ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
                 : [];
             $safe_classes = is_array($caf_contracts['safe_serialized_classes'] ?? null)

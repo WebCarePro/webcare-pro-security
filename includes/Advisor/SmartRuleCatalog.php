@@ -178,7 +178,11 @@ final class SmartRuleCatalog {
         foreach ($active_plugins as $plugin_file) {
             foreach ($plugin_rules as $eco => $patterns) {
                 foreach ($patterns as $prefix => $label) {
-                    if (\WebCareProScanner\Core\CompiledStackManifest::plugin_matches_pattern((string) $plugin_file, (string) $prefix)) {
+                    if (
+                        class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                        && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'plugin_matches_pattern')
+                        && \WebCareProScanner\Core\CompiledStackManifest::plugin_matches_pattern((string) $plugin_file, (string) $prefix)
+                    ) {
                         $add($eco, $label);
                     }
                 }
@@ -262,7 +266,12 @@ final class SmartRuleCatalog {
             }
         } else {
             foreach ($active_plugins as $plugin_file) {
-                if (is_string($plugin_file) && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_file)) {
+                if (
+                    is_string($plugin_file)
+                    && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                    && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'matches_affiliate_plugin_slug')
+                    && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_file)
+                ) {
                     $add('affiliate', 'Affiliate Plugin');
                     break;
                 }
@@ -273,19 +282,54 @@ final class SmartRuleCatalog {
         }
 
         // Merge learned 50K CAF behavioral ecosystem classifications from CompiledStackManifest
-        if (class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
+        // (Guard method_exists for in-place plugin updates where an older CompiledStackManifest is still in memory)
+        $learned_ecosystems = [];
+        if (
+            class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
+        ) {
             $caf_contracts = \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts();
             if (!empty($caf_contracts['learned_ecosystems']) && is_array($caf_contracts['learned_ecosystems'])) {
-                $map = [
-                    'page_builder'   => 'builder',
-                    'commerce'       => 'commerce',
-                    'forms'          => 'forms',
-                    'lms_membership' => 'lms',
-                ];
-                foreach (array_keys($caf_contracts['learned_ecosystems']) as $eco_key) {
-                    if (isset($map[$eco_key])) {
-                        $add($map[$eco_key], '50K Behavioral Pack (' . $eco_key . ')');
+                $learned_ecosystems = array_keys($caf_contracts['learned_ecosystems']);
+            }
+        } elseif (
+            class_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class)
+            && method_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class, 'lookupMany')
+            && method_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class, 'decodeEcosystemMask')
+        ) {
+            $canon_ids = [];
+            foreach ($active_plugins as $plugin_file) {
+                if (is_string($plugin_file) && $plugin_file !== '') {
+                    $slug = dirname($plugin_file);
+                    $slug = ($slug === '.' || $slug === '') ? basename($plugin_file, '.php') : $slug;
+                    $canon_ids[] = 'plugin:' . strtolower($slug);
+                }
+            }
+            if (!empty($theme_slug)) {
+                $canon_ids[] = 'theme:' . strtolower((string) $theme_slug);
+            }
+            if (!empty($parent_slug)) {
+                $canon_ids[] = 'theme:' . strtolower((string) $parent_slug);
+            }
+            foreach (\WebCareProScanner\Firewall\CAF\BehaviorPackReader::lookupMany(array_unique($canon_ids)) as $entry) {
+                $mask = (int) ($entry['m'] ?? 0);
+                if ($mask > 0) {
+                    foreach (\WebCareProScanner\Firewall\CAF\BehaviorPackReader::decodeEcosystemMask($mask) as $eco_tag) {
+                        $learned_ecosystems[] = $eco_tag;
                     }
+                }
+            }
+        }
+        if (!empty($learned_ecosystems)) {
+            $map = [
+                'page_builder'   => 'builder',
+                'commerce'       => 'commerce',
+                'forms'          => 'forms',
+                'lms_membership' => 'lms',
+            ];
+            foreach (array_unique($learned_ecosystems) as $eco_key) {
+                if (isset($map[$eco_key])) {
+                    $add($map[$eco_key], '50K Behavioral Pack (' . $eco_key . ')');
                 }
             }
         }

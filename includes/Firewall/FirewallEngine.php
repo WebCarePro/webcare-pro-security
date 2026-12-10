@@ -767,7 +767,10 @@ class FirewallEngine {
         }
 
         // Load O(1) OPcache CAF behavioral contracts early to know if active builders require smart-pass
-        $caf_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+        $caf_contracts = (
+            class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
+        )
             ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
             : [];
         $has_learned_builders = !empty($caf_contracts['builder_ajax']) || !empty($caf_contracts['builder_rest']);

@@ -81,7 +81,10 @@ final class AdaptiveFirewallAdvisor {
 				}
 				self::$runtime_ecosystems = $eco;
 			}
-			if ( class_exists( \WebCareProScanner\Core\CompiledStackManifest::class ) ) {
+			if (
+				class_exists( \WebCareProScanner\Core\CompiledStackManifest::class )
+				&& method_exists( \WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts' )
+			) {
 				$caf_contracts = \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts();
 				if ( ! empty( $caf_contracts['learned_ecosystems'] ) && is_array( $caf_contracts['learned_ecosystems'] ) ) {
 					self::$runtime_ecosystems = array_values( array_unique( array_merge(

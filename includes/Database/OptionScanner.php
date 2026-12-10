@@ -166,7 +166,10 @@ class OptionScanner {
         // 3. Inspect cron option for suspicious hooks or callbacks
         $cron_data = get_option('cron');
         if (is_array($cron_data)) {
-            $caf_contracts   = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            $caf_contracts   = (
+                class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
+            )
                 ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
                 : [];
             $safe_cron_hooks = is_array($caf_contracts['safe_cron_hooks'] ?? null)

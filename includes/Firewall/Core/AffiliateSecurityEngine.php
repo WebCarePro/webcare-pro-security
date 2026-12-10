@@ -389,7 +389,12 @@ class AffiliateSecurityEngine {
                 }
             }
             // Broad match for bespoke affiliate plugins anchored on the plugin slug (excluding negated slugs)
-            if (!$matched_known && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_str)) {
+            if (
+                !$matched_known
+                && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'matches_affiliate_plugin_slug')
+                && \WebCareProScanner\Core\CompiledStackManifest::matches_affiliate_plugin_slug($plugin_str)
+            ) {
                 $dir_name = basename(dirname($plugin_str));
                 $detected_plugins[$plugin_str] = ucwords(str_replace(['-', '_'], ' ', $dir_name !== '.' ? $dir_name : basename($plugin_str, '.php')));
             }
