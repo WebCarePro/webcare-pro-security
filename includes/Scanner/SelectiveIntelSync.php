@@ -37,6 +37,7 @@ final class SelectiveIntelSync {
     public const int PKG_HEADER_BYTES          = 88;
     public const int PKG_FILE_RECORD_BYTES     = 28;
     public const int TLV_TAG_ROUTE_GENOME      = 0x02;
+    public const int TLV_TAG_CAF_BEHAVIOR      = 0x03;
     public const int MAX_SHARD_BYTES           = 1048576; // 1 MB
     public const int MAX_META_BYTES            = 65536;   // 64 KB
     public const string STATE_NAMESPACE        = 'selective_intel';
@@ -95,24 +96,28 @@ final class SelectiveIntelSync {
         $summary     = StackManifestVerifier::getSummary();
         $gbdt        = QuorumScorer::loadGbdtModel();
         $skelCount   = class_exists(VendorSkeletonFilter::class) ? VendorSkeletonFilter::getVerifiedCount() : 0;
+        $cafCount    = class_exists(\WebCareProScanner\Firewall\CAF\BehaviorPackReader::class)
+            ? \WebCareProScanner\Firewall\CAF\BehaviorPackReader::getVerifiedCount()
+            : 0;
         $epoch       = (int) FastStateStore::get(self::STATE_NAMESPACE, 'highest_seen_epoch', 0);
         $lastSyncAt  = (int) FastStateStore::get(self::STATE_NAMESPACE, 'last_sync_at', 0);
         $routeProfs  = self::loadVerifiedRouteProfiles();
 
         return [
-            'channel_allowed'      => PrivacyGateway::isChannelAllowed(PrivacyGateway::CHANNEL_SELECTIVE_INTEL),
-            'strict_local_mode'    => PrivacyGateway::isStrictLocalMode(),
-            'manifest_valid'       => $summary['manifest_valid'],
-            'epoch'                => $epoch,
-            'last_sync_at'         => $lastSyncAt,
-            'verified_plugins'     => $summary['verified_plugins'],
-            'verified_themes'      => $summary['verified_themes'],
-            'unmanaged_components' => $summary['unmanaged_components'],
-            'total_indexed_files'  => $summary['total_indexed_files'],
-            'gbdt_model_verified'  => is_array($gbdt) && !empty($gbdt['verified_signature']),
-            'gbdt_tree_count'      => is_array($gbdt) && is_array($gbdt['trees'] ?? null) ? count($gbdt['trees']) : 0,
-            'skeleton_count'       => $skelCount,
-            'route_profile_count'  => is_array($routeProfs) ? count($routeProfs['routes'] ?? []) : 0,
+            'channel_allowed'         => PrivacyGateway::isChannelAllowed(PrivacyGateway::CHANNEL_SELECTIVE_INTEL),
+            'strict_local_mode'       => PrivacyGateway::isStrictLocalMode(),
+            'manifest_valid'          => $summary['manifest_valid'],
+            'epoch'                   => $epoch,
+            'last_sync_at'            => $lastSyncAt,
+            'verified_plugins'        => $summary['verified_plugins'],
+            'verified_themes'         => $summary['verified_themes'],
+            'unmanaged_components'    => $summary['unmanaged_components'],
+            'total_indexed_files'     => $summary['total_indexed_files'],
+            'gbdt_model_verified'     => is_array($gbdt) && !empty($gbdt['verified_signature']),
+            'gbdt_tree_count'         => is_array($gbdt) && is_array($gbdt['trees'] ?? null) ? count($gbdt['trees']) : 0,
+            'skeleton_count'          => $skelCount,
+            'caf_behavior_pack_count' => $cafCount,
+            'route_profile_count'     => is_array($routeProfs) ? count($routeProfs['routes'] ?? []) : 0,
         ];
     }
 
@@ -368,6 +373,7 @@ final class SelectiveIntelSync {
         $components   = [];
         $fileRecords  = []; // keyed by 12-byte lookup_key96 for dedup + lexicographical sort
         $routeEntries = [];
+        $cafBehaviors = [];
         $fpLines      = [];
         $verifiedCnt  = 0;
 
@@ -433,6 +439,10 @@ final class SelectiveIntelSync {
             } elseif ($matchedPkg !== null) {
                 $coverageState = StackManifestVerifier::COVERAGE_UNLISTED_VER;
                 $sourceEpoch   = (int) $matchedPkg['epoch'];
+            }
+
+            if (is_array($matchedPkg) && !empty($matchedPkg['caf_behavior']) && is_array($matchedPkg['caf_behavior'])) {
+                $cafBehaviors[$type . ':' . $dirSlug] = $matchedPkg['caf_behavior'];
             }
 
             $components[$compKey128] = [
@@ -522,9 +532,13 @@ final class SelectiveIntelSync {
         $wroteManifest = self::atomicWritePrivateFile($manifestPath, $manifestBin);
 
         // Write BLAKE2b-sealed site-route-profiles.json (pure JSON — never include synced data as PHP!)
-        self::writeSealedRouteProfiles($routeEntries, $compiledAt);
+        self::writeSealedRouteProfiles($routeEntries, $compiledAt, $cafBehaviors);
 
         self::resetCache();
+
+        if ($inventoryOverride === null && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
+            \WebCareProScanner\Core\CompiledStackManifest::compile();
+        }
 
         return [
             'success'             => $wroteManifest,
@@ -532,6 +546,7 @@ final class SelectiveIntelSync {
             'verified_components' => $verifiedCnt,
             'record_count'        => count($fileRecords),
             'route_count'         => count($routeEntries),
+            'caf_behavior_count'  => count($cafBehaviors),
         ];
     }
 
@@ -559,10 +574,14 @@ final class SelectiveIntelSync {
             return null;
         }
 
-        $payloadJson = wp_json_encode([
+        $signedData = [
             'compiled_at' => (int) ($decoded['compiled_at'] ?? 0),
             'routes'      => $decoded['routes'],
-        ]);
+        ];
+        if (isset($decoded['caf_behaviors']) && is_array($decoded['caf_behaviors'])) {
+            $signedData['caf_behaviors'] = $decoded['caf_behaviors'];
+        }
+        $payloadJson = wp_json_encode($signedData);
         if (!is_string($payloadJson)) {
             return null;
         }
@@ -572,8 +591,9 @@ final class SelectiveIntelSync {
         }
 
         return self::$cachedRouteProfiles = [
-            'compiled_at' => (int) ($decoded['compiled_at'] ?? 0),
-            'routes'      => $decoded['routes'],
+            'compiled_at'   => (int) ($decoded['compiled_at'] ?? 0),
+            'routes'        => $decoded['routes'],
+            'caf_behaviors' => is_array($decoded['caf_behaviors'] ?? null) ? $decoded['caf_behaviors'] : [],
         ];
     }
 
@@ -748,6 +768,7 @@ final class SelectiveIntelSync {
         }
 
         $routeGenomes = [];
+        $cafBehavior  = null;
         $tlvEnd       = $cursor + $tlvLen;
         while ($cursor + 3 <= $tlvEnd) {
             $tag    = ord($bytes[$cursor]);
@@ -768,6 +789,11 @@ final class SelectiveIntelSync {
                         }
                     }
                 }
+            } elseif ($tag === self::TLV_TAG_CAF_BEHAVIOR && $tVal !== '' && json_validate($tVal)) {
+                $dec = json_decode($tVal, true);
+                if (is_array($dec)) {
+                    $cafBehavior = $dec;
+                }
             }
         }
 
@@ -779,6 +805,7 @@ final class SelectiveIntelSync {
             'versions'      => $versions,
             'files'         => $files,
             'route_genomes' => $routeGenomes,
+            'caf_behavior'  => $cafBehavior,
         ];
     }
 
@@ -1099,21 +1126,30 @@ final class SelectiveIntelSync {
 
     /**
      * @param list<array<string, mixed>> $routeEntries
+     * @param array<string, mixed>       $cafBehaviors
      */
-    private static function writeSealedRouteProfiles(array $routeEntries, int $compiledAt): void {
-        $payloadJson = wp_json_encode([
+    private static function writeSealedRouteProfiles(array $routeEntries, int $compiledAt, array $cafBehaviors = []): void {
+        $signedData = [
             'compiled_at' => $compiledAt,
             'routes'      => $routeEntries,
-        ]);
+        ];
+        if (!empty($cafBehaviors)) {
+            $signedData['caf_behaviors'] = $cafBehaviors;
+        }
+        $payloadJson = wp_json_encode($signedData);
         if (!is_string($payloadJson)) {
             return;
         }
         $macHex = bin2hex(Blake2bHasher::hash($payloadJson, SecretVault::deriveSubkey(self::ROUTE_SUBKEY_CONTEXT, 32), 32));
-        $envelope = wp_json_encode([
+        $envelopeData = [
             'compiled_at' => $compiledAt,
             'mac'         => $macHex,
             'routes'      => $routeEntries,
-        ], JSON_UNESCAPED_SLASHES);
+        ];
+        if (!empty($cafBehaviors)) {
+            $envelopeData['caf_behaviors'] = $cafBehaviors;
+        }
+        $envelope = wp_json_encode($envelopeData, JSON_UNESCAPED_SLASHES);
         if (is_string($envelope)) {
             self::atomicWritePrivateFile(self::getRouteProfilesPath(), $envelope);
         }

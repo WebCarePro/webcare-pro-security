@@ -166,11 +166,21 @@ class OptionScanner {
         // 3. Inspect cron option for suspicious hooks or callbacks
         $cron_data = get_option('cron');
         if (is_array($cron_data)) {
+            $caf_contracts   = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
+                : [];
+            $safe_cron_hooks = is_array($caf_contracts['safe_cron_hooks'] ?? null)
+                ? $caf_contracts['safe_cron_hooks']
+                : [];
+
             foreach ($cron_data as $timestamp => $hooks) {
                 if (!is_array($hooks)) continue;
                 foreach ($hooks as $hook => $details) {
+                    if (is_string($hook) && isset($safe_cron_hooks[strtolower($hook)])) {
+                        continue;
+                    }
                     // Check for eval or base64 patterns at token boundaries in hook name (never substrings like 'revalidate')
-                    if (preg_match('/(?:^|[^a-z0-9])(eval|base64|assert|passthru|shell_exec|system)(?:$|[^a-z0-9])/i', $hook)) {
+                    if (preg_match('/(?:^|[^a-z0-9])(eval|base64|assert|passthru|shell_exec|system)(?:$|[^a-z0-9])/i', (string) $hook)) {
                         $findings[] = new Finding([
                             'engine'      => 'database-options',
                             'type'        => 'suspicious_cron_hook',

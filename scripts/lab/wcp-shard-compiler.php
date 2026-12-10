@@ -22,12 +22,20 @@ $stagingDir     = rtrim((string) ($opts['staging-dir'] ?? '/opt/wcp-lab/staging-
 $signKeyFile    = (string) ($opts['sign-key-file'] ?? '/opt/wcp-lab/keys/ecosystem-ed25519.secret');
 $pubKeyFile     = (string) ($opts['pubkey-file'] ?? '/opt/wcp-lab/keys/ecosystem-ed25519.pub');
 $advisorySeed   = (string) ($opts['advisories-in'] ?? dirname(__DIR__, 2) . '/intelligence/advisories-seed.json');
+$cafSynPath     = (string) ($opts['caf-in'] ?? '/opt/wcp-lab/warehouse/caf-synthesized.json');
 $epoch          = (int) ($opts['epoch'] ?? (int) gmdate('Ymd') . '01');
 
-$t0     = microtime(true);
-$skBin  = WcpLabCommon::loadEd25519SecretKey($signKeyFile);
-$pubKey = WcpLabCommon::loadEd25519PublicKey($pubKeyFile);
-$pdo    = WcpLabCommon::openWarehouse($warehousePath);
+$t0           = microtime(true);
+$skBin        = WcpLabCommon::loadEd25519SecretKey($signKeyFile);
+$pubKey       = WcpLabCommon::loadEd25519PublicKey($pubKeyFile);
+$pdo          = WcpLabCommon::openWarehouse($warehousePath);
+$cafContracts = [];
+if ($cafSynPath !== '' && is_file($cafSynPath)) {
+    $synDec = json_decode((string) file_get_contents($cafSynPath), true);
+    if (is_array($synDec) && is_array($synDec['contracts'] ?? null)) {
+        $cafContracts = $synDec['contracts'];
+    }
+}
 
 $v1Dir       = $stagingDir . '/v1';
 $shardsRoot  = $v1Dir . '/shards';
@@ -157,6 +165,21 @@ for ($b = 0; $b < 4096; $b++) {
             ];
         }
 
+        $cafBehavior = null;
+        if (isset($cafContracts[$canon]) && is_array($cafContracts[$canon])) {
+            $c = $cafContracts[$canon];
+            if (!empty($c['routes']) || !empty($c['nonces']) || !empty($c['crons']) || !empty($c['eco'])) {
+                $cafBehavior = array_filter([
+                    'e' => (int) ($c['eco'] ?? 0),
+                    'f' => (int) ($c['flags'] ?? 0),
+                    'n' => $c['nonces'] ?? [],
+                    'c' => $c['crons'] ?? [],
+                    'x' => $c['classes'] ?? [],
+                    'r' => $c['routes'] ?? [],
+                ], static fn($v): bool => !empty($v) || $v === 0);
+            }
+        }
+
         $pkgBytes = WcpLabCommon::packSignedPackageEnvelope(
             $ctype,
             $slug,
@@ -164,7 +187,8 @@ for ($b = 0; $b < 4096; $b++) {
             $versions,
             $files,
             $routeGenomes,
-            $skBin
+            $skBin,
+            $cafBehavior
         );
         $idKey128 = substr(hash('sha256', $canon, true), 0, 16);
         $pkgItems[] = [

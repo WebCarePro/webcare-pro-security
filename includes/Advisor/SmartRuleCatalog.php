@@ -272,6 +272,24 @@ final class SmartRuleCatalog {
             }
         }
 
+        // Merge learned 50K CAF behavioral ecosystem classifications from CompiledStackManifest
+        if (class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
+            $caf_contracts = \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts();
+            if (!empty($caf_contracts['learned_ecosystems']) && is_array($caf_contracts['learned_ecosystems'])) {
+                $map = [
+                    'page_builder'   => 'builder',
+                    'commerce'       => 'commerce',
+                    'forms'          => 'forms',
+                    'lms_membership' => 'lms',
+                ];
+                foreach (array_keys($caf_contracts['learned_ecosystems']) as $eco_key) {
+                    if (isset($map[$eco_key])) {
+                        $add($map[$eco_key], '50K Behavioral Pack (' . $eco_key . ')');
+                    }
+                }
+            }
+        }
+
         return [
             'ecosystems'       => $ecosystems,
             'jetpack_verified' => $jetpack_verified,

@@ -766,10 +766,21 @@ class FirewallEngine {
             return ($cached_builder_result = false);
         }
 
-        // Check if page builder smart pass is enabled in settings
+        // Load O(1) OPcache CAF behavioral contracts early to know if active builders require smart-pass
+        $caf_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+            ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
+            : [];
+        $has_learned_builders = !empty($caf_contracts['builder_ajax']) || !empty($caf_contracts['builder_rest']);
+
+        // Check if page builder smart pass is enabled in settings, or auto-enabled by active CAF 50K contracts
+        // unless the administrator explicitly opted out via SmartRuleCatalog::OPTION_OPTOUTS.
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
-        if (isset($settings['waf_allow_page_builders']) && empty($settings['waf_allow_page_builders'])) {
-            return ($cached_builder_result = false);
+        if (empty($settings['waf_allow_page_builders'])) {
+            $optouts = function_exists('get_option') ? get_option('webcareproscan_smart_rule_optouts', []) : [];
+            $explicitly_opted_out = is_array($optouts) && !empty($optouts['waf_allow_page_builders']);
+            if ($explicitly_opted_out || !$has_learned_builders) {
+                return ($cached_builder_result = false);
+            }
         }
 
         $req_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
@@ -801,14 +812,44 @@ class FirewallEngine {
             return ($cached_builder_result = false);
         }
 
-        // Verify Editor / Content Author capabilities (Must have unfiltered_html or manage_options to bypass WAF)
+        $learned_ajax   = is_array($caf_contracts['builder_ajax'] ?? null) ? $caf_contracts['builder_ajax'] : [];
+        $learned_rest   = is_array($caf_contracts['builder_rest'] ?? null) ? $caf_contracts['builder_rest'] : [];
+        $learned_nonces = is_array($caf_contracts['known_nonces'] ?? null) ? $caf_contracts['known_nonces'] : [];
+
+        // Verify Editor / Content Author capabilities (strictly require unfiltered_html, manage_options, or explicit learned route cap)
         if (function_exists('get_userdata')) {
             $user = get_userdata($verified_user_id);
             if (!$user || empty($user->ID)) {
                 return ($cached_builder_result = false);
             }
 
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended
+            $early_action = isset($_POST['action']) ? strtolower(sanitize_text_field(wp_unslash($_POST['action']))) : (isset($_GET['action']) ? strtolower(sanitize_text_field(wp_unslash($_GET['action']))) : '');
+            $early_rest   = strtolower(self::resolve_normalized_rest_route($req_uri));
+
             $has_editor_cap = $user->has_cap('unfiltered_html') || $user->has_cap('manage_options');
+            if (!$has_editor_cap) {
+                $matched_spec = null;
+                if ($early_action !== '' && isset($learned_ajax[$early_action]) && is_array($learned_ajax[$early_action])) {
+                    $matched_spec = $learned_ajax[$early_action];
+                } elseif ($early_rest !== '') {
+                    foreach ($learned_rest as $r_prefix => $r_spec) {
+                        $norm_prefix = '/' . ltrim(strtolower((string) $r_prefix), '/');
+                        if ($early_rest === $norm_prefix || str_starts_with($early_rest, rtrim($norm_prefix, '/') . '/')) {
+                            $matched_spec = is_array($r_spec) ? $r_spec : null;
+                            break;
+                        }
+                    }
+                }
+                if (is_array($matched_spec) && !empty($matched_spec['caps'])) {
+                    foreach ((array) $matched_spec['caps'] as $req_cap) {
+                        if (is_string($req_cap) && $req_cap !== '' && $req_cap !== 'read' && $user->has_cap($req_cap)) {
+                            $has_editor_cap = true;
+                            break;
+                        }
+                    }
+                }
+            }
             if (!$has_editor_cap) {
                 return ($cached_builder_result = false);
             }
@@ -816,16 +857,19 @@ class FirewallEngine {
             return ($cached_builder_result = false);
         }
 
-        // Require valid REST or builder nonce before granting WAF authoring exemption (Fix 2)
+        // Require valid REST or builder nonce before granting WAF authoring exemption
         $nonce = '';
         if (!empty($_SERVER['HTTP_X_WP_NONCE'])) {
             $nonce = sanitize_text_field(wp_unslash($_SERVER['HTTP_X_WP_NONCE']));
-        } elseif (!empty($_REQUEST['_wpnonce'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $nonce = sanitize_text_field(wp_unslash($_REQUEST['_wpnonce']));
-        } elseif (!empty($_REQUEST['editor_post_nonce'])) {
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $nonce = sanitize_text_field(wp_unslash($_REQUEST['editor_post_nonce']));
+        } else {
+            foreach (['_wpnonce', 'editor_post_nonce', '_nonce', 'security', 'nonce'] as $nonce_key) {
+                // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+                if (!empty($_REQUEST[$nonce_key]) && is_scalar($_REQUEST[$nonce_key])) {
+                    // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+                    $nonce = sanitize_text_field(wp_unslash((string) $_REQUEST[$nonce_key]));
+                    break;
+                }
+            }
         }
 
         $nonce_valid = false;
@@ -842,6 +886,18 @@ class FirewallEngine {
             try {
                 if (wp_verify_nonce($nonce, 'wp_rest') || wp_verify_nonce($nonce, 'elementor_ajax') || ($action_hint !== '' && wp_verify_nonce($nonce, 'wp_ajax_' . $action_hint))) {
                     $nonce_valid = true;
+                } elseif (!empty($learned_nonces)) {
+                    $checked = 0;
+                    foreach (array_keys($learned_nonces) as $learned_nonce_action) {
+                        if ($checked >= 24) {
+                            break;
+                        }
+                        if (is_string($learned_nonce_action) && $learned_nonce_action !== '' && wp_verify_nonce($nonce, $learned_nonce_action)) {
+                            $nonce_valid = true;
+                            break;
+                        }
+                        $checked++;
+                    }
                 }
             } finally {
                 if ($switched_user && function_exists('wp_set_current_user')) {
@@ -858,12 +914,14 @@ class FirewallEngine {
         $request_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
         // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Early runtime WAF builder detection
         $ajax_action = isset($_POST['action']) ? sanitize_text_field(wp_unslash($_POST['action'])) : (isset($_GET['action']) ? sanitize_text_field(wp_unslash($_GET['action'])) : '');
+        $ajax_action_lc = strtolower($ajax_action);
 
         $has_builders = class_exists('\\WebCareProScanner\\Firewall\\CAF\\AdaptiveFirewallAdvisor')
             ? \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::has_ecosystem('page_builder')
             : true;
 
         $rest_route = self::resolve_normalized_rest_route($request_uri);
+        $rest_route_lc = strtolower($rest_route);
         $is_gutenberg_rest = (bool) preg_match(
             '#^/wp/v2/(?:(?:posts|pages|blocks)(?:/\d+)?(?:/autosaves)?|(?:templates|template-parts|navigation|global-styles)(?:/[a-z0-9_/-]+)?)$#i',
             $rest_route
@@ -872,7 +930,20 @@ class FirewallEngine {
         $is_builder_ajax = false;
         $is_builder_rest = false;
 
-        if ($has_builders) {
+        if ($ajax_action_lc !== '' && isset($learned_ajax[$ajax_action_lc])) {
+            $is_builder_ajax = true;
+        }
+        if (!$is_builder_rest && $rest_route_lc !== '' && !empty($learned_rest)) {
+            foreach (array_keys($learned_rest) as $learned_prefix) {
+                $norm_prefix = '/' . ltrim(strtolower((string) $learned_prefix), '/');
+                if ($rest_route_lc === $norm_prefix || str_starts_with($rest_route_lc, rtrim($norm_prefix, '/') . '/')) {
+                    $is_builder_rest = true;
+                    break;
+                }
+            }
+        }
+
+        if (!$is_builder_ajax && !$is_builder_rest && $has_builders) {
             // 20 Popular WordPress Visual Builders & Block Suites:
             // 1. Elementor, 2. Divi, 3. Beaver, 4. Bricks, 5. Breakdance, 6. Oxygen, 7. SeedProd,
             // 8. Brizy, 9. Thrive Architect, 10. WPBakery, 11. Visual Composer, 12. Themify,

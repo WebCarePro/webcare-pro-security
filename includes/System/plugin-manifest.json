@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-09T22:13:35.429Z",
+  "generated_at": "2026-12-10T17:27:39.522Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -217,8 +217,8 @@
       "size": 22178
     },
     "includes/Advisor/SmartRuleCatalog.php": {
-      "sha256": "8fb00c1e9dc6aaa762fca77f1ae9e1d13f0277023b92cc5071cba72317ed1884",
-      "size": 35339
+      "sha256": "5a2876a9258dea1faacddf92ff0a711c233745ac5c944de6867f87d39733a6e2",
+      "size": 36263
     },
     "includes/Api/CliCommands.php": {
       "sha256": "21b907fe8ef1a5fe9d2d0757b68f843c9e6dc9ff6557fe7f800544bd06b9f760",
@@ -433,8 +433,8 @@
       "size": 7786
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "5cfdfc1b049c66673f23bbecd59f9bcebfdb01eab1336f2f2bcd570c3dac3a08",
-      "size": 38437
+      "sha256": "ef3d24ee8416dcfbcd8f8877601d83a0edb7ba3f6a6ea70eb575f583af4060e2",
+      "size": 46223
     },
     "includes/Core/MemoryGuard.php": {
       "sha256": "8d27e8dffc66d0b05d2783199106f9513bbcbafa5361d489cdefcd8bcf713209",
@@ -485,16 +485,16 @@
       "size": 26621
     },
     "includes/Database/OptionScanner.php": {
-      "sha256": "99ecf72b444ad840f001442ea82215ce189b3d353d2d11662020b5e5afcf8d8e",
-      "size": 16669
+      "sha256": "fa157e23e31495dc7871ae252a92dc64b2ce3468865a7a6644f9f48ac950da21",
+      "size": 17187
     },
     "includes/Database/RogueAdminAnomalyDetector.php": {
       "sha256": "14362f8092c47c67c286316c391898d1f9c10300e5d8b1290bec1af13798decc",
       "size": 18464
     },
     "includes/Database/SerializedDataScanner.php": {
-      "sha256": "503852a21fca37146ed830e5942fdff44243a330810699217805fff8bb64eaea",
-      "size": 10907
+      "sha256": "93adb87ba5b20523b44b2e829d98002dfa029863573beb218fbde6cf8432d2e9",
+      "size": 11335
     },
     "includes/Database/SnippetCodeAuditor.php": {
       "sha256": "f7ccfaffa2db99d092677dd7505ca500ca8fbcf95deabfdb37aa7a623493c109",
@@ -593,8 +593,12 @@
       "size": 97369
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "be935d7410c3e6ac05edae506a7397f69fc913264bed3150f74598c2b1eb0977",
-      "size": 37894
+      "sha256": "18ff86af443c22715de7f0298cfd695a91ab9fe83a6c7c5695eeb312706e9561",
+      "size": 38364
+    },
+    "includes/Firewall/CAF/BehaviorPackReader.php": {
+      "sha256": "acab8e6fad455a02de653b21c5569fc69aed335cb36102b42f99c341f1d47370",
+      "size": 12092
     },
     "includes/Firewall/CAF/CloudflareIpListSynchronizer.php": {
       "sha256": "5ff37bce925acb9ccbe760c591d705b98618ae40beafe4e31c772d83e11c2d3a",
@@ -605,8 +609,8 @@
       "size": 54599
     },
     "includes/Firewall/CAF/ConflictAvoidanceEngine.php": {
-      "sha256": "ef0c3adb3cb5a4938a142b9bbde17d7387fa94767994790ee2180935e0b0eb92",
-      "size": 6358
+      "sha256": "bd745f5eda6a12c66cff525d692356979e5d09f94886bb211fbb7c5f2c981380",
+      "size": 10262
     },
     "includes/Firewall/CAF/LocalIntelligenceAdvisor.php": {
       "sha256": "908e8198a6baede9c78aefeff62b60e42a6d3b0c96e3de573dac0520484df3da",
@@ -673,8 +677,8 @@
       "size": 48781
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
-      "sha256": "cbc7bbb99f3bda0c0fb7111fbc2a05ddf9e994cfa7eca8c6150494a797803078",
-      "size": 182676
+      "sha256": "4809303f7b6091e2e26b51e7ebb3cd289e688068b88559af98e937625351a3f0",
+      "size": 183922
     },
     "includes/Firewall/Core/FastLocalStore.php": {
       "sha256": "2ee4bd1767cee7c304bbd85dbe1ad819b195194dcef610fede526fae8abd0627",
@@ -781,8 +785,8 @@
       "size": 5086
     },
     "includes/Firewall/FirewallEngine.php": {
-      "sha256": "1c71a197dfaebfcfa54ab977bd989d310837cc1989dbf005d8a0adcd7b677653",
-      "size": 282028
+      "sha256": "614a0d799dd0376e5dffec38be96e3810f466cf3d9d9fea8f35401cdb71e9e3d",
+      "size": 286272
     },
     "includes/Firewall/FirewallPipeline.php": {
       "sha256": "ea3d44a40fc2831345d5bce97551e38a82ed14d0ee3c9ead451e18c402c698b0",
@@ -1213,8 +1217,8 @@
       "size": 11237
     },
     "includes/Scanner/SelectiveIntelSync.php": {
-      "sha256": "4ce40f24273c0c7adffd96355dbe48f98d1065db3cbaaeb2ea84c728f278af85",
-      "size": 49887
+      "sha256": "7bbe457823f1b4d49193eea5bb6827ee27fcda0b5973205b284ce77bce4c7edc",
+      "size": 51751
     },
     "includes/Security/AtomicNonceStore.php": {
       "sha256": "bbd025af20b95212ef7c2d5b9706f13b8808a25072bc39e7b7938824632db7d8",
@@ -1448,12 +1452,20 @@
       "sha256": "0e9ceed4e7bf1c086a79a8c64851cb72d5f8c9d222a00c782fa9f8827e6b0053",
       "size": 129
     },
+    "intelligence/caf-behavior-pack.dat": {
+      "sha256": "3b23d51ee94d59a13abe7fa3b7614574256e4c999860cdfc85693de3e3301840",
+      "size": 1055044
+    },
+    "intelligence/caf-behavior-pack.dat.sig": {
+      "sha256": "0d5bbba71fa50ce9a58b6a9b7e2bcfb3e917d8fc5aa193ff4eb8d6c3cf40a333",
+      "size": 129
+    },
     "intelligence/clean-ecosystem.dat": {
-      "sha256": "b9b40a104402a9a9f4ea4bb57581fc292a6d2408f44e9eb6dbc2a3017cd0de77",
+      "sha256": "bb5ac5358311efe88bcfc144cbbc06c2602e6f2fd8ca6a256d7ba9c2ee0aaff4",
       "size": 240016
     },
     "intelligence/clean-ecosystem.dat.sig": {
-      "sha256": "a224a821c6d63c816c308bd3c8010881a5f46318002715dc0ad81e15a556210d",
+      "sha256": "3bb4cdb648161530f7378602a4b1ac458c8db7b62e23f1e85667d1cbfe6294b1",
       "size": 129
     },
     "intelligence/cloudflare-ips.php": {
@@ -1465,11 +1477,11 @@
       "size": 28
     },
     "intelligence/quorum-model.php": {
-      "sha256": "681bb031563894de0680ffa592f35a9efe49756fcb4feeeae62cea1571d87f2a",
-      "size": 12499
+      "sha256": "7a90d1ab70422f18e3a54bb27d2cd0180b1057cbf267d87947ce7a0c2fe99b51",
+      "size": 12681
     },
     "intelligence/quorum-model.php.sig": {
-      "sha256": "c07242e857129994f50b8dd211805c0e8ddf40ecf4d75f85fac333bb666a7b69",
+      "sha256": "076634a96eca2c331745b64c093b1fee965635ee31b896599b67ab49522f0613",
       "size": 129
     },
     "intelligence/quorum-weights.php": {
@@ -1481,11 +1493,11 @@
       "size": 129
     },
     "intelligence/vendor-skeletons.dat": {
-      "sha256": "0ee0a296d4a8bf33a417fcd79fb96701416fb2e9ec07a31507e15236c98ba053",
-      "size": 126072
+      "sha256": "ef1308780eb81e492c56fc001277604195ec47a70d803280249fef519bfe46df",
+      "size": 138968
     },
     "intelligence/vendor-skeletons.dat.sig": {
-      "sha256": "8a02b508a3d59dcbc775f76c92190f78537b579401dcc7c9a371e9eea146448f",
+      "sha256": "4f86de55d9aec3bb82dfff06590bafc0c642e836aa37295dd4bed9a594871a8d",
       "size": 129
     },
     "languages/index.php": {

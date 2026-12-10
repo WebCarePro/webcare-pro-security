@@ -23,6 +23,10 @@ $localDirs      = (string) ($opts['local-dirs'] ?? '');
 $commercialZips = (string) ($opts['commercial-zips'] ?? '');
 $commercialDirs = (string) ($opts['commercial-dirs'] ?? '');
 $crawlWpOrg     = !empty($opts['crawl-wporg']);
+$browseOpt  = (string) ($opts['browse'] ?? 'popular');
+$browseMode = in_array($browseOpt, ['popular', 'updated', 'new'], true)
+    ? $browseOpt
+    : 'popular';
 $maxPlugins       = max(0, (int) ($opts['max-plugins'] ?? 40000));
 $maxThemes        = max(0, (int) ($opts['max-themes'] ?? 10000));
 $pluginPageStart  = max(1, (int) ($opts['plugin-page-start'] ?? 1));
@@ -115,7 +119,7 @@ if ($commercialDirs !== '' && is_dir($commercialDirs)) {
 
 // 3. Optional remote WordPress.org Plugin & Theme 1.2 multi-version streaming crawl (/dev/shm ephemeral)
 if ($crawlWpOrg) {
-    $discovered = discoverWpOrgPackages($maxPlugins, $maxThemes, $versionsPerPkg, $pluginPageStart, $themePageStart);
+    $discovered = discoverWpOrgPackages($maxPlugins, $maxThemes, $versionsPerPkg, $pluginPageStart, $themePageStart, $browseMode);
     foreach ($discovered as $d) {
         $jobs[] = $d;
     }
@@ -854,7 +858,7 @@ function normalizeHeaderVersion(string $raw): string {
  */
 function discoverCommercialExtractedJobs(string $rootDir, int $depth = 0): array {
     $jobs = [];
-    if ($depth > 3 || !is_dir($rootDir)) {
+    if ($depth > 4 || !is_dir($rootDir)) {
         return $jobs;
     }
 
@@ -867,8 +871,23 @@ function discoverCommercialExtractedJobs(string $rootDir, int $depth = 0): array
         if ($entry === '.' || $entry === '..' || $entry === '__MACOSX' || str_starts_with($entry, '.')) {
             continue;
         }
+        $entryLow = strtolower($entry);
+        if (in_array($entryLow, ['documentation', 'licensing', 'licences', 'importer', 'sidebar-generator'], true)) {
+            continue;
+        }
         $full = rtrim($rootDir, '/') . '/' . $entry;
-        if (is_file($full) && str_ends_with(strtolower($entry), '.zip') && !str_starts_with(strtolower($entry), 'documentation')) {
+        if (is_file($full) && str_ends_with($entryLow, '.zip')) {
+            // Skip duplicate nested ZIPs when their unpacked sibling directory is already present.
+            $stem      = substr($entry, 0, -4);
+            $alphaStem = strtolower((string) preg_replace('/[._-]\d.*$/', '', $stem));
+            $hasSiblingDir = is_dir($rootDir . '/' . $stem)
+                || ($alphaStem !== '' && (is_dir($rootDir . '/' . $alphaStem) || (is_dir($rootDir . '/LayerSlider') && str_contains($alphaStem, 'layerslider'))));
+            if ($depth > 0 && $hasSiblingDir) {
+                continue;
+            }
+            if ($depth === 0) {
+                continue;
+            }
             $jobs[] = [
                 'mode'   => 'zip',
                 'type'   => 'auto',
@@ -883,42 +902,54 @@ function discoverCommercialExtractedJobs(string $rootDir, int $depth = 0): array
         }
 
         // Check if $full itself is a theme root (style.css with Theme Name:)
-        $style = $full . '/style.css';
+        $matchedRoot = false;
+        $style       = $full . '/style.css';
         if (is_file($style)) {
             $head = (string) @file_get_contents($style, false, null, 0, 8192);
             if (preg_match('/^\s*\*?\s*Theme\s+Name\s*:/mi', $head) === 1) {
                 $jobs[] = [
                     'mode'   => 'dir',
                     'type'   => 'theme',
-                    'slug'   => strtolower($entry),
+                    'slug'   => $entryLow,
                     'source' => 'commercial',
                     'path'   => $full,
                 ];
-                continue;
+                $matchedRoot = true;
             }
         }
 
         // Check if $full itself is a plugin root (*.php with Plugin Name:)
-        $isPlugin = false;
-        foreach (glob($full . '/*.php') ?: [] as $php) {
-            $head = (string) @file_get_contents($php, false, null, 0, 8192);
-            if (preg_match('/^\s*\*?\s*Plugin\s+Name\s*:/mi', $head) === 1) {
-                $jobs[] = [
-                    'mode'   => 'dir',
-                    'type'   => 'plugin',
-                    'slug'   => strtolower($entry),
-                    'source' => 'commercial',
-                    'path'   => $full,
-                ];
-                $isPlugin = true;
-                break;
+        if (!$matchedRoot) {
+            foreach (glob($full . '/*.php') ?: [] as $php) {
+                $head = (string) @file_get_contents($php, false, null, 0, 8192);
+                if (preg_match('/^\s*\*?\s*Plugin\s+Name\s*:/mi', $head) === 1) {
+                    $jobs[] = [
+                        'mode'   => 'dir',
+                        'type'   => 'plugin',
+                        'slug'   => $entryLow,
+                        'source' => 'commercial',
+                        'path'   => $full,
+                    ];
+                    $matchedRoot = true;
+                    break;
+                }
             }
         }
-        if ($isPlugin) {
+
+        if ($matchedRoot) {
+            // Also inspect bundled plugin/child-theme containers inside theme/plugin packages (e.g., salient/plugins, woodmart/inc/plugins).
+            foreach (['plugins', 'bundled-plugins', 'inc/plugins'] as $bundleSub) {
+                $bundleDir = $full . '/' . $bundleSub;
+                if (is_dir($bundleDir)) {
+                    foreach (discoverCommercialExtractedJobs($bundleDir, $depth + 1) as $subJob) {
+                        $jobs[] = $subJob;
+                    }
+                }
+            }
             continue;
         }
 
-        // Otherwise descend into wrapper directory (e.g., unzip-first-*, *-wp-package, bundled-plugins)
+        // Otherwise descend into wrapper directory (e.g., unzip-first-*, *-wp-package, Plugins)
         foreach (discoverCommercialExtractedJobs($full, $depth + 1) as $subJob) {
             $jobs[] = $subJob;
         }
@@ -932,7 +963,7 @@ function discoverCommercialExtractedJobs(string $rootDir, int $depth = 0): array
  *
  * @return list<array<string, mixed>>
  */
-function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPerPkg, int $pluginPageStart = 1, int $themePageStart = 1): array {
+function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPerPkg, int $pluginPageStart = 1, int $themePageStart = 1, string $browseMode = 'popular'): array {
     $jobs = [];
     $ctx  = stream_context_create([
         'http' => [
@@ -946,7 +977,7 @@ function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPer
     $pages       = $maxPlugins > 0 ? (int) ceil($maxPlugins / 250) : 0;
     $lastPPage   = $pluginPageStart + $pages - 1;
     for ($page = $pluginPageStart; $page <= $lastPPage && count($seenPlugins) < $maxPlugins; $page++) {
-        $url = "https://api.wordpress.org/plugins/info/1.2/?action=query_plugins&request[browse]=popular&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
+        $url = "https://api.wordpress.org/plugins/info/1.2/?action=query_plugins&request[browse]={$browseMode}&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
         $raw = @file_get_contents($url, false, $ctx);
         if (!is_string($raw) || $raw === '') {
             break;
@@ -986,7 +1017,7 @@ function discoverWpOrgPackages(int $maxPlugins, int $maxThemes, int $versionsPer
     $tPages     = $maxThemes > 0 ? (int) ceil($maxThemes / 250) : 0;
     $lastTPage  = $themePageStart + $tPages - 1;
     for ($page = $themePageStart; $page <= $lastTPage && count($seenThemes) < $maxThemes; $page++) {
-        $url = "https://api.wordpress.org/themes/info/1.2/?action=query_themes&request[browse]=popular&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
+        $url = "https://api.wordpress.org/themes/info/1.2/?action=query_themes&request[browse]={$browseMode}&request[per_page]=250&request[page]={$page}&request[fields][versions]=1&request[fields][active_installs]=1&request[fields][sections]=0&request[fields][description]=0";
         $raw = @file_get_contents($url, false, $ctx);
         if (!is_string($raw) || $raw === '') {
             break;

@@ -109,7 +109,15 @@ class SerializedDataScanner {
                 ];
             }
 
+            $caf_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+                ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
+                : [];
+            $safe_classes = is_array($caf_contracts['safe_serialized_classes'] ?? null)
+                ? $caf_contracts['safe_serialized_classes']
+                : [];
+
             $is_allowed_namespace = (
+                isset($safe_classes[$clean_class]) ||
                 self::is_allowed_commerce_class($clean_class) ||
                 str_starts_with($clean_class, 'WC_') ||
                 str_starts_with($clean_class, 'FS_') ||

@@ -158,6 +158,95 @@ final class ConflictAvoidanceEngine {
 			];
 		}
 
+		// 8. Data-Driven 50K Learned Behavioral Contracts (WCPCAF1 offline pack + WCPPKG1 TLV 0x03)
+		$learned_contracts = class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
+			? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
+			: [];
+		if (empty($learned_contracts) && class_exists(BehaviorPackReader::class)) {
+			$canon_ids = [];
+			foreach ($active_slugs as $plug_slug) {
+				$canon_ids[] = 'plugin:' . strtolower((string) $plug_slug);
+			}
+			foreach (['active', 'parent'] as $tk) {
+				if (!empty($snapshot->active_themes[$tk]['slug'])) {
+					$canon_ids[] = 'theme:' . strtolower((string) $snapshot->active_themes[$tk]['slug']);
+				}
+			}
+			$pack_items = BehaviorPackReader::lookupMany($canon_ids);
+			if (!empty($pack_items)) {
+				$learned_contracts = [
+					'builder_ajax'   => [],
+					'builder_rest'   => [],
+					'wc_ajax'        => [],
+					'webhook_routes' => [],
+				];
+				foreach ($pack_items as $canon_id => $item) {
+					foreach ((array) ($item['r'] ?? []) as $r) {
+						if (!is_array($r) || empty($r['r'])) {
+							continue;
+						}
+						$rk = strtolower((string) $r['r']);
+						$kind = (string) ($r['k'] ?? 'ajax_priv');
+						$spec = ['pkg' => $canon_id, 'caps' => (array) ($r['c'] ?? []), 'flags' => (int) ($r['f'] ?? 0)];
+						if ($kind === 'wc_ajax') {
+							$learned_contracts['wc_ajax'][$rk] = $spec;
+						} elseif ($kind === 'rest_route') {
+							$learned_contracts['builder_rest'][$rk] = $spec;
+						} elseif (in_array($kind, ['ajax_priv', 'admin_post_priv'], true)) {
+							$learned_contracts['builder_ajax'][$rk] = $spec;
+						}
+					}
+				}
+			}
+		}
+
+		if (!empty($learned_contracts['builder_ajax']) && is_array($learned_contracts['builder_ajax'])) {
+			foreach ($learned_contracts['builder_ajax'] as $act => $spec) {
+				if (!in_array($act, $exemptions['editor_exempt_actions'], true)) {
+					$exemptions['editor_exempt_actions'][] = (string) $act;
+				}
+			}
+		}
+		if (!empty($learned_contracts['wc_ajax']) && is_array($learned_contracts['wc_ajax'])) {
+			foreach (array_keys($learned_contracts['wc_ajax']) as $wc_act) {
+				if (!in_array($wc_act, $exemptions['woocommerce_ajax_actions'], true)) {
+					$exemptions['woocommerce_ajax_actions'][] = (string) $wc_act;
+				}
+			}
+		}
+		if (!empty($learned_contracts['builder_rest']) && is_array($learned_contracts['builder_rest'])) {
+			foreach (array_keys($learned_contracts['builder_rest']) as $rest_path) {
+				$trimmed = ltrim((string) $rest_path, '/');
+				$parts   = explode('/', $trimmed);
+				$ns      = count($parts) >= 2 ? ($parts[0] . '/' . $parts[1]) : $trimmed;
+				if ($ns !== '' && !in_array($ns, $exemptions['rest_exempt_namespaces'], true)) {
+					$exemptions['rest_exempt_namespaces'][] = $ns;
+				}
+			}
+		}
+		if (!empty($learned_contracts['package_summaries']) && is_array($learned_contracts['package_summaries'])) {
+			foreach ($learned_contracts['package_summaries'] as $canon_id => $meta) {
+				if (!is_array($meta) || empty($meta['routes'])) {
+					continue;
+				}
+				$exemptions['scoped_rules'][] = [
+					'context'     => (string) $canon_id,
+					'route'       => 'learned-50k-contracts',
+					'capability'  => 'verified_nonce_and_cap',
+					'description' => sprintf(
+						/* translators: 1: plugin or theme canonical slug, 2: count of learned behavioral route contracts */
+						__('Active component %1$s: %2$d verified capability-gated behavioral route contract(s) learned from the Project 50K offline pack.', 'webcare-pro-security'),
+						(string) $canon_id,
+						(int) $meta['routes']
+					),
+				];
+			}
+		}
+
+		$exemptions['editor_exempt_actions']    = array_values(array_unique($exemptions['editor_exempt_actions']));
+		$exemptions['woocommerce_ajax_actions'] = array_values(array_unique($exemptions['woocommerce_ajax_actions']));
+		$exemptions['rest_exempt_namespaces']   = array_values(array_unique($exemptions['rest_exempt_namespaces']));
+
 		return $exemptions;
 	}
 }

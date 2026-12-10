@@ -81,6 +81,15 @@ final class AdaptiveFirewallAdvisor {
 				}
 				self::$runtime_ecosystems = $eco;
 			}
+			if ( class_exists( \WebCareProScanner\Core\CompiledStackManifest::class ) ) {
+				$caf_contracts = \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts();
+				if ( ! empty( $caf_contracts['learned_ecosystems'] ) && is_array( $caf_contracts['learned_ecosystems'] ) ) {
+					self::$runtime_ecosystems = array_values( array_unique( array_merge(
+						self::$runtime_ecosystems,
+						array_keys( $caf_contracts['learned_ecosystems'] )
+					) ) );
+				}
+			}
 		}
 		return in_array( $ecosystem, self::$runtime_ecosystems, true );
 	}

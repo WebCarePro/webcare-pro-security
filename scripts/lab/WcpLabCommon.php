@@ -217,6 +217,22 @@ CREATE TABLE IF NOT EXISTS route_genomes (
     dangerous_sink    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_rg_pkg ON route_genomes(package_id);
+
+CREATE TABLE IF NOT EXISTS package_behaviors (
+    package_id         INTEGER PRIMARY KEY REFERENCES packages(package_id) ON DELETE CASCADE,
+    ecosystem_tags     TEXT NOT NULL DEFAULT '[]',
+    capabilities_json  TEXT NOT NULL DEFAULT '[]',
+    nonce_actions_json TEXT NOT NULL DEFAULT '[]',
+    payload_flags      INTEGER NOT NULL DEFAULT 0,
+    complex_routes     TEXT NOT NULL DEFAULT '[]',
+    cron_hooks_json    TEXT NOT NULL DEFAULT '[]',
+    option_keys_json   TEXT NOT NULL DEFAULT '[]',
+    serialized_classes TEXT NOT NULL DEFAULT '[]',
+    egress_domains     TEXT NOT NULL DEFAULT '[]',
+    confidence         REAL NOT NULL DEFAULT 0.0,
+    source_pass        TEXT NOT NULL DEFAULT 'ast_v2',
+    mined_at_utc       INTEGER NOT NULL
+);
 SQL);
 
         return $pdo;
@@ -308,7 +324,8 @@ SQL);
         array $versions,
         array $files,
         array $routeGenomes,
-        string $secretKeyBin
+        string $secretKeyBin,
+        ?array $cafBehavior = null
     ): string {
         $ctype   = (strtolower($componentType) === 'theme') ? 2 : 1;
         $slugLow = strtolower(trim($slug));
@@ -339,12 +356,18 @@ SQL);
                 . pack('nCC', (int) $fr['version_mask'] & 0xFFFF, (int) $fr['flags'] & 0xFF, 0);
         }
 
-        // Pack optional TLV 0x02 Route Genomes (capped under 60 KB)
+        // Pack optional TLV 0x02 Route Genomes & TLV 0x03 CAF Behavioral Contract (total <= 64 KB)
         $tlvBytes = '';
         if (!empty($routeGenomes)) {
             $rgJson = json_encode($routeGenomes, JSON_UNESCAPED_SLASHES);
-            if (is_string($rgJson) && strlen($rgJson) <= 60000) {
-                $tlvBytes = chr(0x02) . pack('n', strlen($rgJson)) . $rgJson;
+            if (is_string($rgJson) && strlen($rgJson) <= 32000) {
+                $tlvBytes .= chr(0x02) . pack('n', strlen($rgJson)) . $rgJson;
+            }
+        }
+        if (!empty($cafBehavior)) {
+            $cbJson = json_encode($cafBehavior, JSON_UNESCAPED_SLASHES);
+            if (is_string($cbJson) && strlen($cbJson) <= 32000 && (strlen($tlvBytes) + 3 + strlen($cbJson)) <= 65000) {
+                $tlvBytes .= chr(0x03) . pack('n', strlen($cbJson)) . $cbJson;
             }
         }
 

@@ -6,9 +6,11 @@ namespace WebCareProScanner\Core;
 use WebCareProScanner\Contracts\EvaluatorFailurePolicy;
 use WebCareProScanner\Contracts\RouteClass;
 use WebCareProScanner\Contracts\SiteArchetype;
+use WebCareProScanner\Firewall\CAF\BehaviorPackReader;
 use WebCareProScanner\Firewall\FirewallEngine;
 use WebCareProScanner\Firewall\MicroWafCompiler;
 use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
+use WebCareProScanner\Scanner\SelectiveIntelSync;
 use WebCareProScanner\Security\SecretVault;
 
 if (!defined('ABSPATH')) {
@@ -58,6 +60,9 @@ final class CompiledStackManifest {
      * @var array<string, mixed>|null
      */
     private static ?array $request_cache = null;
+
+    /** @var array<string, mixed>|null */
+    private static ?array $contracts_cache = null;
 
     /**
      * Tracks whether auto-heal recompile has already been attempted in the current request.
@@ -134,7 +139,8 @@ final class CompiledStackManifest {
      * @return array{success: bool, path: string, message: string}
      */
     private static function compile_internal(): array {
-        self::$request_cache = null;
+        self::$request_cache   = null;
+        self::$contracts_cache = null;
         $storage_dir = class_exists(MicroWafCompiler::class)
             ? MicroWafCompiler::get_compiled_dir()
             : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/webcare-waf' : ABSPATH . 'wp-content/webcare-waf');
@@ -381,6 +387,8 @@ final class CompiledStackManifest {
             }
         }
 
+        $caf_contracts = self::compile_caf_contracts($active_plugins);
+
         $manifest_data = [
             'plugin_version'           => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.0',
             'required_evaluators_hash' => hash('sha256', implode('|', array_keys(self::EXPECTED_REQUIRED_EVALUATORS))),
@@ -398,6 +406,7 @@ final class CompiledStackManifest {
             'membership_slugs' => $membership_slugs,
             'routes'           => $routes,
             'evaluators'       => self::compile_evaluator_metadata($routes),
+            'caf_contracts'    => $caf_contracts,
         ];
 
         // Format into OPcache-executable standalone array
@@ -838,6 +847,187 @@ final class CompiledStackManifest {
         return str_starts_with($slug, 'affiliatewp-')
             || str_starts_with($slug, 'affiliate-wp-')
             || preg_match('/(?:^|[-_])affiliates?(?:$|[-_])/', $slug) === 1;
+    }
+
+    /**
+     * Compile O(1) Context-Adaptive Firewall (CAF) behavioral contracts for active plugins and themes.
+     * Merges offline signed WCPCAF1 pack (`BehaviorPackReader`), synced WCPPKG1 TLV 0x03 contracts
+     * (`SelectiveIntelSync`), and developer policy overrides (`webcareproscan_caf_behavior_overrides`).
+     *
+     * @param array<int, mixed> $active_plugins
+     * @return array<string, mixed>
+     */
+    public static function compile_caf_contracts(array $active_plugins): array {
+        $canonical_ids = [];
+        foreach ($active_plugins as $plugin_file) {
+            if (!is_string($plugin_file) || $plugin_file === '') {
+                continue;
+            }
+            $norm = ltrim(strtolower(str_replace('\\', '/', trim($plugin_file))), '/');
+            $slug = str_contains($norm, '/')
+                ? explode('/', $norm, 2)[0]
+                : (string) pathinfo($norm, PATHINFO_FILENAME);
+            if ($slug !== '' && $slug !== 'webcare-pro-security') {
+                $canonical_ids[] = 'plugin:' . $slug;
+            }
+        }
+
+        if (function_exists('wp_get_theme')) {
+            $theme = wp_get_theme();
+            if ($theme->exists()) {
+                $stylesheet = strtolower(trim((string) $theme->get_stylesheet()));
+                $template   = strtolower(trim((string) $theme->get_template()));
+                if ($stylesheet !== '') {
+                    $canonical_ids[] = 'theme:' . $stylesheet;
+                }
+                if ($template !== '' && $template !== $stylesheet) {
+                    $canonical_ids[] = 'theme:' . $template;
+                }
+            }
+        }
+        $canonical_ids = array_values(array_unique($canonical_ids));
+
+        $merged = class_exists(BehaviorPackReader::class)
+            ? BehaviorPackReader::lookupMany($canonical_ids)
+            : [];
+
+        if (class_exists(SelectiveIntelSync::class)) {
+            $synced = SelectiveIntelSync::loadVerifiedRouteProfiles();
+            if (is_array($synced) && is_array($synced['caf_behaviors'] ?? null)) {
+                foreach ($synced['caf_behaviors'] as $canon => $beh) {
+                    if (is_string($canon) && is_array($beh)) {
+                        $merged[strtolower($canon)] = $beh;
+                    }
+                }
+            }
+        }
+
+        $builder_ajax      = [];
+        $builder_rest      = [];
+        $wc_ajax           = [];
+        $webhook_routes    = [];
+        $known_nonces      = [];
+        $safe_crons        = [];
+        $safe_classes      = [];
+        $learned_eco       = [];
+        $package_summaries = [];
+
+        foreach ($canonical_ids as $canon) {
+            if (empty($merged[$canon]) || !is_array($merged[$canon])) {
+                continue;
+            }
+            $c        = $merged[$canon];
+            $eco_mask = (int) ($c['e'] ?? 0);
+            if ($eco_mask > 0 && class_exists(BehaviorPackReader::class)) {
+                foreach (BehaviorPackReader::decodeEcosystemMask($eco_mask) as $eco_tag) {
+                    $learned_eco[$eco_tag] = true;
+                }
+            }
+            foreach ((array) ($c['n'] ?? []) as $nonce_action) {
+                $nl = strtolower(trim((string) $nonce_action));
+                if ($nl !== '') {
+                    $known_nonces[$nl] = true;
+                }
+            }
+            foreach ((array) ($c['c'] ?? []) as $hook_name) {
+                $hl = strtolower(trim((string) $hook_name));
+                if ($hl !== '') {
+                    $safe_crons[$hl] = true;
+                }
+            }
+            foreach ((array) ($c['x'] ?? []) as $cls_name) {
+                $cn = ltrim(trim((string) $cls_name), '\\');
+                if ($cn !== '') {
+                    $safe_classes[$cn] = true;
+                }
+            }
+
+            $route_count = 0;
+            foreach ((array) ($c['r'] ?? []) as $r) {
+                if (!is_array($r) || empty($r['r'])) {
+                    continue;
+                }
+                $kind   = (string) ($r['k'] ?? 'ajax_priv');
+                $rkey   = strtolower(trim((string) $r['r']));
+                $flags  = (int) ($r['f'] ?? 0);
+                $caps   = array_values(array_map('strval', (array) ($r['c'] ?? [])));
+                $nonce  = !empty($r['n']);
+                $int_p  = array_values(array_map('strval', (array) ($r['i'] ?? [])));
+                $slug_p = array_values(array_map('strval', (array) ($r['s'] ?? [])));
+                $wh     = array_values(array_map('strval', (array) ($r['w'] ?? [])));
+
+                $spec = [
+                    'pkg'         => $canon,
+                    'caps'        => $caps,
+                    'nonce'       => $nonce,
+                    'flags'       => $flags,
+                    'int_params'  => $int_p,
+                    'slug_params' => $slug_p,
+                ];
+
+                if ($kind === 'wc_ajax') {
+                    $wc_ajax[$rkey] = $spec;
+                    $route_count++;
+                } elseif (!empty($wh) || ($flags & 0x100) !== 0 || $kind === 'wc_api') {
+                    $webhook_routes[$rkey] = [
+                        'pkg'     => $canon,
+                        'kind'    => $kind,
+                        'headers' => $wh,
+                        'flags'   => $flags,
+                    ];
+                    $route_count++;
+                } elseif ($kind === 'rest_route' && ($flags & 0x03F) !== 0) {
+                    $builder_rest[$rkey] = $spec;
+                    $route_count++;
+                } elseif (in_array($kind, ['ajax_priv', 'admin_post_priv'], true) && ($flags & 0x03F) !== 0) {
+                    $builder_ajax[$rkey] = $spec;
+                    $route_count++;
+                }
+            }
+
+            $package_summaries[$canon] = [
+                'flags'  => (int) ($c['f'] ?? 0),
+                'routes' => $route_count,
+                'nonces' => count((array) ($c['n'] ?? [])),
+            ];
+        }
+
+        $contracts = [
+            'builder_ajax'            => $builder_ajax,
+            'builder_rest'            => $builder_rest,
+            'wc_ajax'                 => $wc_ajax,
+            'webhook_routes'          => $webhook_routes,
+            'known_nonces'            => $known_nonces,
+            'safe_cron_hooks'         => $safe_crons,
+            'safe_serialized_classes' => $safe_classes,
+            'learned_ecosystems'      => $learned_eco,
+            'package_summaries'       => $package_summaries,
+        ];
+
+        if (function_exists('apply_filters')) {
+            $filtered = apply_filters('webcareproscan_caf_behavior_overrides', $contracts, $canonical_ids);
+            if (is_array($filtered)) {
+                $contracts = $filtered;
+            }
+        }
+
+        return $contracts;
+    }
+
+    /**
+     * Retrieve O(1) OPcache-cached CAF behavioral contracts for the active site stack.
+     *
+     * @return array<string, mixed>
+     */
+    public static function get_caf_contracts(): array {
+        if (self::$contracts_cache !== null) {
+            return self::$contracts_cache;
+        }
+        $manifest = self::$request_cache ?? self::load(false, false);
+        if (is_array($manifest) && is_array($manifest['caf_contracts'] ?? null)) {
+            return self::$contracts_cache = $manifest['caf_contracts'];
+        }
+        return self::$contracts_cache = [];
     }
 
     /**
