@@ -689,8 +689,25 @@ final class ScanController extends AbstractApiController {
             $queue_state = (string) ($batch_data['state'] ?? (empty($files_to_process) ? 'unreadable' : 'ready'));
 
             if (empty($files_to_process)) {
-                // Only genuinely exhausted queues may finish the file phase cleanly (S1)
+                // Only genuinely exhausted queues (or idempotent retries after verified EOF cleanup) may finish cleanly (S1)
                 if ($queue_state !== 'exhausted') {
+                    if (in_array($queue_state, ['missing', 'unreadable'], true) && (bool) get_transient("webcareproscan_file_phase_done_{$scan_id}")) {
+                        $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
+                        if (is_array($cur_scan) && in_array((string) ($cur_scan['status'] ?? ''), ['running', 'completed'], true)) {
+                            $batch_finished_cleanly = true;
+                            return rest_ensure_response([
+                                'success'       => true,
+                                'is_finished'   => true,
+                                'remaining'     => 0,
+                                'processed'     => 0,
+                                'scanned_files' => (int) ($cur_scan['scanned_files'] ?? 0),
+                                'total_files'   => (int) ($cur_scan['total_files'] ?? 0),
+                                'issues_found'  => \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open'),
+                                'last_file'     => '',
+                            ]);
+                        }
+                    }
+
                     $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                     if (is_array($cur_scan) && ($cur_scan['status'] ?? '') === 'running') {
                         \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
@@ -706,6 +723,7 @@ final class ScanController extends AbstractApiController {
                 // Check if scan exists in vault to prevent hard 404 failure
                 $scan_exists = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                 if ($scan_exists) {
+                    set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
                     \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
                     $batch_finished_cleanly = true;
                     return rest_ensure_response([
@@ -1094,6 +1112,7 @@ final class ScanController extends AbstractApiController {
                         $replace_entire_baseline
                     );
                 }
+                set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
                 \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
             }
 
@@ -1583,6 +1602,7 @@ final class ScanController extends AbstractApiController {
 
             $checkpoint->clear();
             delete_option("webcareproscan_scan_opts_{$scan_id}");
+            delete_transient("webcareproscan_file_phase_done_{$scan_id}");
 
             // Release the scan lock upon completion and clear background worker continuation
             ScanLock::release($scan_id, $lease_token);

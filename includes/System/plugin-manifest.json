@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-10T21:46:08.609Z",
+  "generated_at": "2026-12-10T22:35:08.009Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -157,7 +157,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "1e2c0a98e40333af36c4bd743e74489456c965cbcc172da588c0ca0a0f792f6f",
+      "sha256": "7c17ae1eb49b78546524b6d050098bf2c1e574f03904f2a2d0edc6f5361970aa",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -165,8 +165,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "788d214c1ce82f6a9763e2721f05b9c11d1952f53b9a12bf54ca0ab583270b43",
-      "size": 3229293
+      "sha256": "3dc13007e10b4f5651338d98fd47d19c43fc98e767a9a77107b9e765a8af2a0d",
+      "size": 3229557
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -261,8 +261,8 @@
       "size": 45339
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "b0ea7a1d2e1b36e6b0af5fe32cba33f1d39cb5e64ab59846250786966a53e98a",
-      "size": 366403
+      "sha256": "ade29a8e94f50305596f5e89e614cc7f4b697d04bde5ad4634ee9fdf2fe09810",
+      "size": 367890
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "821616ccc2f3a8bb92754dc29ddee96bc15324a4f6add50fddeb0f34c1e2962f",
