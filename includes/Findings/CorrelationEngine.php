@@ -71,8 +71,8 @@ class CorrelationEngine {
 
             $unique_engines = array_keys($engines);
 
-            // Pattern 1: Modified Core/Plugin + Malware Heuristic / Obfuscation
-            $has_integrity = isset($engines['integrity-core']) || isset($engines['integrity-plugin']);
+            // Pattern 1: Modified Core/Plugin/Theme + Malware Heuristic / Obfuscation
+            $has_integrity = isset($engines['integrity-core']) || isset($engines['integrity-plugin']) || isset($engines['integrity-theme']);
             $has_malware = isset($engines['malware-obfuscation']) || isset($engines['malware-webshell']) || isset($engines['malware-strings']);
             $is_upload = strpos($target, '/uploads/') !== false;
 

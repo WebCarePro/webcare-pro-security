@@ -272,17 +272,23 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
     if (issue.type === 'unsafe_permissions') {
       return 'World-writable permissions detected on server files. Enforce standard 0644 for files or 0755 for directories to prevent unauthorized local execution.';
     }
+    if (issue.type === 'unknown_plugin_file' || issue.type === 'unknown_theme_file') {
+      if (issue.malware_corroborated) {
+        return 'Unlisted file inside an installed plugin or theme directory that also triggered a malware detection. Review the code and isolate with Safe Quarantine or Surgical Clean immediately.';
+      }
+      return 'This file is inside a plugin/theme folder and is not in our baseline ZIP manifest, but our malware scanner found NO threats inside it. It is often a premium add-on, custom feature, or plugin-generated asset — do not delete blindly; click Mark as Trusted if recognized.';
+    }
     if (issue.type?.includes('theme') || issue.engine === 'integrity-theme') {
-      return 'Theme file differs from official WordPress.org cryptographic release. Revert clean code via Visual Diff or restore clean copy if this was not an intentional child theme change.';
+      return 'Theme file differs from the reference repository cryptographic release. Revert clean code via Visual Diff or restore clean copy if this was not an intentional child theme change.';
     }
     if (issue.type?.includes('plugin') || issue.engine === 'integrity-plugin') {
-      return 'Plugin file differs from official release checksum. Compare Visual Diff to inspect changes, or click Restore Clean Copy to revert to official repository code.';
+      return 'Plugin file differs from the reference release checksum. Compare Visual Diff to inspect changes, or click Restore Clean Copy to revert to repository code.';
     }
     if (issue.type?.includes('core') || issue.engine === 'integrity-core') {
       return 'WordPress core file integrity mismatch. Core files must never be modified directly. Click Restore Clean Copy to restore official WordPress core files.';
     }
     if (issue.type?.includes('unknown') || issue.type?.includes('webshell') || issue.type?.includes('backdoor') || issue.type?.includes('malware')) {
-      return 'Unrecognized or standalone script in WordPress root directory. These scripts can be executed directly without authentication. Move to Safe Quarantine to encrypt and isolate.';
+      return 'Unrecognized or standalone script in WordPress core/root directory. Review code and move to Safe Quarantine to encrypt and isolate.';
     }
     if (issue.type?.includes('dropin') || issue.file_path?.includes('object-cache.php')) {
       return 'Custom drop-in script detected. If you do not have an active persistent object cache service, deactivate or mark as trusted.';

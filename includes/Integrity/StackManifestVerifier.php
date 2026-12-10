@@ -53,6 +53,13 @@ final class StackManifestVerifier {
     public const string STATUS_MANDATORY_DEEP_SCAN  = 'mandatory_deep_scan_zone';
 
     /** @var list<string> */
+    private const array SERVER_SCRIPT_EXTENSIONS = [
+        'php', 'php3', 'php4', 'php5', 'php7', 'php8',
+        'phtml', 'pht', 'phar', 'inc', 'module',
+        'cgi', 'sh', 'pl',
+    ];
+
+    /** @var list<string> */
     private const array EXECUTABLE_EXTENSIONS = [
         'php', 'php3', 'php4', 'php5', 'php7', 'php8',
         'phtml', 'pht', 'phar', 'inc', 'module',
@@ -500,10 +507,17 @@ final class StackManifestVerifier {
                 $isIgnored = in_array($ext, self::IGNORED_UNTRACKED_EXTENSIONS, true)
                     || str_ends_with($baseLower, '.l10n.php');
                 if (!$isIgnored && ($res['is_executable'] || $ext === 'htaccess' || $baseLower === '.user.ini')) {
+                    $isServerScript = in_array($ext, self::SERVER_SCRIPT_EXTENSIONS, true)
+                        || $ext === 'htaccess'
+                        || $baseLower === '.user.ini';
+                    $isClientAsset = in_array($ext, ['js', 'mjs', 'cjs'], true);
                     $rogueFiles[] = [
-                        'abs_path'      => $absPath,
-                        'rel_path'      => $res['rel_path'],
-                        'is_executable' => $res['is_executable'],
+                        'abs_path'             => $absPath,
+                        'rel_path'             => $res['rel_path'],
+                        'extension'            => $ext,
+                        'is_executable'        => $res['is_executable'],
+                        'is_server_executable' => $isServerScript,
+                        'is_client_asset'      => $isClientAsset,
                     ];
                 }
             }

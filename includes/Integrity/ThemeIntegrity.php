@@ -73,20 +73,28 @@ class ThemeIntegrity {
                         ]);
                     }
                     foreach ($stack_audit['rogue_files'] as $rogue) {
+                        $is_client_asset = !empty($rogue['is_client_asset']);
+                        $is_server_exec  = !empty($rogue['is_server_executable']);
                         $findings[] = new Finding([
                             'engine'      => 'integrity-theme',
                             'type'        => 'unknown_theme_file',
-                            'severity'    => 'high',
-                            'confidence'  => 92,
+                            'severity'    => $is_client_asset ? 'low' : 'medium',
+                            'confidence'  => $is_client_asset ? 70 : 82,
                             'file_path'   => wp_normalize_path((string) $rogue['abs_path']),
                             'evidence'    => wp_json_encode([
-                                'component_type' => 'theme',
-                                'theme_slug'     => $norm_theme_slug,
-                                'version'        => $version,
-                                'rel_path'       => (string) $rogue['rel_path'],
-                                'source'         => 'stack_manifest_wcpsite1',
+                                'component_type'       => 'theme',
+                                'theme_slug'           => $norm_theme_slug,
+                                'version'              => $version,
+                                'rel_path'             => (string) $rogue['rel_path'],
+                                'extension'            => (string) ($rogue['extension'] ?? ''),
+                                'is_client_asset'      => $is_client_asset,
+                                'is_server_executable' => $is_server_exec,
+                                'malware_corroborated' => false,
+                                'source'               => 'stack_manifest_wcpsite1',
                             ]),
-                            'description' => "Unexpected executable file found inside verified theme directory: {$norm_theme_slug}/{$rogue['rel_path']}.",
+                            'description' => $is_client_asset
+                                ? "Unlisted script asset found inside {$norm_theme_slug} theme directory: {$norm_theme_slug}/{$rogue['rel_path']}. May belong to a custom theme customization, add-on, or build asset."
+                                : "Unlisted file found inside {$norm_theme_slug} theme directory: {$norm_theme_slug}/{$rogue['rel_path']}. May be a custom template or child modification; verify alongside malware scan results.",
                         ]);
                     }
                     if (!empty($stack_audit['missing_exec_count'])) {
@@ -279,11 +287,11 @@ class ThemeIntegrity {
                             $findings[] = new Finding([
                                 'engine'      => 'integrity-theme',
                                 'type'        => 'unknown_theme_file',
-                                'severity'    => $is_executable ? 'high' : 'medium',
-                                'confidence'  => 95,
+                                'severity'    => $is_executable ? 'medium' : 'low',
+                                'confidence'  => $is_executable ? 82 : 70,
                                 'file_path'   => wp_normalize_path($real_path),
-                                'description' => "Unrecognized/unknown file found inside official theme {$theme_data->get('Name')}: {$rel_file}",
-                                'evidence'    => "File '{$rel_file}' is not part of the official WordPress release manifest for theme {$theme_slug} v{$version}."
+                                'description' => "Unlisted file found inside {$theme_data->get('Name')} theme directory: {$rel_file}. May be a custom template or built asset; verify before removing.",
+                                'evidence'    => "File '{$rel_file}' is not part of the reference WordPress.org release manifest for theme {$theme_slug} v{$version}."
                             ]);
                         }
                     }

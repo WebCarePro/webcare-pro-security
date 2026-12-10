@@ -610,11 +610,11 @@ class FileScanner {
                 $findings[] = new Finding([
                     'engine'      => 'integrity-plugin',
                     'type'        => 'unknown_plugin_file',
-                    'severity'    => $is_executable ? 'high' : 'medium',
-                    'confidence'  => 95,
+                    'severity'    => $is_executable ? 'medium' : 'low',
+                    'confidence'  => $is_executable ? 82 : 70,
                     'file_path'   => wp_normalize_path($file_path),
-                    'description' => "Unrecognized/unknown file found inside official plugin {$plugin_check['slug']}: {$plugin_check['rel_file']}",
-                    'evidence'    => "File '{$plugin_check['rel_file']}' is not part of the official WordPress.org release manifest for plugin {$plugin_check['slug']}."
+                    'description' => "Unlisted file found inside {$plugin_check['slug']} directory: {$plugin_check['rel_file']}. May be from a premium extension, custom code, or generated asset; verify before removing.",
+                    'evidence'    => "File '{$plugin_check['rel_file']}' is not part of the reference WordPress.org release manifest for plugin {$plugin_check['slug']}."
                 ]);
             }
         }
@@ -638,11 +638,11 @@ class FileScanner {
                 $findings[] = new Finding([
                     'engine'      => 'integrity-theme',
                     'type'        => 'unknown_theme_file',
-                    'severity'    => $is_executable ? 'high' : 'medium',
-                    'confidence'  => 95,
+                    'severity'    => $is_executable ? 'medium' : 'low',
+                    'confidence'  => $is_executable ? 82 : 70,
                     'file_path'   => wp_normalize_path($file_path),
-                    'description' => "Unrecognized/unknown file found inside official theme {$theme_check['slug']}: {$theme_check['rel_file']}",
-                    'evidence'    => "File '{$theme_check['rel_file']}' is not part of the official WordPress.org release manifest for theme {$theme_check['slug']}."
+                    'description' => "Unlisted file found inside {$theme_check['slug']} theme directory: {$theme_check['rel_file']}. May be a custom template or built asset; verify before removing.",
+                    'evidence'    => "File '{$theme_check['rel_file']}' is not part of the reference WordPress.org release manifest for theme {$theme_check['slug']}."
                 ]);
             }
         }

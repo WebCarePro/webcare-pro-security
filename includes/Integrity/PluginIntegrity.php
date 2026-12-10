@@ -100,20 +100,28 @@ class PluginIntegrity {
                         ]);
                     }
                     foreach ($stack_audit['rogue_files'] as $rogue) {
+                        $is_client_asset = !empty($rogue['is_client_asset']);
+                        $is_server_exec  = !empty($rogue['is_server_executable']);
                         $findings[] = new Finding([
                             'engine'      => 'integrity-plugin',
                             'type'        => 'unknown_plugin_file',
-                            'severity'    => 'high',
-                            'confidence'  => 92,
+                            'severity'    => $is_client_asset ? 'low' : 'medium',
+                            'confidence'  => $is_client_asset ? 70 : 82,
                             'file_path'   => wp_normalize_path((string) $rogue['abs_path']),
                             'evidence'    => wp_json_encode([
-                                'component_type' => 'plugin',
-                                'plugin_slug'    => $dir_slug_for_manifest,
-                                'version'        => $version,
-                                'rel_path'       => (string) $rogue['rel_path'],
-                                'source'         => 'stack_manifest_wcpsite1',
+                                'component_type'       => 'plugin',
+                                'plugin_slug'          => $dir_slug_for_manifest,
+                                'version'              => $version,
+                                'rel_path'             => (string) $rogue['rel_path'],
+                                'extension'            => (string) ($rogue['extension'] ?? ''),
+                                'is_client_asset'      => $is_client_asset,
+                                'is_server_executable' => $is_server_exec,
+                                'malware_corroborated' => false,
+                                'source'               => 'stack_manifest_wcpsite1',
                             ]),
-                            'description' => "Unexpected executable file found inside verified plugin directory: {$dir_slug_for_manifest}/{$rogue['rel_path']}.",
+                            'description' => $is_client_asset
+                                ? "Unlisted script asset found inside {$dir_slug_for_manifest} directory: {$dir_slug_for_manifest}/{$rogue['rel_path']}. May belong to a premium add-on, custom feature, or plugin build artifact."
+                                : "Unlisted file found inside {$dir_slug_for_manifest} directory: {$dir_slug_for_manifest}/{$rogue['rel_path']}. May come from a premium extension or custom code; verify alongside malware scan results.",
                         ]);
                     }
                     if (!empty($stack_audit['missing_exec_count'])) {
@@ -336,11 +344,11 @@ class PluginIntegrity {
                             $findings[] = new Finding([
                                 'engine'      => 'integrity-plugin',
                                 'type'        => 'unknown_plugin_file',
-                                'severity'    => $is_executable ? 'high' : 'medium',
-                                'confidence'  => 95,
+                                'severity'    => $is_executable ? 'medium' : 'low',
+                                'confidence'  => $is_executable ? 82 : 70,
                                 'file_path'   => wp_normalize_path($real_path),
-                                'description' => "Unrecognized/unknown file found inside official plugin {$plugin_data['Name']}: {$rel_file}",
-                                'evidence'    => "File '{$rel_file}' is not part of the official WordPress.org release manifest for {$effective_slug} v{$version}."
+                                'description' => "Unlisted file found inside {$plugin_data['Name']} directory: {$rel_file}. May be from a premium extension, custom code, or generated asset; verify before removing.",
+                                'evidence'    => "File '{$rel_file}' is not part of the reference WordPress.org release manifest for {$effective_slug} v{$version}."
                             ]);
                         }
                     }

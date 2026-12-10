@@ -350,7 +350,38 @@ export interface IssueData {
   fs_forensics?: Record<string, any>;
   sha256?: string;
   file_sha256?: string;
+  malware_corroborated?: boolean;
+  clean_scan_verified?: boolean;
 }
+
+export const isUnconfirmedExtraExtensionFile = (issue: IssueData | null | undefined): boolean => {
+  if (!issue) return false;
+  const t = String(issue.type || '');
+  return (t === 'unknown_plugin_file' || t === 'unknown_theme_file') && !issue.malware_corroborated;
+};
+
+export const canDeleteIssueFile = (issue: IssueData | null | undefined): boolean => {
+  if (!issue || issue.status !== 'open') return false;
+  if (isUnconfirmedExtraExtensionFile(issue)) return false;
+  const t = String(issue.type || '');
+  const e = String(issue.engine || '');
+  return (
+    t.includes('unknown') ||
+    t.includes('unrecognized') ||
+    t.includes('extra') ||
+    t.includes('disguised') ||
+    t.includes('webshell') ||
+    t.includes('backdoor') ||
+    t.includes('malware') ||
+    t.includes('rogue') ||
+    t.includes('orphan') ||
+    t.includes('unexpected') ||
+    t.includes('unbundled') ||
+    t.includes('suspected') ||
+    t.includes('unauthorized_dropin') ||
+    e.includes('uploads')
+  );
+};
 
 interface FileViewerData {
   filename: string;
@@ -6914,8 +6945,8 @@ Source Code,${escapeCsv(code)}
                                       </button>
                                     )}
 
-                                    {/* Delete Rogue / Unknown File */}
-                                    {isUnknownFile && isPhysicalFile && iss.status === 'open' && (
+                                    {/* Delete Rogue / Unknown File (never expose destructive delete for clean/unconfirmed extra plugin/theme files) */}
+                                    {canDeleteIssueFile(iss) && isPhysicalFile && iss.status === 'open' && (
                                       <button
                                         type="button"
                                         className="webcare-btn"
@@ -7154,7 +7185,7 @@ Source Code,${escapeCsv(code)}
                                                 <Sparkles size={13} /> Auto-Cure: Strip Webshell
                                               </button>
                                             )}
-                                            {isUnknownFile && iss.status === 'open' && (
+                                            {canDeleteIssueFile(iss) && iss.status === 'open' && (
                                               <button
                                                 type="button"
                                                 className="webcare-btn"

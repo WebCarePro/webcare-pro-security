@@ -76,21 +76,51 @@ class FindingTranslator {
             ];
         }
 
-        // 3. Plugin & Core Integrity
+        // 3. Plugin, Theme & Core Integrity
         if (strpos($engine, 'integrity') !== false) {
+            if ($type === 'unknown_plugin_file' || $type === 'unknown_theme_file') {
+                if (!empty($finding['malware_corroborated'])) {
+                    return [
+                        /* translators: %s: file basename */
+                        'what_is_this'        => sprintf(__('An unlisted file (%s) was found inside an installed plugin or theme AND flagged by our malware scanners for suspicious executable code.', 'webcare-pro-security'), $basename),
+                        'is_store_safe'       => __('High risk: attackers sometimes hide malicious scripts inside existing plugin or theme folders to blend in.', 'webcare-pro-security'),
+                        'recommended_action'  => __('Review the code in View Code / Visual Diff, then Move to Safe Quarantine or run Surgical Clean immediately.', 'webcare-pro-security'),
+                        'action_button_label' => __('Quarantine Suspicious File', 'webcare-pro-security'),
+                    ];
+                }
+
+                return [
+                    /* translators: %s: file basename */
+                    'what_is_this'        => sprintf(__('File %s is inside an installed plugin/theme folder, is not listed in our baseline manifest for this version, AND our malware scanner found NO malicious code inside it.', 'webcare-pro-security'), $basename),
+                    'is_store_safe'       => __('Likely safe — this commonly happens with commercial/Pro add-ons, custom developer snippets, or compiled assets built by the plugin itself. Deleting it blindly can break features.', 'webcare-pro-security'),
+                    'recommended_action'  => __('Do NOT delete it unless you are certain it does not belong. If you recognize this plugin add-on or custom feature, click "Mark as Trusted (Whitelist)". Use reversible Quarantine only if unexpected.', 'webcare-pro-security'),
+                    'action_button_label' => __('Review or Mark as Trusted', 'webcare-pro-security'),
+                ];
+            }
+
             if (strpos($type, 'unknown') !== false) {
                 return [
                     /* translators: %s: file basename */
-                    'what_is_this'        => sprintf(__('An unexpected extra file (%s) was found inside official WordPress or plugin folders that is not part of the official release.', 'webcare-pro-security'), $basename),
-                    'is_store_safe'       => __('Yesâ€”the site is currently running normally. This is often an unlisted tool, temporary cache, or leftover file from an old update.', 'webcare-pro-security'),
-                    'recommended_action'  => __('Review the file location. If you or your developer did not add it, isolate it in Quarantine.', 'webcare-pro-security'),
+                    'what_is_this'        => sprintf(__('An unexpected extra file (%s) was found inside WordPress core directories where custom files do not normally belong.', 'webcare-pro-security'), $basename),
+                    'is_store_safe'       => __('Extra executable scripts inside WordPress core folders require careful verification because plugins do not store files in core folders.', 'webcare-pro-security'),
+                    'recommended_action'  => __('Inspect the file location. If you or your host did not place it there, isolate it in Safe Quarantine.', 'webcare-pro-security'),
                     'action_button_label' => __('Quarantine Unknown File', 'webcare-pro-security'),
+                ];
+            }
+
+            if (strpos($type, 'missing_') !== false) {
+                return [
+                    /* translators: %s: file basename */
+                    'what_is_this'        => sprintf(__('Some expected files in %s are missing on disk compared with the reference package manifest.', 'webcare-pro-security'), $basename),
+                    'is_store_safe'       => __('This may happen after an interrupted update, partial deployment, or intentional removal of optional components.', 'webcare-pro-security'),
+                    'recommended_action'  => __('If the plugin or theme is malfunctioning, reinstall it cleanly from WordPress Plugins/Themes or your vendor account.', 'webcare-pro-security'),
+                    'action_button_label' => __('Review Component', 'webcare-pro-security'),
                 ];
             }
 
             return [
                 /* translators: %s: file basename */
-                'what_is_this'        => sprintf(__('File %s differs from the official release checksum verified on WordPress.org.', 'webcare-pro-security'), $basename),
+                'what_is_this'        => sprintf(__('File %s differs from the official release checksum verified for this version.', 'webcare-pro-security'), $basename),
                 'is_store_safe'       => __('Your store is operational. The file may contain a custom developer patch or may have been modified by an unauthorized script.', 'webcare-pro-security'),
                 'recommended_action'  => __('View the visual diff to inspect modifications, or reinstall the official clean copy of the plugin.', 'webcare-pro-security'),
                 'action_button_label' => __('View File Changes', 'webcare-pro-security'),

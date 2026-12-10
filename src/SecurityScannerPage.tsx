@@ -76,7 +76,7 @@ import {
   formatTelemetryDateFull
 } from './timeUtils';
 import type { IssueData, ScanTargetInfo } from './App';
-import { getScanTargetInfo, getFindingDisplayTitle } from './App';
+import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile } from './App';
 
 export interface SecurityScannerPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -2380,6 +2380,11 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                               ✓ Restored Pristine Copy
                             </span>
                           )}
+                          {isUnconfirmedExtraExtensionFile(issue) && (
+                            <span style={{ fontSize: '11px', fontWeight: 700, padding: '2px 8px', borderRadius: '4px', background: 'rgba(14, 165, 233, 0.1)', color: '#0284c7', border: '1px solid rgba(14, 165, 233, 0.25)' }}>
+                              ✓ Clean Malware Scan · Verify Custom/Add-on Origin
+                            </span>
+                          )}
                         </div>
 
                         {/* Location Monospace Badge with 1-Click Copy or Update Recommendation Text */}
@@ -2768,10 +2773,14 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 boxShadow: '0 2px 6px rgba(16, 185, 129, 0.25)'
                               }}
                               onClick={() => handleQuarantine(issue)}
-                              title="Safely isolate this file into the encrypted quarantine vault"
+                              title={
+                                isUnconfirmedExtraExtensionFile(issue)
+                                  ? 'Reversibly isolate in Safe Quarantine (caution: if this belongs to a premium add-on, custom feature, or built script, disabling it may affect features; 1-click Restore is available)'
+                                  : 'Safely isolate this file into the encrypted quarantine vault'
+                              }
                             >
                               <Archive size={13} />
-                              <span>Move to Safe Quarantine</span>
+                              <span>{isUnconfirmedExtraExtensionFile(issue) ? 'Quarantine (Reversible)' : 'Move to Safe Quarantine'}</span>
                             </button>
                           )}
 
@@ -2891,8 +2900,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </button>
                           )}
 
-                          {/* 5.5 Delete Rogue / Unknown File */}
-                          {issue.status === 'open' && isPhysicalFile && isUnknownFile && (
+                          {/* 5.5 Delete Rogue / Unknown File (hidden for clean/unconfirmed extra plugin/theme files so non-tech owners never delete add-ons/custom assets) */}
+                          {canDeleteIssueFile(issue) && isPhysicalFile && (
                             <button
                               type="button"
                               className="webcare-btn"
@@ -3651,15 +3660,19 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                       gap: '4px'
                                     }}
                                     onClick={() => handleQuarantine(issue)}
-                                    title="Move file to AES-256 encrypted quarantine vault"
+                                    title={
+                                      isUnconfirmedExtraExtensionFile(issue)
+                                        ? 'Reversibly isolate in Safe Quarantine (caution: may affect plugin/theme features if part of a custom/pro add-on)'
+                                        : 'Move file to AES-256 encrypted quarantine vault'
+                                    }
                                   >
                                     <Archive size={12} />
                                     <span>Quarantine</span>
                                   </button>
                                 )}
 
-                                {/* 3.5 Delete Rogue / Unknown File (only for confirmed unlisted/rogue files, never legitimate plugin/theme files) */}
-                                {issue.status === 'open' && isPhysicalFile && ['unknown_core_file', 'unknown_plugin_file', 'unknown_theme_file', 'unbundled_file', 'quarantined_suspected_file'].includes(String(issue.type || '')) && (
+                                {/* 3.5 Delete Rogue / Unknown File (only for confirmed rogues or malware-corroborated files; never clean/unconfirmed plugin/theme extras) */}
+                                {canDeleteIssueFile(issue) && isPhysicalFile && (['unknown_core_file', 'unknown_plugin_file', 'unknown_theme_file', 'unbundled_file', 'quarantined_suspected_file'].includes(String(issue.type || '')) || Boolean(issue.malware_corroborated)) && (
                                   <button
                                     type="button"
                                     className="webcare-btn"

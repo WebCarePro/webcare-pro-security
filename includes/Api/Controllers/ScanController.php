@@ -3540,6 +3540,42 @@ final class ScanController extends AbstractApiController {
         $issues = $deduped;
         unset($deduped);
 
+        // Build fast lookup of files independently flagged by malware / uploads engines in this scan
+        // so integrity findings for extra plugin/theme files can distinguish confirmed threats from
+        // clean-scanning custom extensions, add-ons, or generated build assets.
+        $malware_flagged_paths = [];
+        foreach ($issues as $candidate) {
+            $c_engine = strtolower((string) ($candidate['engine'] ?? ''));
+            $c_type   = strtolower((string) ($candidate['type'] ?? ''));
+            $is_threat_signal = (
+                str_contains($c_engine, 'malware')
+                || str_contains($c_engine, 'uploads')
+                || in_array($c_type, [
+                    'webshell_pattern',
+                    'polymorphic_taint_webshell',
+                    'obfuscated_malware_payload',
+                    'known_malware_hash',
+                    'client_side_malware',
+                    'suspicious_javascript',
+                    'suspicious_strings',
+                    'obfuscation_detected',
+                    'malicious_dropin',
+                    'malicious_mu_plugin',
+                    'executable_in_uploads',
+                    'disguised_php_in_uploads',
+                    'phar_polyglot_in_uploads',
+                    'spoofed_binary_in_uploads',
+                    'double_extension_in_uploads',
+                ], true)
+            );
+            if ($is_threat_signal) {
+                $c_norm = self::normalize_finding_path($candidate['file_path'] ?? ($candidate['target'] ?? ''));
+                if ($c_norm !== '') {
+                    $malware_flagged_paths[$c_norm] = true;
+                }
+            }
+        }
+
         $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
         $is_parent_wp_config_real = realpath(dirname(ABSPATH) . '/wp-config.php');
         $db_mgr = null;
@@ -3616,7 +3652,7 @@ final class ScanController extends AbstractApiController {
                 $item['has_changelog'] = $meta['has_changelog'];
             }
             // 0c. Check if finding is Plugin Checksums Unavailable (Custom or Premium Plugin)
-            elseif ($type === 'plugin_checksums_unavailable' || ($engine === 'integrity-plugin' && (strpos($filePath, '/plugins/') !== false || strpos($filePath, '\\plugins\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
+            elseif ($type === 'plugin_checksums_unavailable' || ($engine === 'integrity-plugin' && $type !== 'missing_plugin_executable_files' && (strpos($filePath, '/plugins/') !== false || strpos($filePath, '\\plugins\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
                 $item['is_dir'] = true;
                 $item['is_file'] = false;
                 $item['can_view'] = false;
@@ -4263,8 +4299,10 @@ final class ScanController extends AbstractApiController {
                     'unsafe_permissions'             => __('Unsafe File Permissions', 'webcare-pro-security'),
                     'symlink_detected'               => __('Filesystem Symbolic Link', 'webcare-pro-security'),
                     'unknown_core_file'              => __('Unrecognized Core Directory File', 'webcare-pro-security'),
-                    'unknown_plugin_file'            => __('Unrecognized Plugin File', 'webcare-pro-security'),
-                    'unknown_theme_file'             => __('Unrecognized Theme File', 'webcare-pro-security'),
+                    'unknown_plugin_file'            => __('Unlisted File Inside Plugin Folder', 'webcare-pro-security'),
+                    'unknown_theme_file'             => __('Unlisted File Inside Theme Folder', 'webcare-pro-security'),
+                    'missing_plugin_executable_files' => __('Missing Plugin Files', 'webcare-pro-security'),
+                    'missing_theme_executable_files'  => __('Missing Theme Files', 'webcare-pro-security'),
                     'unknown_wp_admin_file'          => __('Unrecognized WP-Admin File', 'webcare-pro-security'),
                     'unknown_wp_includes_file'       => __('Unrecognized WP-Includes File', 'webcare-pro-security'),
                     'modified_core_file'             => __('Modified WordPress Core File', 'webcare-pro-security'),
@@ -4303,6 +4341,45 @@ final class ScanController extends AbstractApiController {
                 } elseif (!empty($item['type'])) {
                     // Fallback to formatted title case: "my_suspicious_finding" -> "My Suspicious Finding"
                     $item['display_title'] = ucwords(str_replace(['_', '-'], ' ', $item['type']));
+                }
+            }
+
+            // Corroborate unknown_plugin_file / unknown_theme_file against actual malware findings so clean-scanning
+            // custom add-ons, pro extensions, or built assets do not trigger false alarms or blind deletion.
+            if ($type === 'unknown_plugin_file' || $type === 'unknown_theme_file') {
+                $norm_item_path = self::normalize_finding_path($filePath);
+                $base_lower     = strtolower(basename((string) $filePath));
+                $ext_lower      = strtolower((string) pathinfo((string) $filePath, PATHINFO_EXTENSION));
+                $is_client_js   = in_array($ext_lower, ['js', 'mjs', 'cjs'], true);
+                $has_correlated = (
+                    ($norm_item_path !== '' && !empty($malware_flagged_paths[$norm_item_path]))
+                    || str_contains((string) ($item['description'] ?? ''), 'CORRELATED THREAT')
+                    || in_array($base_lower, ['.htaccess', '.user.ini'], true)
+                    || $ext_lower === 'suspected'
+                    || (str_starts_with($base_lower, '.') && str_ends_with($ext_lower, 'php'))
+                );
+                $item['malware_corroborated'] = $has_correlated;
+                $item['clean_scan_verified']  = !$has_correlated;
+
+                if ($has_correlated) {
+                    if (in_array(strtolower((string) ($item['severity'] ?? '')), ['low', 'info', 'medium'], true)) {
+                        $item['severity'] = 'high';
+                    }
+                    $item['display_title'] = $type === 'unknown_theme_file'
+                        ? __('Suspicious Unrecognized Theme File (Threat Corroborated)', 'webcare-pro-security')
+                        : __('Suspicious Unrecognized Plugin File (Threat Corroborated)', 'webcare-pro-security');
+                } else {
+                    if ($is_client_js) {
+                        $item['severity']      = 'info';
+                        $item['display_title'] = $type === 'unknown_theme_file'
+                            ? __('Extra Theme Script Asset (Clean Scan)', 'webcare-pro-security')
+                            : __('Extra Plugin Script Asset (Clean Scan)', 'webcare-pro-security');
+                    } else {
+                        $item['severity']      = 'low';
+                        $item['display_title'] = $type === 'unknown_theme_file'
+                            ? __('Unlisted Theme File (No Malware Detected)', 'webcare-pro-security')
+                            : __('Unlisted Plugin File (No Malware Detected)', 'webcare-pro-security');
+                    }
                 }
             }
 
