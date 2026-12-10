@@ -76,7 +76,7 @@ import {
   formatTelemetryDateFull
 } from './timeUtils';
 import type { IssueData, ScanTargetInfo } from './App';
-import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile } from './App';
+import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile, isDiffRestrictedSensitiveFile } from './App';
 
 export interface SecurityScannerPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -2294,7 +2294,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   const isCore = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/wp-admin/') || issue.file_path.includes('/wp-includes/') || issue.type?.includes('core')) && !issue.file_path.endsWith('wp-config.php') && !issue.file_path.endsWith('.htaccess'));
                   const isPlugin = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && issue.file_path.includes('/plugins/'));
 
-                  const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable;
+                  const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isDiffRestrictedSensitiveFile(issue.file_path);
 
                   const borderAccentColor =
                     issue.severity === 'critical' ? '#ef4444' :
@@ -3199,7 +3199,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                       const isPlugin = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && issue.file_path.includes('/plugins/'));
                       const isCore = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/wp-admin/') || issue.file_path.includes('/wp-includes/') || issue.type?.includes('core')) && !issue.file_path.endsWith('wp-config.php') && !issue.file_path.endsWith('.htaccess'));
                       const isTheme = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/themes/') || issue.type?.includes('theme')));
-                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable;
+                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isDiffRestrictedSensitiveFile(issue.file_path);
                       const isWebshell = Boolean(issue.code_snippet || issue.type?.includes('webshell') || issue.type?.includes('eval') || issue.type?.includes('injected') || issue.type?.includes('malware'));
 
                       const isEven = index % 2 === 0;

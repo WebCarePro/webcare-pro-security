@@ -360,6 +360,11 @@ export const isUnconfirmedExtraExtensionFile = (issue: IssueData | null | undefi
   return (t === 'unknown_plugin_file' || t === 'unknown_theme_file') && !issue.malware_corroborated;
 };
 
+export const isDiffRestrictedSensitiveFile = (filePath: string | null | undefined): boolean => {
+  if (!filePath) return false;
+  return /(?:^|[\\/])(?:\.env|\.htpasswd|\.user\.ini|php\.ini|web\.config|wp-config(?:-[^\\/]+)?(?:\.php)?\.(?:bak|old|orig|save|txt|backup|swp|dist|inc))$/i.test(String(filePath));
+};
+
 export const canDeleteIssueFile = (issue: IssueData | null | undefined): boolean => {
   if (!issue || issue.status !== 'open') return false;
   if (isUnconfirmedExtraExtensionFile(issue)) return false;
@@ -6460,7 +6465,7 @@ Source Code,${escapeCsv(code)}
                         iss.file_path?.endsWith('wp-config.php')
                       );
 
-                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable;
+                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && !isDiffRestrictedSensitiveFile(iss.file_path);
 
                       const isCore = isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && (
                         iss.type === 'modified_core_file' ||

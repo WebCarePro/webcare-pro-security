@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-10T20:10:31.658Z",
+  "generated_at": "2026-12-10T20:22:33.004Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -157,7 +157,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "5c6a1998467857e3c4d5a88cecd38ee20e37bffaa598a1cf33a636492ff141aa",
+      "sha256": "94a99865ae9a30fae27e7834bd685aab0b91e08bd076330b5537a7e4978490a2",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -165,8 +165,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "8ede3deb87bd4a7fa49ee4041f8b13f89d7265f62db30358174cad552220cbc6",
-      "size": 3229045
+      "sha256": "6cc85af36a202c76c607fbd4a8ff2aaee13543c2b634597866a1bfd46c5534f5",
+      "size": 3229309
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -961,8 +961,8 @@
       "size": 16247
     },
     "includes/Integrity/FileIntegrityMonitor.php": {
-      "sha256": "f75f659147f47150cf6028a9058360601243e8e283d7ff7f9c834107fd32a0b1",
-      "size": 67091
+      "sha256": "dc56e2567da35a50da4003eff616c4d29c807360311d2f9bd075ffda2acf30a4",
+      "size": 69530
     },
     "includes/Integrity/FimDriftDetector.php": {
       "sha256": "6a3110d67ed0de95296c7ce0fb3288a340f3fe3c33f5c073a00c7cb929845b61",

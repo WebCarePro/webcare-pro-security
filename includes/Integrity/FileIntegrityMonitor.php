@@ -666,9 +666,9 @@ class FileIntegrityMonitor {
         $rel_path = ltrim(str_replace($normalized_abs, '', $real_path), '/');
 
         $filename = strtolower(basename($real_path));
-        // Strict Sensitive File Protection: Block database credentials, salts, and secrets from diff inspection
+        // Strict Sensitive File Protection: Block unredacted env/ini/secret files and backup swaps from diff inspection.
+        // Live wp-config.php is handled below with strict credential/salt/key redaction on both local and baseline sides.
         $blocked_exact = [
-            'wp-config.php',
             '.env',
             '.htpasswd',
             '.user.ini',
@@ -808,27 +808,60 @@ class FileIntegrityMonitor {
         $clean_wp_version = preg_replace('/-.*$/', '', $wp_version);
 
         // Check if configuration file (wp-config.php, .htaccess, php.ini, etc.)
-        $file_name = basename($real_path);
+        $file_name = strtolower(basename($real_path));
+        $is_masked = false;
         if ($file_name === 'wp-config.php') {
-            $category = 'config';
-            // Securely mask database credentials, encryption keys, and secret authentication salts
-            $sensitive_patterns = [
-                "/(define\s*\(\s*['\"](?:DB_PASSWORD|DB_USER|DB_NAME|DB_HOST|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT|WEBCARE_VAULT_KEY|WEBCARE_MASTER_KEY|WEBCARE_ENCRYPTION_KEY|CLOUDFLARE_API_KEY|CLOUDFLARE_API_TOKEN)['\"]\s*,\s*['\"])(?:[^'\"]*)(['\"]\s*\);)/i" => '$1********$2',
-                "/(\\\$table_prefix\s*=\s*['\"])(?:[^'\"]*)(['\"]\s*;)/i" => '$1********$2',
-            ];
-            foreach ($sensitive_patterns as $pattern => $replacement) {
-                $local_content = preg_replace($pattern, $replacement, $local_content);
-            }
+            $category  = 'config';
+            $is_masked = true;
+            $redact_wp_config = static function (string $src): string {
+                if (
+                    class_exists(\WebCareProScanner\Api\Controllers\ScanController::class)
+                    && method_exists(\WebCareProScanner\Api\Controllers\ScanController::class, 'mask_sensitive_config_content')
+                ) {
+                    $masked = \WebCareProScanner\Api\Controllers\ScanController::mask_sensitive_config_content($src);
+                    if (is_array($masked) && isset($masked['content']) && is_string($masked['content'])) {
+                        $src = $masked['content'];
+                    }
+                }
+                $sensitive_patterns = [
+                    "/(define\s*\(\s*['\"](?:DB_PASSWORD|DB_USER|DB_NAME|DB_HOST|AUTH_KEY|SECURE_AUTH_KEY|LOGGED_IN_KEY|NONCE_KEY|AUTH_SALT|SECURE_AUTH_SALT|LOGGED_IN_SALT|NONCE_SALT|WEBCARE_VAULT_KEY|WEBCARE_MASTER_KEY|WEBCARE_ENCRYPTION_KEY|CLOUDFLARE_API_KEY|CLOUDFLARE_API_TOKEN|WP_REDIS_PASSWORD|SMTP_PASS|FTP_PASS)['\"]\s*,\s*['\"])(?:[^'\"]*)(['\"]\s*\);)/i" => '$1********$2',
+                    "/(\\\$table_prefix\s*=\s*['\"])(?:[^'\"]*)(['\"]\s*;)/i" => '$1********$2',
+                ];
+                foreach ($sensitive_patterns as $pattern => $replacement) {
+                    $src = (string) preg_replace($pattern, $replacement, $src);
+                }
+                return $src;
+            };
 
-            if ($official_content === null) {
-                // Compare against official WordPress wp-config-sample.php baseline from core SVN
+            // Redact both live content and any loaded FIM vault baseline before diffing
+            $local_content = $redact_wp_config($local_content);
+            if ($official_content !== null) {
+                $official_content = $redact_wp_config($official_content);
+                if (!str_contains(strtolower($diff_message), 'masked')) {
+                    $diff_message .= ' ' . __('(sensitive credentials masked for security).', 'webcare-pro-security');
+                }
+            } else {
+                // Compare against official WordPress wp-config-sample.php baseline (remote SVN, then local ABSPATH fallback)
                 $official_source_url = "https://core.svn.wordpress.org/tags/{$clean_wp_version}/wp-config-sample.php";
                 $official_content = $this->fetch_remote_source($official_source_url);
                 if ($official_content !== null) {
+                    $official_content     = $redact_wp_config($official_content);
                     $is_official_compared = true;
-                    $diff_message = "Comparing local wp-config.php against official WordPress {$clean_wp_version} wp-config-sample.php baseline (sensitive credentials masked for security).";
+                    $diff_message         = "Comparing local wp-config.php against official WordPress {$clean_wp_version} wp-config-sample.php baseline (sensitive credentials masked for security).";
                 } else {
-                    $diff_message = 'Official wp-config-sample.php baseline could not be fetched. Displaying sanitized local inspection view.';
+                    $local_sample = rtrim(str_replace('\\', '/', ABSPATH), '/') . '/wp-config-sample.php';
+                    if (is_file($local_sample) && is_readable($local_sample)) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reading local wp-config-sample.php fallback baseline.
+                        $sample_raw = @file_get_contents($local_sample);
+                        if (is_string($sample_raw) && $sample_raw !== '') {
+                            $official_content     = $redact_wp_config($sample_raw);
+                            $is_official_compared = true;
+                            $diff_message         = 'Comparing local wp-config.php against local wp-config-sample.php baseline (sensitive credentials masked for security).';
+                        }
+                    }
+                    if ($official_content === null) {
+                        $diff_message = 'Official wp-config-sample.php baseline could not be fetched. Displaying sanitized local inspection view (sensitive credentials masked for security).';
+                    }
                 }
             }
         } elseif (in_array(strtolower($file_name), ['.htaccess', 'php.ini', '.user.ini', 'web.config', 'robots.txt'], true)) {
@@ -955,6 +988,7 @@ class FileIntegrityMonitor {
             'relative_path'        => $rel_path,
             'filename'             => basename($real_path),
             'category'             => $category,
+            'is_masked'            => $is_masked,
             'is_official_compared' => $is_official_compared,
             'is_identical'         => $is_identical,
             'official_source_url'  => $official_source_url,

@@ -51,7 +51,7 @@ import {
 } from 'lucide-react';
 import ExportResultsDropdown from './ExportResultsDropdown';
 import { generateStandardLogFilename } from './exportUtils';
-import { getScanTargetInfo, ComponentForensicsCard, getFindingDisplayTitle, SafeErrorBoundary } from './App';
+import { getScanTargetInfo, ComponentForensicsCard, getFindingDisplayTitle, SafeErrorBoundary, isDiffRestrictedSensitiveFile } from './App';
 import { formatRelativeTime, formatTelemetryDateFull, formatDateTimeComprehensive } from './timeUtils';
 import { FindingForensicsDrawer } from './components/FindingForensicsDrawer';
 import { EmptyStateCard } from './components/ui/EmptyStateCard';
@@ -1526,7 +1526,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                         issue.engine?.includes('uploads')
                       );
 
-                      const isFimEligible = isPhysicalFile && !isUnknownFile && (
+                      const isFimEligible = isPhysicalFile && !isUnknownFile && !isDiffRestrictedSensitiveFile(issue.file_path) && (
                         issue.type?.includes('modified') ||
                         issue.type?.includes('tampered') ||
                         issue.type?.includes('injected') ||
