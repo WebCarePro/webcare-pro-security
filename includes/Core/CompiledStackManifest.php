@@ -147,7 +147,13 @@ final class CompiledStackManifest {
             $storage_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/uploads/webcare-pro-security/vault' : ABSPATH . 'wp-content/uploads/webcare-pro-security/vault';
         }
 
-        PrivacyGate::ensure_protected_dir($storage_dir);
+        if (method_exists(PrivacyGate::class, 'ensure_protected_dir')) {
+            PrivacyGate::ensure_protected_dir($storage_dir);
+        } elseif (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class) && method_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class, 'ensure_subdir_secured')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($storage_dir);
+        } elseif (!is_dir($storage_dir)) {
+            wp_mkdir_p($storage_dir);
+        }
         self::align_web_ownership($storage_dir);
 
         $active_plugins = (array) get_option('active_plugins', []);

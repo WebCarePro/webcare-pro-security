@@ -97,7 +97,13 @@ class BehavioralVaultManager {
      * @param string $dir
      */
     private static function lockdown_vault_directory(string $dir): void {
-        \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($dir);
+        if (method_exists(\WebCareProScanner\Core\PrivacyGate::class, 'ensure_protected_dir')) {
+            \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($dir);
+        } elseif (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class) && method_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class, 'ensure_subdir_secured')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
+        } elseif (!is_dir($dir)) {
+            wp_mkdir_p($dir);
+        }
     }
 
     /**

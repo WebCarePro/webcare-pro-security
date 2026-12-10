@@ -193,7 +193,13 @@ class ActivityRecovery {
      */
     public static function quarantine_damaged_tail(string $file_path, string $damaged_bytes, string $reason): string {
         $q_dir = self::get_quarantine_dir();
-        \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($q_dir);
+        if (method_exists(\WebCareProScanner\Core\PrivacyGate::class, 'ensure_protected_dir')) {
+            \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($q_dir);
+        } elseif (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class) && method_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class, 'ensure_subdir_secured')) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($q_dir);
+        } elseif (!is_dir($q_dir)) {
+            wp_mkdir_p($q_dir);
+        }
         $timestamp = gmdate('Ymd_His');
         $file_base = sanitize_file_name(basename($file_path));
         $dump_file = sprintf('%s/%s_%s_%s.dump', $q_dir, $timestamp, $file_base, bin2hex(random_bytes(8)));
