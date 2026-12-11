@@ -318,8 +318,12 @@ class MicroWafCompiler {
         $pool_snippet = "; Or add inside your PHP-FPM pool config (e.g. /etc/php/" . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION . "/fpm/pool.d/www.conf):\n"
             . "php_admin_value[auto_prepend_file] = \"{$quoted_value}\"";
 
-        $security_snippet = "# Block direct web access to WebCare Micro-WAF vault artifacts & dotfiles (Nginx ignores .htaccess; ^~ wins over regex PHP blocks):\n"
+        $security_snippet = "# Block direct web access to WebCare Micro-WAF & vault artifacts & dotfiles (Nginx ignores .htaccess; ^~ wins over regex PHP blocks):\n"
             . "location ^~ /wp-content/webcare-waf/ {\n"
+            . "    deny all;\n"
+            . "    return 403;\n"
+            . "}\n"
+            . "location ^~ /wp-content/uploads/webcare-pro-security/ {\n"
             . "    deny all;\n"
             . "    return 403;\n"
             . "}\n"

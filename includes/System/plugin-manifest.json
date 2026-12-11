@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T04:32:24.017Z",
+  "generated_at": "2026-12-11T04:55:26.633Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -173,7 +173,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "77acc510544e239a30c900f4d74a721d7ceb98ca0b512a17cc42aa14c6b4e8ea",
+      "sha256": "fcf2f8a5eea5d63652ab6b865ec481914e639d94dd075890e4338f91f718f2c1",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -181,8 +181,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "0457822b8fd84f26bec835ae6dd12f711d6c62f8faee28164d567d32550d0cc0",
-      "size": 3230859
+      "sha256": "bad4edf5fa3f97198ad7b5979287383c94fab25564fb4655d9b8a1ff7b615077",
+      "size": 3230971
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -361,8 +361,8 @@
       "size": 58610
     },
     "includes/Backup/DatabaseBackup.php": {
-      "sha256": "003f039436cb265352030c4057b7e5d848159c73e70675dc4e52dad2bbb83fcb",
-      "size": 63716
+      "sha256": "a36789d1694714f4b498b75361d0b9f7284c68e99f29801638f8d1410b00e451",
+      "size": 63802
     },
     "includes/Cli/WafCliCommand.php": {
       "sha256": "43f02b321aa0d6ce53081e0645ed42e0a2d18c0bd8cb244cbcad512124d5dff8",
@@ -729,8 +729,8 @@
       "size": 67895
     },
     "includes/Firewall/Core/WafVaultManager.php": {
-      "sha256": "16f832034ec81f545224277c762863c3969d0be390cb21c51d3c69fc9bced5bb",
-      "size": 33185
+      "sha256": "e0ff9b147e01283821e6f8f994e779c51d3e3bb712fd8a761cc205141570fe83",
+      "size": 35492
     },
     "includes/Firewall/CustomCrawlerRegistry.php": {
       "sha256": "0de02bc5fe172798130016bb05049f3f63c98c63e56683be692b9ecf72188e38",
@@ -829,8 +829,8 @@
       "size": 30821
     },
     "includes/Firewall/MicroWafCompiler.php": {
-      "sha256": "1b79cc4926e3e025c664989723b80e008b7f79c5349183073487f093a04a8e77",
-      "size": 185844
+      "sha256": "dcf04d813537f926116793ce24658427469c3f94c4bd966828c11e7c6afab5aa",
+      "size": 186006
     },
     "includes/Firewall/NextGen/AbilitiesApiShield.php": {
       "sha256": "fc3c7997e545aefcedd458f27c3fbe1444e492c31deec3b573f608403ddeabc0",
@@ -1165,16 +1165,16 @@
       "size": 22393
     },
     "includes/Scan/ScanQueueManager.php": {
-      "sha256": "bb4be206d8c33859263ad3791f67b8781ad5748383363b5b111de22f24daf11e",
-      "size": 25249
+      "sha256": "9e8a64f83d1d2fe48233a253808a4fb5053dd5a84addd2a25f14feea2f1f7e15",
+      "size": 25525
     },
     "includes/Scan/ScanState.php": {
       "sha256": "0e6453e77ebf5d8510d6fd3003092574c00cb6345908c4408c9c126757e89f76",
       "size": 5515
     },
     "includes/Scan/ScanVaultManager.php": {
-      "sha256": "1d31d42eeb109ea03b2668f28dcff03e497c5a7c37bc884b451a797cfd7846a1",
-      "size": 43115
+      "sha256": "aad2c023333a4dc7ef76ccb4ae9570e738e3b743dced755b4d13db76c35fed1a",
+      "size": 43240
     },
     "includes/Scanner/AdvisoryMatcher.php": {
       "sha256": "8e229caae63f493e27ca6d0433b685f3d531465b71629caaec3ba6da429f80ea",

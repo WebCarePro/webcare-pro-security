@@ -91,19 +91,21 @@ class ScanVaultManager {
      * while the 96-bit HMAC filename token provides defense-in-depth against blind URL guessing.
      */
     private static function lockdown_vault_directory(string $dir): void {
-        $expected_index = "<?php\n// Silence is golden.\n";
+        $expected_index = "<!-- Silence is golden. -->\n";
 
         // Only mutate files inside the dedicated Scan Vault directory. The parent
         // uploads/webcare-pro-security directory may contain unrelated server rules.
         $htaccess = rtrim($dir, '/\\') . '/.htaccess';
         self::enforce_htaccess_vault_policy($htaccess);
 
-        $index = rtrim($dir, '/\\') . '/index.php';
+        $index = rtrim($dir, '/\\') . '/index.html';
         if (!file_exists($index) || (string) @file_get_contents($index) !== $expected_index) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             if (@file_put_contents($index, $expected_index, LOCK_EX) === false) {
                 throw new \RuntimeException('Unable to create the Scan Vault index guard.');
             }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
         }
     }
 

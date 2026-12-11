@@ -688,6 +688,61 @@ final class WafVaultManager {
         return true;
     }
 
+    /**
+     * Check whether a target path sits inside the canonical 128-bit CSPRNG uploads vault
+     * (`webcare-vault-<32hex>`) with its `.htaccess` and `index.html` guards intact.
+     *
+     * Used by `require_private_subdir()` so zero-config Nginx installs can store
+     * non-PHP ephemeral scan queues, HMAC-tokenized vault manifests, empty lock files,
+     * and AES-256-GCM encrypted `.quarantine.php` payloads without an explicit Nginx deny
+     * location block, while leaving plaintext `DatabaseBackup` strict via
+     * `verify_directory_web_isolation()`.
+     */
+    private static function is_inside_csprng_uploads_vault(string $dir): bool {
+        if ($dir === '' || is_link($dir) || !is_dir($dir)) {
+            return false;
+        }
+        if (!class_exists('\\WebCareProScanner\\Vault\\VaultLocator')) {
+            return false;
+        }
+
+        try {
+            $vault_root = \WebCareProScanner\Vault\VaultLocator::resolveRoot();
+        } catch (\RuntimeException) {
+            return false;
+        }
+
+        $norm_vault = rtrim(wp_normalize_path(@realpath($vault_root) ?: $vault_root), '/');
+        $norm_dir   = rtrim(wp_normalize_path(@realpath($dir) ?: $dir), '/');
+        if ($norm_vault === '' || $norm_dir === '' || is_link($norm_vault)) {
+            return false;
+        }
+        if (preg_match('/^webcare-vault-[a-f0-9]{32}$/', basename($norm_vault)) !== 1) {
+            return false;
+        }
+
+        $is_windows = DIRECTORY_SEPARATOR === '\\';
+        $cmp_vault  = $is_windows ? strtolower($norm_vault) : $norm_vault;
+        $cmp_dir    = $is_windows ? strtolower($norm_dir) : $norm_dir;
+        if ($cmp_dir !== $cmp_vault && !str_starts_with($cmp_dir . '/', $cmp_vault . '/')) {
+            return false;
+        }
+
+        foreach ([$norm_vault, $norm_dir] as $guard_dir) {
+            $htaccess = $guard_dir . '/.htaccess';
+            $index    = $guard_dir . '/index.html';
+            if (!is_file($index) || !is_file($htaccess)) {
+                return false;
+            }
+            $htaccess_body = (string) @file_get_contents($htaccess);
+            if (!str_contains($htaccess_body, 'Require all denied')) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
     public static function require_private_subdir(string $purpose): ?string {
         static $verified = [];
 
@@ -699,7 +754,7 @@ final class WafVaultManager {
         if (is_link($dir) || !self::ensure_subdir_secured($dir)) {
             return null;
         }
-        if (!self::is_path_outside_docroot($dir)) {
+        if (!self::is_path_outside_docroot($dir) && !self::is_inside_csprng_uploads_vault($dir)) {
             foreach (['txt', 'json', 'php'] as $extension) {
                 $isolation = self::verify_directory_web_isolation($dir, $extension);
                 if (!in_array($isolation['http_status'], [401, 403, 404], true)) {

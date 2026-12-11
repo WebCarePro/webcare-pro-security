@@ -3899,31 +3899,38 @@ Source Code,${escapeCsv(code)}
       const leaseToken = startRes.lease_token || '';
       await resumeDashboardScan(scanId, total, targetToUse, scanned, 0, optionsToUse, leaseToken);
     } catch (err: any) {
+      const isExplicitRestError =
+        typeof err?.code === 'string' &&
+        err.code !== '' &&
+        !['fetch_error', 'invalid_json', 'http_request_failed'].includes(err.code);
+
       // On large sites (100k+ files), /scan/start may hit a gateway/proxy timeout while init_queue finishes on the server.
-      // Check /scan/active once (and after a short delay) so we attach seamlessly instead of abandoning the background scan.
-      for (let probe = 0; probe < 2; probe++) {
-        if (probe > 0) {
-          await new Promise((res) => setTimeout(res, 2500));
-        }
-        const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' }).catch(() => null);
-        if (activeRes?.is_running && activeRes?.scan_id) {
-          if (activeRes.telemetry) {
-            setScanTelemetry(activeRes.telemetry);
+      // Only probe /scan/active when the failure looks like a transport/timeout error rather than an explicit REST error.
+      if (!isExplicitRestError) {
+        for (let probe = 0; probe < 2; probe++) {
+          if (probe > 0) {
+            await new Promise((res) => setTimeout(res, 2500));
           }
-          if (Array.isArray(activeRes.execution_trace)) {
-            setScanExecutionTrace(activeRes.execution_trace);
+          const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' }).catch(() => null);
+          if (activeRes?.is_running && activeRes?.scan_id) {
+            if (activeRes.telemetry) {
+              setScanTelemetry(activeRes.telemetry);
+            }
+            if (Array.isArray(activeRes.execution_trace)) {
+              setScanExecutionTrace(activeRes.execution_trace);
+            }
+            await resumeDashboardScan(
+              activeRes.scan_id,
+              activeRes.total_files || 0,
+              activeRes.scan_target || targetToUse,
+              activeRes.scanned_files || 0,
+              activeRes.elapsed_seconds || 0,
+              optionsToUse,
+              activeRes.lease_token || '',
+              activeRes.remaining
+            );
+            return;
           }
-          await resumeDashboardScan(
-            activeRes.scan_id,
-            activeRes.total_files || 0,
-            activeRes.scan_target || targetToUse,
-            activeRes.scanned_files || 0,
-            activeRes.elapsed_seconds || 0,
-            optionsToUse,
-            activeRes.lease_token || '',
-            activeRes.remaining
-          );
-          return;
         }
       }
       console.error('Error starting dashboard scan', err);

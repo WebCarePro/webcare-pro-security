@@ -366,7 +366,7 @@ class DatabaseBackup {
                     'reason'  => $isolation['reason'],
                     'message' => sprintf(
                         /* translators: %s: resolved backup storage directory path */
-                        __('Database backup aborted (fail-closed): storage directory (%s) is potentially web-accessible without verified HTTP denial. Define WEBCARE_WAF_STORAGE_DIR above webroot or configure Nginx `location ^~ /wp-content/webcare-waf/ { deny all; return 403; }`.', 'webcare-pro-security'),
+                        __('Database backup aborted (fail-closed): storage directory (%s) is potentially web-accessible without verified HTTP denial. Define WEBCARE_WAF_STORAGE_DIR above webroot or configure Nginx `location ^~ /wp-content/webcare-waf/ { deny all; return 403; }` and `location ^~ /wp-content/uploads/webcare-pro-security/ { deny all; return 403; }`.', 'webcare-pro-security'),
                         $this->backup_dir
                     ),
                 ];

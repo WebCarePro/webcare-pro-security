@@ -65,22 +65,26 @@ class ScanQueueManager {
     }
 
     /**
-     * Protect directory with .htaccess and empty index.php.
+     * Protect directory with .htaccess and data-only index.html.
      *
      * @param string $dir
      */
     public static function protect_directory(string $dir): void {
-        $index = $dir . '/index.php';
+        $index = $dir . '/index.html';
         if (!file_exists($index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Silence is golden. -->\n", LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
         }
 
         $htaccess = $dir . '/.htaccess';
         if (!file_exists($htaccess)) {
             $rules = "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n";
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($htaccess, $rules);
+            @file_put_contents($htaccess, $rules, LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($htaccess, 0600);
         }
     }
 
