@@ -51,7 +51,7 @@ The vault encrypts supported plugin secrets at rest. Protect the server-side key
 Cloudflare integration is optional. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them.
 
 = Does this plugin phone home or collect telemetry? =
-Strict Local Mode is enabled by default for outbound HTTP channels. DNS reputation checks use a separate path and may run during a full audit. The plugin has no product analytics or phone-home tracking. Review and enable individual outbound channels in Privacy settings to use optional external services.
+Strict Local Mode is enabled by default for outbound HTTP channels. DNS reputation checks require the Site DNS and TLS Diagnostics channel. Strict Local Mode uses local scheduling or browser batches for scan continuation. The plugin has no product analytics or phone-home tracking. Review and enable individual outbound channels in Privacy settings to use optional external services.
 
 = Does this plugin support WordPress Multisite? =
 No. WebCare Pro Security & Firewall is built for single-site WordPress 7.0+ / PHP 8.3+ on 64-bit Linux servers (OpenSSL 3.0+ and libsodium) and fails closed on WordPress Multisite.
@@ -252,9 +252,10 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 
 22. WebCare Pro Selective Intelligence CDN (Optional)
 * Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcarepro.github.io/webcare-intelligence/v1 and https://intel.webcarepro.dev).
-* Purpose: Downloads offline Ed25519-signed k-anonymous 3-hex prefix stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
+* Purpose: Downloads Ed25519-signed, inventory-selected stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
+* Privacy: The feed host can correlate bucket requests with an installation’s component inventory. The request uses a fixed product User-Agent. Strict Local Mode uses bundled data and signed local imports.
 * Data Sent: HTTPS GET requests for public `meta.json` and 3-character hex prefix shard files (`000.dat` through `fff.dat`). Exact plugin or theme slugs and installed version numbers are never transmitted in request URLs.
-* When: Disabled by default under Strict Local Mode. Runs only when the administrator explicitly enables the Selective Stack Hash Intelligence channel in Privacy settings (on manual sync, weekly ETag refresh, or async background delta sync after plugin or theme updates).
+* When: Disabled by default under Strict Local Mode. Runs only when the administrator explicitly enables the Selective Stack Hash Intelligence channel in Privacy settings (on manual sync, weekly refresh, or background refresh after plugin or theme updates).
 * GitHub Pages Terms of Service: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
 * GitHub Privacy Statement: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 

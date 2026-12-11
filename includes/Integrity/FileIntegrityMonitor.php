@@ -805,7 +805,7 @@ class FileIntegrityMonitor {
         }
 
         global $wp_version;
-        $clean_wp_version = preg_replace('/-.*$/', '', $wp_version);
+        $clean_wp_version = preg_replace('/-.*$/', '', (string) ($wp_version ?? ''));
 
         // Check if configuration file (wp-config.php, .htaccess, php.ini, etc.)
         $file_name = strtolower(basename($real_path));

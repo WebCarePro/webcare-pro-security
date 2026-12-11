@@ -23,7 +23,7 @@ if (!defined('ABSPATH')) {
  *   2. `http_ratelimit`: 1 Free Rate-Limiting rule (10 POST / 10s on `wp-login.php` & `xmlrpc.php`).
  *   3. `http_request_late_transform`: 1 Free Origin-Secret Header Transform rule injecting `X-WebCare-Origin-Secret`.
  *   4. Origin Double-Inspection Sleep state so `FirewallPipeline` & `ExploitSignatureEngine`
- *      can sleep duplicate perimeter regexes once verified Origin Lock + Edge Rules 1 & 2 are active.
+ *      keeps local perimeter inspection active alongside the edge rules.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
@@ -92,7 +92,6 @@ final class FreePlanOrchestrator {
             '(lower(http.request.uri.path) contains "/wc-logs/")',
             '(lower(http.request.uri.path) contains ".user.ini")',
             '(lower(http.request.uri.path) contains "/wp-content/uploads/" and lower(http.request.uri.path) ends_with ".php")',
-            '(lower(http.request.uri.path) matches "^/(?:backup|dump|db|site|www|wordpress)[^/]*\\.(?:sql|tar\\.gz|tgz|bak|gz)$")',
             '(lower(http.request.uri.path) ends_with ".sql" or lower(http.request.uri.path) ends_with ".bak")',
         ];
         if ($hasBlocklist) {
@@ -183,21 +182,21 @@ final class FreePlanOrchestrator {
     }
 
     /**
-     * Compile Cloudflare Free's dedicated `http_ratelimit` rule (10 POST / 10s on login & XML-RPC).
+     * Compile Cloudflare Free's dedicated `http_ratelimit` rule (10 requests / 10s on interactive login).
      *
      * @return array<string, mixed>
      */
     public static function compileFreeRateLimitRule(): array {
         return [
             'action'      => 'managed_challenge',
-            'description' => CloudflareService::WEBCARE_RULE_TAG . ' Free Login & XML-RPC Rate Limit (10 POST / 10s)',
-            'expression'  => '(http.request.method eq "POST" and (lower(http.request.uri.path) eq "/wp-login.php" or lower(http.request.uri.path) eq "/xmlrpc.php"))',
+            'description' => CloudflareService::WEBCARE_RULE_TAG . ' Free Login Rate Limit (10 requests / 10s)',
+            'expression'  => 'http.request.uri.path eq "/wp-login.php"',
             'enabled'     => true,
             'ratelimit'   => [
                 'characteristics'     => ['cf.colo.id', 'ip.src'],
                 'period'              => 10,
                 'requests_per_period' => 10,
-                'mitigation_timeout'  => 10,
+                'mitigation_timeout'  => 0,
             ],
         ];
     }
@@ -237,7 +236,7 @@ final class FreePlanOrchestrator {
         }
 
         return [
-            'plan'                    => 'Cloudflare Free (Zero-Origin-CPU)',
+            'plan'                    => 'Cloudflare Free',
             'custom_slots_used'       => count($customRules),
             'custom_slots_max'        => self::MAX_MANAGED_CUSTOM_SLOTS,
             'owner_reserved_slots'    => self::OWNER_RESERVED_SLOTS,
@@ -245,12 +244,12 @@ final class FreePlanOrchestrator {
             'custom_waf_rules'        => $ruleSummaries,
             'rate_limit_rule'         => $rateLimit,
             'origin_secret_transform' => $transform,
-            'origin_sleep_eligible'   => self::isPerimeterOffloadedAtEdge(),
+            'origin_sleep_eligible'   => false,
         ];
     }
 
     /**
-     * Deploy all 4 Cloudflare Free primitives atomically through OwnedRulesetWriter + CloudflareClient:
+     * Preflight and deploy Cloudflare Free rules through OwnedRulesetWriter and CloudflareClient:
      *   - 4 Custom WAF rules (preserving owner Slot #5)
      *   - 1 Free Rate-Limiting rule (`http_ratelimit`)
      *   - 1 Free Origin-Secret Header Transform Rule (`http_request_late_transform`)
@@ -273,6 +272,13 @@ final class FreePlanOrchestrator {
             ];
         }
 
+        $rateLimit = ['free_rl_1' => self::compileFreeRateLimitRule()];
+        $customPreview = self::compileCustomWafRules($context);
+        $preflight = self::preflight($cleanZone, $customPreview, $rateLimit);
+        if (!$preflight['success']) {
+            return $preflight;
+        }
+
         // 1. Ensure 256-bit Origin Secret exists for Origin Lock Transform Rule
         $settings     = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
         $originSecret = trim((string) ($settings['waf_cloudflare_origin_secret'] ?? ''));
@@ -286,7 +292,7 @@ final class FreePlanOrchestrator {
         // 2. Optionally provision Free Account Custom IP List (if account ID is discoverable)
         $accountId    = CloudflareClient::resolveAccountId($cleanZone);
         $listProvision = ['success' => false, 'list_id' => '', 'name' => 'webcare_blocklist'];
-        if ($accountId !== '') {
+        if ($accountId !== '' && !empty($settings['cloudflare_auto_sync_bans'])) {
             $listProvision = CloudflareClient::ensureAccountIpList($accountId, 'webcare_blocklist');
         }
 
@@ -296,15 +302,15 @@ final class FreePlanOrchestrator {
             'blocklist_name'        => $listProvision['name'] ?? 'webcare_blocklist',
         ]);
         $customRules = self::compileCustomWafRules($compileCtx);
-        $wafSync     = OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::CUSTOM, $customRules);
-
-        // 4. Deploy 1 Free Rate-Limiting Rule (10 POST / 10s on wp-login.php & xmlrpc.php)
-        $rlSync = OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::RATE_LIMIT, [
-            'free_rl_1' => self::compileFreeRateLimitRule(),
-        ]);
+        $rlSync = OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::RATE_LIMIT, $rateLimit);
+        $wafSync = !empty($rlSync['success'])
+            ? OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::CUSTOM, $customRules)
+            : ['success' => false, 'skipped' => 'rate_limit_failed'];
 
         // 5. Deploy 1 Free Origin-Secret Request Header Transform Rule
-        $transformSync = CloudflareClient::syncOriginSecretTransformRule($cleanZone, $originSecret);
+        $transformSync = !empty($wafSync['success'])
+            ? CloudflareClient::syncOriginSecretTransformRule($cleanZone, $originSecret)
+            : ['success' => false, 'skipped' => 'custom_rules_failed'];
 
         $allOk = !empty($wafSync['success']) && !empty($rlSync['success']) && !empty($transformSync['success']);
 
@@ -331,15 +337,39 @@ final class FreePlanOrchestrator {
         ];
     }
 
-    /**
-     * Return true when Edge Perimeter Rules 1 & 2 are confirmed deployed so origin PHP can sleep duplicates.
-     */
-    public static function isPerimeterOffloadedAtEdge(): bool {
-        $state = FastStateStore::get(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, null);
-        if (is_array($state) && !empty($state['custom_rules_ok']) && !empty($state['origin_transform_ok'])) {
-            return true;
+    private static function preflight(string $zone, array $custom, array $rateLimit): array {
+        $prefix = OwnedRulesetWriter::reference_prefix($zone);
+        $phases = [
+            OwnedRulesetWriter::CUSTOM => [$custom, self::MAX_MANAGED_CUSTOM_SLOTS],
+            OwnedRulesetWriter::RATE_LIMIT => [$rateLimit, 1],
+            CloudflareClient::TRANSFORM_PHASE => [[], null],
+        ];
+        foreach ($phases as $phase => [$desired, $max]) {
+            $response = CloudflareClient::request('zones/' . rawurlencode($zone) . '/rulesets/phases/' . $phase . '/entrypoint');
+            if ((int) ($response['http_code'] ?? 0) === 404 && (int) ($response['errors'][0]['code'] ?? 0) === 10003) {
+                continue;
+            }
+            $rules = $response['result']['rules'] ?? null;
+            if (empty($response['success']) || !is_array($rules)) {
+                return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_read_failed'];
+            }
+            if ($max !== null) {
+                $newRules = $desired;
+                foreach ($rules as $rule) {
+                    if (!is_array($rule)) {
+                        return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_invalid_rule'];
+                    }
+                    $suffix = OwnedRulesetWriter::owned_suffix($rule, $prefix, $phase);
+                    if ($suffix !== null) {
+                        unset($newRules[$suffix]);
+                    }
+                }
+                if ($newRules !== [] && count($rules) + count($newRules) > $max) {
+                    return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_slots_unavailable'];
+                }
+            }
         }
-        return false;
+        return ['success' => true];
     }
 
     /**

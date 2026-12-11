@@ -28,6 +28,7 @@ require_once dirname(__DIR__, 2) . '/includes/Scanner/Blake2bHasher.php';
 require_once dirname(__DIR__, 2) . '/includes/Scanner/CleanHashFilter.php';
 require_once dirname(__DIR__, 2) . '/includes/Integrity/VendorSkeletonFilter.php';
 require_once dirname(__DIR__, 2) . '/includes/Scanner/ParsedFileContext.php';
+require_once dirname(__DIR__, 2) . '/includes/Scanner/SignedModelData.php';
 require_once dirname(__DIR__, 2) . '/includes/Scanner/QuorumScorer.php';
 
 final class WcpLabCommon {

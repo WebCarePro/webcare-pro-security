@@ -71,7 +71,7 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 ### 2. Streaming Malware Detection, 32-Tree Monotonic GBDT & Selective Stack Intelligence
 - **Zero-MySQL resumable scans & `WCPSCAN3` incremental index.** Files, uploads, and database checkpoints run on SQLite/NDJSON Vault storage with zero custom MySQL tables and an HMAC-sealed `WCPSCAN3` incremental binary scan index.
 - **Function-scoped 32-tree Monotonic GBDT & 64-bit AST skeletons (`WCPSKEL1`).** `QuorumScorer` evaluates 36 scope-isolated features (`Scope #0` vs `Scope #1..K`, rejecting dead-branch guard stuffing) using an offline Ed25519-signed 32-tree Monotonic GBDT alongside 64-bit `PHP-Scoper`/`Strauss`-invariant vendor AST skeleton matching.
-- **Opt-in `k`-anonymous Ed25519 Selective Stack Intelligence (`WCPSHRD1` / `WCPPKG1` / `WCPSITE1`).** Under Strict Local Mode (`0` outbound bytes by default), the bundled slimmed ecosystem seed and GBDT run 100% locally. When explicitly opted in via Privacy settings, `SelectiveIntelSync` fetches only the 3-hex prefix shards (`000.dat`–`fff.dat`) covering installed plugins and themes (never leaking exact slugs or versions in URLs), verifies dual outer/inner Ed25519 signatures, and compiles a path-bound BLAKE2b-sealed `WCPSITE1` local manifest to flag modified files, downgrade swaps, and rogue webshells across both WordPress.org and commercial packages.
+- **Selective Intelligence Sync.** Bundled intelligence and signed local imports work in Strict Local Mode. With separate consent, the plugin asks the feed host for buckets derived from installed components. A request pattern can reveal information about the site’s inventory. The plugin verifies a signed shard digest index before activating a generation.
 
 ### 3. 🛡️ Context-Adaptive Firewall (CAF 2.0), Runtime SQL RASP & Modular Evaluators
 - **Stack-aware firewall.** The compiled site profile and request route determine which evaluators run. Core request checks also cover sites without a recognized integration.
@@ -301,7 +301,7 @@ Have questions, need an emergency malware cleanup, or want to hire a certified S
 
 ## Privacy and external services
 
-Strict Local Mode is enabled by default for the plugin’s outbound HTTP channels. The local firewall and malware analysis work without optional external providers. DNS reputation checks use a separate path and may run during full audits. A site owner can enable individual channels for checksums, feeds, AI, Cloudflare, or alerts in Privacy settings. See [readme.txt](readme.txt) for destinations, purpose, and data disclosed.
+Strict Local Mode is enabled by default for the plugin’s outbound HTTP channels. The local firewall and malware analysis work without optional external providers. DNS reputation checks require the Site DNS and TLS Diagnostics channel. Background continuation in Strict Local Mode uses local scheduling or browser batches. A site owner can enable individual channels for checksums, feeds, AI, Cloudflare, or alerts in Privacy settings. See [readme.txt](readme.txt) for destinations, purpose, and data disclosed.
 
 WAF evidence is redacted before logging and export. Optional AI analysis applies evidence redaction before dispatch. Review each provider’s retention and processing terms before enabling its channel.
 

@@ -196,28 +196,61 @@ final class QuorumScorer {
             && (self::$customPublicKeyHex === null || self::$customPublicKeyHex === '')
             && !is_file($path . '.sig');
 
-        if (!$isUnsignedTestOverride) {
-            $pubKey = (self::$customPublicKeyHex !== null && self::$customPublicKeyHex !== '')
-                ? self::$customPublicKeyHex
-                : CleanHashFilter::getPinnedPublicKeyHex();
-            if (!CleanHashFilter::verifyDetachedEd25519File($path, $pubKey)) {
-                return self::$cachedGbdtModel = null;
-            }
-        }
-
-        // phpcs:ignore WordPressVIPMinimum.Files.IncludingFile.UsingVariable -- Ed25519-verified OPcache-resident GBDT model array.
-        $loaded = @include $path;
+        $pubKey = self::$customPublicKeyHex ?: CleanHashFilter::getPinnedPublicKeyHex();
+        $loaded = SignedModelData::read($path, $pubKey, $isUnsignedTestOverride);
         if (
             !is_array($loaded)
             || (string) ($loaded['format'] ?? '') !== 'wcp_gbdt_v1'
             || empty($loaded['trees'])
             || !is_array($loaded['trees'])
+            || !array_is_list($loaded['trees'])
+            || count($loaded['trees']) > 64
         ) {
             return self::$cachedGbdtModel = null;
+        }
+        foreach ($loaded['trees'] as $tree) {
+            if (!is_array($tree) || !self::isValidPackedTree($tree)) {
+                return self::$cachedGbdtModel = null;
+            }
         }
 
         $loaded['verified_signature'] = !$isUnsignedTestOverride;
         return self::$cachedGbdtModel = $loaded;
+    }
+
+    private static function isValidPackedTree(array $tree): bool {
+        foreach (['feat', 'thresh', 'left', 'right', 'leaf_values'] as $field) {
+            if (!is_array($tree[$field] ?? null) || !array_is_list($tree[$field])) {
+                return false;
+            }
+        }
+        $nodes = count($tree['feat']);
+        $leaves = count($tree['leaf_values']);
+        if ($nodes > 63 || $leaves !== $nodes + 1
+            || count($tree['thresh']) !== $nodes || count($tree['left']) !== $nodes || count($tree['right']) !== $nodes) {
+            return false;
+        }
+        $depth = [0 => 1];
+        foreach ($tree['feat'] as $index => $feature) {
+            if (!is_int($feature) || $feature < 0 || $feature >= count(self::GBDT_FEATURE_NAMES)
+                || !is_numeric($tree['thresh'][$index]) || ($depth[$index] ?? 16) >= 16) {
+                return false;
+            }
+            foreach ([$tree['left'][$index], $tree['right'][$index]] as $child) {
+                if (!is_int($child) || $child < -$leaves || ($child >= 0 && ($child <= $index || $child >= $nodes))) {
+                    return false;
+                }
+                if ($child >= 0) {
+                    $depth[$child] = max($depth[$child] ?? 0, $depth[$index] + 1);
+                }
+            }
+        }
+        foreach ($tree['leaf_values'] as $value) {
+            if (!is_numeric($value)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -248,15 +281,7 @@ final class QuorumScorer {
         $pubKey   = (self::$customPublicKeyHex !== null && self::$customPublicKeyHex !== '')
             ? self::$customPublicKeyHex
             : CleanHashFilter::getPinnedPublicKeyHex();
-        $verified = CleanHashFilter::verifyDetachedEd25519File($path, $pubKey);
-
-        if (!$verified) {
-            self::$cachedModel = $defaults;
-            return self::$cachedModel;
-        }
-
-        // phpcs:ignore WordPressVIPMinimum.Files.IncludingFile.UsingVariable -- Ed25519-verified OPcache-resident calibrated weights file
-        $loaded = @include $path;
+        $loaded = SignedModelData::read($path, $pubKey);
         if (!is_array($loaded) || empty($loaded['weights']) || !is_array($loaded['weights'])) {
             self::$cachedModel = $defaults;
             return self::$cachedModel;

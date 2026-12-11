@@ -67,6 +67,18 @@ final class GuardedRingBuffer {
         $writeLen = strlen($payload);
         $maxBytes = max(self::HEADER_LEN + 256, $maxShardBytes);
 
+        $lock = self::lockShard($filePath);
+        if ($lock === false) {
+            return false;
+        }
+        try {
+            return self::appendLocked($filePath, $payload, $writeLen, $maxBytes, $safeStream === 'waf');
+        } finally {
+            @fclose($lock);
+        }
+    }
+
+    private static function appendLocked(string $filePath, string $payload, int $writeLen, int $maxBytes, bool $durable): bool {
         $fp = @fopen($filePath, 'cb+');
         if ($fp === false) {
             return false;
@@ -91,22 +103,25 @@ final class GuardedRingBuffer {
             }
 
             if (($size + $writeLen) > $maxBytes) {
-                $prevPath = $dir . '/' . $safeStream . '-' . $shardId . '.prev.ring.php';
-                @fflush($fp);
-                @flock($fp, LOCK_UN);
+                $previous = substr($filePath, 0, -strlen('.ring.php')) . '.prev.ring.php';
+                if (($durable && is_file($previous)) || !@fflush($fp)) {
+                    return false;
+                }
                 @fclose($fp);
                 $fp = null;
 
-                @rename($filePath, $prevPath);
-                @chmod($prevPath, 0600);
-                return self::initFreshShard($filePath, $payload);
+                return @rename($filePath, $previous) && self::initFreshShard($filePath, $payload);
             }
 
             if (@fseek($fp, 0, SEEK_END) !== 0) {
                 return false;
             }
 
-            return @fwrite($fp, $payload) === $writeLen;
+            if (@fwrite($fp, $payload) === $writeLen && @fflush($fp)) {
+                return true;
+            }
+            @ftruncate($fp, $size);
+            return false;
         } finally {
             if (is_resource($fp)) {
                 @fflush($fp);
@@ -204,25 +219,35 @@ final class GuardedRingBuffer {
             return [];
         }
 
-        $candidates = array_merge(
-            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: [],
-            glob($dir . '/' . $safeStream . '-*.ring.php') ?: []
-        );
-
         $claimed = [];
-        foreach (array_unique($candidates) as $file) {
-            if (!is_file($file)) {
+        for ($shard = 0; $shard < 32; $shard++) {
+            $base = $dir . '/' . $safeStream . '-' . $shard;
+            $active = $base . '.ring.php';
+            $previous = $base . '.prev.ring.php';
+            $pending = glob($base . '.*.draining.php') ?: [];
+            if (!is_file($active) && !is_file($previous) && !$pending) {
                 continue;
             }
-            $size = @filesize($file);
-            if (!is_int($size) || $size <= self::HEADER_LEN) {
+            $lock = self::lockShard($active);
+            if ($lock === false) {
                 continue;
             }
-            $suffix   = bin2hex(random_bytes(4));
-            $draining = $file . '.' . $suffix . '.draining.php';
-            if (@rename($file, $draining)) {
-                @chmod($draining, 0600);
-                $claimed[] = $draining;
+            try {
+                clearstatcache();
+                $pending = glob($base . '.*.draining.php') ?: [];
+                foreach ($pending as $file) {
+                    $claimed[] = $file;
+                }
+                if (!$pending) {
+                    foreach ([$previous, $active] as $source) {
+                        $draining = $base . '.' . bin2hex(random_bytes(12)) . '.draining.php';
+                        if (@filesize($source) > self::HEADER_LEN && @rename($source, $draining)) {
+                            $claimed[] = $draining;
+                        }
+                    }
+                }
+            } finally {
+                @fclose($lock);
             }
         }
 
@@ -234,6 +259,31 @@ final class GuardedRingBuffer {
      *
      * @return array<int, array<string, mixed>>
      */
+    /** @return \Generator<int, array<string, mixed>> */
+    public static function streamClaimedEvents(string $filePath): \Generator {
+        $handle = @fopen($filePath, 'rb');
+        if ($handle === false) {
+            throw new \RuntimeException('Could not open the claimed event shard.');
+        }
+        try {
+            if (@fread($handle, self::HEADER_LEN) !== self::PHP_GUARD_HEADER) {
+                throw new \RuntimeException('Invalid event shard header.');
+            }
+            while (($line = fgets($handle, 131072)) !== false) {
+                $event = json_decode($line, true);
+                if (!is_array($event) || !str_ends_with($line, "\n")) {
+                    throw new \RuntimeException('Invalid event shard record.');
+                }
+                yield $event;
+            }
+            if (!feof($handle)) {
+                throw new \RuntimeException('Could not finish reading the claimed event shard.');
+            }
+        } finally {
+            @fclose($handle);
+        }
+    }
+
     public static function readFileLines(string $filePath): array {
         if (!is_file($filePath)) {
             return [];
@@ -351,6 +401,21 @@ final class GuardedRingBuffer {
                 @unlink($file);
             }
         }
+    }
+
+    /** @return resource|false */
+    private static function lockShard(string $activePath) {
+        $lockPath = $activePath . '.lock';
+        $lock = @fopen($lockPath, 'cb');
+        if ($lock === false) {
+            return false;
+        }
+        if (!@flock($lock, LOCK_EX)) {
+            @fclose($lock);
+            return false;
+        }
+        @chmod($lockPath, 0600);
+        return $lock;
     }
 
     private static function initFreshShard(string $filePath, string $payload): bool {

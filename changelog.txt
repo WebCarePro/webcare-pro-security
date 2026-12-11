@@ -1,3 +1,15 @@
+v:0.0.1 - 2026-12-11
+- Require private scanner storage outside the document root and keep failed WAF drain batches available for retry under shared writer locks. Keep evidence in the ring when SQLite is temporarily unavailable.
+- Bind intelligence shards to signed metadata and activate compiled manifests and route profiles through one authenticated generation pointer.
+- Validate feed publication through the released client parser and keep calibration and test families separate in the model trainer.
+- Parse verified scanner model bytes as bounded data and keep signed artifacts out of the executable include path.
+- Preflight Cloudflare rule slots, verify transform readback, and check site ownership before removing zone rules by address.
+- Stream fallback WAF batches, counts, and log reads within the configured memory budget.
+- Stream completed scan manifest downloads, bound in-progress previews, and keep dashboard telemetry reads out of the WAF drain path.
+- Bind incremental scan reuse to the build, settings, and scan scope. Identify byte and metadata reuse separately and report unreadable verification as incomplete.
+- Acknowledge file-backed collection writes only after atomic replacement and preserve previous records on failure.
+- Remove site-identifying headers from intelligence downloads, keep explicit HTTP loopbacks out of Strict Local Mode, correct the Cloudflare Free login rate-limit payload, and keep sensitive-file inspection active at the origin.
+
 v:0.0.1 - 2026-12-10
 - Fix a 100%-progress scan completion race condition in `ScanController::process_batch()` (`scan_queue_missing` HTTP 500 when a second batch request arrives right after verified-EOF `ScanQueueManager::cleanup()` deletes the queue file before `deep-audit` starts), and add an offscreen `<textarea>` `document.execCommand('copy')` fallback to `"Copy Debug Dossier"`, `"Copy Trace JSON"`, and path copy in `src/ScanLogsPage.tsx` for non-HTTPS HTTP origins.
 - Guard `PrivacyGate::ensure_protected_dir()` calls with `method_exists()` and `WafVaultManager::ensure_subdir_secured()` fallback across `ActivityStorage`, `ActivityRecovery`, `BehavioralVaultManager`, and `CompiledStackManifest` so overwriting an earlier `v0.0.1` build via WordPress plugin upload (`upgrader_process_complete`) never raises `Call to undefined method` when an older `PrivacyGate` class remains resident in memory.

@@ -1301,6 +1301,7 @@ class CloudflareService {
             }
             $active_edge_bans[$ip] = [
                 'rule_id'    => $rule_id,
+                'zone_id'    => $zone_id,
                 'reason'     => $clean_note,
                 'created_at' => current_time('mysql'),
             ];
@@ -1375,7 +1376,7 @@ class CloudflareService {
                     $ledger = [];
                 }
                 foreach ($rules as $r) {
-                    if (!empty($r['ip'])) {
+                    if (!empty($r['ip']) && empty($ledger[$r['ip']]['zone_id'])) {
                         $ledger[$r['ip']] = [
                             'rule_id'    => $r['id'] ?? '',
                             'reason'     => $r['reason'] ?? '',
@@ -1561,47 +1562,29 @@ class CloudflareService {
         // Query Cloudflare for access rules matching this specific target value
         $res = self::request("zones/{$zone_id}/firewall/access_rules/rules?configuration.target={$target_param}&configuration.value=" . urlencode($target_val));
 
-        if (!empty($res['success']) && !empty($res['result']) && is_array($res['result'])) {
-            $deleted_count = 0;
-            foreach ($res['result'] as $rule) {
-                $r_id = $rule['id'] ?? '';
-                if (!empty($r_id)) {
-                    $del_res = self::unblock_ip($r_id);
-                    if (!empty($del_res['success'])) {
-                        $deleted_count++;
-                    }
-                }
-            }
+        if (empty($res['success']) || !is_array($res['result'] ?? null)) {
+            return ['success' => false, 'message' => __('Could not verify the Cloudflare rule before removal.', 'webcare-pro-security')];
+        }
 
-            if ($deleted_count > 0) {
-                // Ensure target is removed from active edge bans ledger
-                $active_edge_bans = get_option('webcareproscan_cf_active_edge_bans', []);
-                if (is_array($active_edge_bans) && isset($active_edge_bans[$target_val])) {
-                    unset($active_edge_bans[$target_val]);
-                    update_option('webcareproscan_cf_active_edge_bans', $active_edge_bans, false);
-                }
-
-                return [
-                    'success' => true,
-                    /* translators: %s: unblocked IP or CIDR */
-                    'message' => sprintf(__('IP/Range %s successfully unblocked from Cloudflare Edge.', 'webcare-pro-security'), $target_val),
-                ];
+        $ledger = get_option('webcareproscan_cf_active_edge_bans', []);
+        $owned = is_array($ledger) ? ($ledger[$target_val] ?? []) : [];
+        foreach ($res['result'] as $rule) {
+            $ruleId = (string) ($rule['id'] ?? '');
+            if ($ruleId !== ''
+                && ($owned['rule_id'] ?? '') === $ruleId
+                && ($owned['zone_id'] ?? '') === $zone_id
+                && ($rule['scope']['type'] ?? '') === 'zone'
+                && ($rule['scope']['id'] ?? '') === $zone_id
+                && ($rule['configuration']['target'] ?? '') === $target_param
+                && ($rule['configuration']['value'] ?? '') === $target_val
+                && ($rule['mode'] ?? '') === 'block'
+                && ($rule['notes'] ?? '') === ($owned['reason'] ?? null)
+                && str_starts_with((string) ($rule['notes'] ?? ''), self::WEBCARE_RULE_TAG . ' ')) {
+                return self::unblock_ip($ruleId);
             }
         }
 
-        // Clean up from active edge bans ledger if still present
-        $active_edge_bans = get_option('webcareproscan_cf_active_edge_bans', []);
-        if (is_array($active_edge_bans) && isset($active_edge_bans[$target_val])) {
-            unset($active_edge_bans[$target_val]);
-            update_option('webcareproscan_cf_active_edge_bans', $active_edge_bans, false);
-        }
-
-        // Fallback: If not found in active Cloudflare access rules, report clean notice
-        return [
-            'success' => true,
-            /* translators: %s: unblocked IP or CIDR */
-            'message' => sprintf(__('IP/Range %s is not currently blocked at Cloudflare Edge.', 'webcare-pro-security'), $target_val),
-        ];
+        return ['success' => false, 'message' => __('No owned Cloudflare zone rule could be verified for this address.', 'webcare-pro-security')];
     }
 
     /**

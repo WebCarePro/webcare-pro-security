@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Vault;
 
+use WebCareProScanner\Kernel\MemoryGuard;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -48,7 +50,9 @@ final class NdjsonFallbackStore {
                 $id = $seq;
             }
             $record['id'] = $id;
-            self::writeSeq($seqPath, $seq);
+            if (!self::writeSeq($seqPath, $seq)) {
+                return 0;
+            }
 
             if ($maxRows > 0) {
                 $rows = self::readRowsUnlocked($dataPath);
@@ -56,19 +60,16 @@ final class NdjsonFallbackStore {
                 if (count($rows) > $maxRows) {
                     $rows = array_slice($rows, -$maxRows);
                 }
-                self::writeRowsUnlocked($dataPath, $rows);
-                return $id;
+                return self::writeRowsUnlocked($dataPath, $rows) ? $id : 0;
             }
 
             if ($explicitId > 0 && is_file($dataPath)) {
                 $rows = self::readRowsUnlocked($dataPath);
                 $rows = self::replaceOrAppendById($rows, $record);
-                self::writeRowsUnlocked($dataPath, $rows);
-                return $id;
+                return self::writeRowsUnlocked($dataPath, $rows) ? $id : 0;
             }
 
-            self::appendRowUnlocked($dataPath, $record);
-            return $id;
+            return self::writeRowsUnlocked($dataPath, [$record], true) ? $id : 0;
         }, 0);
     }
 
@@ -80,13 +81,25 @@ final class NdjsonFallbackStore {
      * @param int                               $maxRows Optional FIFO row cap (0 = unlimited).
      * @return int Number of inserted records.
      */
-    public static function bulkInsert(string $collection, array $records, int $maxRows = 0): int {
+    public static function bulkInsert(string $collection, array $records, int $maxRows = 0, ?string $batchId = null): int {
         $safe = self::sanitizeCollection($collection);
         if ($safe === '' || empty($records)) {
             return 0;
         }
 
-        return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($records, $maxRows): int {
+        return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($records, $maxRows, $batchId): int {
+            $existingCount = 0;
+            if ($batchId !== null) {
+                if ($maxRows <= 0) {
+                    return 0;
+                }
+                foreach (self::iterateRowsUnlocked($dataPath) as $row) {
+                    if (($row['storage_batch_id'] ?? null) === $batchId) {
+                        return count($records);
+                    }
+                    $existingCount++;
+                }
+            }
             $seq = self::readSeq($seqPath);
             $prepared = [];
             foreach ($records as $record) {
@@ -104,6 +117,9 @@ final class NdjsonFallbackStore {
                     $id = $seq;
                 }
                 $record['id'] = $id;
+                if ($batchId !== null) {
+                    $record['storage_batch_id'] = $batchId;
+                }
                 $prepared[]   = $record;
             }
 
@@ -111,19 +127,24 @@ final class NdjsonFallbackStore {
                 return 0;
             }
 
-            self::writeSeq($seqPath, $seq);
+            if (!self::writeSeq($seqPath, $seq)) {
+                return 0;
+            }
+
+            if ($batchId !== null) {
+                $rows = self::latestBatchRows($dataPath, $prepared, $existingCount, $maxRows);
+                return self::writeRowsUnlocked($dataPath, $rows) ? count($prepared) : 0;
+            }
 
             if ($maxRows > 0) {
                 $rows = array_merge(self::readRowsUnlocked($dataPath), $prepared);
                 if (count($rows) > $maxRows) {
                     $rows = array_slice($rows, -$maxRows);
                 }
-                self::writeRowsUnlocked($dataPath, $rows);
-                return count($prepared);
+                return self::writeRowsUnlocked($dataPath, $rows) ? count($prepared) : 0;
             }
 
-            self::appendRowsUnlocked($dataPath, $prepared);
-            return count($prepared);
+            return self::writeRowsUnlocked($dataPath, $prepared, true) ? count($prepared) : 0;
         }, 0);
     }
 
@@ -147,15 +168,56 @@ final class NdjsonFallbackStore {
         $lockPath = $dir . '/' . $safe . '.lock';
         $lockFp   = @fopen($lockPath, 'cb');
         if ($lockFp === false) {
-            return self::readRowsUnlocked($dataPath);
+            return [];
         }
 
         try {
-            @flock($lockFp, LOCK_SH);
-            return self::readRowsUnlocked($dataPath);
+            return @flock($lockFp, LOCK_SH) ? self::readRowsUnlocked($dataPath) : [];
+        } catch (\UnexpectedValueException $error) {
+            return [];
         } finally {
             @flock($lockFp, LOCK_UN);
             @fclose($lockFp);
+        }
+    }
+
+    /** @return \Generator<int, array<string, mixed>> */
+    public static function iterate(string $collection): \Generator {
+        $safe = self::sanitizeCollection($collection);
+        if ($safe === '') {
+            return;
+        }
+        $dir = VaultLocator::getCollectionsDir();
+        $dataPath = $dir . '/' . $safe . '.ndjson.php';
+        if (!is_file($dataPath)) {
+            return;
+        }
+        $lock = @fopen($dir . '/' . $safe . '.lock', 'cb');
+        if ($lock === false) {
+            throw new \UnexpectedValueException('Could not open the private collection lock.');
+        }
+        try {
+            if (!@flock($lock, LOCK_SH)) {
+                throw new \UnexpectedValueException('Could not lock the private collection.');
+            }
+            yield from self::iterateRowsUnlocked($dataPath);
+        } finally {
+            @fclose($lock);
+        }
+    }
+
+    /** @return \Generator<int, array<string, mixed>> */
+    private static function latestBatchRows(string $path, array $prepared, int $existingCount, int $maxRows): \Generator {
+        $discard = max(0, $existingCount + count($prepared) - $maxRows);
+        foreach (self::iterateRowsUnlocked($path) as $row) {
+            if ($discard > 0) {
+                $discard--;
+            } else {
+                yield $row;
+            }
+        }
+        foreach (array_slice($prepared, $discard) as $row) {
+            yield $row;
         }
     }
 
@@ -175,8 +237,7 @@ final class NdjsonFallbackStore {
         return self::withLock($safe, static function (string $dir, string $dataPath) use ($mutator): mixed {
             $rows   = self::readRowsUnlocked($dataPath);
             $result = $mutator($rows);
-            self::writeRowsUnlocked($dataPath, array_values($rows));
-            return $result;
+            return self::writeRowsUnlocked($dataPath, array_values($rows)) ? $result : 0;
         }, 0);
     }
 
@@ -190,11 +251,7 @@ final class NdjsonFallbackStore {
         }
 
         return (bool) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($resetSeq): bool {
-            self::writeRowsUnlocked($dataPath, []);
-            if ($resetSeq) {
-                self::writeSeq($seqPath, 0);
-            }
-            return true;
+            return self::writeRowsUnlocked($dataPath, []) && (!$resetSeq || self::writeSeq($seqPath, 0));
         }, false);
     }
 
@@ -224,6 +281,8 @@ final class NdjsonFallbackStore {
             }
             @chmod($lockPath, 0600);
             return $fn($dir, $dataPath, $seqPath);
+        } catch (\UnexpectedValueException $error) {
+            return $fallback;
         } finally {
             @flock($fp, LOCK_UN);
             @fclose($fp);
@@ -234,137 +293,103 @@ final class NdjsonFallbackStore {
      * @return array<int, array<string, mixed>>
      */
     private static function readRowsUnlocked(string $dataPath): array {
+        return iterator_to_array(self::iterateRowsUnlocked($dataPath), false);
+    }
+
+    /** @return \Generator<int, array<string, mixed>> */
+    private static function iterateRowsUnlocked(string $dataPath): \Generator {
         if (!is_file($dataPath)) {
-            return [];
+            return;
         }
 
         $fp = @fopen($dataPath, 'rb');
         if ($fp === false) {
-            return [];
+            throw new \UnexpectedValueException('Could not open the private collection.');
         }
 
-        $rows = [];
+        $memoryLimit = MemoryGuard::getMemoryLimitBytes();
         try {
-            $stat = @fstat($fp);
-            $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
-            if ($size <= GuardedRingBuffer::HEADER_LEN) {
-                return [];
+            if (@fread($fp, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::PHP_GUARD_HEADER) {
+                throw new \UnexpectedValueException('Invalid private collection header.');
             }
-            if (@fseek($fp, GuardedRingBuffer::HEADER_LEN, SEEK_SET) !== 0) {
-                return [];
-            }
-            while (!feof($fp)) {
-                $line = fgets($fp, 262144);
-                if (!is_string($line)) {
-                    break;
-                }
-                $line = trim($line);
-                if ($line === '' || !json_validate($line)) {
-                    continue;
+            while (($line = fgets($fp, 262144)) !== false) {
+                if ($memoryLimit > 0 && memory_get_usage(true) + max(1048576, strlen($line) * 12) >= $memoryLimit * 0.60) {
+                    throw new \UnexpectedValueException('Private collection exceeds the available memory budget.');
                 }
                 $decoded = json_decode($line, true);
-                if (is_array($decoded)) {
-                    $rows[] = $decoded;
+                if (!str_ends_with($line, "\n") || !is_array($decoded)) {
+                    throw new \UnexpectedValueException('Invalid private collection record.');
                 }
+                yield $decoded;
+            }
+            if (!feof($fp)) {
+                throw new \UnexpectedValueException('Could not finish reading the private collection.');
             }
         } finally {
             @fclose($fp);
         }
-
-        return $rows;
     }
 
     /**
-     * @param array<string, mixed> $record
+     * @param iterable<int, array<string, mixed>> $rows
      */
-    private static function appendRowUnlocked(string $dataPath, array $record): void {
-        self::appendRowsUnlocked($dataPath, [$record]);
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $records
-     */
-    private static function appendRowsUnlocked(string $dataPath, array $records): void {
-        $buffer = '';
-        foreach ($records as $record) {
-            $json = json_encode($record, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-            if (!is_string($json) || $json === '') {
-                continue;
+    private static function writeRowsUnlocked(string $dataPath, iterable $rows, bool $append = false): bool {
+        return self::replaceFile($dataPath, static function ($destination) use ($dataPath, $rows, $append): bool {
+            if ($append && is_file($dataPath)) {
+                $source = @fopen($dataPath, 'rb');
+                if ($source === false) {
+                    return false;
+                }
+                try {
+                    $stat = @fstat($source);
+                    $length = is_array($stat) ? (int) $stat['size'] : 0;
+                    if ($length < GuardedRingBuffer::HEADER_LEN
+                        || @fread($source, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::PHP_GUARD_HEADER
+                        || ($length > GuardedRingBuffer::HEADER_LEN && (
+                            @fseek($source, -1, SEEK_END) !== 0 || @fread($source, 1) !== "\n"
+                        ))
+                        || !@rewind($source)
+                        || @stream_copy_to_stream($source, $destination) !== $length) {
+                        return false;
+                    }
+                } finally {
+                    @fclose($source);
+                }
+            } elseif (@fwrite($destination, GuardedRingBuffer::PHP_GUARD_HEADER) !== GuardedRingBuffer::HEADER_LEN) {
+                return false;
             }
-            $buffer .= str_replace(["\r", "\n"], ' ', $json) . "\n";
-        }
 
-        if ($buffer === '') {
-            return;
-        }
+            foreach ($rows as $row) {
+                $json = json_encode($row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                if (!is_string($json) || strlen($json) >= 262142) {
+                    return false;
+                }
+                $line = $json . "\n";
+                if (@fwrite($destination, $line) !== strlen($line)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+    }
 
-        $fp = @fopen($dataPath, 'cb+');
-        if ($fp === false) {
-            return;
+    private static function replaceFile(string $path, callable $write): bool {
+        $temporary = $path . '.' . bin2hex(random_bytes(8)) . '.tmp.php';
+        $handle = @fopen($temporary, 'xb');
+        if ($handle === false) {
+            return false;
         }
 
         try {
-            $stat = @fstat($fp);
-            $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
-            if ($size < GuardedRingBuffer::HEADER_LEN) {
-                @ftruncate($fp, 0);
-                @rewind($fp);
-                @fwrite($fp, GuardedRingBuffer::PHP_GUARD_HEADER);
-            } else {
-                @fseek($fp, 0, SEEK_END);
+            try {
+                $committed = @chmod($temporary, 0600) && $write($handle) && @fflush($handle) && @fsync($handle);
+            } finally {
+                @fclose($handle);
             }
-            @fwrite($fp, $buffer);
-            @fflush($fp);
-            @chmod($dataPath, 0600);
+            return $committed && @rename($temporary, $path);
         } finally {
-            @fclose($fp);
-        }
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     */
-    private static function writeRowsUnlocked(string $dataPath, array $rows): void {
-        $tmpPath = $dataPath . '.' . bin2hex(random_bytes(4)) . '.tmp.php';
-        $fp      = @fopen($tmpPath, 'wb');
-        if ($fp === false) {
-            return;
-        }
-
-        $ok = true;
-        try {
-            if (@fwrite($fp, GuardedRingBuffer::PHP_GUARD_HEADER) !== GuardedRingBuffer::HEADER_LEN) {
-                $ok = false;
-            }
-            if ($ok) {
-                foreach ($rows as $row) {
-                    $json = json_encode($row, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-                    if (!is_string($json) || $json === '') {
-                        continue;
-                    }
-                    $line = str_replace(["\r", "\n"], ' ', $json) . "\n";
-                    if (@fwrite($fp, $line) !== strlen($line)) {
-                        $ok = false;
-                        break;
-                    }
-                }
-            }
-            @fflush($fp);
-        } finally {
-            @fclose($fp);
-        }
-
-        if (!$ok) {
-            @unlink($tmpPath);
-            return;
-        }
-
-        @chmod($tmpPath, 0600);
-        if (!@rename($tmpPath, $dataPath)) {
-            // Windows cross-handle fallback if destination exists
-            @unlink($dataPath);
-            if (!@rename($tmpPath, $dataPath)) {
-                @unlink($tmpPath);
+            if (is_file($temporary)) {
+                @unlink($temporary);
             }
         }
     }
@@ -392,28 +417,17 @@ final class NdjsonFallbackStore {
         if (!is_file($seqPath)) {
             return 0;
         }
-        $raw = @file_get_contents($seqPath);
-        if (!is_string($raw) || strlen($raw) <= GuardedRingBuffer::HEADER_LEN) {
-            return 0;
+        $raw = @file_get_contents($seqPath, false, null, 0, 96);
+        $value = is_string($raw) ? substr($raw, GuardedRingBuffer::HEADER_LEN) : '';
+        if (!is_string($raw) || !str_starts_with($raw, GuardedRingBuffer::PHP_GUARD_HEADER) || !ctype_digit($value)) {
+            throw new \UnexpectedValueException('Invalid private collection sequence.');
         }
-        $val = trim(substr($raw, GuardedRingBuffer::HEADER_LEN));
-        return ctype_digit($val) ? (int) $val : 0;
+        return (int) $value;
     }
 
-    private static function writeSeq(string $seqPath, int $seq): void {
-        $fp = @fopen($seqPath, 'cb+');
-        if ($fp === false) {
-            return;
-        }
-        try {
-            @ftruncate($fp, 0);
-            @rewind($fp);
-            @fwrite($fp, GuardedRingBuffer::PHP_GUARD_HEADER . (string) max(0, $seq));
-            @fflush($fp);
-            @chmod($seqPath, 0600);
-        } finally {
-            @fclose($fp);
-        }
+    private static function writeSeq(string $seqPath, int $seq): bool {
+        $bytes = GuardedRingBuffer::PHP_GUARD_HEADER . (string) max(0, $seq);
+        return self::replaceFile($seqPath, static fn($handle): bool => @fwrite($handle, $bytes) === strlen($bytes));
     }
 
     private static function sanitizeCollection(string $collection): string {

@@ -23,6 +23,19 @@ class Plugin {
     }
 
     private function init(): void {
+        try {
+            \WebCareProScanner\Vault\VaultLocator::resolveRoot();
+        } catch (\RuntimeException $error) {
+            add_action('admin_notices', static function (): void {
+                if (current_user_can('activate_plugins')) {
+                    echo '<div class="notice notice-error"><p>' . esc_html__(
+                        'WebCare Pro Security & Firewall is paused. Configure WEBCARE_WAF_STORAGE_DIR to point to a writable directory outside the web server document root.',
+                        'webcare-pro-security'
+                    ) . '</p></div>';
+                }
+            });
+            return;
+        }
         $is_cli   = (defined('WP_CLI') && WP_CLI);
         $req_uri_early = isset($_SERVER['REQUEST_URI']) ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI']))) : '';
         // Include ALTERNATE_WP_CRON (?doing_wp_cron=...) and direct wp-cron.php hits because DOING_CRON may be defined on wp_loaded
@@ -180,65 +193,20 @@ class Plugin {
         add_action('switch_theme', $smart_rule_sync, 20, 0);
         add_action('upgrader_process_complete', $smart_rule_sync, 20, 0);
 
-        // Opt-in k-anonymous Selective Stack Hash Intelligence delta & weekly sync hooks (0 network in Strict Local Mode)
-        add_action('webcareproscan_selective_intel_sync_event', static function (): void {
-            if (class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
-                \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack(null, false);
-            }
-        });
-        add_action('webcareproscan_selective_intel_delta_worker', static function ($only_components = null): void {
-            if (class_exists(\WebCareProScanner\Scanner\SelectiveIntelSync::class)) {
-                $subset = is_array($only_components) && !empty($only_components) ? $only_components : null;
-                \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack($subset, false);
-            }
-        }, 10, 1);
-        $schedule_selective_intel_delta = static function (mixed $arg1 = null, mixed $arg2 = null): void {
-            if (
-                !class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
-                || !\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_SELECTIVE_INTEL)
-            ) {
-                return;
-            }
-            $s = \WebCareProScanner\System\SettingsManager::get_settings();
-            if (empty($s['selective_intel_auto_delta'])) {
-                return;
-            }
-            $delta = [];
-            $hook  = function_exists('current_filter') ? (string) current_filter() : '';
-            if (($hook === 'activated_plugin' || $hook === 'deleted_plugin') && is_string($arg1) && $arg1 !== '') {
-                $dir = dirname($arg1);
-                $slug = strtolower(($dir === '.' || $dir === '') ? (string) pathinfo($arg1, PATHINFO_FILENAME) : $dir);
-                if ($slug !== '' && $slug !== 'webcare-pro-security') {
-                    $delta[] = ['type' => 'plugin', 'slug' => $slug];
-                }
-            } elseif ($hook === 'upgrader_process_complete' && is_array($arg2)) {
-                $uType = strtolower((string) ($arg2['type'] ?? ''));
-                if ($uType === 'plugin' && !empty($arg2['plugins']) && is_array($arg2['plugins'])) {
-                    foreach ($arg2['plugins'] as $pf) {
-                        if (is_string($pf) && $pf !== '') {
-                            $dir  = dirname($pf);
-                            $slug = strtolower(($dir === '.' || $dir === '') ? (string) pathinfo($pf, PATHINFO_FILENAME) : $dir);
-                            if ($slug !== '' && $slug !== 'webcare-pro-security') {
-                                $delta[] = ['type' => 'plugin', 'slug' => $slug];
-                            }
-                        }
-                    }
-                } elseif ($uType === 'theme' && !empty($arg2['themes']) && is_array($arg2['themes'])) {
-                    foreach ($arg2['themes'] as $th) {
-                        if (is_string($th) && $th !== '') {
-                            $delta[] = ['type' => 'theme', 'slug' => strtolower($th)];
-                        }
-                    }
-                }
-            }
-            if (function_exists('wp_schedule_single_event') && !wp_next_scheduled('webcareproscan_selective_intel_delta_worker', [$delta])) {
-                wp_schedule_single_event(time() + 3, 'webcareproscan_selective_intel_delta_worker', [$delta]);
+        add_action('webcareproscan_selective_intel_sync_event', [\WebCareProScanner\Scanner\SelectiveIntelSync::class, 'syncInstalledStack']);
+        add_action('webcareproscan_selective_intel_delta_worker', [\WebCareProScanner\Scanner\SelectiveIntelSync::class, 'syncInstalledStack'], 10, 0);
+        $refresh_selective_intel = static function (): void {
+            \WebCareProScanner\Scanner\SelectiveIntelSync::invalidateRouteProfiles();
+            $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+            if (!empty($settings['selective_intel_auto_delta'])
+                && \WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_SELECTIVE_INTEL)
+                && !wp_next_scheduled('webcareproscan_selective_intel_delta_worker')) {
+                wp_schedule_single_event(time() + 3, 'webcareproscan_selective_intel_delta_worker');
             }
         };
-        add_action('activated_plugin', $schedule_selective_intel_delta, 25, 1);
-        add_action('deleted_plugin', $schedule_selective_intel_delta, 25, 1);
-        add_action('switch_theme', $schedule_selective_intel_delta, 25, 0);
-        add_action('upgrader_process_complete', $schedule_selective_intel_delta, 25, 2);
+        foreach (['activated_plugin', 'deactivated_plugin', 'deleted_plugin', 'delete_theme', 'switch_theme', 'upgrader_process_complete'] as $hook) {
+            add_action($hook, $refresh_selective_intel, 5, 0);
+        }
         if (class_exists(\WebCareProScanner\Core\RuntimeConfigCache::class)) {
             \WebCareProScanner\Core\RuntimeConfigCache::register_invalidation_hooks();
             $rt_cfg = \WebCareProScanner\Core\RuntimeConfigCache::load_for_request();
@@ -472,9 +440,6 @@ class Plugin {
             \WebCareProScanner\Firewall\DomainReputationMonitor::init();
             \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::register_lifecycle_hooks();
             \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
-            if (class_exists(\WebCareProScanner\Edge\EdgeBanBatcher::class)) {
-                \WebCareProScanner\Edge\EdgeBanBatcher::registerHooks();
-            }
 
             if (function_exists('is_multisite') && is_multisite()) {
                 add_action('wp_delete_site', [self::class, 'cleanup_deleted_multisite_blog'], 10, 1);
@@ -488,9 +453,6 @@ class Plugin {
                     \WebCareProScanner\Quarantine\ReinfectionWatchdog::init();
                     \WebCareProScanner\Firewall\DomainReputationMonitor::init();
                     \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
-                    if (class_exists(\WebCareProScanner\Edge\EdgeBanBatcher::class)) {
-                        \WebCareProScanner\Edge\EdgeBanBatcher::registerHooks();
-                    }
                 }
             }, 5);
         }

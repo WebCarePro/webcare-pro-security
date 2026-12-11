@@ -6,7 +6,6 @@ namespace WebCareProScanner\Scanner;
 use WebCareProScanner\Integrity\StackManifestVerifier;
 use WebCareProScanner\Integrity\VendorSkeletonFilter;
 use WebCareProScanner\Kernel\PrivacyGateway;
-use WebCareProScanner\Vault\FastStateStore;
 use WebCareProScanner\Vault\SecretVault;
 use WebCareProScanner\Vault\VaultLocator;
 
@@ -40,8 +39,10 @@ final class SelectiveIntelSync {
     public const int TLV_TAG_CAF_BEHAVIOR      = 0x03;
     public const int MAX_SHARD_BYTES           = 1048576; // 1 MB
     public const int MAX_META_BYTES            = 65536;   // 64 KB
-    public const string STATE_NAMESPACE        = 'selective_intel';
+    public const int SHARD_DIGEST_INDEX_BYTES   = 4096 * 32;
+    private const int MAX_ROUTE_PROFILE_BYTES  = 524288;
     public const string ROUTE_PROFILES_FILE    = 'site-route-profiles.json';
+    private const string GENERATION_FILE       = 'committed-feed.json';
     public const string ROUTE_SUBKEY_CONTEXT   = 'wcp-route-profiles-v1';
 
     public static ?string $customBaseUrl       = null;
@@ -77,14 +78,77 @@ final class SelectiveIntelSync {
      * Directory holding verified offline Ed25519-signed `WCPPKG1\0` `.pkg` envelopes inside Vault.
      */
     public static function getPackagesDir(): string {
-        return rtrim(str_replace('\\', '/', VaultLocator::getIntelligenceDir()), '/') . '/packages';
+        return self::getGenerationDir() . '/packages';
     }
 
     /**
      * Path to BLAKE2b-256 sealed `site-route-profiles.json` inside Vault.
      */
     public static function getRouteProfilesPath(): string {
-        return rtrim(str_replace('\\', '/', VaultLocator::getIntelligenceDir()), '/') . '/' . self::ROUTE_PROFILES_FILE;
+        return self::getGenerationDir() . '/' . self::ROUTE_PROFILES_FILE;
+    }
+
+    public static function getGenerationDir(): string {
+        $generation = self::readGeneration();
+        $name = is_array($generation) ? $generation['directory'] : 'unconfigured';
+        return VaultLocator::getIntelligenceDir() . '/' . $name;
+    }
+
+    /** @return array{directory: string, epoch: int, committed_at: int}|null */
+    private static function readGeneration(): ?array {
+        $path = VaultLocator::getIntelligenceDir() . '/' . self::GENERATION_FILE;
+        if (!is_file($path)) {
+            return null;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded local pointer.
+        $bytes = @file_get_contents($path, false, null, 0, 1024);
+        $record = is_string($bytes) ? json_decode($bytes, true) : null;
+        if (!is_array($record) || !is_string($record['directory'] ?? null) || !is_int($record['epoch'] ?? null)
+            || !is_int($record['committed_at'] ?? null) || !is_string($record['mac'] ?? null)
+            || preg_match('/\Ageneration-[a-f0-9]{24}\z/', $record['directory']) !== 1) {
+            return null;
+        }
+        $fields = [$record['directory'], $record['epoch'], $record['committed_at']];
+        $mac = hash_hmac('sha256', implode('|', $fields), SecretVault::deriveSubkey('wcp-feed-generation', 32));
+        return hash_equals($mac, $record['mac']) ? $record : null;
+    }
+
+    private static function commitGeneration(string $directory, int $epoch): bool {
+        $name = basename($directory);
+        $time = time();
+        $record = [
+            'directory' => $name,
+            'epoch' => $epoch,
+            'committed_at' => $time,
+            'mac' => hash_hmac('sha256', implode('|', [$name, $epoch, $time]), SecretVault::deriveSubkey('wcp-feed-generation', 32)),
+        ];
+        $json = wp_json_encode($record);
+        return is_string($json) && self::atomicWritePrivateFile(VaultLocator::getIntelligenceDir() . '/' . self::GENERATION_FILE, $json);
+    }
+
+    private static function deleteGeneration(string $directory): void {
+        foreach (glob($directory . '/packages/*.pkg') ?: [] as $package) {
+            wp_delete_file($package);
+        }
+        foreach ([StackManifestVerifier::MANIFEST_FILENAME, self::ROUTE_PROFILES_FILE] as $filename) {
+            if (is_file($directory . '/' . $filename)) {
+                wp_delete_file($directory . '/' . $filename);
+            }
+        }
+        if (is_dir($directory . '/packages')) {
+            @rmdir($directory . '/packages');
+        }
+        if (is_dir($directory)) {
+            @rmdir($directory);
+        }
+    }
+
+    public static function invalidateRouteProfiles(): void {
+        $path = self::getRouteProfilesPath();
+        if (is_file($path)) {
+            wp_delete_file($path);
+        }
+        self::resetCache();
     }
 
     /**
@@ -102,8 +166,9 @@ final class SelectiveIntelSync {
         )
             ? \WebCareProScanner\Firewall\CAF\BehaviorPackReader::getVerifiedCount()
             : 0;
-        $epoch       = (int) FastStateStore::get(self::STATE_NAMESPACE, 'highest_seen_epoch', 0);
-        $lastSyncAt  = (int) FastStateStore::get(self::STATE_NAMESPACE, 'last_sync_at', 0);
+        $generation  = self::readGeneration();
+        $epoch       = $generation['epoch'] ?? 0;
+        $lastSyncAt  = $generation['committed_at'] ?? 0;
         $routeProfs  = self::loadVerifiedRouteProfiles();
 
         return [
@@ -125,19 +190,12 @@ final class SelectiveIntelSync {
     }
 
     /**
-     * Synchronize only the `k`-anonymous shards matching installed plugins and themes, verify dual
-     * offline Ed25519 signatures, prune uninstalled `.pkg` files, and compile `WCPSITE1` + route profiles.
+     * Synchronize and activate a signed generation for the installed inventory.
      *
-     * @param list<array{type: string, slug: string}>|null $onlyComponents Optional delta subset
-     * @param bool                                         $force          Bypass ETag cache
-     * @param list<array<string, mixed>>|null              $inventoryOverride Optional inventory for tests/CLI
+     * @param list<array<string, mixed>>|null $inventoryOverride Optional inventory for tests.
      * @return array<string, mixed>
      */
-    public static function syncInstalledStack(
-        ?array $onlyComponents = null,
-        bool $force = false,
-        ?array $inventoryOverride = null
-    ): array {
+    public static function syncInstalledStack(?array $inventoryOverride = null): array {
         $usingLocalFeed = (self::$customLocalFeedDir !== null && self::$customLocalFeedDir !== '' && is_dir(self::$customLocalFeedDir));
 
         if (!$usingLocalFeed && !PrivacyGateway::isChannelAllowed(PrivacyGateway::CHANNEL_SELECTIVE_INTEL)) {
@@ -164,6 +222,8 @@ final class SelectiveIntelSync {
             return ['synced' => false, 'reason' => 'sync_already_in_progress'];
         }
 
+        $stage = null;
+        $committed = false;
         try {
             $pubHex = CleanHashFilter::getPinnedPublicKeyHex();
             if ($pubHex === '' || strlen($pubHex) !== 64 || !function_exists('sodium_crypto_sign_verify_detached')) {
@@ -171,7 +231,13 @@ final class SelectiveIntelSync {
             }
 
             $inventory = $inventoryOverride ?? self::collectInstalledInventory();
-            $pkgDir    = self::getPackagesDir();
+            $dataRoot = VaultLocator::getIntelligenceDir();
+            $previous = self::readGeneration();
+            if ($previous === null && is_file($dataRoot . '/' . self::GENERATION_FILE)) {
+                return ['synced' => false, 'reason' => 'generation_pointer_invalid'];
+            }
+            $stage = $dataRoot . '/generation-' . bin2hex(random_bytes(12));
+            $pkgDir = $stage . '/packages';
             if (!is_dir($pkgDir)) {
                 wp_mkdir_p($pkgDir);
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
@@ -179,7 +245,7 @@ final class SelectiveIntelSync {
             }
 
             // 1. Fetch & verify meta.json + meta.json.sig + anti-rollback monotonic epoch check
-            $metaRes = self::fetchAndVerifyMeta($pubHex, $force);
+            $metaRes = self::fetchAndVerifyMeta($pubHex);
             if (empty($metaRes['ok'])) {
                 return [
                     'synced' => false,
@@ -188,7 +254,7 @@ final class SelectiveIntelSync {
             }
 
             $remoteEpoch      = (int) $metaRes['epoch'];
-            $highestSeenEpoch = (int) FastStateStore::get(self::STATE_NAMESPACE, 'highest_seen_epoch', 0);
+            $highestSeenEpoch = $previous['epoch'] ?? 0;
             if ($highestSeenEpoch > 0 && $remoteEpoch < $highestSeenEpoch) {
                 return [
                     'synced'         => false,
@@ -197,26 +263,18 @@ final class SelectiveIntelSync {
                     'highest_epoch'  => $highestSeenEpoch,
                 ];
             }
-
-            // 2. Plan k-anonymous 3-hex shard buckets needed for installed (or delta) inventory
-            $onlyFilter = null;
-            if (is_array($onlyComponents) && !empty($onlyComponents)) {
-                $onlyFilter = [];
-                foreach ($onlyComponents as $oc) {
-                    $onlyFilter[strtolower((string) ($oc['type'] ?? '')) . ':' . strtolower((string) ($oc['slug'] ?? ''))] = true;
-                }
+            $digestIndex = self::fetchShardDigestIndex((string) ($metaRes['meta']['shard_index_sha256'] ?? ''));
+            if ($digestIndex === null) {
+                return ['synced' => false, 'reason' => 'shard_digest_index_unavailable'];
             }
 
+            // Each published generation covers every requested installed component.
             /** @var array<string, list<array{type: string, slug: string, shard_hex: string, id_key128: string, bucket_id: int, subdir: string}>> $buckets */
             $buckets = [];
             foreach ($inventory as $item) {
                 $type       = strtolower((string) ($item['type'] ?? 'plugin'));
                 $candidates = is_array($item['candidate_slugs'] ?? null) ? $item['candidate_slugs'] : [strtolower((string) ($item['dir_slug'] ?? ''))];
                 foreach (array_slice(array_unique(array_filter($candidates)), 0, 2) as $candSlug) {
-                    $canon = $type . ':' . $candSlug;
-                    if ($onlyFilter !== null && !isset($onlyFilter[$canon])) {
-                        continue;
-                    }
                     $addr = self::computeShardAddress($type, $candSlug);
                     // Prefix bucket map key so PHP never coerces all-digit 3-hex keys (e.g. '738') into integers
                     $buckets['s_' . $addr['shard_hex']][] = [
@@ -231,41 +289,29 @@ final class SelectiveIntelSync {
             }
 
             $shardsFetched   = 0;
-            $shardsReused304 = 0;
             $packagesSaved   = 0;
             $rejectedShards  = 0;
             $rejectedPkgs    = 0;
+            $failedWrites    = 0;
 
             // 3. Fetch each unique 3-hex shard once, verify outer WCPSHRD1 + inner WCPPKG1 Ed25519 signatures
             foreach ($buckets as $targets) {
                 $shardHex   = (string) $targets[0]['shard_hex'];
                 $subdir     = (string) $targets[0]['subdir'];
                 $bucketId   = (int) $targets[0]['bucket_id'];
-                $etagKey    = 'shard_etag_' . $shardHex;
-                $cachedEtag = !$force ? (string) FastStateStore::get(self::STATE_NAMESPACE, $etagKey, '') : '';
-
-                // Ensure all expected local .pkg envelopes already exist before sending If-None-Match
-                if ($cachedEtag !== '') {
-                    foreach ($targets as $t) {
-                        $pFile = self::packageFilePath($t['type'], $t['slug']);
-                        if (!is_file($pFile)) {
-                            $cachedEtag = '';
-                            break;
-                        }
-                    }
-                }
-
-                $shardResp = self::fetchShardBytes($subdir, $shardHex, $cachedEtag);
-                if (!empty($shardResp['not_modified'])) {
-                    $shardsReused304++;
-                    continue;
-                }
-                if (empty($shardResp['ok']) || !is_string($shardResp['body'])) {
+                $shardResp = self::fetchShardBytes($subdir, $shardHex);
+                if (empty($shardResp['ok']) || !is_string($shardResp['body'] ?? null)) {
+                    $rejectedShards++;
                     continue;
                 }
 
                 $shardsFetched++;
                 $body = $shardResp['body'];
+                if (!hash_equals(substr($digestIndex, $bucketId * 32, 32), hash('sha256', $body, true))) {
+                    $rejectedShards++;
+                    unset($body);
+                    continue;
+                }
                 $parsedShard = self::verifyAndParseShard($body, $bucketId, $pubHex);
                 if ($parsedShard === null) {
                     $rejectedShards++;
@@ -273,7 +319,7 @@ final class SelectiveIntelSync {
                     continue;
                 }
 
-                if ($parsedShard['epoch'] < $highestSeenEpoch) {
+                if ($parsedShard['epoch'] !== $remoteEpoch) {
                     $rejectedShards++;
                     unset($body);
                     continue;
@@ -289,45 +335,66 @@ final class SelectiveIntelSync {
                         $rejectedPkgs++;
                         continue;
                     }
-                    if ($parsedPkg['type_str'] !== $t['type'] || $parsedPkg['slug'] !== $t['slug']) {
+                    if ($parsedPkg['epoch'] !== $remoteEpoch || $parsedPkg['type_str'] !== $t['type'] || $parsedPkg['slug'] !== $t['slug']) {
                         $rejectedPkgs++;
                         continue;
                     }
 
-                    $destPath = self::packageFilePath($t['type'], $t['slug']);
+                    $destPath = self::packageFilePath($t['type'], $t['slug'], $pkgDir);
                     if (self::atomicWritePrivateFile($destPath, $slice)) {
                         $packagesSaved++;
+                    } else {
+                        $failedWrites++;
                     }
-                }
-
-                if (!empty($shardResp['etag']) && is_string($shardResp['etag'])) {
-                    FastStateStore::set(self::STATE_NAMESPACE, $etagKey, sanitize_text_field($shardResp['etag']), 30 * DAY_IN_SECONDS);
                 }
 
                 // Immediately release unrelated packages from RAM
                 unset($body, $parsedShard);
             }
 
-            // 4. Prune uninstalled .pkg files, re-verify active .pkg envelopes, and compile WCPSITE1 + site-route-profiles.json
-            $compiled = self::rebuildManifestFromVerifiedPackages($inventory, $pubHex);
-
-            if ($remoteEpoch > $highestSeenEpoch) {
-                FastStateStore::set(self::STATE_NAMESPACE, 'highest_seen_epoch', $remoteEpoch, 365 * DAY_IN_SECONDS);
+            if ($rejectedShards > 0 || $rejectedPkgs > 0 || $failedWrites > 0) {
+                return [
+                    'synced' => false,
+                    'reason' => 'generation_incomplete',
+                    'rejected_shards' => $rejectedShards,
+                    'rejected_packages' => $rejectedPkgs,
+                    'failed_writes' => $failedWrites,
+                ];
             }
-            FastStateStore::set(self::STATE_NAMESPACE, 'last_sync_at', time(), 365 * DAY_IN_SECONDS);
+
+            $compiled = self::rebuildManifestFromVerifiedPackages($inventory, $pubHex, $remoteEpoch, $stage);
+            if ($inventoryOverride === null && $inventory !== self::collectInstalledInventory()) {
+                return ['synced' => false, 'reason' => 'installed_stack_changed'];
+            }
+            $committed = !empty($compiled['success']) && self::commitGeneration($stage, $remoteEpoch);
+            if ($committed) {
+                self::resetCache();
+                StackManifestVerifier::resetCache();
+                if ($inventoryOverride === null && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
+                    \WebCareProScanner\Core\CompiledStackManifest::compile();
+                }
+                foreach (glob($dataRoot . '/generation-*', GLOB_ONLYDIR) ?: [] as $directory) {
+                    if ($directory !== $stage && basename($directory) !== ($previous['directory'] ?? null)
+                        && (int) @filemtime($directory) < time() - 3600 && !is_link($directory)) {
+                        self::deleteGeneration($directory);
+                    }
+                }
+            }
 
             return [
-                'synced'            => !empty($compiled['success']),
+                'synced'            => $committed,
                 'epoch'             => $remoteEpoch,
                 'shards_requested'  => count($buckets),
                 'shards_fetched'    => $shardsFetched,
-                'shards_304'        => $shardsReused304,
                 'packages_saved'    => $packagesSaved,
                 'rejected_shards'   => $rejectedShards,
                 'rejected_packages' => $rejectedPkgs,
                 'manifest'          => $compiled,
             ];
         } finally {
+            if ($stage !== null && !$committed) {
+                self::deleteGeneration($stage);
+            }
             @flock($lockFp, LOCK_UN);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             @fclose($lockFp);
@@ -343,14 +410,18 @@ final class SelectiveIntelSync {
      */
     public static function rebuildManifestFromVerifiedPackages(
         ?array $inventoryOverride = null,
-        ?string $publicKeyHex = null
+        ?string $publicKeyHex = null,
+        ?int $requiredEpoch = null,
+        ?string $stagingDirectory = null
     ): array {
         $pubHex = ($publicKeyHex !== null && trim($publicKeyHex) !== '')
             ? strtolower(trim($publicKeyHex))
             : CleanHashFilter::getPinnedPublicKeyHex();
 
         $inventory = $inventoryOverride ?? self::collectInstalledInventory();
-        $pkgDir    = self::getPackagesDir();
+        $generationDir = $stagingDirectory ?? self::getGenerationDir();
+        $pkgDir = $generationDir . '/packages';
+        $requiredEpoch ??= self::readGeneration()['epoch'] ?? null;
 
         // Determine active package filenames so stale/uninstalled .pkg files are pruned
         $activePkgFiles = [];
@@ -358,7 +429,7 @@ final class SelectiveIntelSync {
             $type       = strtolower((string) ($item['type'] ?? 'plugin'));
             $candidates = is_array($item['candidate_slugs'] ?? null) ? $item['candidate_slugs'] : [strtolower((string) ($item['dir_slug'] ?? ''))];
             foreach ($candidates as $cand) {
-                $activePkgFiles[basename(self::packageFilePath($type, (string) $cand))] = true;
+                $activePkgFiles[basename(self::packageFilePath($type, (string) $cand, $pkgDir))] = true;
             }
         }
 
@@ -403,7 +474,7 @@ final class SelectiveIntelSync {
             $matchedVer   = null;
 
             foreach ($candidates as $candSlug) {
-                $pFile = self::packageFilePath($type, (string) $candSlug);
+                $pFile = self::packageFilePath($type, (string) $candSlug, $pkgDir);
                 if (!is_file($pFile) || !is_readable($pFile)) {
                     continue;
                 }
@@ -416,6 +487,10 @@ final class SelectiveIntelSync {
                 if ($parsed === null) {
                     // Corrupted or forged .pkg on disk: remove immediately
                     wp_delete_file($pFile);
+                    continue;
+                }
+                if ($parsed['type_str'] !== $type || $parsed['slug'] !== strtolower((string) $candSlug)
+                    || ($requiredEpoch !== null && $parsed['epoch'] !== $requiredEpoch)) {
                     continue;
                 }
                 $matchedPkg = $parsed;
@@ -444,7 +519,7 @@ final class SelectiveIntelSync {
                 $sourceEpoch   = (int) $matchedPkg['epoch'];
             }
 
-            if (is_array($matchedPkg) && !empty($matchedPkg['caf_behavior']) && is_array($matchedPkg['caf_behavior'])) {
+            if ($matchedSlot !== null && is_array($matchedPkg) && !empty($matchedPkg['caf_behavior']) && is_array($matchedPkg['caf_behavior'])) {
                 $cafBehaviors[$type . ':' . $dirSlug] = $matchedPkg['caf_behavior'];
             }
 
@@ -531,20 +606,27 @@ final class SelectiveIntelSync {
         );
         $manifestBin = $header0To31 . $mac32 . $compTableBytes . $fileTableBytes;
 
-        $manifestPath = StackManifestVerifier::resolveManifestPath();
+        $manifestPath = $stagingDirectory === null ? StackManifestVerifier::resolveManifestPath()
+            : $generationDir . '/' . StackManifestVerifier::MANIFEST_FILENAME;
         $wroteManifest = self::atomicWritePrivateFile($manifestPath, $manifestBin);
 
         // Write BLAKE2b-sealed site-route-profiles.json (pure JSON — never include synced data as PHP!)
-        self::writeSealedRouteProfiles($routeEntries, $compiledAt, $cafBehaviors);
+        $wroteRoutes = $wroteManifest && self::writeSealedRouteProfiles(
+            $generationDir . '/' . self::ROUTE_PROFILES_FILE,
+            $routeEntries,
+            $compiledAt,
+            bin2hex($mac32),
+            $cafBehaviors
+        );
 
         self::resetCache();
 
-        if ($inventoryOverride === null && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
+        if ($stagingDirectory === null && $wroteRoutes && $inventoryOverride === null && class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)) {
             \WebCareProScanner\Core\CompiledStackManifest::compile();
         }
 
         return [
-            'success'             => $wroteManifest,
+            'success'             => $wroteRoutes,
             'component_count'     => count($components),
             'verified_components' => $verifiedCnt,
             'record_count'        => count($fileRecords),
@@ -568,17 +650,26 @@ final class SelectiveIntelSync {
             return null;
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($path);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+        $raw = @file_get_contents($path, false, null, 0, self::MAX_ROUTE_PROFILE_BYTES + 1);
+        if (!is_string($raw) || strlen($raw) > self::MAX_ROUTE_PROFILE_BYTES || !json_validate($raw)) {
             return null;
         }
         $decoded = json_decode($raw, true);
-        if (!is_array($decoded) || !is_string($decoded['mac'] ?? null) || !is_array($decoded['routes'] ?? null)) {
+        if (!is_array($decoded) || !is_string($decoded['mac'] ?? null) || !is_array($decoded['routes'] ?? null)
+            || !is_string($decoded['manifest_mac'] ?? null)) {
+            return null;
+        }
+
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Read only the fixed-size generation header.
+        $manifestHeader = @file_get_contents(StackManifestVerifier::resolveManifestPath(), false, null, 0, StackManifestVerifier::HEADER_BYTES);
+        if (!is_string($manifestHeader) || strlen($manifestHeader) !== StackManifestVerifier::HEADER_BYTES
+            || !hash_equals($decoded['manifest_mac'], bin2hex(substr($manifestHeader, 32)))) {
             return null;
         }
 
         $signedData = [
             'compiled_at' => (int) ($decoded['compiled_at'] ?? 0),
+            'manifest_mac' => $decoded['manifest_mac'],
             'routes'      => $decoded['routes'],
         ];
         if (isset($decoded['caf_behaviors']) && is_array($decoded['caf_behaviors'])) {
@@ -965,7 +1056,7 @@ final class SelectiveIntelSync {
     /**
      * @return array{ok: bool, epoch?: int, meta?: array<string, mixed>, reason?: string}
      */
-    private static function fetchAndVerifyMeta(string $pubHex, bool $force): array {
+    private static function fetchAndVerifyMeta(string $pubHex): array {
         if (self::$customLocalFeedDir !== null && self::$customLocalFeedDir !== '' && is_dir(self::$customLocalFeedDir)) {
             $metaPath = rtrim(str_replace('\\', '/', self::$customLocalFeedDir), '/') . '/meta.json';
             $sigPath  = $metaPath . '.sig';
@@ -981,13 +1072,6 @@ final class SelectiveIntelSync {
 
         $baseUrl = rtrim((string) (self::$customBaseUrl ?: self::DEFAULT_BASE_URL), '/');
         $headers = ['Accept' => 'application/json', 'Accept-Encoding' => 'identity'];
-        if (!$force) {
-            $cachedEtag = (string) FastStateStore::get(self::STATE_NAMESPACE, 'meta_etag', '');
-            if ($cachedEtag !== '') {
-                $headers['If-None-Match'] = $cachedEtag;
-            }
-        }
-
         $metaRes = PrivacyGateway::httpRequest(
             PrivacyGateway::CHANNEL_SELECTIVE_INTEL,
             $baseUrl . '/meta.json',
@@ -1003,17 +1087,10 @@ final class SelectiveIntelSync {
             return ['ok' => false, 'reason' => $metaRes->get_error_code()];
         }
         $metaCode = (int) wp_remote_retrieve_response_code($metaRes);
-        if ($metaCode === 304) {
-            $cachedEpoch = (int) FastStateStore::get(self::STATE_NAMESPACE, 'highest_seen_epoch', 0);
-            if ($cachedEpoch > 0) {
-                return ['ok' => true, 'epoch' => $cachedEpoch];
-            }
-        }
         if ($metaCode !== 200) {
             return ['ok' => false, 'reason' => 'meta_http_' . $metaCode];
         }
         $metaRaw = (string) wp_remote_retrieve_body($metaRes);
-        $metaEtag = (string) wp_remote_retrieve_header($metaRes, 'etag');
 
         $sigRes = PrivacyGateway::httpRequest(
             PrivacyGateway::CHANNEL_SELECTIVE_INTEL,
@@ -1031,11 +1108,7 @@ final class SelectiveIntelSync {
         }
         $sigHex = strtolower(trim((string) wp_remote_retrieve_body($sigRes)));
 
-        $verified = self::verifyMetaPayload($metaRaw, $sigHex, $pubHex);
-        if (!empty($verified['ok']) && $metaEtag !== '') {
-            FastStateStore::set(self::STATE_NAMESPACE, 'meta_etag', sanitize_text_field($metaEtag), 30 * DAY_IN_SECONDS);
-        }
-        return $verified;
+        return self::verifyMetaPayload($metaRaw, $sigHex, $pubHex);
     }
 
     /**
@@ -1076,23 +1149,43 @@ final class SelectiveIntelSync {
     /**
      * @return array{ok: bool, not_modified?: bool, body?: string, etag?: string}
      */
-    private static function fetchShardBytes(string $subdir, string $shardHex, string $cachedEtag): array {
+    private static function fetchShardDigestIndex(string $expectedDigest): ?string {
+        if (preg_match('/\A[a-f0-9]{64}\z/', $expectedDigest) !== 1) {
+            return null;
+        }
+
+        if (self::$customLocalFeedDir !== null && is_dir(self::$customLocalFeedDir)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded signed local feed read.
+            $bytes = @file_get_contents(self::$customLocalFeedDir . '/shard-digests.dat', false, null, 0, self::SHARD_DIGEST_INDEX_BYTES + 1);
+        } else {
+            $baseUrl = rtrim((string) (self::$customBaseUrl ?: self::DEFAULT_BASE_URL), '/');
+            $response = PrivacyGateway::httpRequest(PrivacyGateway::CHANNEL_SELECTIVE_INTEL, $baseUrl . '/shard-digests.dat', [
+                'limit_response_size' => self::SHARD_DIGEST_INDEX_BYTES + 1,
+                'headers' => ['Accept' => 'application/octet-stream'],
+            ]);
+            if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200) {
+                return null;
+            }
+            $bytes = wp_remote_retrieve_body($response);
+        }
+
+        return is_string($bytes) && strlen($bytes) === self::SHARD_DIGEST_INDEX_BYTES
+            && hash_equals($expectedDigest, hash('sha256', $bytes)) ? $bytes : null;
+    }
+
+    private static function fetchShardBytes(string $subdir, string $shardHex): array {
         if (self::$customLocalFeedDir !== null && self::$customLocalFeedDir !== '' && is_dir(self::$customLocalFeedDir)) {
             $p = rtrim(str_replace('\\', '/', self::$customLocalFeedDir), '/') . "/shards/{$subdir}/{$shardHex}.dat";
             if (!is_file($p) || !is_readable($p)) {
                 return ['ok' => false];
             }
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-            $b = @file_get_contents($p);
+            $b = @file_get_contents($p, false, null, 0, self::MAX_SHARD_BYTES + 1);
             return is_string($b) ? ['ok' => true, 'body' => $b, 'etag' => ''] : ['ok' => false];
         }
 
         $baseUrl = rtrim((string) (self::$customBaseUrl ?: self::DEFAULT_BASE_URL), '/');
         $headers = ['Accept' => 'application/octet-stream'];
-        if ($cachedEtag !== '') {
-            $headers['If-None-Match'] = $cachedEtag;
-        }
-
         $res = PrivacyGateway::httpRequest(
             PrivacyGateway::CHANNEL_SELECTIVE_INTEL,
             "{$baseUrl}/shards/{$subdir}/{$shardHex}.dat",
@@ -1108,9 +1201,6 @@ final class SelectiveIntelSync {
             return ['ok' => false];
         }
         $code = (int) wp_remote_retrieve_response_code($res);
-        if ($code === 304) {
-            return ['ok' => true, 'not_modified' => true];
-        }
         if ($code !== 200) {
             return ['ok' => false];
         }
@@ -1121,19 +1211,20 @@ final class SelectiveIntelSync {
         ];
     }
 
-    private static function packageFilePath(string $type, string $slug): string {
+    private static function packageFilePath(string $type, string $slug, string $packageDir): string {
         $safeType = preg_replace('/[^a-z0-9_-]/', '', strtolower($type)) ?: 'plugin';
         $safeSlug = preg_replace('/[^a-z0-9._-]/', '_', strtolower($slug)) ?: 'unknown';
-        return self::getPackagesDir() . '/' . $safeType . '--' . $safeSlug . '.pkg';
+        return $packageDir . '/' . $safeType . '--' . $safeSlug . '.pkg';
     }
 
     /**
      * @param list<array<string, mixed>> $routeEntries
      * @param array<string, mixed>       $cafBehaviors
      */
-    private static function writeSealedRouteProfiles(array $routeEntries, int $compiledAt, array $cafBehaviors = []): void {
+    private static function writeSealedRouteProfiles(string $routePath, array $routeEntries, int $compiledAt, string $manifestMac, array $cafBehaviors = []): bool {
         $signedData = [
             'compiled_at' => $compiledAt,
+            'manifest_mac' => $manifestMac,
             'routes'      => $routeEntries,
         ];
         if (!empty($cafBehaviors)) {
@@ -1141,11 +1232,12 @@ final class SelectiveIntelSync {
         }
         $payloadJson = wp_json_encode($signedData);
         if (!is_string($payloadJson)) {
-            return;
+            return false;
         }
         $macHex = bin2hex(Blake2bHasher::hash($payloadJson, SecretVault::deriveSubkey(self::ROUTE_SUBKEY_CONTEXT, 32), 32));
         $envelopeData = [
             'compiled_at' => $compiledAt,
+            'manifest_mac' => $manifestMac,
             'mac'         => $macHex,
             'routes'      => $routeEntries,
         ];
@@ -1153,9 +1245,8 @@ final class SelectiveIntelSync {
             $envelopeData['caf_behaviors'] = $cafBehaviors;
         }
         $envelope = wp_json_encode($envelopeData, JSON_UNESCAPED_SLASHES);
-        if (is_string($envelope)) {
-            self::atomicWritePrivateFile(self::getRouteProfilesPath(), $envelope);
-        }
+        return is_string($envelope) && strlen($envelope) <= self::MAX_ROUTE_PROFILE_BYTES
+            && self::atomicWritePrivateFile($routePath, $envelope);
     }
 
     private static function atomicWritePrivateFile(string $destPath, string $bytes): bool {

@@ -304,7 +304,8 @@ final class ScanBackgroundWorker {
      * @return bool True if the loopback request returned a 2xx/3xx status or test mode is active.
      */
     public static function trigger_loopback_tick(int $scan_id, bool $bypass_idle_check = false): bool {
-        if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')) {
+        if ($scan_id <= 0 || !function_exists('wp_safe_remote_post')
+            || \WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
             return false;
         }
 
@@ -508,7 +509,8 @@ final class ScanBackgroundWorker {
         if (!$next_ts) {
             wp_schedule_single_event(time() + max(2, $delay_seconds), self::CRON_HOOK);
         }
-        if ($delay_seconds <= 5 && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
+        if ($delay_seconds <= 5 && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()
+            && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
             @spawn_cron();
         }
     }
@@ -565,7 +567,7 @@ final class ScanBackgroundWorker {
 
             $dispatch_started = microtime(true);
             $dispatched = self::trigger_loopback_tick($scan_id, $use_bypass);
-            if (function_exists('spawn_cron')) {
+            if (function_exists('spawn_cron') && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
                 @spawn_cron();
             }
 

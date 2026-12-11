@@ -94,64 +94,94 @@ final class SqliteVault {
         }
         self::$lastCompactAt = $now;
 
-        $claimed = GuardedRingBuffer::claimShardsForDrain('waf');
-        if (empty($claimed)) {
+        $lock = @fopen(VaultLocator::getRingsDir() . '/waf-compactor.lock', 'cb');
+        if ($lock === false) {
             return ['waf_drained' => 0];
         }
 
-        $events = [];
-        foreach ($claimed as $file) {
-            foreach (GuardedRingBuffer::readFileLines($file) as $row) {
-                $events[] = self::normalizeWafEventRow($row);
+        try {
+            if (!@flock($lock, LOCK_EX | LOCK_NB)) {
+                return ['waf_drained' => 0];
             }
-        }
-
-        $drained = 0;
-        if (!empty($events)) {
+            $drained = 0;
             $pdo = self::getConnection();
-            if ($pdo instanceof \PDO) {
+            if ($pdo === null && !self::usesFallbackBackend()) {
+                return ['waf_drained' => 0];
+            }
+            foreach (GuardedRingBuffer::claimShardsForDrain('waf') as $file) {
                 try {
-                    $pdo->exec('BEGIN IMMEDIATE');
-                    $stmt = $pdo->prepare(
-                        'INSERT INTO waf_events (
-                            incident_id, ip_address, request_uri, request_method, http_status_code,
-                            http_referer, rule_id, rule_category, rule_description, payload_sample,
-                            user_agent, action_taken, created_at, created_at_gmt
-                        ) VALUES (
-                            :incident_id, :ip_address, :request_uri, :request_method, :http_status_code,
-                            :http_referer, :rule_id, :rule_category, :rule_description, :payload_sample,
-                            :user_agent, :action_taken, :created_at, :created_at_gmt
-                        )'
-                    );
-                    foreach ($events as $ev) {
-                        $stmt->execute($ev);
-                        $drained++;
+                    if ($pdo instanceof \PDO) {
+                        $drained += self::commitWafShard($pdo, $file);
+                    } else {
+                        $events = [];
+                        foreach (GuardedRingBuffer::streamClaimedEvents($file) as $row) {
+                            $events[] = self::normalizeWafEventRow($row);
+                        }
+                        $written = NdjsonFallbackStore::bulkInsert('waf_events', $events, self::MAX_WAF_EVENT_ROWS, basename($file));
+                        if ($written !== count($events)) {
+                            continue;
+                        }
+                        $drained += $written;
                     }
-                    $pdo->exec(
-                        'DELETE FROM waf_events WHERE id <= (
-                            SELECT id FROM waf_events ORDER BY id DESC LIMIT 1 OFFSET ' . self::MAX_WAF_EVENT_ROWS . '
-                        )'
-                    );
-                    $pdo->exec('COMMIT');
-                    $pdo->exec('PRAGMA incremental_vacuum(64)');
-                } catch (\Throwable $e) {
-                    if ($pdo->inTransaction()) {
-                        $pdo->exec('ROLLBACK');
+                    wp_delete_file($file);
+                    clearstatcache(true, $file);
+                    if (is_file($file)) {
+                        break;
                     }
-                    $drained = NdjsonFallbackStore::bulkInsert('waf_events', $events, self::MAX_WAF_EVENT_ROWS);
+                    if ($pdo instanceof \PDO) {
+                        $receipt = $pdo->prepare('DELETE FROM waf_drain_receipts WHERE batch_id = ?');
+                        $receipt->execute([basename($file)]);
+                    }
+                } catch (\Throwable $error) {
+                    // Keep the claim available for retry after a read or commit failure.
+                    continue;
                 }
-            } else {
-                $drained = NdjsonFallbackStore::bulkInsert('waf_events', $events, self::MAX_WAF_EVENT_ROWS);
             }
+            return ['waf_drained' => $drained];
+        } finally {
+            @fclose($lock);
         }
+    }
 
-        foreach ($claimed as $file) {
-            if (is_file($file)) {
-                @unlink($file);
+    private static function commitWafShard(\PDO $pdo, string $file): int {
+        $batch = basename($file);
+        $pdo->beginTransaction();
+        try {
+            $receipt = $pdo->prepare('INSERT OR IGNORE INTO waf_drain_receipts (batch_id) VALUES (?)');
+            $receipt->execute([$batch]);
+            if ($receipt->rowCount() === 0) {
+                $pdo->rollBack();
+                return 0;
             }
+            $insert = $pdo->prepare(
+                'INSERT INTO waf_events (
+                    incident_id, ip_address, request_uri, request_method, http_status_code,
+                    http_referer, rule_id, rule_category, rule_description, payload_sample,
+                    user_agent, action_taken, created_at, created_at_gmt
+                ) VALUES (
+                    :incident_id, :ip_address, :request_uri, :request_method, :http_status_code,
+                    :http_referer, :rule_id, :rule_category, :rule_description, :payload_sample,
+                    :user_agent, :action_taken, :created_at, :created_at_gmt
+                )'
+            );
+            $count = 0;
+            foreach (GuardedRingBuffer::streamClaimedEvents($file) as $row) {
+                $insert->execute(self::normalizeWafEventRow($row));
+                $count++;
+            }
+            $pdo->exec(
+                'DELETE FROM waf_events WHERE id <= (
+                    SELECT id FROM waf_events ORDER BY id DESC LIMIT 1 OFFSET ' . self::MAX_WAF_EVENT_ROWS . '
+                )'
+            );
+            $pdo->commit();
+            return $count;
+        } catch (\Throwable $error) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            throw $error;
         }
-
-        return ['waf_drained' => $drained];
     }
 
     /* =========================================================================
@@ -221,6 +251,9 @@ final class SqliteVault {
             return $id;
         }
 
+        if (!self::usesFallbackBackend()) {
+            return 0;
+        }
         if ($explicitId !== null) {
             $row['id'] = $explicitId;
         }
@@ -582,7 +615,7 @@ final class SqliteVault {
             return (int) $pdo->lastInsertId();
         }
 
-        return NdjsonFallbackStore::insert('findings', $row);
+        return self::usesFallbackBackend() ? NdjsonFallbackStore::insert('findings', $row) : 0;
     }
 
     /**
@@ -635,7 +668,7 @@ final class SqliteVault {
             }
         }
 
-        return NdjsonFallbackStore::bulkInsert('findings', $normalized);
+        return self::usesFallbackBackend() ? NdjsonFallbackStore::bulkInsert('findings', $normalized) : 0;
     }
 
     public static function findExistingFindingId(
@@ -1103,7 +1136,7 @@ final class SqliteVault {
             return (int) $pdo->lastInsertId();
         }
 
-        return NdjsonFallbackStore::insert('quarantine', $row);
+        return self::usesFallbackBackend() ? NdjsonFallbackStore::insert('quarantine', $row) : 0;
     }
 
     /**
@@ -1316,14 +1349,13 @@ final class SqliteVault {
             return is_array($row) ? self::castWafRow($row) : null;
         }
 
-        $rows = NdjsonFallbackStore::all('waf_events');
-        usort($rows, static fn(array $a, array $b): int => ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0)));
-        foreach ($rows as $row) {
+        $latest = null;
+        foreach (NdjsonFallbackStore::iterate('waf_events') as $row) {
             if ((string) ($row['incident_id'] ?? '') === $needle || (string) ($row['ip_address'] ?? '') === $needle) {
-                return self::castWafRow($row);
+                $latest = $row;
             }
         }
-        return null;
+        return $latest === null ? null : self::castWafRow($latest);
     }
 
     /**
@@ -1392,9 +1424,9 @@ final class SqliteVault {
             return array_map([self::class, 'castWafRow'], $rows);
         }
 
-        $rows = NdjsonFallbackStore::all('waf_events');
-        $out  = [];
-        foreach ($rows as $row) {
+        $out = [];
+        $offset = 0;
+        foreach (NdjsonFallbackStore::iterate('waf_events') as $row) {
             if (!empty($filters['incident_id']) && (string) ($row['incident_id'] ?? '') !== (string) $filters['incident_id']) {
                 continue;
             }
@@ -1434,11 +1466,11 @@ final class SqliteVault {
                     continue;
                 }
             }
-            $out[] = self::castWafRow($row);
+            $out[$offset++ % $cap] = self::castWafRow($row);
         }
 
         usort($out, static fn(array $a, array $b): int => ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0)));
-        return array_slice($out, 0, $cap);
+        return $out;
     }
 
     public static function countWafEvents(?string $actionTaken = null, ?string $sinceGmt = null): int {
@@ -1461,7 +1493,7 @@ final class SqliteVault {
         }
 
         $count = 0;
-        foreach (NdjsonFallbackStore::all('waf_events') as $row) {
+        foreach (NdjsonFallbackStore::iterate('waf_events') as $row) {
             if ($actionTaken !== null && $actionTaken !== '' && (string) ($row['action_taken'] ?? '') !== $actionTaken) {
                 continue;
             }
@@ -1538,6 +1570,9 @@ final class SqliteVault {
             return $id;
         }
 
+        if (!self::usesFallbackBackend()) {
+            return 0;
+        }
         $id = NdjsonFallbackStore::insert('auth_events', $row, self::MAX_AUTH_EVENT_ROWS);
         self::pruneAuthEventsNdjson($userId);
         return $id;
@@ -1721,6 +1756,10 @@ final class SqliteVault {
      * INTERNAL SQLITE CONNECTION & SCHEMA BOOTSTRAP
      * ========================================================================= */
 
+    private static function usesFallbackBackend(): bool {
+        return self::$forceFallbackForTesting || self::$sqliteUnavailable;
+    }
+
     private static function getConnection(): ?\PDO {
         if (self::$forceFallbackForTesting || self::$sqliteUnavailable) {
             return null;
@@ -1762,6 +1801,8 @@ final class SqliteVault {
     }
 
     private static function ensureSchema(\PDO $pdo): void {
+        $pdo->exec('CREATE TABLE IF NOT EXISTS waf_drain_receipts (batch_id TEXT PRIMARY KEY)');
+
         $pdo->exec(
             'CREATE TABLE IF NOT EXISTS scans (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,

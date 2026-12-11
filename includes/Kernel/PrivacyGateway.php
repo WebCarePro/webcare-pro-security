@@ -134,7 +134,7 @@ final class PrivacyGateway {
      * @param string               $channel                 Privacy channel constant (empty string only when $allowSameOriginLoopback is true).
      * @param string               $url                     Target URL.
      * @param array<string, mixed> $args                    WordPress HTTP API arguments.
-     * @param bool                 $allowSameOriginLoopback Permit verified same-origin loopback probes even in Strict Local Mode.
+     * @param bool                 $allowSameOriginLoopback Permit same-origin HTTP probes when Strict Local Mode is off.
      * @return array<string, mixed>|\WP_Error
      */
     public static function httpRequest(
@@ -157,6 +157,9 @@ final class PrivacyGateway {
         $host   = strtolower((string) $parsed['host']);
 
         if ($allowSameOriginLoopback) {
+            if (self::isStrictLocalMode()) {
+                return new \WP_Error('webcare_privacy_blocked', __('Site HTTP loopbacks are unavailable in Strict Local Mode.', 'webcare-pro-security'));
+            }
             if (!in_array($scheme, ['http', 'https'], true) || !PrivacyGate::is_same_origin_loopback($cleanUrl)) {
                 return new \WP_Error('webcare_privacy_blocked', __('Non-loopback HTTP probe rejected by WebCare Pro PrivacyGateway.', 'webcare-pro-security'));
             }
@@ -183,6 +186,21 @@ final class PrivacyGateway {
         $safeArgs['redirection'] = 0;
         if (!$allowSameOriginLoopback) {
             $safeArgs['sslverify'] = true;
+        }
+        if (in_array($channel, [self::CHANNEL_SELECTIVE_INTEL, self::CHANNEL_CVE_BULK_FEED], true)) {
+            $safeArgs['user-agent'] = 'WebCare-Pro-Security';
+            $safeArgs['cookies'] = [];
+            $headers = $safeArgs['headers'] ?? [];
+            $safeArgs['headers'] = [];
+            if (is_array($headers)) {
+                $headers = array_change_key_case($headers, CASE_LOWER);
+                foreach (['Accept', 'If-None-Match', 'If-Modified-Since'] as $allowedHeader) {
+                    $value = $headers[strtolower($allowedHeader)] ?? null;
+                    if (is_string($value)) {
+                        $safeArgs['headers'][$allowedHeader] = $value;
+                    }
+                }
+            }
         }
 
         $method = strtoupper((string) ($safeArgs['method'] ?? 'GET'));

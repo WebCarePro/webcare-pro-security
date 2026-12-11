@@ -371,8 +371,8 @@ class CronRegistry {
             'webcareproscan_selective_intel_delta_worker' => [
                 'id'                  => 'selective_intel_delta_worker',
                 'hook'                => 'webcareproscan_selective_intel_delta_worker',
-                'title'               => did_action('init') ? __('Selective Stack Hash Delta Sync Worker', 'webcare-pro-security') : 'Selective Stack Hash Delta Sync Worker',
-                'description'         => did_action('init') ? __('Fetches only the 1 affected k-anonymous shard asynchronously after a plugin or theme update when opted in.', 'webcare-pro-security') : 'Fetches only the 1 affected k-anonymous shard asynchronously after a plugin or theme update when opted in.',
+                'title'               => did_action('init') ? __('Selective Intelligence Refresh Worker', 'webcare-pro-security') : 'Selective Intelligence Refresh Worker',
+                'description'         => did_action('init') ? __('Refreshes signed intelligence for the installed stack after a plugin or theme change when enabled.', 'webcare-pro-security') : 'Refreshes signed intelligence for the installed stack after a plugin or theme change when enabled.',
                 'category'            => 'background_workers',
                 'kind'                => 'on_demand_worker',
                 'default_recurrence'  => 'on_demand',

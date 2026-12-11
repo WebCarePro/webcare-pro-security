@@ -339,6 +339,7 @@ class ScanVaultManager {
                     'mtime_iso'      => $mtime_iso,
                     'ext'            => $ext,
                     'status'         => $status,
+                    'coverage_status' => (string) ($rec['coverage_status'] ?? $status),
                     'threat_count'   => $threat_count,
                     'audited_at'     => $now_iso,
                 ];
@@ -740,32 +741,40 @@ class ScanVaultManager {
             return null;
         }
 
-        // If in-progress temp file, stream line-by-line up to a bounded 16 MB ceiling for export
+        $memoryLimit = \WebCareProScanner\Kernel\MemoryGuard::getMemoryLimitBytes();
+        $previewBudget = $memoryLimit > 0
+            ? max(0, (int) floor($memoryLimit * 0.60) - memory_get_usage(true))
+            : 16777216;
+        if ($previewBudget < 262144) {
+            return null;
+        }
+
         if (str_ends_with($file, '.temp.jsonl')) {
             $parsed_files = [];
+            $rowLimit = 1000;
             $stream_res   = \WebCareProScanner\Core\StreamIoHelper::iterate_lines(
                 $file,
-                static function (string $l) use (&$parsed_files): bool {
+                static function (string $l) use (&$parsed_files, $rowLimit): bool {
                     $dec = json_decode($l, true);
                     if (is_array($dec)) {
                         $parsed_files[] = $dec;
                     }
-                    return count($parsed_files) < 50000;
+                    return count($parsed_files) < $rowLimit;
                 },
-                16777216
+                min(524288, intdiv($previewBudget, 16))
             );
 
             return (string) wp_json_encode([
                 'vault_format' => 'WEBCARE_SCAN_MANIFEST_V1_IN_PROGRESS',
                 'scan_id'      => $scan_id,
                 'files_count'  => count($parsed_files),
-                'truncated'    => !empty($stream_res['truncated']) || count($parsed_files) >= 50000,
+                'truncated'    => !empty($stream_res['truncated']) || count($parsed_files) >= $rowLimit,
                 'files'        => $parsed_files,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
         }
 
-        $bounded = \WebCareProScanner\Core\StreamIoHelper::read_bounded_prefix($file, 16777216);
-        return $bounded['error'] || $bounded['content'] === '' ? null : $bounded['content'];
+        $bounded = \WebCareProScanner\Core\StreamIoHelper::read_bounded_prefix($file, min(16777216, intdiv($previewBudget, 4)));
+        return $bounded['error'] || $bounded['truncated'] || $bounded['content'] === '' ? null : $bounded['content'];
     }
 
     /**

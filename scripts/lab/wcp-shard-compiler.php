@@ -15,6 +15,9 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/WcpLabCommon.php';
+require_once dirname(__DIR__, 2) . '/includes/Scanner/SelectiveIntelSync.php';
+
+use WebCareProScanner\Scanner\SelectiveIntelSync;
 
 $opts           = WcpLabCommon::parseArgs($argv);
 $warehousePath  = (string) ($opts['warehouse'] ?? '/opt/wcp-lab/warehouse/catalog.sqlite');
@@ -93,6 +96,7 @@ $now          = time();
 $merkleCtx    = hash_init('sha256');
 $totalBytes   = 0;
 $nonEmptySh   = 0;
+$digestIndex  = '';
 
 for ($b = 0; $b < 4096; $b++) {
     $shardHex = sprintf('%03x', $b);
@@ -205,14 +209,23 @@ for ($b = 0; $b < 4096; $b++) {
 
     $shardBytes = WcpLabCommon::packSignedShard($b, $epoch, $now, $pkgItems, $skBin);
     $outPath    = "{$shardsRoot}/{$subdir}/{$shardHex}.dat";
-    file_put_contents($outPath, $shardBytes);
+    if (SelectiveIntelSync::verifyAndParseShard($shardBytes, $b, $pubKey['hex']) === null
+        || file_put_contents($outPath, $shardBytes) !== strlen($shardBytes)
+        || hash_file('sha256', $outPath, true) !== hash('sha256', $shardBytes, true)) {
+        throw new RuntimeException("Shard {$shardHex} failed the client limit, write, or readback check.");
+    }
     @chmod($outPath, 0644);
+    $digestIndex .= hash('sha256', $shardBytes, true);
 
     $totalBytes += strlen($shardBytes);
     hash_update($merkleCtx, $shardHex . ':' . hash('sha256', $shardBytes) . "\n");
 }
 
 $merkleRoot = hash_final($merkleCtx);
+if (file_put_contents($v1Dir . '/shard-digests.dat', $digestIndex) !== SelectiveIntelSync::SHARD_DIGEST_INDEX_BYTES
+    || hash_file('sha256', $v1Dir . '/shard-digests.dat') !== hash('sha256', $digestIndex)) {
+    throw new RuntimeException('Could not write the shard digest index.');
+}
 
 // 4. Write & Ed25519-sign v1/meta.json
 $meta = [
@@ -227,12 +240,16 @@ $meta = [
     'indexed_packages'          => $totalPackages,
     'indexed_versions'          => $totalVersions,
     'shards_merkle_root_sha256' => $merkleRoot,
+    'shard_index_sha256'       => hash('sha256', $digestIndex),
     'advisories_sha256'         => $advSha256,
 ];
 $metaJson = json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n";
 $metaPath = $v1Dir . '/meta.json';
-file_put_contents($metaPath, $metaJson);
-file_put_contents($metaPath . '.sig', bin2hex(sodium_crypto_sign_detached($metaJson, $skBin)) . "\n");
+$signature = bin2hex(sodium_crypto_sign_detached($metaJson, $skBin)) . "\n";
+if (file_put_contents($metaPath, $metaJson) !== strlen($metaJson)
+    || file_put_contents($metaPath . '.sig', $signature) !== strlen($signature)) {
+    throw new RuntimeException('Could not write complete signed metadata.');
+}
 
 fwrite(STDOUT, sprintf(
     "[wcp-shard-compiler] DONE in %.2fs | epoch=%d | shards=4096 (non_empty=%d) | packages=%d | versions=%d | total=%.2f MB | merkle=%s\n",

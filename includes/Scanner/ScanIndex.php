@@ -99,10 +99,18 @@ final class ScanIndex {
     /**
      * Compute unsigned 32-bit engine epoch reflecting rule version + signed intelligence & selective stack digests.
      */
-    public static function computeEngineEpoch(): int {
+    public static function computeEngineEpoch(?array $customOptions = null, string $scope = 'directory'): int {
+        $options = $customOptions ?? [];
+        unset($options['force_full_rescan']);
+        ksort($options);
+        $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+        ksort($settings);
+
         $parts = [
-            defined('WEBCAREPROSCAN_VERSION') ? (string) WEBCAREPROSCAN_VERSION : '0.0.1',
-            'wcpscan3-v1',
+            'wcpscan3-v2',
+            $scope,
+            hash('sha256', serialize([$options, $settings])),
+            (string) @hash_file('sha256', dirname(__DIR__) . '/System/plugin-manifest.json'),
         ];
 
         $ecoPath = \WebCareProScanner\Integrity\CleanEcosystemFilter::resolve_index_path();
@@ -481,9 +489,13 @@ final class ScanIndex {
             ) {
                 // 5% Rolling Anti-Timestomp Canary: stream SHA-256 and compare against stored sha256_raw
                 $nextSeq = $this->scanSeq + 1;
-                if ((($nextSeq + $prevIdx) % self::CANARY_MODULO) === 0) {
+                $checkedBytes = (($nextSeq + $prevIdx) % self::CANARY_MODULO) === 0;
+                if ($checkedBytes) {
                     $actualBin = @hash_file('sha256', $absPath, true);
-                    if (is_string($actualBin) && strlen($actualBin) === 32 && !hash_equals((string) $prev['sha256_raw'], $actualBin)) {
+                    if (!is_string($actualBin) || strlen($actualBin) !== 32) {
+                        return ['action' => 'unreadable', 'record' => null, 'sha256_raw' => '', 'finding' => null, 'stat' => $stat];
+                    }
+                    if (!hash_equals((string) $prev['sha256_raw'], $actualBin)) {
                         $tamperFinding = new Finding([
                             'engine'      => 'integrity',
                             'type'        => 'timestomp_file_tamper',
@@ -523,7 +535,7 @@ final class ScanIndex {
                     (string) $prev['sha256_raw']
                 );
                 return [
-                    'action'     => 'fast_skip_lstat',
+                    'action'     => $checkedBytes ? 'fast_skip_hash' : 'fast_skip_lstat',
                     'record'     => $carried,
                     'sha256_raw' => (string) $prev['sha256_raw'],
                     'finding'    => null,

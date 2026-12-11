@@ -4,7 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Api;
 
 use WebCareProScanner\Cli\WafCliCommand;
-use WebCareProScanner\Edge\EdgeBanBatcher;
+use WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer;
 use WebCareProScanner\Edge\FreePlanOrchestrator;
 use WebCareProScanner\Integrity\PluginIntegrity;
 use WebCareProScanner\Integrity\ThemeIntegrity;
@@ -56,7 +56,7 @@ final class CliCommands {
         });
 
         \WP_CLI::add_command('webcare edge flush-bans', static function (): void {
-            $res = EdgeBanBatcher::flushBatch(true);
+            $res = ['synced_ips' => (new CloudflareIpListSynchronizer())->process_sync_queue()];
             \WP_CLI::line(wp_json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
         });
 
@@ -87,11 +87,10 @@ final class CliCommands {
 
         \WP_CLI::add_command('webcare intel sync', static function (array $args, array $assocArgs): void {
             unset($args);
-            $force = isset($assocArgs['force']);
             if (!empty($assocArgs['local-dir']) && is_string($assocArgs['local-dir'])) {
                 SelectiveIntelSync::$customLocalFeedDir = $assocArgs['local-dir'];
             }
-            $res = SelectiveIntelSync::syncInstalledStack(null, $force);
+            $res = SelectiveIntelSync::syncInstalledStack();
             \WP_CLI::line(wp_json_encode($res, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
         });
 

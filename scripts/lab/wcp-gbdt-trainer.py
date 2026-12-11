@@ -3,7 +3,7 @@
 WebCare Pro Security & Firewall (v0.0.1) — 36-Feature Monotonic 32-Tree Depth-4 GBDT Trainer
 
 Enforces `/proc/mounts` `noexec` verification on `/opt/wcp-lab/malware-quarantine` (exit 78 if absent),
-performs family-grouped 70/30 calibration/validation splits, trains a 32-tree depth-4 Monotonic GBDT
+performs family-grouped development, calibration, and held-out test splits, trains a 32-tree depth-4 Monotonic GBDT
 (`+1` on threat features 0..25, `-1` on scope-verified dampeners 26..31, `0` on context 32..35) with
 50x clean false-positive penalty, verifies 0 Critical/High FPs and >= 99.3% positive recall, and
 writes `/opt/wcp-lab/warehouse/gbdt-model.json` + `/opt/wcp-lab/reports/fp-regression-50k.json`.
@@ -405,31 +405,29 @@ def main() -> int:
         sys.stderr.write(f"Insufficient training data: clean={len(clean_rows)}, pos={len(pos_rows)}\n")
         return 1
 
-    # Family-grouped 70/30 calibration/validation split
-    train_clean, val_clean = [], []
-    for r in clean_rows:
-        if family_bucket(r["family"]) < 70:
-            train_clean.append(r)
-        else:
-            val_clean.append(r)
-    if not val_clean:
-        val_clean = train_clean[-max(1, len(train_clean) // 5):]
+    def split_families(rows):
+        groups = ([], [], [])
+        for row in rows:
+            bucket = family_bucket(row["family"])
+            partition = 0 if bucket < 60 else 1 if bucket < 80 else 2
+            groups[partition].append(row)
+        return groups
 
-    train_pos, val_pos = [], []
-    for r in pos_rows:
-        if r["adv_family"] == "WILD":
-            # Keep wild positives in both evaluation and training (stratified)
-            if family_bucket(r["family"]) < 70:
-                train_pos.append(r)
-            else:
-                val_pos.append(r)
-        else:
-            if family_bucket(r["family"]) < 70:
-                train_pos.append(r)
-            else:
-                val_pos.append(r)
-    if not val_pos:
-        val_pos = train_pos[-max(1, len(train_pos) // 5):]
+    train_clean, cal_clean, test_clean = split_families(clean_rows)
+    train_pos, cal_pos, test_pos = split_families(pos_rows)
+    if not all((train_clean, cal_clean, test_clean, train_pos, cal_pos, test_pos)):
+        sys.stderr.write("Each model split must contain both clean and positive families.\n")
+        return 1
+
+    # A shared content hash can reveal duplicated code across two family labels.
+    partitions = {}
+    for name, rows in (("development", train_clean + train_pos),
+                       ("calibration", cal_clean + cal_pos), ("test", test_clean + test_pos)):
+        for row in rows:
+            content_hash = row["ch128"]
+            if content_hash and partitions.setdefault(content_hash, name) != name:
+                sys.stderr.write("Duplicate content crosses model splits. Group related inputs before training.\n")
+                return 1
 
     # Balance class weights while penalizing clean false positives strongly
     n_tc = len(train_clean)
@@ -449,32 +447,28 @@ def main() -> int:
     else:
         base_score, trees, backend = train_pure_monotonic_gbdt(x_train, y_train, w_train, args.trees, args.max_depth, lr=0.20, l2=2.0)
 
-    # Evaluate on held-out validation sets
-    val_clean_probs = [eval_ensemble(base_score, trees, r["vector"]) for r in val_clean]
-    val_pos_probs = [eval_ensemble(base_score, trees, r["vector"]) for r in val_pos]
-    all_clean_probs = [eval_ensemble(base_score, trees, r["vector"]) for r in clean_rows]
+    cal_clean_probs = [eval_ensemble(base_score, trees, row["vector"]) for row in cal_clean]
+    cal_pos_probs = [eval_ensemble(base_score, trees, row["vector"]) for row in cal_pos]
+    train_clean_probs = [eval_ensemble(base_score, trees, row["vector"]) for row in train_clean]
+    clean_cal_max = max(cal_clean_probs)
+    pos_cal_min = min(cal_pos_probs)
 
-    clean_val_max = max(val_clean_probs) if val_clean_probs else 0.0
-    clean_all_max = max(all_clean_probs) if all_clean_probs else 0.0
-    pos_val_min = min(val_pos_probs) if val_pos_probs else 0.0
+    margin_mid = 0.5 * (clean_cal_max + pos_cal_min) if pos_cal_min > clean_cal_max else (clean_cal_max + 0.04)
+    high_thr = round(max(0.58, min(0.88, max(clean_cal_max + 0.04, margin_mid))), 4)
+    crit_thr = round(max(0.75, min(0.95, max(high_thr + 0.06, clean_cal_max + 0.10))), 4)
+    med_thr = round(max(0.38, min(high_thr - 0.05, clean_cal_max + 0.02)), 4)
 
-    # Calibrate thresholds strictly above held-out clean validation maximum so 0 Critical/High FPs occur
-    margin_mid = 0.5 * (clean_val_max + pos_val_min) if pos_val_min > clean_val_max else (clean_val_max + 0.04)
-    high_thr = round(max(0.58, min(0.88, max(clean_val_max + 0.04, margin_mid))), 4)
-    crit_thr = round(max(0.75, min(0.95, max(high_thr + 0.06, clean_val_max + 0.10))), 4)
-    med_thr = round(max(0.38, min(high_thr - 0.05, clean_val_max + 0.02)), 4)
-
-    val_clean_crit_fp = sum(1 for p in val_clean_probs if p >= crit_thr)
-    val_clean_high_fp = sum(1 for p in val_clean_probs if p >= high_thr)
-    val_pos_recalled = sum(1 for p in val_pos_probs if p >= high_thr)
-    val_recall = val_pos_recalled / max(1, len(val_pos_probs))
-
-    # Collect hard-negative clean hashes (p >= 0.15) for slim clean-ecosystem.dat inclusion
     hard_neg_hashes = sorted({
-        r["ch128"]
-        for r, p in zip(clean_rows, all_clean_probs)
-        if r["ch128"] and p >= 0.15
+        row["ch128"]
+        for row, probability in zip(train_clean, train_clean_probs)
+        if row["ch128"] and probability >= 0.15
     })
+
+    test_clean_probs = [eval_ensemble(base_score, trees, row["vector"]) for row in test_clean]
+    test_pos_probs = [eval_ensemble(base_score, trees, row["vector"]) for row in test_pos]
+    test_clean_crit_fp = sum(probability >= crit_thr for probability in test_clean_probs)
+    test_clean_high_fp = sum(probability >= high_thr for probability in test_clean_probs)
+    test_recall = sum(probability >= high_thr for probability in test_pos_probs) / len(test_pos_probs)
 
     model_payload = {
         "format": "wcp_gbdt_v1",
@@ -491,19 +485,28 @@ def main() -> int:
         "trees": trees,
         "metrics": {
             "train_clean": n_tc,
-            "val_clean": len(val_clean),
+            "calibration_clean": len(cal_clean),
+            "test_clean": len(test_clean),
             "train_pos": n_tp,
-            "val_pos": len(val_pos),
-            "val_clean_max_prob": round(clean_val_max, 6),
-            "all_clean_max_prob": round(clean_all_max, 6),
-            "val_pos_min_prob": round(pos_val_min, 6),
-            "val_clean_critical_fps": val_clean_crit_fp,
-            "val_clean_high_fps": val_clean_high_fp,
-            "val_positive_recall": round(val_recall, 6),
+            "calibration_pos": len(cal_pos),
+            "test_pos": len(test_pos),
+            "calibration_clean_max_prob": round(clean_cal_max, 6),
+            "development_clean_max_prob": round(max(train_clean_probs), 6),
+            "calibration_pos_min_prob": round(pos_cal_min, 6),
+            "test_clean_critical_fps": test_clean_crit_fp,
+            "test_clean_high_fps": test_clean_high_fp,
+            "test_positive_recall": round(test_recall, 6),
             "hard_negative_hashes": len(hard_neg_hashes),
         },
         "hard_negative_ch128": hard_neg_hashes,
     }
+
+    if test_clean_crit_fp > 0 or test_clean_high_fp > 0:
+        sys.stderr.write("GATE FAILED: Non-zero Critical/High false positives on held-out clean test set!\n")
+        return 2
+    if test_recall < 0.993:
+        sys.stderr.write(f"GATE FAILED: Test recall {test_recall:.4f} < 0.993!\n")
+        return 3
 
     os.makedirs(os.path.dirname(args.model_json_out), exist_ok=True)
     with open(args.model_json_out, "w", encoding="utf-8") as fh:
@@ -515,17 +518,11 @@ def main() -> int:
 
     print(
         f"[wcp-gbdt-trainer] DONE in {time.time() - t0:.2f}s | backend={backend} trees={len(trees)} "
-        f"| val_clean_crit_fp={val_clean_crit_fp} val_clean_high_fp={val_clean_high_fp} "
-        f"| val_recall={val_recall * 100:.2f}% | clean_max_p={clean_val_max:.4f} pos_min_p={pos_val_min:.4f} "
+        f"| test_clean_crit_fp={test_clean_crit_fp} test_clean_high_fp={test_clean_high_fp} "
+        f"| test_recall={test_recall * 100:.2f}% | clean_max_p={clean_cal_max:.4f} pos_min_p={pos_cal_min:.4f} "
         f"| thr=({med_thr}/{high_thr}/{crit_thr})"
     )
 
-    if val_clean_crit_fp > 0 or val_clean_high_fp > 0:
-        sys.stderr.write("GATE FAILED: Non-zero Critical/High false positives on held-out clean validation set!\n")
-        return 2
-    if val_recall < 0.993:
-        sys.stderr.write(f"GATE FAILED: Validation recall {val_recall:.4f} < 0.993!\n")
-        return 3
     return 0
 
 

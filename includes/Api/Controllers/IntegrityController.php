@@ -770,8 +770,7 @@ final class IntegrityController extends AbstractApiController {
             ], 500);
         }
 
-        $force  = (bool) $request->get_param('force');
-        $result = \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack(null, $force);
+        $result = \WebCareProScanner\Scanner\SelectiveIntelSync::syncInstalledStack();
         $status = \WebCareProScanner\Scanner\SelectiveIntelSync::getStatus();
 
         return rest_ensure_response([

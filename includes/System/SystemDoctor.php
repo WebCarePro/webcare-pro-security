@@ -1067,7 +1067,7 @@ final class SystemDoctor {
                 break;
 
             case 'trigger_cron_recovery':
-                if (function_exists('spawn_cron')) {
+                if (function_exists('spawn_cron') && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
                     @spawn_cron(time());
                 }
                 $msg = __('Triggered WP-Cron background scheduler recovery.', 'webcare-pro-security');

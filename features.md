@@ -237,6 +237,7 @@ Finding malware is only half the battle—fixing it without breaking your websit
 When dangerous hacker files or alien scripts are found, you shouldn't just leave them sitting there, but deleting them immediately might be risky if you aren't sure what they are. The Quarantine Vault works like a hospital isolation ward: it locks the infected file inside a secure, encrypted folder where it cannot run, spread, or execute. You can inspect it safely, and either restore it if it's harmless or permanently delete it forever.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
+- **Private scanner and evidence storage.** The scanner vault requires a writable path outside the document root. Installations that restrict access to the default sibling directory can set the path with `WEBCARE_WAF_STORAGE_DIR`.
 - **Private quarantine storage.** Quarantine requires a directory outside the document root or verified HTTP denial for the configured path. The vault records the original path, file hash, and restore metadata.
 - **Quarantine eligibility.** Review the finding before moving an eligible file. Critical WordPress configuration and bootstrap files are excluded from ordinary quarantine actions.
 - **Quarantine Vault Hub (`QuarantineTab`):** Responsive table with horizontal overflow support, displaying original path, quarantine filename, isolation date, file size, and SHA-256 hash, with 1-click instant file restoration and permanent vault deletion.

@@ -342,7 +342,14 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
     \WebCareProScanner\System\SystemReadinessChecker::run_activation_check();
 
     // 2. Initialize Zero-MySQL Private Vault & Compiled Stack Manifest
-    \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+    try {
+        \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+    } catch (\RuntimeException $error) {
+        wp_die(esc_html__(
+            'WebCare Pro Security & Firewall requires writable private storage. Set WEBCARE_WAF_STORAGE_DIR to a directory outside the web server document root.',
+            'webcare-pro-security'
+        ), '', ['back_link' => true]);
+    }
     \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
     \WebCareProScanner\Core\CompiledStackManifest::compile();
 

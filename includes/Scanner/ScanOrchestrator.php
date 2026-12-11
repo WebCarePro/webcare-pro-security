@@ -90,7 +90,7 @@ final class ScanOrchestrator {
         );
 
         $index       = ScanIndex::open($idxPath);
-        $engineEpoch = ScanIndex::computeEngineEpoch();
+        $engineEpoch = ScanIndex::computeEngineEpoch($customOptions);
         $nextScanSeq = $index->isValid() ? ($index->getScanSeq() + 1) : 1;
 
         $bodyPath = $sessDir . '/next-index.body';
@@ -128,14 +128,14 @@ final class ScanOrchestrator {
 
                     $eval = $index->evaluateCandidate($absPath, $relPath, $engineEpoch, true);
 
-                    if ($eval['action'] === 'fast_skip_lstat' && is_string($eval['record'])) {
+                    if (empty($customOptions['force_full_rescan']) && $eval['action'] === 'fast_skip_lstat' && is_string($eval['record'])) {
                         $fastLstat++;
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
                         @fwrite($bodyFp, $eval['record']);
                         continue;
                     }
 
-                    if ($eval['action'] === 'fast_skip_hash' && is_string($eval['record'])) {
+                    if (empty($customOptions['force_full_rescan']) && $eval['action'] === 'fast_skip_hash' && is_string($eval['record'])) {
                         $fastHash++;
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
                         @fwrite($bodyFp, $eval['record']);
@@ -180,7 +180,7 @@ final class ScanOrchestrator {
 
                     if ($hasNonInfo) {
                         $verdict = ScanIndex::VERDICT_FLAGGED;
-                    } elseif ($status === 'partial' || $status === 'engine_error' || $status === 'unreadable') {
+                    } elseif ($status !== 'complete' || $eval['action'] === 'unreadable') {
                         $verdict = ScanIndex::VERDICT_PARTIAL;
                     } else {
                         $verdict = ScanIndex::VERDICT_CLEAN_VERIFIED;
@@ -193,6 +193,9 @@ final class ScanOrchestrator {
                             : null;
                         $hex = is_array($h) ? (string) ($h['raw'] ?? '') : '';
                         $shaBin = (strlen($hex) === 64) ? (string) hex2bin($hex) : str_repeat("\0", 32);
+                        if (strlen($hex) !== 64) {
+                            $verdict = ScanIndex::VERDICT_PARTIAL;
+                        }
                     }
 
                     $st = $eval['stat'] ?? ['mtime' => 0, 'size' => 0, 'ino' => 0, 'mode' => 0];

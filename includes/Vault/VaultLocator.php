@@ -3,8 +3,6 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Vault;
 
-use WebCareProScanner\Kernel\PrivacyGateway;
-
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -18,16 +16,10 @@ if (!defined('ABSPATH')) {
  *   1. Explicit WEBCARE_WAF_STORAGE_DIR constant when defined.
  *   2. Outside-webroot sibling `.webcare-vault-<site-hash16>` when outside
  *      DOCUMENT_ROOT and permitted by open_basedir.
- *   3. Nginx-safe 128-bit CSPRNG webroot fallback `wp-content/webcare-vault-<32hex>`
- *      persisted in non-autoloaded option `webcareproscan_bootstrap`, guarded with
- *      0750 directory perms, Apache 2.4 .htaccess, 403 index.php, and __halt_compiler()
- *      file headers + loopback HTTP isolation probe.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class VaultLocator {
-
-    public const string BOOTSTRAP_OPTION = 'webcareproscan_bootstrap';
 
     private static ?string $testRootOverride  = null;
     private static bool    $bypassTestDefault = false;
@@ -86,7 +78,7 @@ final class VaultLocator {
         // 1. Explicit administrator-configured constant outside webroot
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && trim(WEBCARE_WAF_STORAGE_DIR) !== '') {
             $dir = rtrim(str_replace('\\', '/', trim(WEBCARE_WAF_STORAGE_DIR)), '/');
-            if (self::ensureDirSecured($dir)) {
+            if (self::isOutsideDocroot($dir) && self::ensureDirSecured($dir) && self::isOutsideDocroot($dir)) {
                 self::$cachedRoot = $dir;
                 return $dir;
             }
@@ -103,20 +95,13 @@ final class VaultLocator {
 
         if ($parent !== '' && $parent !== $absBase && $parent !== '/' && self::isAllowedByOpenBasedir($parent)) {
             $outsideCandidate = rtrim(str_replace('\\', '/', $parent), '/') . '/.webcare-vault-' . $siteTag;
-            if (self::isOutsideDocroot($outsideCandidate) && self::ensureDirSecured($outsideCandidate)) {
+            if (self::isOutsideDocroot($outsideCandidate) && self::ensureDirSecured($outsideCandidate) && self::isOutsideDocroot($outsideCandidate)) {
                 self::$cachedRoot = $outsideCandidate;
                 return $outsideCandidate;
             }
         }
 
-        // 3. Constrained open_basedir / shared-host fallback: 128-bit CSPRNG folder in wp-content
-        $token = self::getOrCreateFallbackToken();
-        $base  = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : ($absRaw . '/wp-content');
-        $dir   = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-' . $token;
-        self::ensureDirSecured($dir);
-        self::$cachedRoot = $dir;
-
-        return $dir;
+        throw new \RuntimeException('Writable private storage outside the document root is required.');
     }
 
     /**
@@ -189,103 +174,18 @@ final class VaultLocator {
         return true;
     }
 
-    /**
-     * Verify HTTP isolation of the vault directory.
-     * Returns protected=true if outside webroot or if a live same-origin loopback
-     * HTTP probe receives 401/403/404. Fails closed if HTTP 200 is returned.
-     *
-     * @return array{protected: bool, outside_docroot: bool, http_status: ?int, reason: string}
-     */
+    /** @return array{protected: bool, outside_docroot: bool, http_status: null, reason: string} */
     public static function verifyWebIsolation(?string $dir = null): array {
-        $target = $dir !== null && $dir !== '' ? $dir : self::resolveRoot();
-
-        if (self::isOutsideDocroot($target)) {
-            return [
-                'protected'       => true,
-                'outside_docroot' => true,
-                'http_status'     => null,
-                'reason'          => 'outside_docroot',
-            ];
+        try {
+            $outside = self::isOutsideDocroot($dir);
+        } catch (\RuntimeException $error) {
+            $outside = false;
         }
-
-        $realDir = rtrim(str_replace('\\', '/', @realpath($target) ?: $target), '/');
-        $relPath = self::extractRelativeWebPath($realDir);
-
-        $canHttpProbe = $relPath !== ''
-            && function_exists('home_url')
-            && function_exists('wp_safe_remote_get')
-            && (PHP_SAPI !== 'cli' || (function_exists('has_filter') && has_filter('pre_http_request')) || !empty($GLOBALS['wp_mock_http_callback']));
-
-        if ($canHttpProbe) {
-            $probeName = 'wcp-vault-probe-' . bin2hex(random_bytes(6)) . '.php';
-            $probeFile = $realDir . '/' . $probeName;
-            @file_put_contents($probeFile, GuardedRingBuffer::PHP_GUARD_HEADER . "{\"probe\":1}\n");
-            @chmod($probeFile, 0600);
-
-            try {
-                $probeUrl = rtrim((string) home_url('/'), '/') . '/' . $relPath . '/' . $probeName;
-                $response = PrivacyGateway::httpRequest(
-                    '',
-                    $probeUrl,
-                    [
-                        'method'      => 'GET',
-                        'timeout'     => 3,
-                        'redirection' => 0,
-                        // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- Core loopback SSL filter.
-                        'sslverify'   => function_exists('apply_filters') ? apply_filters('https_local_ssl_verify', false) : false,
-                        'user-agent'  => 'WEBCARE-Vault-Isolation-Probe/0.0.1',
-                    ],
-                    true
-                );
-
-                if ($response && !is_wp_error($response)) {
-                    $code = (int) wp_remote_retrieve_response_code($response);
-                    if (in_array($code, [401, 403, 404], true)) {
-                        return [
-                            'protected'       => true,
-                            'outside_docroot' => false,
-                            'http_status'     => $code,
-                            'reason'          => 'http_denied_verified',
-                        ];
-                    }
-                    if ($code === 200) {
-                        return [
-                            'protected'       => false,
-                            'outside_docroot' => false,
-                            'http_status'     => 200,
-                            'reason'          => 'http_200_exposed',
-                        ];
-                    }
-                }
-            } finally {
-                if (is_file($probeFile)) {
-                    @unlink($probeFile);
-                }
-            }
-        }
-
-        // Static guard verification fallback when live HTTP loopback is unavailable
-        $software = isset($_SERVER['SERVER_SOFTWARE'])
-            ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE'])))
-            : '';
-        $hasGuardedPhpLayout = is_file($realDir . '/index.php');
-        if (str_contains($software, 'nginx') || str_contains($software, 'caddy')) {
-            return [
-                'protected'       => $hasGuardedPhpLayout && str_contains(basename($realDir), 'webcare-vault-'),
-                'outside_docroot' => false,
-                'http_status'     => null,
-                'reason'          => $hasGuardedPhpLayout ? 'php_guard_csprng_fallback' : 'nginx_unverified_webroot',
-            ];
-        }
-
-        $htaccess = $realDir . '/.htaccess';
-        $hasDeny  = is_file($htaccess) && str_contains((string) @file_get_contents($htaccess), 'Require all denied');
-
         return [
-            'protected'       => $hasDeny,
-            'outside_docroot' => false,
+            'protected'       => $outside,
+            'outside_docroot' => $outside,
             'http_status'     => null,
-            'reason'          => $hasDeny ? 'htaccess_guarded' : 'missing_directory_guard',
+            'reason'          => $outside ? 'outside_docroot' : 'private_storage_unavailable',
         ];
     }
 
@@ -309,13 +209,6 @@ final class VaultLocator {
             $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
             $candidates[] = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-test';
         } else {
-            if (function_exists('get_option')) {
-                $boot = get_option(self::BOOTSTRAP_OPTION, []);
-                if (is_array($boot) && !empty($boot['vault_token']) && is_string($boot['vault_token']) && preg_match('/^[a-f0-9]{32}$/', $boot['vault_token'])) {
-                    $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
-                    $candidates[] = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-' . $boot['vault_token'];
-                }
-            }
             $absReal = @realpath((string) ABSPATH);
             $absBase = is_string($absReal) && $absReal !== ''
                 ? rtrim(str_replace('\\', '/', $absReal), '/')
@@ -383,27 +276,6 @@ final class VaultLocator {
         return @is_writable($dir);
     }
 
-    private static function getOrCreateFallbackToken(): string {
-        $boot = function_exists('get_option') ? get_option(self::BOOTSTRAP_OPTION, []) : [];
-        if (
-            is_array($boot)
-            && !empty($boot['vault_token'])
-            && is_string($boot['vault_token'])
-            && preg_match('/^[a-f0-9]{32}$/', $boot['vault_token']) === 1
-        ) {
-            return $boot['vault_token'];
-        }
-
-        $token = bin2hex(random_bytes(16));
-        if (function_exists('update_option')) {
-            $next = is_array($boot) ? $boot : [];
-            $next['vault_token'] = $token;
-            update_option(self::BOOTSTRAP_OPTION, $next, false);
-        }
-
-        return $token;
-    }
-
     private static function isAllowedByOpenBasedir(string $path): bool {
         $restriction = (string) ini_get('open_basedir');
         if (trim($restriction) === '') {
@@ -431,8 +303,10 @@ final class VaultLocator {
      */
     private static function getWebRoots(): array {
         $roots = [];
-        if (defined('ABSPATH')) {
-            $roots[] = self::normalizeForCompare((string) ABSPATH);
+        foreach (['ABSPATH', 'WP_CONTENT_DIR', 'WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR'] as $rootConstant) {
+            if (defined($rootConstant)) {
+                $roots[] = self::normalizeForCompare((string) constant($rootConstant));
+            }
         }
         if (!empty($_SERVER['DOCUMENT_ROOT']) && is_string($_SERVER['DOCUMENT_ROOT'])) {
             // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Preserves path separators before normalization.
@@ -441,18 +315,14 @@ final class VaultLocator {
         return array_values(array_unique(array_filter($roots)));
     }
 
-    private static function extractRelativeWebPath(string $realDir): string {
-        $cmpDir = self::normalizeForCompare($realDir);
-        foreach (self::getWebRoots() as $root) {
-            if (str_starts_with($cmpDir . '/', $root . '/')) {
-                return ltrim(substr($cmpDir, strlen($root)), '/');
-            }
-        }
-        return '';
-    }
-
     private static function normalizeForCompare(string $path): string {
         $resolved = @realpath($path);
+        if ($resolved === false) {
+            $parent = @realpath(dirname($path));
+            if (is_string($parent)) {
+                $resolved = $parent . DIRECTORY_SEPARATOR . basename($path);
+            }
+        }
         $norm     = rtrim(str_replace('\\', '/', is_string($resolved) && $resolved !== '' ? $resolved : $path), '/');
         return DIRECTORY_SEPARATOR === '\\' ? strtolower($norm) : $norm;
     }

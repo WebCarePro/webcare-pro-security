@@ -940,8 +940,11 @@ final class CloudflareController extends AbstractApiController {
      * Flush queued async IP bans to Cloudflare Free Account Custom IP List.
      */
     public static function flush_edge_ban_batch(\WP_REST_Request $request): \WP_REST_Response {
-        $res = \WebCareProScanner\Edge\EdgeBanBatcher::flushBatch(true);
-        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
+        if (!\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE)) {
+            return new \WP_REST_Response(['success' => false, 'privacy_blocked' => true], 403);
+        }
+        $synchronizer = new \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer();
+        return new \WP_REST_Response(['success' => true, 'synced_ips' => $synchronizer->process_sync_queue()]);
     }
 
     /**

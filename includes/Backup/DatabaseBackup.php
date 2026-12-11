@@ -1155,7 +1155,7 @@ class DatabaseBackup {
         // 2. Defer spawn_cron() until shutdown so active CronControlCenter transient mutex never skips the next chunk
         if (function_exists('spawn_cron') && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
             register_shutdown_function(static function (): void {
-                if (function_exists('spawn_cron')) {
+                if (function_exists('spawn_cron') && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
                     @spawn_cron();
                 }
             });

@@ -372,7 +372,7 @@ class CloudflareIpListSynchronizer {
         }
         if (function_exists('add_action') && php_sapi_name() !== 'cli') {
             add_action('shutdown', static function (): void {
-                if (function_exists('spawn_cron')) {
+                if (function_exists('spawn_cron') && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
                     spawn_cron();
                 }
             });

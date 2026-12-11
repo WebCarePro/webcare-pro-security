@@ -6,7 +6,6 @@ namespace WebCareProScanner\Integrity;
 use WebCareProScanner\Scanner\Blake2bHasher;
 use WebCareProScanner\Scanner\CleanHashFilter;
 use WebCareProScanner\Vault\SecretVault;
-use WebCareProScanner\Vault\VaultLocator;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -100,7 +99,7 @@ final class StackManifestVerifier {
         if (self::$customManifestPath !== null && self::$customManifestPath !== '') {
             return str_replace('\\', '/', self::$customManifestPath);
         }
-        return rtrim(str_replace('\\', '/', VaultLocator::getIntelligenceDir()), '/') . '/' . self::MANIFEST_FILENAME;
+        return \WebCareProScanner\Scanner\SelectiveIntelSync::getGenerationDir() . '/' . self::MANIFEST_FILENAME;
     }
 
     /**

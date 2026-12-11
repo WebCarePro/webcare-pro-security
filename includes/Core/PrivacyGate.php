@@ -100,18 +100,18 @@ final readonly class PrivacyGate {
             ],
             self::CHANNEL_SELECTIVE_INTEL => [
                 'id'                      => self::CHANNEL_SELECTIVE_INTEL,
-                'label'                   => __('Anonymous Stack Hash Sync (GitHub Pages)', 'webcare-pro-security'),
+                'label'                   => __('Selective Intelligence Sync (GitHub Pages)', 'webcare-pro-security'),
                 'setting_key'             => 'privacy_allow_selective_intel',
                 'fallback_setting_keys'   => [],
                 'hosts'                   => [
-                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed k-anonymous hash shards, not an offloaded asset.
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed inventory-selected hash shards, not an offloaded asset.
                     'webcarepro.github.io',
-                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed k-anonymous hash shards, not an offloaded asset.
+                    // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed inventory-selected hash shards, not an offloaded asset.
                     'intel.webcarepro.dev',
                 ],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Fetches Ed25519-signed k-anonymous 3-hex prefix hash shards from GitHub Pages for your installed plugins and themes. Exact plugin/theme slugs, versions, and site URLs are never sent.', 'webcare-pro-security'),
-                'risk_level'              => 'low',
+                'disclosure'              => __('Downloads signed feed buckets based on the installed plugins and themes. The feed host can correlate the bucket pattern with site inventory. Strict Local Mode uses bundled data and signed local imports.', 'webcare-pro-security'),
+                'risk_level'              => 'medium',
             ],
             self::CHANNEL_CVE_BULK_FEED => [
                 'id'                      => self::CHANNEL_CVE_BULK_FEED,

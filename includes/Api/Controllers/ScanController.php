@@ -509,7 +509,7 @@ final class ScanController extends AbstractApiController {
         if (!empty($findings)) {
             return 'threat';
         }
-        if (in_array($coverage_status, ['engine_error', 'unreadable', 'partial', 'skipped_by_policy'], true)) {
+        if (in_array($coverage_status, ['engine_error', 'unreadable', 'partial', 'skipped_by_policy', 'reused_metadata', 'reused_verified_bytes'], true)) {
             return $coverage_status;
         }
         return 'clean';
@@ -749,10 +749,13 @@ final class ScanController extends AbstractApiController {
 
             // Wire WCPSCAN3 incremental lstat()/hash fast-skip index & bounded binary delta journal
             $scan_index            = class_exists(\WebCareProScanner\Scanner\ScanIndex::class) ? \WebCareProScanner\Scanner\ScanIndex::open() : null;
-            $engine_epoch          = class_exists(\WebCareProScanner\Scanner\ScanIndex::class) ? \WebCareProScanner\Scanner\ScanIndex::computeEngineEpoch() : 0;
+            $engine_epoch          = class_exists(\WebCareProScanner\Scanner\ScanIndex::class) ? \WebCareProScanner\Scanner\ScanIndex::computeEngineEpoch(
+                $batch_custom_options,
+                'batch'
+            ) : 0;
             $use_incremental_index = ($scan_index !== null) && empty($batch_custom_options['force_full_rescan']);
             $session_dir           = \WebCareProScanner\Scan\ScanQueueManager::get_session_dir($scan_id, true);
-            $delta_journal_path    = (is_string($session_dir) && $session_dir !== '') ? ($session_dir . '/wcpscan3-delta.bin') : '';
+            $delta_journal_path    = (is_string($session_dir) && $session_dir !== '') ? ($session_dir . '/wcpscan3-delta-' . $engine_epoch . '.bin') : '';
             $delta_fp              = null;
             $append_delta_record   = static function (string $rec64) use (&$delta_fp, $delta_journal_path): void {
                 if ($delta_journal_path === '' || strlen($rec64) !== \WebCareProScanner\Scanner\ScanIndex::RECORD_BYTES) {
@@ -797,25 +800,28 @@ final class ScanController extends AbstractApiController {
                     $batch_finished_cleanly = true;
                     return new \WP_Error('scan_aborted', __('Scan was aborted. Halting file inspection.', 'webcare-pro-security'), ['status' => 409]);
                 }
-                if (!\WebCareProScanner\Scan\ScanQueueManager::record_active_file($scan_id, $filepath)) {
+                $rel_for_index = \WebCareProScanner\Scanner\ScanIndex::toRelativePath($filepath, ABSPATH);
+                $cand = $use_incremental_index
+                    ? $scan_index->evaluateCandidate($filepath, $rel_for_index, $engine_epoch, false)
+                    : null;
+                $needsInspection = !in_array($cand['action'] ?? null, ['fast_skip_lstat', 'fast_skip_hash', 'unreadable'], true);
+                if ($needsInspection && !\WebCareProScanner\Scan\ScanQueueManager::record_active_file($scan_id, $filepath)) {
                     $batch_finished_cleanly = true;
                     return new \WP_Error('scan_journal_write_failed', __('Could not record scan progress in private storage.', 'webcare-pro-security'), ['status' => 500]);
                 }
 
-                $rel_for_index = class_exists(\WebCareProScanner\Scanner\ScanIndex::class)
-                    ? \WebCareProScanner\Scanner\ScanIndex::toRelativePath($filepath, ABSPATH)
-                    : ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
                 $findings        = [];
                 $coverage_status = 'complete';
 
-                if ($use_incremental_index) {
-                    $cand = $scan_index->evaluateCandidate($filepath, $rel_for_index, $engine_epoch, false);
+                if ($cand !== null) {
                     if ($cand['action'] === 'fast_skip_lstat' || $cand['action'] === 'fast_skip_hash') {
                         $findings        = [];
-                        $coverage_status = 'complete';
+                        $coverage_status = $cand['action'] === 'fast_skip_hash' ? 'reused_verified_bytes' : 'reused_metadata';
                         if (is_string($cand['record'])) {
                             $append_delta_record($cand['record']);
                         }
+                    } elseif ($cand['action'] === 'unreadable') {
+                        $coverage_status = 'unreadable';
                     } elseif ($cand['action'] === 'timestomp_tamper') {
                         $deep_findings   = $file_scanner->scan_file($filepath, (string) $scan_id, $batch_custom_options);
                         $scan_coverage   = $file_scanner->get_last_scan_coverage();
@@ -2284,6 +2290,16 @@ final class ScanController extends AbstractApiController {
                 } else {
                     // Strip internal _{24-char-hmac} suffix from user-facing download filename
                     $filename = (string) preg_replace('/_[a-f0-9]{24}\.json$/i', '.json', $raw_base);
+                    if ($request->get_param('format') === 'raw' && is_readable($manifest_file) && !headers_sent()) {
+                        nocache_headers();
+                        header('Content-Type: application/json; charset=utf-8');
+                        header('Content-Disposition: attachment; filename="' . sanitize_file_name($filename) . '"');
+                        header('X-Content-Type-Options: nosniff');
+                        if (\WebCareProScanner\Core\StreamIoHelper::stream_raw_download($manifest_file)) {
+                            exit;
+                        }
+                        header_remove('Content-Disposition');
+                    }
                 }
                 $manifest_json = \WebCareProScanner\Scan\ScanVaultManager::get_full_manifest_content($scan_id);
             }

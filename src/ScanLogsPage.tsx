@@ -931,21 +931,33 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                 title="Download raw forensic scan manifest JSON (includes all audited file paths, symlinks, hashes & permissions)"
                 onClick={async () => {
                   try {
-                    const res = await apiRequest({
-                      path: `/scan/manifest/download?scan_id=${selectedScanDetail.scan.id}`,
+                    const response: Response = await apiRequest({
+                      path: `/scan/manifest/download?scan_id=${selectedScanDetail.scan.id}&format=raw`,
                       method: 'GET',
+                      parse: false,
                     });
-                    if (res && res.manifest_json) {
-                      const blob = new Blob([res.manifest_json], { type: 'application/json' });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = res.filename || `scan_${selectedScanDetail.scan.id}_manifest.json`;
-                      document.body.appendChild(a);
-                      a.click();
-                      document.body.removeChild(a);
-                      URL.revokeObjectURL(url);
+                    const disposition = response.headers.get('Content-Disposition');
+                    let filename = `scan_${selectedScanDetail.scan.id}_manifest.json`;
+                    let blob: Blob;
+                    if (disposition) {
+                      filename = disposition.match(/filename="([^"]+)"/)?.[1] || filename;
+                      blob = await response.blob();
+                    } else {
+                      const preview = await response.json();
+                      if (typeof preview.manifest_json !== 'string') {
+                        return;
+                      }
+                      filename = preview.filename || filename;
+                      blob = new Blob([preview.manifest_json], { type: 'application/json' });
                     }
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = filename;
+                    document.body.appendChild(a);
+                    a.click();
+                    document.body.removeChild(a);
+                    URL.revokeObjectURL(url);
                   } catch (err) {
                     console.error('Failed to download scan manifest', err);
                   }

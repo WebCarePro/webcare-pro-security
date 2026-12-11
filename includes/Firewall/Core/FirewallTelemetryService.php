@@ -58,7 +58,6 @@ final class FirewallTelemetryService {
 
         // 2. Fallback to Zero-MySQL SqliteVault ring metrics if today's daily file is absent
         if (!$today_exists) {
-            \WebCareProScanner\Vault\SqliteVault::maybeCompactRings(true);
             $vault_total = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked');
             $vault_24h   = \WebCareProScanner\Vault\SqliteVault::countWafEvents('blocked', gmdate('Y-m-d H:i:s', time() - 86400));
             if ($vault_total > $total_blocks) {

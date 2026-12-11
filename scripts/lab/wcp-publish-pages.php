@@ -17,6 +17,9 @@ declare(strict_types=1);
  */
 
 require_once __DIR__ . '/WcpLabCommon.php';
+require_once dirname(__DIR__, 2) . '/includes/Scanner/SelectiveIntelSync.php';
+
+use WebCareProScanner\Scanner\SelectiveIntelSync;
 
 $opts       = WcpLabCommon::parseArgs($argv);
 $stagingDir = rtrim((string) ($opts['staging-dir'] ?? '/opt/wcp-lab/staging-pages'), '/');
@@ -89,8 +92,17 @@ if (!is_array($meta) || empty($meta['epoch'])) {
     fwrite(STDERR, "FATAL: Invalid v1/meta.json structure.\n");
     exit(15);
 }
+if (hash_file('sha256', $stagingDir . '/v1/advisories/advisories-live.json') !== ($meta['advisories_sha256'] ?? null)) {
+    throw new RuntimeException('The advisory snapshot does not match signed generation metadata.');
+}
 
 // 3. Verify all 4,096 outer WCPSHRD1 signatures AND every inner WCPPKG1\0 signature
+$digestIndex = file_get_contents($stagingDir . '/v1/shard-digests.dat', false, null, 0, SelectiveIntelSync::SHARD_DIGEST_INDEX_BYTES + 1);
+if (!is_string($digestIndex) || strlen($digestIndex) !== SelectiveIntelSync::SHARD_DIGEST_INDEX_BYTES
+    || !hash_equals((string) ($meta['shard_index_sha256'] ?? ''), hash('sha256', $digestIndex))) {
+    throw new RuntimeException('The staging digest index does not match signed metadata.');
+}
+$verifiedVersions = 0;
 $verifiedShards   = 0;
 $verifiedPackages = 0;
 
@@ -101,41 +113,32 @@ for ($b = 0; $b < 4096; $b++) {
         fwrite(STDERR, "FATAL: Missing shard {$shHex}.dat\n");
         exit(16);
     }
-    $bytes = (string) file_get_contents($shPath);
-    if (strlen($bytes) < 96 || substr($bytes, 0, 8) !== 'WCPSHRD1') {
-        fwrite(STDERR, "FATAL: Corrupted shard header {$shHex}.dat\n");
-        exit(17);
-    }
-    $hdr = unpack('nver/nbucket/Nepoch/Jgen_at/Npkg_count/Nres', substr($bytes, 8, 24));
-    if ((int) $hdr['bucket'] !== $b) {
-        fwrite(STDERR, "FATAL: Bucket ID mismatch in {$shHex}.dat\n");
-        exit(18);
-    }
-    $outerSig = substr($bytes, 32, 64);
-    $outerMsg = substr($bytes, 0, 32) . substr($bytes, 96);
-    if (!sodium_crypto_sign_verify_detached($outerSig, $outerMsg, $pubBin)) {
-        fwrite(STDERR, "FATAL: Outer WCPSHRD1 Ed25519 verification FAILED for {$shHex}.dat\n");
-        exit(19);
+    $bytes = (string) file_get_contents($shPath, false, null, 0, SelectiveIntelSync::MAX_SHARD_BYTES + 1);
+    $shard = SelectiveIntelSync::verifyAndParseShard($bytes, $b, $pubKey['hex']);
+    if ($shard === null || $shard['epoch'] !== (int) $meta['epoch']
+        || !hash_equals(substr($digestIndex, $b * 32, 32), hash('sha256', $bytes, true))) {
+        throw new RuntimeException("Shard {$shHex} failed released-client validation.");
     }
 
-    $pCount = (int) $hdr['pkg_count'];
-    for ($i = 0; $i < $pCount; $i++) {
-        $dirOff = 96 + ($i * 24);
-        $dMeta  = unpack('Npkg_off/Npkg_len', substr($bytes, $dirOff + 16, 8));
-        $slice  = substr($bytes, (int) $dMeta['pkg_off'], (int) $dMeta['pkg_len']);
-        if (strlen($slice) < 88 || substr($slice, 0, 8) !== "WCPPKG1\0") {
-            fwrite(STDERR, "FATAL: Invalid inner WCPPKG1 header in {$shHex}.dat\n");
-            exit(20);
+    foreach ($shard['directory'] as $entry) {
+        $package = SelectiveIntelSync::verifyAndParsePackage(substr($bytes, $entry['offset'], $entry['length']), $pubKey['hex']);
+        if ($package === null || $package['epoch'] !== $shard['epoch']) {
+            throw new RuntimeException("Package in shard {$shHex} failed released-client validation.");
         }
-        $innerSig = substr($slice, 24, 64);
-        $innerMsg = substr($slice, 0, 24) . substr($slice, 88);
-        if (!sodium_crypto_sign_verify_detached($innerSig, $innerMsg, $pubBin)) {
-            fwrite(STDERR, "FATAL: Inner WCPPKG1 Ed25519 verification FAILED in {$shHex}.dat\n");
-            exit(21);
+        $address = SelectiveIntelSync::computeShardAddress($package['type_str'], $package['slug']);
+        if ($address['bucket_id'] !== $b || !hash_equals($entry['id_key128'], $address['id_key128'])) {
+            throw new RuntimeException("Package identity in shard {$shHex} does not match its index.");
         }
         $verifiedPackages++;
+        $verifiedVersions += count($package['versions']);
     }
     $verifiedShards++;
+}
+
+if ($verifiedShards !== (int) ($meta['shard_count'] ?? 0)
+    || $verifiedPackages !== (int) ($meta['indexed_packages'] ?? 0)
+    || $verifiedVersions !== (int) ($meta['indexed_versions'] ?? 0)) {
+    throw new RuntimeException('Verified feed totals do not match signed metadata.');
 }
 
 fwrite(STDOUT, sprintf(

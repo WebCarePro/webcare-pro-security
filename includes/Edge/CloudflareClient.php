@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Edge;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
+use WebCareProScanner\Cloudflare\OwnedRulesetWriter;
 use WebCareProScanner\Kernel\PrivacyGateway;
 use WebCareProScanner\System\SettingsManager;
 
@@ -303,8 +304,12 @@ final class CloudflareClient {
 
         $base       = 'zones/' . rawurlencode($zoneId) . '/rulesets';
         $entrypoint = $base . '/phases/' . self::TRANSFORM_PHASE . '/entrypoint';
+        $prefix = OwnedRulesetWriter::reference_prefix($zoneId, true);
+        if ($prefix === null) {
+            return ['success' => false, 'phase' => self::TRANSFORM_PHASE];
+        }
         $desired    = [
-            'ref'               => 'webcareproscan_origin_secret_header',
+            'ref'               => $prefix . 'origin_secret_header',
             'action'            => 'rewrite',
             'description'       => self::WEBCARE_TRANSFORM_PREFIX . ' Header Lock',
             'enabled'           => true,
@@ -331,7 +336,7 @@ final class CloudflareClient {
         if (empty($initial['success'])) {
             $httpCode = (int) ($initial['http_code'] ?? 0);
             $errCode  = (int) ($initial['errors'][0]['code'] ?? 0);
-            if ($httpCode === 404 || $errCode === 10003) {
+            if ($httpCode === 404 && $errCode === 10003) {
                 $created = self::request(
                     $base,
                     'POST',
@@ -344,7 +349,7 @@ final class CloudflareClient {
                     $token
                 );
                 return [
-                    'success' => !empty($created['success']),
+                    'success' => !empty($created['success']) && self::verifyTransformRule($entrypoint, $desired, $token),
                     'phase'   => self::TRANSFORM_PHASE,
                     'action'  => 'created',
                     'errors'  => $created['errors'] ?? [],
@@ -371,8 +376,7 @@ final class CloudflareClient {
                 continue;
             }
             $ref  = (string) ($rule['ref'] ?? '');
-            $desc = (string) ($rule['description'] ?? '');
-            if ($ref === 'webcareproscan_origin_secret_header' || str_starts_with($desc, self::WEBCARE_TRANSFORM_PREFIX)) {
+            if ($ref === $desired['ref']) {
                 $existingId = (string) ($rule['id'] ?? '');
                 break;
             }
@@ -388,10 +392,20 @@ final class CloudflareClient {
         }
 
         return [
-            'success' => !empty($res['success']),
+            'success' => !empty($res['success']) && self::verifyTransformRule($entrypoint, $desired, $token),
             'phase'   => self::TRANSFORM_PHASE,
             'action'  => $op,
             'errors'  => $res['errors'] ?? [],
         ];
+    }
+
+    private static function verifyTransformRule(string $entrypoint, array $expected, ?string $token): bool {
+        $response = self::request($entrypoint, 'GET', null, $token);
+        $rules = $response['result']['rules'] ?? null;
+        if (empty($response['success']) || !is_array($rules)) {
+            return false;
+        }
+        $matching = array_values(array_filter($rules, static fn(mixed $rule): bool => is_array($rule) && ($rule['ref'] ?? null) === $expected['ref']));
+        return count($matching) === 1 && array_intersect_key($matching[0], $expected) == $expected;
     }
 }
