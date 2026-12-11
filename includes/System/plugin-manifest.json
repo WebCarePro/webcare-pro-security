@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T05:31:32.345Z",
+  "generated_at": "2026-12-11T05:56:41.801Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -173,7 +173,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "072291e67cec9a788e0de6cdadb00aeb729e718371a86e12c1edcd9a3442e62a",
+      "sha256": "8e2fef9430d3939932fb758205df9209b7a36b54e5e3b43b1155dbae22b3ab15",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -181,8 +181,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "76bb648469107b541c9798828bf7149278c42253f994fd934f46a0b2bf644888",
-      "size": 3230024
+      "sha256": "f9bc4d0963e9905f78555ecde06409700f069c8574ea12f39da1b8ceb50b6658",
+      "size": 3230114
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -277,8 +277,8 @@
       "size": 45339
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "3b303e155796f1255b746b33d75212f96158692270d1edcdc3777af24889f404",
-      "size": 369636
+      "sha256": "e6bb2ab34fef34e1ef8a42d7e745341cf2e0664ebb1935126b71e84734a49f4c",
+      "size": 371671
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "1d06aba515cf717b57b7445cf834a66b7786ef6165cbd45652d7b191afbddc0c",
@@ -1145,8 +1145,8 @@
       "size": 2607
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "5a1f6cc8d07322c3ae4b48c6d492b53711486e470356a4fa6299068ec75623d5",
-      "size": 52057
+      "sha256": "7de35b272f826ef1f0bfce98399e2eb386f89da7fdd63465baeaf347aa4277b6",
+      "size": 58796
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "ff275867106bd55d8f6ca5873de18be51e4567434256e1d964ab3d4b1ccf1cb8",
@@ -1161,8 +1161,8 @@
       "size": 245
     },
     "includes/Scan/ScanLock.php": {
-      "sha256": "4085047a1e04203a94a3e98bb9b07eed88aaed411bac56e738f23570c79f14e2",
-      "size": 22393
+      "sha256": "fbf67d1f01e4447425a561b8325b4f670c1c818389b0762ade460d0bead18b3b",
+      "size": 23875
     },
     "includes/Scan/ScanQueueManager.php": {
       "sha256": "9e8a64f83d1d2fe48233a253808a4fb5053dd5a84addd2a25f14feea2f1f7e15",

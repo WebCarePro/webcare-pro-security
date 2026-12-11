@@ -616,7 +616,10 @@ final class ScanController extends AbstractApiController {
                 if ($owned && !get_transient("webcareproscan_scan_cancelled_{$scan_id}") && $uncommitted_files > 0
                     && count($batch_files_records) === $uncommitted_files
                     && \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
-                    $rem         = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes);
+                    $rem = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes, false);
+                    if ($rem === 0 && \WebCareProScanner\Scan\ScanQueueManager::is_exhausted_with_eof($scan_id)) {
+                        set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
+                    }
                     $scan_rec    = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                     $tot_val     = is_array($scan_rec) ? (int) ($scan_rec['total_files'] ?? 0) : 0;
                     $iss_val     = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
@@ -696,7 +699,10 @@ final class ScanController extends AbstractApiController {
             if (empty($files_to_process)) {
                 // Only genuinely exhausted queues (or idempotent retries after verified EOF cleanup) may finish cleanly (S1)
                 if ($queue_state !== 'exhausted') {
-                    if (in_array($queue_state, ['missing', 'unreadable'], true) && (bool) get_transient("webcareproscan_file_phase_done_{$scan_id}")) {
+                    $phase_done = class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')
+                        ? (bool) \WebCareProScanner\Scan\ScanBackgroundWorker::get_fresh_transient("webcareproscan_file_phase_done_{$scan_id}")
+                        : (bool) get_transient("webcareproscan_file_phase_done_{$scan_id}");
+                    if (in_array($queue_state, ['missing', 'unreadable'], true) && $phase_done) {
                         $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                         if (is_array($cur_scan) && in_array((string) ($cur_scan['status'] ?? ''), ['running', 'completed'], true)) {
                             $batch_finished_cleanly = true;
@@ -716,6 +722,16 @@ final class ScanController extends AbstractApiController {
                     $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                     if (is_array($cur_scan) && ($cur_scan['status'] ?? '') === 'running') {
                         \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
+                    }
+                    if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                        \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'queue_corrupted', "Scan queue state '{$queue_state}' with empty batch (remaining={$remaining}).", [
+                            'queue_state' => $queue_state,
+                            'remaining'   => (int) $remaining,
+                        ]);
+                    }
+                    ScanLock::release($scan_id, $lease_token);
+                    if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                        \WebCareProScanner\Scan\ScanBackgroundWorker::unschedule_continuation();
                     }
                     $batch_finished_cleanly = true;
                     return new \WP_Error(
@@ -1057,6 +1073,17 @@ final class ScanController extends AbstractApiController {
                     $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                     if (is_array($cur_scan) && ($cur_scan['status'] ?? '') === 'running') {
                         \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
+                    }
+                    if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                        \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'queue_corrupted', "Scan queue reached remaining=0 without durable EOF marker (processed_in_batch={$processed_count}).", [
+                            'queue_state' => 'corrupted',
+                            'remaining'   => 0,
+                            'processed'   => (int) $processed_count,
+                        ]);
+                    }
+                    ScanLock::release($scan_id, $lease_token);
+                    if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                        \WebCareProScanner\Scan\ScanBackgroundWorker::unschedule_continuation();
                     }
                     $batch_finished_cleanly = true;
                     return new \WP_Error(

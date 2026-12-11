@@ -25,6 +25,23 @@ class ScanLock {
     }
 
     /**
+     * Read an option directly after clearing any stale in-process WP object-cache / notoptions entries.
+     */
+    private static function get_fresh_option(string $option): mixed {
+        if (function_exists('wp_cache_delete')) {
+            wp_cache_delete($option, 'options');
+            if (function_exists('wp_cache_get') && function_exists('wp_cache_set')) {
+                $notoptions = wp_cache_get('notoptions', 'options');
+                if (is_array($notoptions) && isset($notoptions[$option])) {
+                    unset($notoptions[$option]);
+                    wp_cache_set('notoptions', $notoptions, 'options');
+                }
+            }
+        }
+        return get_option($option);
+    }
+
+    /**
      * Execute a critical lease-mutation callback while holding the MySQL advisory mutex.
      * Guarantees that read-validate-write and read-validate-delete sequences against
      * the shared lease option are strictly serialized across concurrent PHP/HTTP requests.
@@ -72,7 +89,7 @@ class ScanLock {
 
         return (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $generation_token) {
             // Check option-based tracking for active scan timeout and scan ID match
-            $existing = get_option(self::LOCK_OPTION);
+            $existing = self::get_fresh_option(self::LOCK_OPTION);
             if ($existing && is_array($existing)) {
                 $locked_time = (int) ($existing['time'] ?? 0);
                 $locked_scan = (int) ($existing['scan_id'] ?? 0);
@@ -103,7 +120,7 @@ class ScanLock {
             }
 
             // Verify that the persisted lease was written and matches scan_id and lease_token
-            $persisted = get_option(self::LOCK_OPTION);
+            $persisted = self::get_fresh_option(self::LOCK_OPTION);
             if (
                 !is_array($persisted)
                 || (int) ($persisted['scan_id'] ?? 0) !== $scan_id
@@ -147,8 +164,8 @@ class ScanLock {
         // 2. Atomically claim short-TTL per-batch lease under the short mutation mutex
         $now = time();
         $claimed = (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $claimed_token, $now): bool {
-            $existing_batch = get_option(self::BATCH_LOCK_OPTION);
-            if ($existing_batch && is_array($existing_batch)) {
+            $existing_batch = self::get_fresh_option(self::BATCH_LOCK_OPTION);
+            if (is_array($existing_batch)) {
                 $hb = (int) ($existing_batch['heartbeat_at'] ?? 0);
                 if ($hb > 0 && ($now - $hb) < self::BATCH_LOCK_TTL_SECONDS) {
                     return false;
@@ -160,11 +177,23 @@ class ScanLock {
                 'worker_token' => $claimed_token,
                 'heartbeat_at' => $now,
             ];
-            if (!add_option(self::BATCH_LOCK_OPTION, $payload, '', false)) {
+            if (!is_array($existing_batch)) {
+                $added = add_option(self::BATCH_LOCK_OPTION, $payload, '', false);
+                if (!$added) {
+                    $recheck = self::get_fresh_option(self::BATCH_LOCK_OPTION);
+                    if (is_array($recheck)) {
+                        $recheck_hb = (int) ($recheck['heartbeat_at'] ?? 0);
+                        if ($recheck_hb > 0 && ($now - $recheck_hb) < self::BATCH_LOCK_TTL_SECONDS) {
+                            return false;
+                        }
+                    }
+                    update_option(self::BATCH_LOCK_OPTION, $payload, false);
+                }
+            } else {
                 update_option(self::BATCH_LOCK_OPTION, $payload, false);
             }
 
-            $persisted = get_option(self::BATCH_LOCK_OPTION);
+            $persisted = self::get_fresh_option(self::BATCH_LOCK_OPTION);
             return is_array($persisted)
                 && (int) ($persisted['scan_id'] ?? 0) === $scan_id
                 && hash_equals((string) ($persisted['worker_token'] ?? ''), $claimed_token);
@@ -199,7 +228,7 @@ class ScanLock {
             return false;
         }
         return (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $worker_token): bool {
-            $existing = get_option(self::BATCH_LOCK_OPTION);
+            $existing = self::get_fresh_option(self::BATCH_LOCK_OPTION);
             if (
                 !is_array($existing)
                 || (int) ($existing['scan_id'] ?? 0) !== $scan_id
@@ -219,7 +248,7 @@ class ScanLock {
      * @return array<string, mixed>|null
      */
     public static function get_batch_lock_holder(): ?array {
-        $existing = get_option(self::BATCH_LOCK_OPTION);
+        $existing = self::get_fresh_option(self::BATCH_LOCK_OPTION);
         if (!is_array($existing)) {
             return null;
         }
@@ -240,7 +269,7 @@ class ScanLock {
         global $wpdb;
 
         self::execute_with_mutation_mutex(static function () use ($worker_token): bool {
-            $existing = get_option(self::BATCH_LOCK_OPTION);
+            $existing = self::get_fresh_option(self::BATCH_LOCK_OPTION);
             if ($worker_token !== null && is_array($existing)) {
                 $held_token = (string) ($existing['worker_token'] ?? '');
                 if ($held_token !== '' && !hash_equals($held_token, $worker_token)) {
@@ -274,7 +303,7 @@ class ScanLock {
         }
 
         return (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $lease_token) {
-            $existing = get_option(self::LOCK_OPTION);
+            $existing = self::get_fresh_option(self::LOCK_OPTION);
             if (!$existing || !is_array($existing)) {
                 return false;
             }
@@ -303,7 +332,7 @@ class ScanLock {
             update_option(self::LOCK_OPTION, $updated_payload, false);
 
             // Verify heartbeat write persistence in storage
-            $persisted = get_option(self::LOCK_OPTION);
+            $persisted = self::get_fresh_option(self::LOCK_OPTION);
             if (
                 !is_array($persisted)
                 || (int) ($persisted['scan_id'] ?? 0) !== $scan_id
@@ -346,7 +375,7 @@ class ScanLock {
 
         $released = (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $lease_token) {
             // 1. Verify lease ownership with strict timing and token check
-            $existing = get_option(self::LOCK_OPTION);
+            $existing = self::get_fresh_option(self::LOCK_OPTION);
             if (!$existing || !is_array($existing) || (int) ($existing['scan_id'] ?? 0) !== $scan_id) {
                 // Mismatched scan ID or no active lease — fail safe and do NOT delete
                 return false;
@@ -360,7 +389,7 @@ class ScanLock {
 
             // 2. Delete lease option and verify deletion persistence
             delete_option(self::LOCK_OPTION);
-            $persisted = get_option(self::LOCK_OPTION);
+            $persisted = self::get_fresh_option(self::LOCK_OPTION);
             if ($persisted !== false) {
                 return false;
             }
@@ -401,7 +430,7 @@ class ScanLock {
         global $wpdb;
 
         $deleted = (bool) self::execute_with_mutation_mutex(static function () use ($scan_id, $generation_token) {
-            $existing = get_option(self::LOCK_OPTION);
+            $existing = self::get_fresh_option(self::LOCK_OPTION);
             if ($existing && is_array($existing)) {
                 $held_scan = (int) ($existing['scan_id'] ?? 0);
                 $held_token = (string) ($existing['lease_token'] ?? '');
@@ -422,7 +451,7 @@ class ScanLock {
 
             delete_option(self::LOCK_OPTION);
             delete_option(self::BATCH_LOCK_OPTION);
-            $persisted = get_option(self::LOCK_OPTION);
+            $persisted = self::get_fresh_option(self::LOCK_OPTION);
             return $persisted === false;
         });
 
@@ -462,7 +491,7 @@ class ScanLock {
         if (!($wpdb instanceof \wpdb)) {
             return null;
         }
-        $existing = get_option(self::LOCK_OPTION);
+        $existing = self::get_fresh_option(self::LOCK_OPTION);
         if ($existing && is_array($existing)) {
             $locked_time = (int) ($existing['time'] ?? 0);
             if ((time() - $locked_time) < self::LOCK_TIMEOUT_SECONDS) {
@@ -484,7 +513,7 @@ class ScanLock {
         if (!($wpdb instanceof \wpdb)) {
             return null;
         }
-        $existing = get_option(self::LOCK_OPTION);
+        $existing = self::get_fresh_option(self::LOCK_OPTION);
         if ($existing && is_array($existing)) {
             $locked_time = (int) ($existing['time'] ?? 0);
             $locked_scan = (int) ($existing['scan_id'] ?? 0);

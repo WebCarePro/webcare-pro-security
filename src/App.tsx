@@ -3236,6 +3236,7 @@ Source Code,${escapeCsv(code)}
           const processed = total - remaining;
           const currentPercent = Math.min(85, Math.round((processed / total) * 85));
           setProgress(currentPercent);
+          setScanStage(`Stage 1/2: Scanning Files (${processed.toLocaleString()} of ${total.toLocaleString()} files)...`);
 
           if (batchRes?.is_finished) {
             finished = true;

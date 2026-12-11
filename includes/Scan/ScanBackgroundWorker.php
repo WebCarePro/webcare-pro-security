@@ -48,7 +48,7 @@ final class ScanBackgroundWorker {
      * Maximum cumulative execution window (in seconds) when running detached inline fallback slices
      * inside an already-flushed PHP worker (e.g. Strict Local Mode or loopback-blocked hosts).
      */
-    public const MAX_DETACHED_INLINE_SECONDS = 300.0;
+    public const MAX_DETACHED_INLINE_SECONDS = 1800.0;
 
     /**
      * Cooldown window (in seconds) between self-healing continuation dispatches during status polls.
@@ -59,15 +59,60 @@ final class ScanBackgroundWorker {
      * Read a transient directly from underlying storage after clearing stale in-process
      * WordPress object-cache entries during multi-slice loops or after sleep().
      */
-    private static function get_fresh_transient(string $name): mixed {
+    public static function get_fresh_transient(string $name): mixed {
         if (function_exists('wp_cache_delete')) {
             wp_cache_delete('_transient_' . $name, 'options');
             wp_cache_delete('_transient_timeout_' . $name, 'options');
-            wp_cache_delete('alloptions', 'options');
             wp_cache_delete($name, 'transient');
+            if (function_exists('wp_cache_get') && function_exists('wp_cache_set')) {
+                $notoptions = wp_cache_get('notoptions', 'options');
+                if (is_array($notoptions)) {
+                    $changed = false;
+                    foreach (['_transient_' . $name, '_transient_timeout_' . $name] as $opt_key) {
+                        if (isset($notoptions[$opt_key])) {
+                            unset($notoptions[$opt_key]);
+                            $changed = true;
+                        }
+                    }
+                    if ($changed) {
+                        wp_cache_set('notoptions', $notoptions, 'options');
+                    }
+                }
+            }
         }
 
         return get_transient($name);
+    }
+
+    /**
+     * Check whether an active background worker heartbeat transient exists for $scan_id.
+     */
+    private static function is_background_worker_active(int $scan_id, ?string $exclude_token = null): bool {
+        $rec = self::get_fresh_transient("webcareproscan_bg_worker_active_{$scan_id}");
+        if (!is_array($rec)) {
+            return false;
+        }
+        $ts = (float) ($rec['ts'] ?? 0.0);
+        if ($ts <= 0.0 || (microtime(true) - $ts) >= 25.0) {
+            return false;
+        }
+        if ($exclude_token !== null && hash_equals((string) ($rec['token'] ?? ''), $exclude_token)) {
+            return false;
+        }
+        return true;
+    }
+
+    /**
+     * Check whether ScanLock's per-batch lock is currently actively held by $scan_id.
+     */
+    private static function is_batch_lock_actively_held(int $scan_id): bool {
+        $holder = ScanLock::get_batch_lock_holder();
+        if (!is_array($holder) || (int) ($holder['scan_id'] ?? 0) !== $scan_id) {
+            return false;
+        }
+        $age = $holder['age_seconds'] ?? null;
+        $ttl = (int) ($holder['ttl_seconds'] ?? ScanLock::BATCH_LOCK_TTL_SECONDS);
+        return is_int($age) && $age < $ttl;
     }
 
     /**
@@ -506,8 +551,9 @@ final class ScanBackgroundWorker {
 
             $step_result = self::run_background_step($bypass_idle_check, $scan_id, false, false);
             if (!empty($step_result['needs_continuation']) && ScanLock::get_locked_scan_id() === $scan_id) {
-                $keep_bypass = !empty($step_result['keep_bypass']);
-                $chained = self::trigger_loopback_tick($scan_id, $keep_bypass, true);
+                $keep_bypass     = !empty($step_result['keep_bypass']);
+                $bypass_debounce = (($step_result['status'] ?? '') === 'success');
+                $chained         = self::trigger_loopback_tick($scan_id, $keep_bypass, $bypass_debounce);
                 if (!$chained && ScanLock::get_locked_scan_id() === $scan_id) {
                     if (class_exists(ScanExecutionTrace::class)) {
                         ScanExecutionTrace::log($scan_id, 'loopback_inline_fallback', 'Chained loopback HTTP failed/blocked; continuing in detached inline slice loop.');
@@ -619,10 +665,10 @@ final class ScanBackgroundWorker {
             }
 
             if (!$dispatched && $allow_fallback && ScanLock::get_locked_scan_id() === $scan_id && (function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request'))) {
-                // Skip inline fallback if a worker already started/ticked after our dispatch attempt began
-                $holder = ScanLock::get_batch_lock_holder();
+                // Skip inline fallback only if another background worker already started/ticked after dispatch began;
+                // never treat a closing browser batch lock as an active background worker.
                 $recent_bg_tick = (float) self::get_fresh_transient("webcareproscan_bg_last_tick_{$scan_id}");
-                $worker_already_running = (is_array($holder) && (int) ($holder['scan_id'] ?? 0) === $scan_id)
+                $worker_already_running = self::is_background_worker_active($scan_id)
                     || ($recent_bg_tick >= $dispatch_started);
                 if (!$worker_already_running) {
                     if (class_exists(ScanExecutionTrace::class)) {
@@ -800,6 +846,20 @@ final class ScanBackgroundWorker {
             }
         }
 
+        // Yield immediately if another active background worker already owns execution + batch lock
+        if (!$is_testing && self::is_background_worker_active($locked_id) && self::is_batch_lock_actively_held($locked_id)) {
+            if (class_exists(ScanExecutionTrace::class)) {
+                ScanExecutionTrace::log($locked_id, 'bg_duplicate_worker_yield', 'Duplicate background worker yielded to already-active worker.');
+            }
+            self::schedule_continuation(12);
+            return [
+                'status'             => 'yielded',
+                'needs_continuation' => false,
+                'keep_bypass'        => false,
+                'summary'            => __('Another background worker is already advancing this scan.', 'webcare-pro-security'),
+            ];
+        }
+
         // Memory, abort & execution safeguards
         if (function_exists('ignore_user_abort')) {
             // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
@@ -819,7 +879,7 @@ final class ScanBackgroundWorker {
         $max_slices = 25;
         if ($allow_inline_loop && !$is_testing) {
             $slice_budget = self::MAX_DETACHED_INLINE_SECONDS;
-            $max_slices   = 400;
+            $max_slices   = 2500;
         }
 
         $total_processed_in_tick = 0;
@@ -830,195 +890,255 @@ final class ScanBackgroundWorker {
         $conflict_waits = 0;
         $max_conflict_waits = $allow_inline_loop ? 12 : 8;
 
-        while ($slices < $max_slices && (microtime(true) - $start_time) < $slice_budget) {
-            if ($allow_inline_loop && !$is_testing && function_exists('set_time_limit')) {
-                // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-                @set_time_limit(60);
-            }
-            if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
-                \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+        $worker_uid = bin2hex(random_bytes(8));
+        $worker_active_key = "webcareproscan_bg_worker_active_{$locked_id}";
+        $claimed_worker_slot = false;
+        if (!self::is_background_worker_active($locked_id)) {
+            set_transient($worker_active_key, [
+                'token'  => $worker_uid,
+                'ts'     => microtime(true),
+                'inline' => $allow_inline_loop ? 1 : 0,
+            ], 45);
+            $claimed_worker_slot = true;
+        }
+
+        try {
+            while ($slices < $max_slices && (microtime(true) - $start_time) < $slice_budget) {
+                if ($allow_inline_loop && !$is_testing && function_exists('set_time_limit')) {
+                    // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
+                    @set_time_limit(60);
+                }
                 if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
+                    \WebCareProScanner\Core\MemoryGuard::gc_sweep();
+                    if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
+                        break;
+                    }
+                }
+                if ($slices > 0 && ($slice_budget - (microtime(true) - $start_time)) < 4.0) {
                     break;
                 }
-            }
-            if ($slices > 0 && ($slice_budget - (microtime(true) - $start_time)) < 4.0) {
-                break;
-            }
-            if ($slices > 0) {
-                if (ScanLock::get_locked_scan_id() !== $locked_id || self::get_fresh_transient("webcareproscan_scan_cancelled_{$locked_id}")) {
-                    break;
-                }
-                if ($allow_inline_loop) {
-                    $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
-                    $fresh_handoff = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
-                    if ($fresh_touch > $start_time && ($fresh_handoff <= 0.0 || $fresh_touch > $fresh_handoff)) {
-                        if (class_exists(ScanExecutionTrace::class)) {
-                            ScanExecutionTrace::log($locked_id, 'bg_yielded_to_browser', 'Detached inline worker yielded because browser reattached.');
+                if ($slices > 0) {
+                    if (ScanLock::get_locked_scan_id() !== $locked_id || self::get_fresh_transient("webcareproscan_scan_cancelled_{$locked_id}")) {
+                        break;
+                    }
+                    if ($allow_inline_loop) {
+                        $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
+                        $fresh_handoff = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                        if ($fresh_touch > $start_time && ($fresh_handoff <= 0.0 || $fresh_touch > $fresh_handoff)) {
+                            if (class_exists(ScanExecutionTrace::class)) {
+                                ScanExecutionTrace::log($locked_id, 'bg_yielded_to_browser', 'Detached inline worker yielded because browser reattached.');
+                            }
+                            self::schedule_continuation(10);
+                            return [
+                                'status'             => 'yielded',
+                                'needs_continuation' => false,
+                                'keep_bypass'        => false,
+                                'summary'            => __('Browser tab reattached to scan.', 'webcare-pro-security'),
+                            ];
                         }
-                        self::schedule_continuation(10);
+                    }
+                }
+                $slices++;
+                set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
+                if ($claimed_worker_slot || !self::is_background_worker_active($locked_id, $worker_uid)) {
+                    set_transient($worker_active_key, [
+                        'token'  => $worker_uid,
+                        'ts'     => microtime(true),
+                        'inline' => $allow_inline_loop ? 1 : 0,
+                    ], 45);
+                    $claimed_worker_slot = true;
+                }
+
+                // Create synthetic WP_REST_Request for ScanController::process_batch()
+                $request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/batch');
+                $request->set_param('scan_id', $locked_id);
+                $request->set_param('lease_token', $lease_token);
+                $request->set_param('batch_size', $batch_size);
+
+                $batch_res = ScanController::process_batch($request);
+                if (is_wp_error($batch_res)) {
+                    $err_code = $batch_res->get_error_code();
+                    if ($err_code === 'scan_lock_conflict') {
+                        // Closing browser's tail batch may still be finishing; wait briefly inside detached worker first
+                        if (!$is_testing && $conflict_waits < $max_conflict_waits && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
+                            if (ScanLock::get_locked_scan_id() !== $locked_id) {
+                                break;
+                            }
+                            $conflict_waits++;
+                            @sleep(2);
+                            continue;
+                        }
+                        $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $locked_id);
+                        if (!$cur_scan || ($cur_scan['status'] ?? '') !== 'running') {
+                            self::unschedule_continuation();
+                            return [
+                                'status'             => 'skipped',
+                                'needs_continuation' => false,
+                                'keep_bypass'        => false,
+                                'summary'            => __('Scan is no longer in running status.', 'webcare-pro-security'),
+                            ];
+                        }
+                        $conflict_retries = (int) self::get_fresh_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+                        set_transient("webcareproscan_bg_conflict_retries_{$locked_id}", $conflict_retries + 1, 300);
+                        if (class_exists(ScanExecutionTrace::class)) {
+                            ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch yielded on lock conflict: ' . $batch_res->get_error_message(), [
+                                'error_code' => $err_code,
+                                'retries'    => $conflict_retries + 1,
+                            ]);
+                        }
+                        $other_bg_active = self::is_background_worker_active($locked_id, $worker_uid)
+                            && self::is_batch_lock_actively_held($locked_id);
+                        $fresh_touch     = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
+                        $fresh_handoff   = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                        $keep_bypass     = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
+                        $should_continue = !$other_bg_active
+                            && ($keep_bypass || $fresh_touch <= 0.0 || (microtime(true) - $fresh_touch) >= self::BROWSER_IDLE_THRESHOLD_SECONDS);
+                        self::schedule_continuation($other_bg_active ? 12 : 8);
+                        if ($defer_chaining && $should_continue) {
+                            self::dispatch_deferred_tick($locked_id, $keep_bypass, false);
+                        }
                         return [
                             'status'             => 'yielded',
-                            'needs_continuation' => false,
-                            'keep_bypass'        => false,
-                            'summary'            => __('Browser tab reattached to scan.', 'webcare-pro-security'),
+                            'needs_continuation' => $should_continue,
+                            'keep_bypass'        => $keep_bypass,
+                            'summary'            => __('Batch lock currently held by another worker.', 'webcare-pro-security'),
                         ];
                     }
-                }
-            }
-            $slices++;
-            set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
-
-            // Create synthetic WP_REST_Request for ScanController::process_batch()
-            $request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/batch');
-            $request->set_param('scan_id', $locked_id);
-            $request->set_param('lease_token', $lease_token);
-            $request->set_param('batch_size', $batch_size);
-
-            $batch_res = ScanController::process_batch($request);
-            if (is_wp_error($batch_res)) {
-                $err_code = $batch_res->get_error_code();
-                if ($err_code === 'scan_lock_conflict') {
-                    // Closing browser's tail batch may still be finishing; wait briefly inside detached worker first
-                    if (!$is_testing && $conflict_waits < $max_conflict_waits && ($slice_budget - (microtime(true) - $start_time)) >= 4.0) {
-                        if (ScanLock::get_locked_scan_id() !== $locked_id) {
-                            break;
-                        }
-                        $conflict_waits++;
-                        @sleep(2);
-                        continue;
-                    }
-                    $conflict_retries = (int) self::get_fresh_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
-                    set_transient("webcareproscan_bg_conflict_retries_{$locked_id}", $conflict_retries + 1, 300);
                     if (class_exists(ScanExecutionTrace::class)) {
-                        ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch yielded on lock conflict: ' . $batch_res->get_error_message(), [
+                        ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch error: ' . $batch_res->get_error_message(), [
                             'error_code' => $err_code,
-                            'retries'    => $conflict_retries + 1,
                         ]);
                     }
-                    $fresh_touch     = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
-                    $fresh_handoff   = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
-                    $keep_bypass     = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
-                    $should_continue = $keep_bypass || $fresh_touch <= 0.0 || (microtime(true) - $fresh_touch) >= self::BROWSER_IDLE_THRESHOLD_SECONDS;
-                    self::schedule_continuation(8);
-                    if ($defer_chaining && $should_continue) {
-                        self::dispatch_deferred_tick($locked_id, $keep_bypass, false);
-                    }
-                    return [
-                        'status'             => 'yielded',
-                        'needs_continuation' => $should_continue,
-                        'keep_bypass'        => $keep_bypass,
-                        'summary'            => __('Batch lock currently held by another worker.', 'webcare-pro-security'),
-                    ];
-                }
-                if (class_exists(ScanExecutionTrace::class)) {
-                    ScanExecutionTrace::log($locked_id, 'bg_batch_error', 'Background batch error: ' . $batch_res->get_error_message(), [
-                        'error_code' => $err_code,
-                    ]);
-                }
-                break;
-            }
-
-            $conflict_waits = 0;
-            $data = $batch_res instanceof \WP_REST_Response ? $batch_res->get_data() : (array) $batch_res;
-            $processed = (int) ($data['processed'] ?? 0);
-            $total_processed_in_tick += $processed;
-            if ($processed > 0) {
-                delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
-            }
-
-            if (!empty($data['is_finished'])) {
-                delete_transient("webcareproscan_bg_handoff_at_{$locked_id}");
-                delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
-                // Filesystem queue is complete! Trigger deep audit
-                $audit_request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/deep-audit');
-                $audit_request->set_param('scan_id', $locked_id);
-                $audit_request->set_param('lease_token', $lease_token);
-                $audit_request->set_param('target', $scan_row['scan_target'] ?? 'full');
-                $audit_request->set_param('background_mode', true);
-
-                $audit_res  = ScanController::run_deep_audit($audit_request);
-                $audit_data = $audit_res instanceof \WP_REST_Response
-                    ? $audit_res->get_data()
-                    : (is_array($audit_res) ? $audit_res : []);
-                if (($audit_data['status'] ?? '') !== 'completed') {
-                    $still_running = ScanLock::get_locked_scan_id() === $locked_id;
-                    $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
-                    $fresh_handoff = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
-                    $keep_bypass   = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
-                    if ($still_running) {
-                        self::schedule_continuation(10);
-                        if ($defer_chaining) {
-                            self::dispatch_deferred_tick($locked_id, $keep_bypass);
-                        }
-                    } else {
+                    $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $locked_id);
+                    if (
+                        in_array($err_code, ['scan_ownership_lost', 'scan_aborted', 'scan_not_found'], true)
+                        || str_starts_with((string) $err_code, 'scan_queue_')
+                        || !$cur_scan
+                        || ($cur_scan['status'] ?? '') !== 'running'
+                    ) {
                         self::unschedule_continuation();
+                        return [
+                            'status'             => 'error',
+                            'needs_continuation' => false,
+                            'keep_bypass'        => false,
+                            'summary'            => $batch_res->get_error_message(),
+                        ];
                     }
+                    break;
+                }
+
+                $conflict_waits = 0;
+                $data = $batch_res instanceof \WP_REST_Response ? $batch_res->get_data() : (array) $batch_res;
+                $processed = (int) ($data['processed'] ?? 0);
+                $total_processed_in_tick += $processed;
+                if ($processed > 0) {
+                    delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+                }
+
+                if (!empty($data['is_finished'])) {
+                    delete_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                    delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+                    set_transient($worker_active_key, [
+                        'token'  => $worker_uid,
+                        'ts'     => microtime(true),
+                        'inline' => $allow_inline_loop ? 1 : 0,
+                    ], 45);
+                    // Filesystem queue is complete! Trigger deep audit
+                    $audit_request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/deep-audit');
+                    $audit_request->set_param('scan_id', $locked_id);
+                    $audit_request->set_param('lease_token', $lease_token);
+                    $audit_request->set_param('target', $scan_row['scan_target'] ?? 'full');
+                    $audit_request->set_param('background_mode', true);
+
+                    $audit_res  = ScanController::run_deep_audit($audit_request);
+                    $audit_data = $audit_res instanceof \WP_REST_Response
+                        ? $audit_res->get_data()
+                        : (is_array($audit_res) ? $audit_res : []);
+                    if (($audit_data['status'] ?? '') !== 'completed') {
+                        $still_running = ScanLock::get_locked_scan_id() === $locked_id;
+                        $fresh_touch   = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
+                        $fresh_handoff = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+                        $keep_bypass   = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
+                        if ($still_running) {
+                            self::schedule_continuation(10);
+                            if ($defer_chaining) {
+                                self::dispatch_deferred_tick($locked_id, $keep_bypass);
+                            }
+                        } else {
+                            self::unschedule_continuation();
+                        }
+                        return [
+                            'status'             => $still_running ? 'yielded' : 'error',
+                            'needs_continuation' => $still_running,
+                            'keep_bypass'        => $keep_bypass,
+                            'summary'            => is_wp_error($audit_res)
+                                ? $audit_res->get_error_message()
+                                : __('Deep audit progress saved.', 'webcare-pro-security'),
+                        ];
+                    }
+                    self::unschedule_continuation();
+
                     return [
-                        'status'             => $still_running ? 'yielded' : 'error',
-                        'needs_continuation' => $still_running,
-                        'keep_bypass'        => $keep_bypass,
-                        'summary'            => is_wp_error($audit_res)
-                            ? $audit_res->get_error_message()
-                            : __('Deep audit progress saved.', 'webcare-pro-security'),
+                        'status'             => 'success',
+                        'needs_continuation' => false,
+                        'keep_bypass'        => false,
+                        'summary'            => sprintf(
+                            /* translators: 1: scan ID, 2: files processed in tick */
+                            __('Background scan #%1$d finished completely (%2$d files in final tick).', 'webcare-pro-security'),
+                            $locked_id,
+                            $total_processed_in_tick
+                        ),
+                        'metrics'            => [
+                            'scan_id'   => $locked_id,
+                            'completed' => true,
+                        ],
                     ];
                 }
+
+                if ($processed === 0) {
+                    break;
+                }
+            }
+
+            // Check if scan is still running; if so, schedule fallback & chain next tick AFTER CronControlCenter releases its lock
+            $is_still_running = ScanLock::get_locked_scan_id() === $locked_id;
+            $fresh_touch      = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
+            $fresh_handoff    = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
+            $keep_bypass      = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
+            if ($is_still_running) {
+                set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
+
+                // 1. Schedule WP-Cron fallback at 10s in case loopback HTTP is blocked by host/proxy
+                self::schedule_continuation(10);
+
+                // 2. Defer non-blocking loopback & spawn_cron until shutdown so CronControlCenter's transient mutex never skips our chained tick
+                if ($defer_chaining) {
+                    self::dispatch_deferred_tick($locked_id, $keep_bypass);
+                }
+            } else {
                 self::unschedule_continuation();
-
-                return [
-                    'status'             => 'success',
-                    'needs_continuation' => false,
-                    'keep_bypass'        => false,
-                    'summary'            => sprintf(
-                        /* translators: 1: scan ID, 2: files processed in tick */
-                        __('Background scan #%1$d finished completely (%2$d files in final tick).', 'webcare-pro-security'),
-                        $locked_id,
-                        $total_processed_in_tick
-                    ),
-                    'metrics'            => [
-                        'scan_id'   => $locked_id,
-                        'completed' => true,
-                    ],
-                ];
             }
 
-            if ($processed === 0) {
-                break;
+            return [
+                'status'             => 'success',
+                'needs_continuation' => $is_still_running,
+                'keep_bypass'        => $keep_bypass,
+                'summary'            => sprintf(
+                    /* translators: 1: files processed in tick, 2: scan ID */
+                    __('Background worker advanced scan #%2$d by %1$d files.', 'webcare-pro-security'),
+                    $total_processed_in_tick,
+                    $locked_id
+                ),
+                'metrics'            => [
+                    'scan_id'   => $locked_id,
+                    'processed' => $total_processed_in_tick,
+                ],
+            ];
+        } finally {
+            $held_worker = self::get_fresh_transient($worker_active_key);
+            if (is_array($held_worker) && hash_equals((string) ($held_worker['token'] ?? ''), $worker_uid)) {
+                delete_transient($worker_active_key);
             }
         }
-
-        // Check if scan is still running; if so, schedule fallback & chain next tick AFTER CronControlCenter releases its lock
-        $is_still_running = ScanLock::get_locked_scan_id() === $locked_id;
-        $fresh_touch      = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
-        $fresh_handoff    = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
-        $keep_bypass      = $bypass_idle_check || ($fresh_handoff > 0.0 && $fresh_handoff >= $fresh_touch);
-        if ($is_still_running) {
-            set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
-
-            // 1. Schedule WP-Cron fallback at 10s in case loopback HTTP is blocked by host/proxy
-            self::schedule_continuation(10);
-
-            // 2. Defer non-blocking loopback & spawn_cron until shutdown so CronControlCenter's transient mutex never skips our chained tick
-            if ($defer_chaining) {
-                self::dispatch_deferred_tick($locked_id, $keep_bypass);
-            }
-        } else {
-            self::unschedule_continuation();
-        }
-
-        return [
-            'status'             => 'success',
-            'needs_continuation' => $is_still_running,
-            'keep_bypass'        => $keep_bypass,
-            'summary'            => sprintf(
-                /* translators: 1: files processed in tick, 2: scan ID */
-                __('Background worker advanced scan #%2$d by %1$d files.', 'webcare-pro-security'),
-                $total_processed_in_tick,
-                $locked_id
-            ),
-            'metrics'            => [
-                'scan_id'   => $locked_id,
-                'processed' => $total_processed_in_tick,
-            ],
-        ];
     }
 }
