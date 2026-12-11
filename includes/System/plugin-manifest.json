@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T04:03:38.329Z",
+  "generated_at": "2026-12-11T04:24:11.430Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -193,12 +193,12 @@
       "size": 41141
     },
     "build/wizard.asset.php": {
-      "sha256": "71fb4fe72fd055492168338f915e6a9fde8320be670f13f3d73714479876632b",
+      "sha256": "77936086f1578659bdc97771c53b33d625ae4df051e9f75f9f89a428ad158644",
       "size": 230
     },
     "build/wizard.js": {
-      "sha256": "1b4e5005d607d0d730a720cc90f4a69c317044d8eb955acee526d15b5929cc48",
-      "size": 287897
+      "sha256": "0912a207f33707a5aadbb183466fc46551898183a862f02789bba5f560429aea",
+      "size": 289133
     },
     "includes/Admin/AdminMenu.php": {
       "sha256": "fbf789c4fee0c5c90ab249a4be43146472d15f32323101e4b38eb50f869bc68d",
@@ -281,8 +281,8 @@
       "size": 369286
     },
     "includes/Api/Controllers/SystemController.php": {
-      "sha256": "821616ccc2f3a8bb92754dc29ddee96bc15324a4f6add50fddeb0f34c1e2962f",
-      "size": 153347
+      "sha256": "1d06aba515cf717b57b7445cf834a66b7786ef6165cbd45652d7b191afbddc0c",
+      "size": 153928
     },
     "includes/Api/CronRoutes.php": {
       "sha256": "6235e1c35a4a7eb1193b3bafb04dbab636661dcf5094ab9245a694fa367dbc60",

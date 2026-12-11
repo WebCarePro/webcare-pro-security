@@ -10,6 +10,6 @@ return array(
 		'wp-api-fetch',
 		'wp-element'
 	),
-	'version' => 'ef545088313f14f54903',
+	'version' => 'a1235982e09904efa02c',
 	'handle' => 'scripts-wizard'
 );

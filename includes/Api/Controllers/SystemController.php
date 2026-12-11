@@ -1317,9 +1317,14 @@ final class SystemController extends AbstractApiController {
                 }
 
                 // Sync Affiliate Ecosystem opt-out / zero-waste guarantee
+                $smart_stack = class_exists('\\WebCareProScanner\\Advisor\\SmartRuleCatalog')
+                    ? \WebCareProScanner\Advisor\SmartRuleCatalog::detect_stack()
+                    : ['ecosystems' => []];
+                $smart_ecosystems = is_array($smart_stack['ecosystems'] ?? null) ? $smart_stack['ecosystems'] : [];
+
                 if (class_exists('\\WebCareProScanner\\Firewall\\Core\\AffiliateSecurityEngine')) {
                     $aff_eco = \WebCareProScanner\Firewall\Core\AffiliateSecurityEngine::get_detected_ecosystem();
-                    $aff_active = !empty($aff_eco['is_active']);
+                    $aff_active = !empty($aff_eco['is_active']) || !empty($smart_ecosystems['affiliate']['detected']);
                     if ($aff_active) {
                         if (isset($fs['waf_affiliate_shield_enabled'])) {
                             if (empty($fs['waf_affiliate_shield_enabled'])) {
@@ -1338,10 +1343,14 @@ final class SystemController extends AbstractApiController {
                         $firewall_payload['waf_affiliate_shield_enabled'] = false;
                     }
                 }
-                // Disable Form Spam Protection during wizard save when no form plugin is installed unless explicitly enabled
-                if (!isset($fs['form_spam_protection_enabled']) && class_exists('\\WebCareProScanner\\Advisor\\SiteCapabilityProfiler')) {
-                    $cap_profile = \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile();
-                    if (empty($cap_profile['capabilities']['forms']['detected'])) {
+                // Disable Form Spam Protection during wizard save only when no form ecosystem is detected unless explicitly enabled
+                if (!isset($fs['form_spam_protection_enabled'])) {
+                    $cap_profile = class_exists('\\WebCareProScanner\\Advisor\\SiteCapabilityProfiler')
+                        ? \WebCareProScanner\Advisor\SiteCapabilityProfiler::profile()
+                        : [];
+                    $forms_detected = !empty($cap_profile['capabilities']['forms']['detected'])
+                        || !empty($smart_ecosystems['forms']['detected']);
+                    if (!$forms_detected) {
                         $firewall_payload['form_spam_protection_enabled'] = false;
                     }
                 }

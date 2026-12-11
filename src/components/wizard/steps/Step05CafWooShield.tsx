@@ -35,19 +35,25 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
   cafProfile = 'balanced',
   setCafProfile,
 }) => {
-  const isWooDetected = (status?.stack_snapshot?.detected_ecosystems || []).includes('woocommerce') || archetype === 'ecommerce';
+  const isWooDetected =
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('woocommerce') ||
+    Boolean(status?.smart_rules?.ecosystems?.commerce?.detected) ||
+    archetype === 'ecommerce';
   const isFormsDetected = Boolean(
     status?.capability_profile?.capabilities?.forms?.detected ||
-    (status?.stack_snapshot?.detected_ecosystems || []).includes('forms')
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('forms') ||
+    status?.smart_rules?.ecosystems?.forms?.detected
   );
   const isBuilderDetected = Boolean(
     status?.capability_profile?.capabilities?.builder?.detected ||
-    (status?.stack_snapshot?.detected_ecosystems || []).includes('builder')
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('builder') ||
+    status?.smart_rules?.ecosystems?.builder?.detected
   );
   const affiliateTelemetry = status?.affiliate_telemetry || status?.stack_snapshot?.affiliate_telemetry || null;
   const isAffiliateDetected = Boolean(
     affiliateTelemetry?.is_active ||
-    (status?.stack_snapshot?.detected_ecosystems || []).includes('affiliate')
+    (status?.stack_snapshot?.detected_ecosystems || []).includes('affiliate') ||
+    status?.smart_rules?.ecosystems?.affiliate?.detected
   );
   const affiliatePlugins: string[] = Array.isArray(affiliateTelemetry?.plugins) ? affiliateTelemetry.plugins : [];
 

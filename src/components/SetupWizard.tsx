@@ -477,6 +477,8 @@ export const SetupWizard = () => {
       const isShopStack = Boolean(
         res.stack_snapshot?.detected_ecosystems?.includes('woocommerce') ||
         res.stack_snapshot?.detected_ecosystems?.includes('commerce') ||
+        res.smart_rules?.ecosystems?.commerce?.detected ||
+        res.smart_rules?.ecosystems?.lms_membership?.detected ||
         res.commerce_telemetry?.has_detected_plugins ||
         res.detected_archetype === 'ecommerce' ||
         res.detected_archetype === 'membership'
@@ -484,13 +486,25 @@ export const SetupWizard = () => {
 
       const isAffiliateStack = Boolean(
         res.affiliate_telemetry?.is_active ||
-        res.stack_snapshot?.detected_ecosystems?.includes('affiliate')
+        res.stack_snapshot?.detected_ecosystems?.includes('affiliate') ||
+        res.smart_rules?.ecosystems?.affiliate?.detected
       );
 
       const isFormsStack = Boolean(
         res.capability_profile?.capabilities?.forms?.detected ||
-        res.stack_snapshot?.detected_ecosystems?.includes('forms')
+        res.stack_snapshot?.detected_ecosystems?.includes('forms') ||
+        res.smart_rules?.ecosystems?.forms?.detected
       );
+
+      const detectedSmartDefaults: Record<string, boolean> = {};
+      if (Array.isArray(res.smart_rules?.detected_rules)) {
+        for (const rule of res.smart_rules.detected_rules) {
+          if (!rule?.setting_key) continue;
+          const shouldAutoSelect = Boolean(rule.auto_enabled && !rule.strict_opt_in && !rule.opted_out);
+          detectedSmartDefaults[rule.setting_key] = Boolean(rule.enabled || shouldAutoSelect);
+        }
+      }
+      const hasSmartDefault = (key: string): boolean => Object.prototype.hasOwnProperty.call(detectedSmartDefaults, key);
 
       setFirewallToggles((prev) => ({
         ...prev,
@@ -503,29 +517,44 @@ export const SetupWizard = () => {
       setWafAdvanced((prev: any) => ({
         ...prev,
         ...res.waf_settings,
-        waf_ecommerce_safe_mode: res.waf_settings.waf_ecommerce_safe_mode !== undefined
-          ? !!res.waf_settings.waf_ecommerce_safe_mode
-          : isShopStack,
-        waf_forms_safe_mode: res.waf_settings.waf_forms_safe_mode !== undefined
-          ? !!res.waf_settings.waf_forms_safe_mode
-          : isFormsStack,
-        waf_allow_page_builders: res.waf_settings.waf_allow_page_builders !== undefined
-          ? !!res.waf_settings.waf_allow_page_builders
-          : Boolean(res.smart_rules?.ecosystems?.builder?.detected),
-        waf_allow_jetpack_xmlrpc: res.waf_settings.waf_allow_jetpack_xmlrpc !== undefined
-          ? !!res.waf_settings.waf_allow_jetpack_xmlrpc
-          : Boolean(res.smart_rules?.jetpack_verified),
-        waf_allow_central_management: !!res.waf_settings.waf_allow_central_management,
-        waf_nextgen_checkout_skimmer_enabled: res.waf_settings.waf_nextgen_checkout_skimmer_enabled !== false,
-        waf_nextgen_modern_api_enabled: res.waf_settings.waf_nextgen_modern_api_enabled !== false,
-        waf_affiliate_shield_enabled: isAffiliateStack
-          ? (res.waf_settings.waf_affiliate_shield_enabled !== undefined ? !!res.waf_settings.waf_affiliate_shield_enabled : true)
-          : false,
-        form_spam_protection_enabled: isFormsStack
-          ? (res.waf_settings.form_spam_protection_enabled !== undefined
-              ? !!res.waf_settings.form_spam_protection_enabled
-              : (res.settings?.form_spam_protection_enabled !== undefined ? !!res.settings.form_spam_protection_enabled : true))
-          : false,
+        ...detectedSmartDefaults,
+        waf_ecommerce_safe_mode: hasSmartDefault('waf_ecommerce_safe_mode')
+          ? detectedSmartDefaults.waf_ecommerce_safe_mode
+          : (res.waf_settings.waf_ecommerce_safe_mode !== undefined ? !!res.waf_settings.waf_ecommerce_safe_mode : isShopStack),
+        waf_forms_safe_mode: hasSmartDefault('waf_forms_safe_mode')
+          ? detectedSmartDefaults.waf_forms_safe_mode
+          : (res.waf_settings.waf_forms_safe_mode !== undefined ? !!res.waf_settings.waf_forms_safe_mode : isFormsStack),
+        waf_allow_page_builders: hasSmartDefault('waf_allow_page_builders')
+          ? detectedSmartDefaults.waf_allow_page_builders
+          : (res.waf_settings.waf_allow_page_builders !== undefined
+              ? !!res.waf_settings.waf_allow_page_builders
+              : Boolean(res.smart_rules?.ecosystems?.builder?.detected)),
+        waf_allow_jetpack_xmlrpc: hasSmartDefault('waf_allow_jetpack_xmlrpc')
+          ? detectedSmartDefaults.waf_allow_jetpack_xmlrpc
+          : (res.waf_settings.waf_allow_jetpack_xmlrpc !== undefined
+              ? !!res.waf_settings.waf_allow_jetpack_xmlrpc
+              : Boolean(res.smart_rules?.jetpack_verified)),
+        waf_allow_central_management: hasSmartDefault('waf_allow_central_management')
+          ? detectedSmartDefaults.waf_allow_central_management
+          : !!res.waf_settings.waf_allow_central_management,
+        waf_nextgen_checkout_skimmer_enabled: hasSmartDefault('waf_nextgen_checkout_skimmer_enabled')
+          ? detectedSmartDefaults.waf_nextgen_checkout_skimmer_enabled
+          : res.waf_settings.waf_nextgen_checkout_skimmer_enabled !== false,
+        waf_nextgen_modern_api_enabled: hasSmartDefault('waf_nextgen_modern_api_enabled')
+          ? detectedSmartDefaults.waf_nextgen_modern_api_enabled
+          : res.waf_settings.waf_nextgen_modern_api_enabled !== false,
+        waf_affiliate_shield_enabled: hasSmartDefault('waf_affiliate_shield_enabled')
+          ? detectedSmartDefaults.waf_affiliate_shield_enabled
+          : (isAffiliateStack
+              ? (res.waf_settings.waf_affiliate_shield_enabled !== undefined ? !!res.waf_settings.waf_affiliate_shield_enabled : true)
+              : false),
+        form_spam_protection_enabled: hasSmartDefault('form_spam_protection_enabled')
+          ? detectedSmartDefaults.form_spam_protection_enabled
+          : (isFormsStack
+              ? (res.waf_settings.form_spam_protection_enabled !== undefined
+                  ? !!res.waf_settings.form_spam_protection_enabled
+                  : (res.settings?.form_spam_protection_enabled !== undefined ? !!res.settings.form_spam_protection_enabled : true))
+              : false),
         waf_woo_checkout_max_attempts: res.waf_settings.waf_woo_checkout_max_attempts ?? res.settings?.waf_woo_checkout_max_attempts ?? prev.waf_woo_checkout_max_attempts ?? 3,
         waf_woo_carding_lockout_duration: res.waf_settings.waf_woo_carding_lockout_duration ?? res.settings?.waf_woo_carding_lockout_duration ?? prev.waf_woo_carding_lockout_duration ?? 30,
         waf_woo_coupon_max_failures: res.waf_settings.waf_woo_coupon_max_failures ?? res.settings?.waf_woo_coupon_max_failures ?? prev.waf_woo_coupon_max_failures ?? 8,
