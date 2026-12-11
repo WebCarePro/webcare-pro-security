@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T02:52:13.470Z",
+  "generated_at": "2026-12-11T02:57:16.095Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1421,8 +1421,8 @@
       "size": 94247
     },
     "includes/Vault/VaultLocator.php": {
-      "sha256": "13129c406d27915900a2d48d479bcaa0e7f8b6f92c16f27092f95a877f5763a6",
-      "size": 12233
+      "sha256": "13dc816da5629168fabadd8080837b23baf58faf8a005d78eb41b1536ef11951",
+      "size": 12403
     },
     "includes/WordPress/ConfigScanner.php": {
       "sha256": "aa0a8e1258c8020ece4c01344ba5599ca2f737474d7db9fe170f63a1ff84b4f2",

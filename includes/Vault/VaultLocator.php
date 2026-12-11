@@ -211,6 +211,7 @@ final class VaultLocator {
         $dir = $root . '/' . $name;
         if (is_link($dir) || !self::ensureDirSecured($dir, $mode)
             || !str_starts_with(self::normalizeForCompare($dir), self::normalizeForCompare($root) . '/')) {
+            // phpcs:ignore WordPress.Security.EscapeOutput.ExceptionNotEscaped -- The private callers pass fixed directory labels and readiness handles output escaping.
             throw new \RuntimeException('Private vault directory is unavailable: ' . $name);
         }
 
