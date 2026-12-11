@@ -205,12 +205,12 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Terms of Service: https://github.com/stamparm/ipsum/blob/master/README.md
 * Privacy Policy: https://github.com/stamparm/ipsum
 
-17. FireHOL Public IP Blocklists (Optional Threat Intelligence Feed)
-* Service: FireHOL Blocklist IPsets (https://iplists.firehol.org and https://github.com/firehol/blocklist-ipsets).
-* Purpose: Downloads public CIDR/IP threat lists (such as `firehol_level1.netset`) to block known abusive networks locally when the administrator enables threat intelligence feeds.
-* Data Sent: HTTP GET requests to download the public list files. No WordPress site URL, user data, or visitor data is sent.
-* When: Disabled by default. Runs only when Strict Local Mode is off and both the Threat Intelligence IP feed channel and feature are explicitly enabled.
-* License / Terms: https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/README.md (GPL-2.0+ public IP blocklists; https://github.com/firehol/blocklist-ipsets)
+17. Spamhaus DROP (Optional Threat Intelligence Feed)
+* Service: Spamhaus Don't Route Or Peer (DROP) public CIDR feed (https://www.spamhaus.org/blocklists/do-not-route-or-peer/).
+* Purpose: Downloads public CIDR data for local firewall checks.
+* Data Sent: An HTTPS GET request for the public list, without the WordPress site URL or visitor data.
+* When: Runs only when Strict Local Mode is off and both the Threat Intelligence IP feed channel and the public CIDR feed are enabled.
+* Terms and privacy: https://www.spamhaus.com/terms-and-conditions/ and https://www.spamhaus.com/privacy-notice/
 
 18. Domain Reputation & DNSBL Threat Providers (Spamhaus, SURBL, SpamCop, Barracuda) (Optional)
 * Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.com, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net).
@@ -219,7 +219,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * When: Disabled by default (`privacy_allow_site_diagnostics = false`). Runs only when the administrator explicitly enables Site DNS and TLS Diagnostics and Strict Local Mode is off.
 * Spamhaus Terms of Use: https://www.spamhaus.com/terms-and-conditions/ (DNSBL Usage: https://www.spamhaus.org/organization/dnsblusage/)
 * Spamhaus Privacy Notice: https://www.spamhaus.com/privacy-notice/
-* SURBL Terms: https://www.surbl.org/terms-of-use
+* SURBL Terms: https://www.surbl.org/tld/lookup/usage-policy
 * SpamCop Privacy: https://www.spamcop.net/fom-serve/cache/37.html
 
 19. WPVulnerability API (WordPress CVE Feed)
@@ -247,11 +247,11 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Apple Terms & Privacy: https://www.apple.com/legal/internet-services/terms/site.html and https://www.apple.com/legal/privacy/
 * DuckDuckGo Terms & Privacy: https://duckduckgo.com/terms and https://duckduckgo.com/privacy
 * OpenAI Terms & Privacy: https://openai.com/policies/terms-of-use/ and https://openai.com/policies/privacy-policy/
-* Perplexity Terms & Privacy: https://www.perplexity.ai/hub/legal/terms-of-service and https://www.perplexity.ai/hub/legal/privacy-policy
-* Mojeek Terms & Privacy: https://www.mojeek.com/about/terms.html and https://www.mojeek.com/about/privacy.html
+* Perplexity Terms & Privacy: https://www.perplexity.ai/hub/legal/terms-of-service and https://www.perplexity.ai/hub/legal/privacy-notice
+* Mojeek Terms & Privacy: https://www.mojeek.com/about/terms.html and https://www.mojeek.com/about/privacy/
 
 22. WebCare Pro Selective Intelligence CDN (Optional)
-* Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcarepro.github.io/webcare-intelligence/v1 and https://intel.webcarepro.dev).
+* Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcare-intelligence.webcarepro.dev/v1).
 * Purpose: Downloads Ed25519-signed, inventory-selected stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
 * Privacy: The feed host can correlate bucket requests with an installation’s component inventory. The request uses a fixed product User-Agent. Strict Local Mode uses bundled data and signed local imports.
 * Data Sent: HTTPS GET requests for public `meta.json` and 3-character hex prefix shard files (`000.dat` through `fff.dat`). Exact plugin or theme slugs and installed version numbers are never transmitted in request URLs.

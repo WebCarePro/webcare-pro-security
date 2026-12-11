@@ -28,7 +28,7 @@ if (!defined('ABSPATH')) {
 final class SelectiveIntelSync {
 
     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Opt-in k-anonymous Ed25519-signed static hash feed endpoint, not an offloaded asset.
-    public const string DEFAULT_BASE_URL       = 'https://webcarepro.github.io/webcare-intelligence/v1';
+    public const string DEFAULT_BASE_URL       = 'https://webcare-intelligence.webcarepro.dev/v1';
     public const string SHARD_MAGIC            = 'WCPSHRD1';
     public const string PKG_MAGIC              = "WCPPKG1\0";
     public const int SHARD_HEADER_BYTES        = 96;

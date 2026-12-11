@@ -108,7 +108,7 @@ export const PublicThreatIntelSettingsCard: React.FC<PublicThreatIntelSettingsCa
     },
     {
       key: 'threat_intel_public_cidr_enabled',
-      label: 'Public Malicious Botnet & Scanner CIDRs (Spamhaus DROP / FireHOL)',
+      label: 'Public Malicious Botnet & Scanner CIDRs (Spamhaus DROP)',
       desc: 'Pulls verified high-confidence drop lists and network blocksets to preemptively stop brute-force attacks and automated scanners.',
       badge: prefs.threat_intel_public_cidr_enabled ? 'CIDRs Active' : 'Off',
       enabled: prefs.threat_intel_public_cidr_enabled,

@@ -1180,7 +1180,7 @@ class SettingsManager {
             'privacy_allow_wp_org_checksums'      => false, // api.wordpress.org / downloads.wordpress.org / SVN
             'privacy_allow_cve_bulk_feed'         => false, // CISA KEV & NIST NVD public vulnerability feeds
             'privacy_allow_wpvuln_lookup'         => false, // wpvulnerability.net (sends plugin/theme slugs)
-            'privacy_allow_threat_intel_ip'       => false, // Public IP blocklist feeds (FireHOL, Blocklist.de, Tor)
+            'privacy_allow_threat_intel_ip'       => false, // Public IP blocklist feeds (Blocklist.de, Tor, Spamhaus)
             'privacy_allow_crawler_feeds'         => false, // Official search/AI crawler JSON IP feeds
             'privacy_allow_hibp_range'            => false, // api.pwnedpasswords.com k-anonymity 5-char SHA-1 prefix
             'privacy_allow_self_defense_manifest' => false, // Remote GitHub manifest refresh (local manifest always active)

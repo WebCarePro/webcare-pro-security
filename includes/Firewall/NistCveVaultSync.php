@@ -161,9 +161,10 @@ class NistCveVaultSync {
 
     private static function get_vault_file_path(): string {
         $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        $fallback_base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/uploads' : ABSPATH . 'wp-content/uploads';
-        $base = !empty($upload_dir['basedir']) ? (string) $upload_dir['basedir'] : $fallback_base;
-        $dir = wp_normalize_path(rtrim($base, '/\\') . '/webcare-vault');
+        if (empty($upload_dir['basedir']) || !empty($upload_dir['error'])) {
+            return '';
+        }
+        $dir = wp_normalize_path(rtrim($upload_dir['basedir'], '/\\') . '/webcare-pro-security/intelligence');
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
         }
@@ -180,7 +181,7 @@ class NistCveVaultSync {
      */
     public static function read_vault_catalog(): array {
         $file = self::get_vault_file_path();
-        if (!is_file($file) || !is_readable($file)) {
+        if ($file === '' || !is_file($file) || !is_readable($file)) {
             return [];
         }
         $raw = @file_get_contents($file);
@@ -213,6 +214,9 @@ class NistCveVaultSync {
             return false;
         }
         $file = self::get_vault_file_path();
+        if ($file === '') {
+            return false;
+        }
         $json = (string) wp_json_encode($catalog);
         $enc  = SecretVault::encrypt($json);
         if (!is_string($enc) || $enc === '') {

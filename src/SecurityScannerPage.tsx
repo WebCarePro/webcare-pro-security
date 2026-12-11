@@ -4474,7 +4474,9 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     </pre>
                   )}
                   <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
-                    Applying will save a <code>0600</code> vault snapshot first and run <code>PulseHealthCheck</code> with automatic rollback on any 5xx/fatal output.
+                    {surgicalModal.preview?.can_apply
+                      ? 'Applying saves a private snapshot and checks the site for errors. If the check fails, the original file is restored.'
+                      : 'Reinstall the affected component through WordPress or restore the file from a trusted backup.'}
                   </div>
                 </div>
               )}
@@ -4492,13 +4494,15 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               <button
                 type="button"
                 className="webcare-firewall-rule-save-btn"
-                disabled={surgicalModal.loading || surgicalModal.applying || !surgicalModal.preview?.success || !surgicalModal.preview?.cleanable || !surgicalModal.preview?.syntax_valid}
+                disabled={surgicalModal.loading || surgicalModal.applying || !surgicalModal.preview?.success || !surgicalModal.preview?.cleanable || !surgicalModal.preview?.syntax_valid || !surgicalModal.preview?.can_apply}
                 title={
                   surgicalModal.loading
                     ? 'Analyzing file...'
                     : (!surgicalModal.preview?.success || !surgicalModal.preview?.cleanable)
                     ? 'Cannot apply: no safe injectable block could be isolated (use Code Diff, Quarantine, or Restore Official Copy)'
-                    : 'Apply verified surgical disinfection with automatic rollback protection'
+                    : surgicalModal.preview?.can_apply
+                      ? 'Apply surgical disinfection with automatic rollback protection'
+                      : 'Direct repair is unavailable for this file'
                 }
                 onClick={handleConfirmSurgicalApply}
               >

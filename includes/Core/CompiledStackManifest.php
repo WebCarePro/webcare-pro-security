@@ -94,10 +94,17 @@ final class CompiledStackManifest {
                 class_exists(\WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::class)
                 && !(function_exists('doing_action') && doing_action('upgrader_process_complete'))
             ) {
-                try {
-                    \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true);
-                } catch (\Throwable $e) {
-                    // Never allow a third-party rest_api_init/hook error to abort manifest compilation or upgrades.
+                $build_surface_graph = static function (): void {
+                    try {
+                        \WebCareProScanner\Advisor\SiteSurfaceGraphBuilder::build(true);
+                    } catch (\Throwable $error) {
+                        // Third-party registry hooks must not abort manifest compilation.
+                    }
+                };
+                if (did_action('wp_loaded')) {
+                    $build_surface_graph();
+                } else {
+                    add_action('wp_loaded', $build_surface_graph);
                 }
             }
         } else {

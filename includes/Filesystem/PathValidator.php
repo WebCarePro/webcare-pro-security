@@ -391,6 +391,41 @@ class PathValidator {
     }
 
     /**
+     * Allow direct repair writes only inside recognized site roots and outside managed code.
+     */
+    public static function allows_direct_remediation(string $path): bool {
+        if (!self::is_inside_any_root($path, self::get_wordpress_roots())) {
+            return false;
+        }
+
+        $basename = strtolower(basename($path));
+        if (in_array($basename, ['.htaccess', '.user.ini', 'php.ini', 'web.config'], true)
+            || preg_match('/\.(?:php[0-9]*|pht|phtml|phar|inc|sh|py|pl|cgi|js|mjs|asp|aspx|shtml)(?:\.|$)/i', $basename)) {
+            return false;
+        }
+
+        $managed_roots = [ABSPATH . 'wp-admin', ABSPATH . 'wp-includes'];
+        foreach (['WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR', 'WEBCAREPROSCAN_PATH'] as $constant) {
+            if (defined($constant)) {
+                $managed_roots[] = (string) constant($constant);
+            }
+        }
+        if (function_exists('get_theme_root')) {
+            $managed_roots[] = get_theme_root();
+        }
+        if (function_exists('get_theme_roots') && defined('WP_CONTENT_DIR')) {
+            $theme_roots = get_theme_roots();
+            foreach (is_array($theme_roots) ? $theme_roots : [$theme_roots] as $root) {
+                if (is_string($root) && $root !== '') {
+                    $managed_roots[] = WP_CONTENT_DIR . '/' . ltrim($root, '/');
+                }
+            }
+        }
+
+        return !self::is_inside_any_root($path, $managed_roots);
+    }
+
+    /**
      * Check if a given path resides inside any of the provided approved root directories.
      *
      * Useful for installations where WP_CONTENT_DIR resides outside of ABSPATH.

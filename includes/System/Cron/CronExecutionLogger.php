@@ -364,7 +364,7 @@ class CronExecutionLogger {
         ];
         self::write_last_runs_file($last_runs);
 
-        // Mirror completed cron execution summary to GuardedRingBuffer (rings/cron-0.ring.php, 1 MB cap)
+        // Mirror completed cron execution summary to GuardedRingBuffer (rings/cron-0.ring, 1 MB cap)
         \WebCareProScanner\Vault\GuardedRingBuffer::append('cron', [
             'log_id'         => $log_id,
             'task_id'        => sanitize_key($task_id),

@@ -442,28 +442,7 @@ class TransactionalRemediation {
                 $target_abs  = (string) ($item['original_abs'] ?? '');
                 $backup_file = $tx_dir . '/files/' . ($item['backup_filename'] ?? '');
 
-                $norm_target = str_replace('\\', '/', $target_abs);
-                $ext = strtolower(pathinfo($norm_target, PATHINFO_EXTENSION));
-                $base_lower = strtolower(basename($norm_target));
-                $is_exec_file = in_array($ext, ['php', 'phtml', 'phar', 'sh', 'py', 'pl', 'cgi', 'js'], true)
-                    || in_array($base_lower, ['.htaccess', '.user.ini', 'php.ini'], true);
-
-                $restricted_code_roots = array_filter([
-                    defined('ABSPATH') ? untrailingslashit(str_replace('\\', '/', (string) ABSPATH)) . '/wp-admin' : '',
-                    defined('ABSPATH') ? untrailingslashit(str_replace('\\', '/', (string) ABSPATH)) . '/wp-includes' : '',
-                    defined('WP_PLUGIN_DIR') ? untrailingslashit(str_replace('\\', '/', (string) WP_PLUGIN_DIR)) : '',
-                    defined('WPMU_PLUGIN_DIR') ? untrailingslashit(str_replace('\\', '/', (string) WPMU_PLUGIN_DIR)) : '',
-                    function_exists('get_theme_root') ? untrailingslashit(str_replace('\\', '/', (string) get_theme_root())) : '',
-                ]);
-                $in_code_root = false;
-                foreach ($restricted_code_roots as $code_root) {
-                    if ($code_root !== '' && str_starts_with($norm_target, $code_root . '/')) {
-                        $in_code_root = true;
-                        break;
-                    }
-                }
-
-                if ($is_exec_file || $in_code_root) {
+                if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($target_abs)) {
                     $errors[] = sprintf(
                         /* translators: %s: Base filename preserved in the encrypted snapshot vault */
                         __('Automatic disk overwrite skipped for %s: encrypted snapshot remains preserved read-only in vault. Reinstall core, plugin, or theme files via WordPress Updates or restore from your host backup.', 'webcare-pro-security'),

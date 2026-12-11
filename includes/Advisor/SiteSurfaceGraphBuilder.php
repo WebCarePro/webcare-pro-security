@@ -341,7 +341,7 @@ final readonly class SiteSurfaceGraphBuilder {
      * @return list<array<string, mixed>>
      */
     private static function introspect_wp_abilities(): array {
-        if (!function_exists('wp_get_abilities')) {
+        if (!did_action('init') || !function_exists('wp_get_abilities')) {
             return [];
         }
 

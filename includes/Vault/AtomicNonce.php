@@ -16,7 +16,7 @@ if (!defined('ABSPATH')) {
  *   Tier 1: External persistent object cache (wp_cache_add)
  *   Tier 2: Shared-memory APCu (apcu_add)
  *   Tier 3: 16-way sharded POSIX O_CREAT|O_EXCL ('xb') + flock(LOCK_EX)
- *           .use.php files prefixed with GuardedRingBuffer::PHP_GUARD_HEADER.
+ *           .nonce files prefixed with GuardedRingBuffer::DATA_HEADER.
  *
  * Eliminates all wp_options INSERT/DELETE churn across scan ticks, webhooks,
  * Cloudflare flushes, TOTP verification, and WebAuthn challenges.
@@ -90,14 +90,14 @@ final class AtomicNonce {
             return false;
         }
 
-        $file = $subDir . '/' . $digest . '.use.php';
+        $file = $subDir . '/' . $digest . '.nonce';
 
         // Fast path: exclusive atomic creation (O_CREAT | O_EXCL)
         $fp = @fopen($file, 'xb');
         if ($fp !== false) {
             try {
                 @flock($fp, LOCK_EX);
-                $payload = GuardedRingBuffer::PHP_GUARD_HEADER . (string) $expAt;
+                $payload = GuardedRingBuffer::DATA_HEADER . (string) $expAt;
                 $written = @fwrite($fp, $payload);
                 @fflush($fp);
                 @flock($fp, LOCK_UN);
@@ -132,7 +132,7 @@ final class AtomicNonce {
 
             @ftruncate($fp, 0);
             @rewind($fp);
-            $payload = GuardedRingBuffer::PHP_GUARD_HEADER . (string) $expAt;
+            $payload = GuardedRingBuffer::DATA_HEADER . (string) $expAt;
             $written = @fwrite($fp, $payload);
             @fflush($fp);
             @chmod($file, 0600);
@@ -206,7 +206,7 @@ final class AtomicNonce {
         }
 
         $dir  = self::resolveDir($nonceDir);
-        $file = $dir . '/' . substr($digest, 0, 2) . '/' . $digest . '.use.php';
+        $file = $dir . '/' . substr($digest, 0, 2) . '/' . $digest . '.nonce';
         if (!is_file($file)) {
             return null;
         }
@@ -229,7 +229,7 @@ final class AtomicNonce {
     }
 
     /**
-     * Bounded sweep deleting expired Tier 3 .use.php files.
+     * Bounded sweep deleting expired Tier 3 .nonce files.
      */
     public static function pruneExpired(?int $now = null, int $limit = self::PRUNE_BATCH_LIMIT, ?string $nonceDir = null): int {
         $ts  = $now ?? self::now();
@@ -243,7 +243,7 @@ final class AtomicNonce {
         $subDirs = glob($dir . '/??', GLOB_ONLYDIR) ?: [];
 
         foreach ($subDirs as $subDir) {
-            $files = glob($subDir . '/*.use.php') ?: [];
+            $files = glob($subDir . '/*.nonce') ?: [];
             foreach ($files as $file) {
                 if ($pruned >= $cap) {
                     return $pruned;
@@ -282,14 +282,14 @@ final class AtomicNonce {
      */
     public static function resetPruneThrottle(?string $nonceDir = null): void {
         $dir    = self::resolveDir($nonceDir);
-        $marker = $dir . '/.prune-ts.php';
+        $marker = $dir . '/.prune-ts';
         if (is_file($marker)) {
             @unlink($marker);
         }
     }
 
     private static function maybePruneExpired(string $dir, int $now): void {
-        $marker = $dir . '/.prune-ts.php';
+        $marker = $dir . '/.prune-ts';
         $fp     = @fopen($marker, 'c+b');
         if ($fp === false) {
             return;
@@ -304,7 +304,7 @@ final class AtomicNonce {
             if ($nextAllowed <= $now) {
                 @ftruncate($fp, 0);
                 @rewind($fp);
-                @fwrite($fp, GuardedRingBuffer::PHP_GUARD_HEADER . (string) ($now + self::PRUNE_INTERVAL_SEC));
+                @fwrite($fp, GuardedRingBuffer::DATA_HEADER . (string) ($now + self::PRUNE_INTERVAL_SEC));
                 @fflush($fp);
                 @chmod($marker, 0600);
                 $shouldRun = true;

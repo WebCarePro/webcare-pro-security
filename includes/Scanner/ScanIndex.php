@@ -17,10 +17,10 @@ if (!defined('ABSPATH')) {
  * ScanIndex (`WCPSCAN3`)
  *
  * Constant-memory 64-byte binary incremental scan baseline stored inside the private Vault
- * (`scanner/scan-index.idx.php`, prefixed by the 59-byte `PHP_GUARD_HEADER`).
+ * (`scanner/scan-index.idx`, prefixed by the 59-byte `DATA_HEADER`).
  *
  * Binary layout:
- *   - Offset 0..58   (59 B): `GuardedRingBuffer::PHP_GUARD_HEADER`
+ *   - Offset 0..58   (59 B): `GuardedRingBuffer::DATA_HEADER`
  *   - Offset 59..122 (64 B): Header: magic `"WCPSCAN3"` (8 B) + engine_epoch (4 B BE)
  *                            + record_count (4 B BE) + built_at_ts (8 B BE)
  *                            + scan_seq (8 B BE) + hmac_sha256 (32 B raw)
@@ -49,7 +49,7 @@ final class ScanIndex {
     public const int VERDICT_FLAGGED         = 3;
     public const int VERDICT_PARTIAL         = 4;
 
-    public const string INDEX_FILENAME = 'scan-index.idx.php';
+    public const string INDEX_FILENAME = 'scan-index.idx';
     public const string QUEUE_EOF      = '__WEBCARE_WCPSCAN3_EOF__';
 
     /** @var resource|null */
@@ -70,7 +70,7 @@ final class ScanIndex {
     }
 
     /**
-     * Resolve default absolute path to `scanner/scan-index.idx.php`.
+     * Resolve default absolute path to `scanner/scan-index.idx`.
      */
     public static function getIndexPath(): string {
         return rtrim(VaultLocator::getScannerDir(), '/\\') . '/' . self::INDEX_FILENAME;
@@ -252,7 +252,7 @@ final class ScanIndex {
         $guard  = @fread($fp, self::GUARD_LEN);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
         $header = @fread($fp, self::HEADER_BYTES);
-        if (!is_string($guard) || $guard !== GuardedRingBuffer::PHP_GUARD_HEADER || !is_string($header) || strlen($header) !== self::HEADER_BYTES) {
+        if (!is_string($guard) || $guard !== GuardedRingBuffer::DATA_HEADER || !is_string($header) || strlen($header) !== self::HEADER_BYTES) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             @fclose($fp);
             return $inst;
@@ -742,7 +742,7 @@ final class ScanIndex {
 
     /**
      * Atomically commit a completed `next-index.body` (already sorted by `path_key96`) into
-     * `scan-index.idx.php` with `PHP_GUARD_HEADER`, 64-byte `WCPSCAN3` header, and keyed HMAC-SHA256.
+     * `scan-index.idx` with `DATA_HEADER`, 64-byte `WCPSCAN3` header, and keyed HMAC-SHA256.
      */
     public static function commitBodyAtomic(
         string $bodyPath,
@@ -832,7 +832,7 @@ final class ScanIndex {
         try {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($tmpPath, 0600);
-            $prefix = GuardedRingBuffer::PHP_GUARD_HEADER . $headerHead . $hmacBin;
+            $prefix = GuardedRingBuffer::DATA_HEADER . $headerHead . $hmacBin;
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             if (@fwrite($outFp, $prefix) !== strlen($prefix)) {
                 return false;
@@ -919,9 +919,9 @@ final class ScanIndex {
      * external sort runs.
      *
      * - When `$replaceEntireBaseline` is true (Full / Complete scan), the sorted delta replaces
-     *   `scan-index.idx.php` atomically.
+     *   `scan-index.idx` atomically.
      * - When `$replaceEntireBaseline` is false (Quick / Targeted / Custom scan), the sorted delta
-     *   is stream-merged with the existing valid same-epoch `scan-index.idx.php` so untouched
+     *   is stream-merged with the existing valid same-epoch `scan-index.idx` so untouched
      *   baseline records are preserved while delta records override matching `path_key96` entries.
      */
     public static function mergeDeltaAndCommit(

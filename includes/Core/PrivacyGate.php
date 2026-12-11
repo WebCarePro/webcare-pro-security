@@ -107,7 +107,7 @@ final readonly class PrivacyGate {
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed inventory-selected hash shards, not an offloaded asset.
                     'webcarepro.github.io',
                     // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Host allowlist for opt-in signed inventory-selected hash shards, not an offloaded asset.
-                    'intel.webcarepro.dev',
+                    'webcare-intelligence.webcarepro.dev',
                 ],
                 'allow_custom_https_host' => false,
                 'disclosure'              => __('Downloads signed feed buckets based on the installed plugins and themes. The feed host can correlate the bucket pattern with site inventory. Strict Local Mode uses bundled data and signed local imports.', 'webcare-pro-security'),
@@ -160,7 +160,7 @@ final readonly class PrivacyGate {
                     'spamhaus.org',
                 ],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Downloads public malicious IP and CIDR feeds (FireHOL, Blocklist.de, Tor, Spamhaus) without sending site data.', 'webcare-pro-security'),
+                'disclosure'              => __('Downloads public malicious IP and CIDR feeds (Blocklist.de, Tor, Spamhaus) without sending site data.', 'webcare-pro-security'),
                 'risk_level'              => 'low',
             ],
             self::CHANNEL_CRAWLER_FEEDS => [

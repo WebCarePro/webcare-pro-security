@@ -1544,7 +1544,7 @@ final class SqliteVault {
             'created_at_gmt'  => (string) ($data['created_at_gmt'] ?? $nowGmt),
         ];
 
-        // Mirror non-PII summary into activity.ring.php (1 shard x 4 MB cap)
+        // Mirror non-PII summary into activity.ring (1 shard x 4 MB cap)
         GuardedRingBuffer::append('activity', [
             'event'          => 'auth_session',
             'user_id'        => $userId,

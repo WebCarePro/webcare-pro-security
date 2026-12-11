@@ -196,15 +196,13 @@ class ThreatIntelService {
             ];
         }
 
-        // 1. Fetch High-Confidence Public CIDR Feeds (Spamhaus DROP / FireHOL Level 1)
+        // 1. Fetch High-Confidence Public CIDR Feeds (Spamhaus DROP)
         $downloaded_ips_count = 0;
         $public_cidr_enabled = !isset($settings['threat_intel_public_cidr_enabled']) || !empty($settings['threat_intel_public_cidr_enabled']);
 
         if ($public_cidr_enabled) {
             $feed_urls = [
                 'https://www.spamhaus.org/drop/drop.txt',
-                // phpcs:ignore PluginCheck.CodeAnalysis.Offloading.OffloadedContent
-                'https://raw.githubusercontent.com/firehol/blocklist-ipsets/master/firehol_level1.netset',
             ];
 
             foreach ($feed_urls as $url) {
@@ -239,14 +237,14 @@ class ThreatIntelService {
                             $parts = preg_split('/[\s;]+/', $line);
                             $candidate = $parts[0] ?? '';
                             if (filter_var($candidate, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
-                                $blacklisted_ips[$candidate] = 'Spamhaus DROP / FireHOL Public Feed';
+                                $blacklisted_ips[$candidate] = 'Spamhaus DROP Public Feed';
                                 $added_from_feed++;
                                 $downloaded_ips_count++;
                                 if ($added_from_feed >= 150) { // Limit per feed to prevent memory bloat
                                     break;
                                 }
                             } elseif (str_contains($candidate, '/')) {
-                                $blacklisted_ips[$candidate] = 'Spamhaus DROP / FireHOL Malicious Subnet';
+                                $blacklisted_ips[$candidate] = 'Spamhaus DROP Malicious Subnet';
                                 $added_from_feed++;
                                 $downloaded_ips_count++;
                                 if ($added_from_feed >= 100) {
@@ -419,7 +417,7 @@ class ThreatIntelService {
             'sources'                => [
                 'WordPress Official Checksums & Vulnerability Feed',
                 'National Vulnerability Database (NVD / CVE.org)',
-                'Community Botnet & Malicious IP Blacklists (Blocklist.de / FireHOL / Spamhaus DROP)',
+                'Community Botnet & Malicious IP Blacklists (Blocklist.de / Spamhaus DROP)',
             ],
         ];
     }

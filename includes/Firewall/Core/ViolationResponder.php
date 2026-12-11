@@ -492,9 +492,6 @@ final class ViolationResponder {
         echo '    <meta name="viewport" content="width=device-width, initial-scale=1.0">' . "\n";
         echo '    <meta name="robots" content="noindex, nofollow, noarchive">' . "\n";
         echo '    <title>' . esc_html($title) . '</title>' . "\n";
-        echo '    <style>' . "\n";
-        echo '        body { margin: 0; padding: 20px; background-color: #f8fafc; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen-Sans, Ubuntu, Cantarell, "Helvetica Neue", sans-serif; }' . "\n";
-        echo '    </style>' . "\n";
         echo '</head>' . "\n";
         echo '<body>' . "\n";
         // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Pre-sanitized and context-escaped HTML layout

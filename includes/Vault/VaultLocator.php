@@ -13,9 +13,7 @@ if (!defined('ABSPATH')) {
  * VaultLocator
  *
  * Resolves and hardens the private runtime vault root directory:
- *   1. Explicit WEBCARE_WAF_STORAGE_DIR constant when defined.
- *   2. Outside-webroot sibling `.webcare-vault-<site-hash16>` when outside
- *      DOCUMENT_ROOT and permitted by open_basedir.
+ * Uses the administrator-configured WEBCARE_WAF_STORAGE_DIR when it is outside the web roots.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
@@ -36,7 +34,7 @@ final class VaultLocator {
     }
 
     /**
-     * Allow unit tests to exercise real outside-docroot / CSPRNG fallback resolution.
+     * Allow unit tests to exercise normal outside-document-root validation.
      */
     public static function setBypassTestDefault(bool $bypass): void {
         self::$bypassTestDefault = $bypass;
@@ -78,26 +76,9 @@ final class VaultLocator {
         // 1. Explicit administrator-configured constant outside webroot
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && trim(WEBCARE_WAF_STORAGE_DIR) !== '') {
             $dir = rtrim(str_replace('\\', '/', trim(WEBCARE_WAF_STORAGE_DIR)), '/');
-            if (self::isOutsideDocroot($dir) && self::ensureDirSecured($dir) && self::isOutsideDocroot($dir)) {
+            if (self::isAllowedByOpenBasedir($dir) && self::isOutsideDocroot($dir) && self::ensureDirSecured($dir) && self::isOutsideDocroot($dir)) {
                 self::$cachedRoot = $dir;
                 return $dir;
-            }
-        }
-
-        // 2. Primary automatic outside-webroot sibling `.webcare-vault-<site-hash16>`
-        $absRaw  = rtrim(str_replace('\\', '/', (string) ABSPATH), '/');
-        $absReal = @realpath((string) ABSPATH);
-        $absBase = is_string($absReal) && $absReal !== ''
-            ? rtrim(str_replace('\\', '/', $absReal), '/')
-            : $absRaw;
-        $parent  = dirname($absBase);
-        $siteTag = substr(hash('sha256', $absBase), 0, 16);
-
-        if ($parent !== '' && $parent !== $absBase && $parent !== '/' && self::isAllowedByOpenBasedir($parent)) {
-            $outsideCandidate = rtrim(str_replace('\\', '/', $parent), '/') . '/.webcare-vault-' . $siteTag;
-            if (self::isOutsideDocroot($outsideCandidate) && self::ensureDirSecured($outsideCandidate) && self::isOutsideDocroot($outsideCandidate)) {
-                self::$cachedRoot = $outsideCandidate;
-                return $outsideCandidate;
             }
         }
 
@@ -208,15 +189,9 @@ final class VaultLocator {
         if ($isTesting && !self::$bypassTestDefault) {
             $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
             $candidates[] = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-test';
-        } else {
-            $absReal = @realpath((string) ABSPATH);
-            $absBase = is_string($absReal) && $absReal !== ''
-                ? rtrim(str_replace('\\', '/', $absReal), '/')
-                : rtrim(str_replace('\\', '/', (string) ABSPATH), '/');
-            $parent  = dirname($absBase);
-            if ($parent !== '' && $parent !== $absBase && $parent !== '/') {
-                $candidates[] = rtrim(str_replace('\\', '/', $parent), '/') . '/.webcare-vault-' . substr(hash('sha256', $absBase), 0, 16);
-            }
+        } elseif (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR)
+            && WEBCARE_WAF_STORAGE_DIR !== '' && self::isOutsideDocroot(WEBCARE_WAF_STORAGE_DIR)) {
+            $candidates[] = rtrim(WEBCARE_WAF_STORAGE_DIR, '/\\');
         }
 
         foreach (array_unique($candidates) as $dir) {
@@ -259,10 +234,9 @@ final class VaultLocator {
             @chmod($htaccess, 0600);
         }
 
-        $index     = $dir . '/index.php';
-        $indexBody = "<?php\nhttp_response_code(403);\nexit;\n";
-        if (!is_file($index) || (string) @file_get_contents($index) !== $indexBody) {
-            @file_put_contents($index, $indexBody, LOCK_EX);
+        $index = $dir . '/index.html';
+        if (!is_file($index)) {
+            @file_put_contents($index, '', LOCK_EX);
             @chmod($index, 0600);
         }
 

@@ -14,9 +14,9 @@ if (!defined('ABSPATH')) {
 /**
  * NdjsonFallbackStore
  *
- * Transactional __halt_compiler()-guarded flat-file NDJSON collection store
+ * Transactional flat-file NDJSON collection store
  * used seamlessly whenever PHP pdo_sqlite is unavailable or local SQLite WAL
- * locking fails. Every file is prefixed with GuardedRingBuffer::PHP_GUARD_HEADER
+ * locking fails. Every file is prefixed with GuardedRingBuffer::DATA_HEADER
  * and modified under exclusive flock(LOCK_EX) with atomic temp-file renames.
  *
  * Author: Mir Alamin (WebCare Pro)
@@ -160,7 +160,7 @@ final class NdjsonFallbackStore {
         }
 
         $dir      = VaultLocator::getCollectionsDir();
-        $dataPath = $dir . '/' . $safe . '.ndjson.php';
+        $dataPath = $dir . '/' . $safe . '.ndjson';
         if (!is_file($dataPath)) {
             return [];
         }
@@ -188,7 +188,7 @@ final class NdjsonFallbackStore {
             return;
         }
         $dir = VaultLocator::getCollectionsDir();
-        $dataPath = $dir . '/' . $safe . '.ndjson.php';
+        $dataPath = $dir . '/' . $safe . '.ndjson';
         if (!is_file($dataPath)) {
             return;
         }
@@ -267,8 +267,8 @@ final class NdjsonFallbackStore {
         }
 
         $lockPath = $dir . '/' . $safeCollection . '.lock';
-        $dataPath = $dir . '/' . $safeCollection . '.ndjson.php';
-        $seqPath  = $dir . '/' . $safeCollection . '.seq.php';
+        $dataPath = $dir . '/' . $safeCollection . '.ndjson';
+        $seqPath  = $dir . '/' . $safeCollection . '.sequence';
 
         $fp = @fopen($lockPath, 'cb');
         if ($fp === false) {
@@ -309,7 +309,7 @@ final class NdjsonFallbackStore {
 
         $memoryLimit = MemoryGuard::getMemoryLimitBytes();
         try {
-            if (@fread($fp, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::PHP_GUARD_HEADER) {
+            if (@fread($fp, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::DATA_HEADER) {
                 throw new \UnexpectedValueException('Invalid private collection header.');
             }
             while (($line = fgets($fp, 262144)) !== false) {
@@ -344,7 +344,7 @@ final class NdjsonFallbackStore {
                     $stat = @fstat($source);
                     $length = is_array($stat) ? (int) $stat['size'] : 0;
                     if ($length < GuardedRingBuffer::HEADER_LEN
-                        || @fread($source, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::PHP_GUARD_HEADER
+                        || @fread($source, GuardedRingBuffer::HEADER_LEN) !== GuardedRingBuffer::DATA_HEADER
                         || ($length > GuardedRingBuffer::HEADER_LEN && (
                             @fseek($source, -1, SEEK_END) !== 0 || @fread($source, 1) !== "\n"
                         ))
@@ -355,7 +355,7 @@ final class NdjsonFallbackStore {
                 } finally {
                     @fclose($source);
                 }
-            } elseif (@fwrite($destination, GuardedRingBuffer::PHP_GUARD_HEADER) !== GuardedRingBuffer::HEADER_LEN) {
+            } elseif (@fwrite($destination, GuardedRingBuffer::DATA_HEADER) !== GuardedRingBuffer::HEADER_LEN) {
                 return false;
             }
 
@@ -419,14 +419,14 @@ final class NdjsonFallbackStore {
         }
         $raw = @file_get_contents($seqPath, false, null, 0, 96);
         $value = is_string($raw) ? substr($raw, GuardedRingBuffer::HEADER_LEN) : '';
-        if (!is_string($raw) || !str_starts_with($raw, GuardedRingBuffer::PHP_GUARD_HEADER) || !ctype_digit($value)) {
+        if (!is_string($raw) || !str_starts_with($raw, GuardedRingBuffer::DATA_HEADER) || !ctype_digit($value)) {
             throw new \UnexpectedValueException('Invalid private collection sequence.');
         }
         return (int) $value;
     }
 
     private static function writeSeq(string $seqPath, int $seq): bool {
-        $bytes = GuardedRingBuffer::PHP_GUARD_HEADER . (string) max(0, $seq);
+        $bytes = GuardedRingBuffer::DATA_HEADER . (string) max(0, $seq);
         return self::replaceFile($seqPath, static fn($handle): bool => @fwrite($handle, $bytes) === strlen($bytes));
     }
 

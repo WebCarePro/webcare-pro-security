@@ -4174,20 +4174,22 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
     private static function resolve_culprit_caller(): string {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Security forensics attribution to pinpoint vulnerable plugin file on blocked SQLi query
         $frames = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 25);
+        $roots = [
+            'plugins' => WP_PLUGIN_DIR,
+            'mu-plugins' => WPMU_PLUGIN_DIR,
+            'themes' => get_theme_root(),
+        ];
         $fallback_frame = null;
         foreach ($frames as $frame) {
             $file = isset($frame['file']) ? wp_normalize_path((string) $frame['file']) : '';
-            if ($file === '' || str_contains($file, 'webcare-pro-security')) {
+            if ($file === '' || str_starts_with($file, wp_normalize_path(WEBCAREPROSCAN_PATH))) {
                 continue;
             }
-            if (
-                str_contains($file, '/wp-content/plugins/')
-                || str_contains($file, '/wp-content/themes/')
-                || str_contains($file, '/wp-content/mu-plugins/')
-            ) {
-                $rel  = preg_replace('#^.*/wp-content/#', 'wp-content/', $file);
-                $line = intval($frame['line'] ?? 0);
-                return $rel . ':' . $line;
+            foreach ($roots as $label => $root) {
+                $relative = \WebCareProScanner\Filesystem\PathValidator::get_relative_path($file, $root);
+                if ($relative !== '') {
+                    return $label . '/' . $relative . ':' . (int) ($frame['line'] ?? 0);
+                }
             }
             if ($fallback_frame === null && !self::is_internal_db_wrapper_trace_frame($frame)) {
                 $fallback_frame = $frame;
@@ -4195,8 +4197,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
         if ($fallback_frame !== null && !empty($fallback_frame['file'])) {
             $norm = wp_normalize_path((string) $fallback_frame['file']);
-            $rel  = defined('ABSPATH') ? ltrim(str_replace(wp_normalize_path(ABSPATH), '', $norm), '/') : basename($norm);
-            return $rel . ':' . intval($fallback_frame['line'] ?? 0);
+            $relative = \WebCareProScanner\Filesystem\PathValidator::get_relative_path($norm, ABSPATH);
+            return ($relative !== '' ? $relative : basename($norm)) . ':' . (int) ($fallback_frame['line'] ?? 0);
         }
         return 'wp-content/unknown';
     }

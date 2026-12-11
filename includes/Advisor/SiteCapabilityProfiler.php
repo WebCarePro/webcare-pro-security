@@ -356,7 +356,7 @@ class SiteCapabilityProfiler {
         }
 
         // WordPress 7.0 Abilities API runtime detection
-        if (function_exists('wp_get_abilities')) {
+        if (did_action('init') && function_exists('wp_get_abilities')) {
             $abilities = wp_get_abilities();
             if (is_array($abilities) && count($abilities) > 0) {
                 $capabilities['api_mcp_hub']['detected']   = true;

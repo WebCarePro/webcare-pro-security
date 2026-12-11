@@ -847,7 +847,7 @@ class MicroWafCompiler {
         $out .= "    return;\n";
         $out .= "}\n\n";
 
-        // 8-shard __halt_compiler() GuardedRingBuffer logger inside private Vault (2 MB ceiling per shard = 16 MB max)
+        // 8-shard GuardedRingBuffer logger inside private Vault (2 MB ceiling per shard = 16 MB max)
         $out .= "if (!function_exists('webcare_micro_waf_append_ring')) {\n";
         $out .= "    function webcare_micro_waf_append_ring(string \$rings_dir, string \$ip, string \$rule_id, string \$desc): void {\n";
         $out .= "        if (\$rings_dir === '') {\n";
@@ -856,10 +856,10 @@ class MicroWafCompiler {
         $out .= "        if (!@is_dir(\$rings_dir) && !@mkdir(\$rings_dir, 0750, true) && !@is_dir(\$rings_dir)) {\n";
         $out .= "            return;\n";
         $out .= "        }\n";
-        $out .= "        \$guard = \"<?php http_response_code(403); exit; __halt_compiler(); ?>\\n\";\n";
+        $out .= "        \$guard = \"WebCare Pro Security private data v1----------------------\\n\";\n";
         $out .= "        \$guard_len = 59;\n";
         $out .= "        \$shard = abs((int) @getmypid()) % 8;\n";
-        $out .= "        \$file = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.ring.php';\n";
+        $out .= "        \$file = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.ring';\n";
         $out .= "        \$uri = isset(\$_SERVER['REQUEST_URI']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['REQUEST_URI'], 0, 200)) : '/';\n";
         $out .= "        \$method = isset(\$_SERVER['REQUEST_METHOD']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['REQUEST_METHOD'], 0, 10)) : 'GET';\n";
         $out .= "        \$ua = isset(\$_SERVER['HTTP_USER_AGENT']) ? str_replace([\"\\r\", \"\\n\"], '', substr((string) \$_SERVER['HTTP_USER_AGENT'], 0, 180)) : '';\n";
@@ -902,7 +902,7 @@ class MicroWafCompiler {
         $out .= "                \$sz = \$guard_len;\n";
         $out .= "            }\n";
         $out .= "            if ((\$sz + strlen(\$payload)) > 2097152) {\n";
-        $out .= "                \$prev = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.prev.ring.php';\n";
+        $out .= "                \$prev = rtrim(\$rings_dir, '/\\\\') . '/waf-' . \$shard . '.prev.ring';\n";
         $out .= "                if (is_file(\$prev) || !@fflush(\$fp)) { return; }\n";
         $out .= "                @fclose(\$fp);\n";
         $out .= "                \$fp = null;\n";
@@ -991,19 +991,13 @@ class MicroWafCompiler {
         $out .= "    }\n\n";
 
         $out .= "    echo '<!DOCTYPE html><html lang=\"en\"><head><meta charset=\"UTF-8\"><title>403 Forbidden - WebCare Micro-WAF</title>';\n";
-        $out .= "    echo '<style>body{font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,sans-serif;background:#090d16;color:#f8fafc;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;padding:20px;box-sizing:border-box;}';\n";
-        $out .= "    echo '.card{background:#0f172a;border:1px solid #1e293b;border-radius:12px;padding:32px;max-width:540px;width:100%;box-shadow:0 10px 25px rgba(0,0,0,0.5);}';\n";
-        $out .= "    echo 'h1{font-size:22px;color:#f43f5e;margin-top:0;display:flex;align-items:center;gap:10px;}';\n";
-        $out .= "    echo 'p{color:#94a3b8;font-size:14px;line-height:1.6;}';\n";
-        $out .= "    echo '.meta{background:#1e293b;padding:12px 16px;border-radius:8px;font-family:monospace;font-size:12px;color:#38bdf8;margin:18px 0;word-break:break-all;}';\n";
-        $out .= "    echo '.footer{color:#64748b;font-size:11px;margin-top:24px;border-top:1px solid #1e293b;padding-top:12px;}';\n";
-        $out .= "    echo '</style></head><body><div class=\"card\">';\n";
+        $out .= "    echo '</head><body><main>';\n";
         $out .= "    echo '<h1>Access Denied (403)</h1>';\n";
         $out .= "    echo '<p>Your request was intercepted by the WebCare Zero-Latency Preload Micro-WAF due to a verified security policy violation.</p>';\n";
         $out .= "    echo '<div class=\"meta\"><strong>Client IP:</strong> ' . htmlspecialchars(\$ip, ENT_QUOTES, 'UTF-8') . '<br><strong>Trigger:</strong> ' . htmlspecialchars(\$rule_id, ENT_QUOTES, 'UTF-8') . '<br><strong>Timestamp:</strong> ' . htmlspecialchars(\$timestamp, ENT_QUOTES, 'UTF-8') . ' UTC</div>';\n";
         $out .= "    echo '<p>If you believe this is an error, please contact the site administrator.</p>';\n";
         $out .= "    echo '<div class=\"footer\">Protected by WebCare Pro Security &bull; Zero-Resource Preload Shield</div>';\n";
-        $out .= "    echo '</div></body></html>';\n";
+        $out .= "    echo '</main></body></html>';\n";
         $out .= "        exit;\n";
         $out .= "    }\n";
         $out .= "}\n\n";

@@ -233,34 +233,33 @@ class SystemReadinessChecker {
             'remedy'      => __('Install and enable the PHP sodium extension (php-sodium) on your Linux server.', 'webcare-pro-security'),
         ];
 
-        // 12. Vault Storage Directory & Write Permissions
+        // Private storage is required for protection. Activation can finish while protection is paused.
         $vault_check = self::test_vault_storage();
         $checks['vault_storage'] = [
             'key'         => 'vault_storage',
-            'title'       => __('Vault Storage Filesystem Permissions', 'webcare-pro-security'),
+            'title'       => __('Private Vault Storage', 'webcare-pro-security'),
             'category'    => 'filesystem',
-            'status'      => $vault_check['ok'] ? 'pass' : 'fail',
-            'is_critical' => true,
-            'current'     => $vault_check['ok'] ? __('Writable & Verified', 'webcare-pro-security') : $vault_check['message'],
-            'required'    => __('Writable uploads/webcare-pro-security directory', 'webcare-pro-security'),
-            'recommended' => __('Directory permissions 0755 or 0775 owned by web server', 'webcare-pro-security'),
-            'description' => __('Secure local storage under wp-content/uploads/webcare-pro-security for quarantine, backups, and diff caches.', 'webcare-pro-security'),
-            'remedy'      => __('Ensure wp-content/uploads is writable by your web server user (e.g., www-data, chown -R www-data:www-data).', 'webcare-pro-security'),
+            'status'      => $vault_check['ok'] ? 'pass' : 'warn',
+            'is_critical' => false,
+            'current'     => $vault_check['message'],
+            'required'    => __('Writable private storage for active protection', 'webcare-pro-security'),
+            'recommended' => __('Private directory outside the web server document root', 'webcare-pro-security'),
+            'description' => __('This directory stores scanner telemetry, quarantine, and firewall events.', 'webcare-pro-security'),
+            'remedy'      => __('Ask your host to provision a writable private directory and set WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security'),
         ];
 
-        // 13. Zero-MySQL Private Vault & Core Database Connectivity
         $db_check = self::test_database_permissions();
         $checks['database'] = [
             'key'         => 'database',
-            'title'       => __('Zero-MySQL Private Vault & Core DB Connectivity', 'webcare-pro-security'),
+            'title'       => __('WordPress Database Connectivity', 'webcare-pro-security'),
             'category'    => 'database',
             'status'      => $db_check['ok'] ? 'pass' : 'fail',
             'is_critical' => true,
-            'current'     => $db_check['ok'] ? $db_check['message'] : $db_check['message'],
-            'required'    => __('Writable Private Vault (SQLite3 WAL or NDJSON Ring) + WordPress Core DB Read', 'webcare-pro-security'),
-            'recommended' => __('Outside-webroot private vault with pdo_sqlite WAL mode enabled', 'webcare-pro-security'),
-            'description' => __('WebCare Pro operates with zero custom MySQL tables, storing scan telemetry, findings, quarantine, and WAF rings inside an isolated private vault.', 'webcare-pro-security'),
-            'remedy'      => __('Ensure the private vault directory is writable by the web server user (0750) and WordPress core database connection is healthy.', 'webcare-pro-security'),
+            'current'     => $db_check['message'],
+            'required'    => __('WordPress database read access', 'webcare-pro-security'),
+            'recommended' => __('Healthy connection to the site database', 'webcare-pro-security'),
+            'description' => __('Checks that WordPress can query its database.', 'webcare-pro-security'),
+            'remedy'      => __('Check the WordPress database connection with your host.', 'webcare-pro-security'),
         ];
 
         // 14. SSL / HTTPS Status
@@ -340,69 +339,33 @@ class SystemReadinessChecker {
     }
 
     /**
-     * Test upload vault directory creation and file write/read/delete.
+     * Check the actual private vault used by the runtime.
      */
     private static function test_vault_storage(): array {
-        $upload_dir = wp_upload_dir();
-        if (!empty($upload_dir['error'])) {
+        try {
+            \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+            \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
+            $driver = \WebCareProScanner\Vault\SqliteVault::getDriverMode();
+        } catch (\RuntimeException $error) {
             return [
                 'ok'      => false,
-                /* translators: %s: error message */
-                'message' => sprintf(__('wp_upload_dir error: %s', 'webcare-pro-security'), $upload_dir['error']),
+                'message' => __('Protection is paused while writable private storage is unavailable.', 'webcare-pro-security'),
             ];
-        }
-
-        $base = untrailingslashit($upload_dir['basedir']);
-        if (!is_dir($base) || !wp_is_writable($base)) {
-            return [
-                'ok'      => false,
-                'message' => sprintf(
-                    /* translators: %s: directory path */
-                    __('Directory %s is not writable.', 'webcare-pro-security'),
-                    $base
-                ),
-            ];
-        }
-
-        $vault_dir = $base . '/webcare-pro-security';
-        if (!is_dir($vault_dir)) {
-            if (!wp_mkdir_p($vault_dir)) {
-                return [
-                    'ok'      => false,
-                    /* translators: %s: directory path */
-                    'message' => sprintf(__('Unable to create vault directory: %s', 'webcare-pro-security'), $vault_dir),
-                ];
-            }
-        }
-
-        // Test canary write
-        $canary_file = $vault_dir . '/.webcare_canary_' . wp_generate_password(8, false) . '.tmp';
-        $written = @file_put_contents($canary_file, 'webcare_canary_test');
-        if ($written === false) {
-            return [
-                'ok'      => false,
-                'message' => __('Unable to write temporary test file inside vault directory.', 'webcare-pro-security'),
-            ];
-        }
-
-        if (file_exists($canary_file)) {
-            wp_delete_file($canary_file);
         }
 
         return [
             'ok'      => true,
-            'message' => __('Vault storage verified writable.', 'webcare-pro-security'),
+            'message' => $driver === 'sqlite_wal'
+                ? __('Private Vault Ready (SQLite3 WAL)', 'webcare-pro-security')
+                : __('Private Vault Ready (NDJSON fallback)', 'webcare-pro-security'),
         ];
     }
 
-    /**
-     * Test Zero-MySQL Private Vault storage readiness and core WordPress DB connectivity.
-     */
     private static function test_database_permissions(): array {
         global $wpdb;
 
         if (isset($wpdb) && $wpdb instanceof \wpdb) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Readiness requires a fresh database response.
             $ping = $wpdb->get_var('SELECT 1');
             if ($ping === null && !empty($wpdb->last_error)) {
                 return [
@@ -413,29 +376,9 @@ class SystemReadinessChecker {
             }
         }
 
-        try {
-            $vault_root = \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
-            if ($vault_root === '' || !is_dir($vault_root) || !wp_is_writable($vault_root)) {
-                return [
-                    'ok'      => false,
-                    'message' => __('Private Zero-MySQL vault root is not writable.', 'webcare-pro-security'),
-                ];
-            }
-            \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
-            $driver = \WebCareProScanner\Vault\SqliteVault::getDriverMode();
-        } catch (\Throwable $e) {
-            return [
-                'ok'      => false,
-                /* translators: %s: storage error description */
-                'message' => sprintf(__('Private vault initialization failed: %s', 'webcare-pro-security'), $e->getMessage()),
-            ];
-        }
-
         return [
             'ok'      => true,
-            'message' => $driver === 'sqlite_wal'
-                ? __('Zero-MySQL Vault Ready (SQLite3 WAL)', 'webcare-pro-security')
-                : __('Zero-MySQL Vault Ready (NDJSON Ring Fallback)', 'webcare-pro-security'),
+            'message' => __('WordPress database is reachable.', 'webcare-pro-security'),
         ];
     }
 

@@ -60,6 +60,7 @@ class CrashGuard {
         // Admin recovery notices & manual escape routes
         if (function_exists('is_admin') && is_admin()) {
             add_action('admin_notices', [__CLASS__, 'render_admin_notice']);
+            add_action('admin_enqueue_scripts', [__CLASS__, 'enqueue_notice_script']);
             add_action('admin_post_' . self::ACTION_RESET, [__CLASS__, 'handle_reset_action']);
             add_action('admin_post_' . self::ACTION_DEACTIVATE, [__CLASS__, 'handle_self_deactivation']);
             add_action('admin_post_' . self::ACTION_TEST_SYNTAX, [__CLASS__, 'handle_test_syntax_action']);
@@ -485,6 +486,20 @@ class CrashGuard {
         self::update_guard_option(self::OPTION_INCIDENT_ARCHIVE, $archive, false);
     }
 
+    public static function enqueue_notice_script(): void {
+        if (!current_user_can('activate_plugins') || !self::is_safe_mode_active() || !get_option(self::OPTION_LAST_INCIDENT)) {
+            return;
+        }
+
+        wp_enqueue_script(
+            'webcareproscan-crashguard-copy',
+            WEBCAREPROSCAN_URL . 'assets/crashguard-copy.js',
+            [],
+            WEBCAREPROSCAN_VERSION,
+            true
+        );
+    }
+
     /**
      * Render high-visibility warning and self-healing recovery actions in wp-admin.
      */
@@ -616,102 +631,8 @@ class CrashGuard {
                                 rows="6"
                                 style="display: none; width: 100%; box-sizing: border-box; font-family: monospace; font-size: 11px; background: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px;"
                             ></textarea>
-                            <script type="application/json" id="webcare-crashguard-json-dossier"><?php echo wp_json_encode($incident, JSON_PRETTY_PRINT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT); ?></script>
-                            <?php
-                            $copy_script = <<<'JS'
-(function(){
-    var btn = document.getElementById('webcare-crashguard-copy-btn');
-    var src = document.getElementById('webcare-crashguard-json-dossier');
-    var manualBox = document.getElementById('webcare-crashguard-manual-copy');
-    if (!btn || !src || btn.dataset.wcpBound === '1') { return; }
-    btn.dataset.wcpBound = '1';
-    var origHtml = btn.innerHTML;
-    var resetTimer = null;
+                            <textarea id="webcare-crashguard-json-dossier" hidden><?php echo esc_textarea((string) wp_json_encode($incident, JSON_PRETTY_PRINT)); ?></textarea>
 
-    function getFormattedDossier() {
-        var raw = src.textContent || '';
-        try {
-            return JSON.stringify(JSON.parse(raw), null, 2);
-        } catch (e) {
-            return raw;
-        }
-    }
-
-    function markCopied() {
-        if (resetTimer) { clearTimeout(resetTimer); }
-        btn.textContent = btn.getAttribute('data-copied-label') || '✓ Copied to Clipboard!';
-        btn.style.color = '#047857';
-        btn.style.backgroundColor = '#ecfdf5';
-        btn.style.borderColor = '#a7f3d0';
-        resetTimer = setTimeout(function() {
-            btn.innerHTML = origHtml;
-            btn.style.color = '';
-            btn.style.backgroundColor = '';
-            btn.style.borderColor = '';
-        }, 3000);
-    }
-
-    function revealManual(text) {
-        if (manualBox) {
-            manualBox.value = text;
-            manualBox.style.display = 'block';
-            manualBox.focus();
-            manualBox.select();
-            try { manualBox.setSelectionRange(0, text.length); } catch (e) {}
-        }
-        btn.textContent = btn.getAttribute('data-manual-label') || 'Select & Press Ctrl+C Below';
-    }
-
-    function copyViaTextarea(text) {
-        var ta = document.createElement('textarea');
-        ta.value = text;
-        ta.setAttribute('readonly', '');
-        ta.style.position = 'fixed';
-        ta.style.top = '0';
-        ta.style.left = '-9999px';
-        ta.style.opacity = '0';
-        document.body.appendChild(ta);
-        ta.focus();
-        ta.select();
-        try { ta.setSelectionRange(0, text.length); } catch (e) {}
-        var ok = false;
-        try {
-            ok = document.execCommand('copy');
-        } catch (e) {
-            ok = false;
-        }
-        document.body.removeChild(ta);
-        try { btn.focus(); } catch (e) {}
-        return ok;
-    }
-
-    btn.addEventListener('click', function() {
-        var text = getFormattedDossier();
-        if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function' && window.isSecureContext) {
-            navigator.clipboard.writeText(text).then(markCopied).catch(function() {
-                if (copyViaTextarea(text)) {
-                    markCopied();
-                } else {
-                    revealManual(text);
-                }
-            });
-            return;
-        }
-        if (copyViaTextarea(text)) {
-            markCopied();
-        } else {
-            revealManual(text);
-        }
-    });
-})();
-JS;
-                            if (function_exists('wp_print_inline_script_tag')) {
-                                wp_print_inline_script_tag($copy_script, ['id' => 'webcare-crashguard-copy-script']);
-                            } else {
-                                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Static trusted inline JS without user input.
-                                echo '<script id="webcare-crashguard-copy-script">' . $copy_script . '</script>';
-                            }
-                            ?>
                         </div>
                     </details>
 

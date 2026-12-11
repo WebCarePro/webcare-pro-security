@@ -138,6 +138,7 @@ final readonly class SurgicalDisinfector {
         return [
             'success'         => true,
             'cleanable'       => $syntax_check['valid'] && trim($cleaned) !== '',
+            'can_apply'       => \WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($file_path),
             'file_path'       => $file_path,
             'original_bytes'  => strlen($original),
             'cleaned_bytes'   => strlen($cleaned),
@@ -189,6 +190,12 @@ final readonly class SurgicalDisinfector {
             ];
         }
         $file_path = $safe_path;
+        if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($file_path)) {
+            return [
+                'success' => false,
+                'error'   => __('Direct repair of executable or managed files is unavailable. Reinstall the affected component through WordPress or restore it from a trusted host backup.', 'webcare-pro-security'),
+            ];
+        }
 
         $preview = self::preview($file_path);
         if (empty($preview['success']) || empty($preview['cleanable'])) {
@@ -278,6 +285,10 @@ final readonly class SurgicalDisinfector {
      * Restore a target file from a previously created vault snapshot.
      */
     public static function restore_snapshot(string $snapshot_path, string $target_path): bool {
+        $target_path = self::resolve_safe_target_path($target_path);
+        if ($target_path === null || !\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($target_path)) {
+            return false;
+        }
         if ($snapshot_path === '' || !is_readable($snapshot_path)) {
             return false;
         }

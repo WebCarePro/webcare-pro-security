@@ -323,6 +323,8 @@ class EmergencyContainmentManager {
         header('Retry-After: 1800');
         header('Content-Type: text/html; charset=utf-8');
 
+        wp_enqueue_style('webcareproscan-emergency-containment', WEBCAREPROSCAN_URL . 'assets/emergency-containment.css', [], WEBCAREPROSCAN_VERSION);
+
         $site_name = esc_html(get_bloginfo('name') ?: 'This WordPress Site');
         ?>
         <!DOCTYPE html>
@@ -331,99 +333,7 @@ class EmergencyContainmentManager {
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Emergency Security Containment — <?php echo esc_html($site_name); ?></title>
-            <style>
-                * { box-sizing: border-box; margin: 0; padding: 0; }
-                body {
-                    background: #090d16;
-                    color: #f1f5f9;
-                    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-                    min-height: 100vh;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    padding: 24px;
-                }
-                .containment-card {
-                    background: #0f172a;
-                    border: 1px solid rgba(239, 68, 68, 0.4);
-                    border-radius: 16px;
-                    padding: 40px;
-                    max-width: 580px;
-                    width: 100%;
-                    box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7), 0 0 40px -10px rgba(239, 68, 68, 0.2);
-                    text-align: center;
-                }
-                .shield-icon {
-                    width: 64px;
-                    height: 64px;
-                    margin: 0 auto 20px;
-                    background: rgba(239, 68, 68, 0.14);
-                    border: 1px solid rgba(239, 68, 68, 0.5);
-                    border-radius: 50%;
-                    display: flex;
-                    align-items: center;
-                    justify-content: center;
-                    color: #f87171;
-                }
-                h1 {
-                    font-size: 22px;
-                    font-weight: 700;
-                    margin-bottom: 12px;
-                    color: #ffffff;
-                    letter-spacing: -0.02em;
-                }
-                p {
-                    font-size: 14px;
-                    line-height: 1.6;
-                    color: #cbd5e1;
-                    margin-bottom: 20px;
-                }
-                .status-badge {
-                    display: inline-block;
-                    padding: 6px 14px;
-                    border-radius: 9999px;
-                    font-size: 12px;
-                    font-weight: 600;
-                    background: rgba(239, 68, 68, 0.2);
-                    border: 1px solid rgba(239, 68, 68, 0.4);
-                    color: #fca5a5;
-                    margin-bottom: 24px;
-                    letter-spacing: 0.05em;
-                    text-transform: uppercase;
-                }
-                .protocol-box {
-                    background: #1e293b;
-                    border: 1px solid rgba(255, 255, 255, 0.08);
-                    border-radius: 8px;
-                    padding: 16px;
-                    text-align: left;
-                    font-size: 13px;
-                    color: #94a3b8;
-                    margin-bottom: 24px;
-                }
-                .protocol-item {
-                    display: flex;
-                    align-items: center;
-                    gap: 8px;
-                    margin-bottom: 8px;
-                }
-                .protocol-item:last-child { margin-bottom: 0; }
-                .dot {
-                    width: 6px;
-                    height: 6px;
-                    background: #10b981;
-                    border-radius: 50%;
-                }
-                .footer-text {
-                    font-size: 12px;
-                    color: #64748b;
-                }
-                .admin-link {
-                    color: #818cf8;
-                    text-decoration: none;
-                }
-                .admin-link:hover { text-decoration: underline; }
-            </style>
+            <?php wp_print_styles(['webcareproscan-emergency-containment']); ?>
         </head>
         <body>
             <div class="containment-card">

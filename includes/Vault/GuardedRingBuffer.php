@@ -13,19 +13,16 @@ if (!defined('ABSPATH')) {
  * GuardedRingBuffer
  *
  * Lock-sharded hot-path append-only ring buffer prefixed with a 59-byte
- * PHP __halt_compiler() 403 execution guard so direct HTTP access on any
- * web server (Apache, LiteSpeed, Nginx, Caddy) returns 403 Forbidden.
- *
- * Author: Mir Alamin (WebCare Pro)
+ * Ring files are data-only and must stay in the private vault outside the document root.
  */
 final class GuardedRingBuffer {
 
-    public const string PHP_GUARD_HEADER       = "<?php http_response_code(403); exit; __halt_compiler(); ?>\n";
+    public const string DATA_HEADER       = "WebCare Pro Security private data v1----------------------\n";
     public const int    HEADER_LEN             = 59;
     public const int    DEFAULT_MAX_SHARD_BYTES = 2097152; // 2 MB per shard (16 MB max across 8 shards)
 
     /**
-     * Append a single structured event to a PID-sharded .ring.php stream.
+     * Append a single structured event to a PID-sharded .ring stream.
      *
      * @param string               $stream        Stream name (e.g. 'waf', 'activity', 'cron').
      * @param array<string, mixed> $event         JSON-serializable event record.
@@ -56,7 +53,7 @@ final class GuardedRingBuffer {
         $shardCount = max(1, min(32, $shards));
         $pid        = function_exists('getmypid') ? (int) getmypid() : 0;
         $shardId    = $shardCount > 1 ? (abs($pid) % $shardCount) : 0;
-        $filePath   = $dir . '/' . $safeStream . '-' . $shardId . '.ring.php';
+        $filePath   = $dir . '/' . $safeStream . '-' . $shardId . '.ring';
 
         $json = json_encode($event, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
         if (!is_string($json) || $json === '') {
@@ -96,14 +93,14 @@ final class GuardedRingBuffer {
             if ($size < self::HEADER_LEN) {
                 @ftruncate($fp, 0);
                 @rewind($fp);
-                if (@fwrite($fp, self::PHP_GUARD_HEADER) !== self::HEADER_LEN) {
+                if (@fwrite($fp, self::DATA_HEADER) !== self::HEADER_LEN) {
                     return false;
                 }
                 $size = self::HEADER_LEN;
             }
 
             if (($size + $writeLen) > $maxBytes) {
-                $previous = substr($filePath, 0, -strlen('.ring.php')) . '.prev.ring.php';
+                $previous = substr($filePath, 0, -strlen('.ring')) . '.prev.ring';
                 if (($durable && is_file($previous)) || !@fflush($fp)) {
                     return false;
                 }
@@ -160,8 +157,8 @@ final class GuardedRingBuffer {
         }
 
         $files = array_merge(
-            glob($dir . '/' . $safeStream . '-*.ring.php') ?: [],
-            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: []
+            glob($dir . '/' . $safeStream . '-*.ring') ?: [],
+            glob($dir . '/' . $safeStream . '-*.prev.ring') ?: []
         );
 
         $rows = [];
@@ -222,8 +219,8 @@ final class GuardedRingBuffer {
         $claimed = [];
         for ($shard = 0; $shard < 32; $shard++) {
             $base = $dir . '/' . $safeStream . '-' . $shard;
-            $active = $base . '.ring.php';
-            $previous = $base . '.prev.ring.php';
+            $active = $base . '.ring';
+            $previous = $base . '.prev.ring';
             $pending = glob($base . '.*.draining.php') ?: [];
             if (!is_file($active) && !is_file($previous) && !$pending) {
                 continue;
@@ -266,7 +263,7 @@ final class GuardedRingBuffer {
             throw new \RuntimeException('Could not open the claimed event shard.');
         }
         try {
-            if (@fread($handle, self::HEADER_LEN) !== self::PHP_GUARD_HEADER) {
+            if (@fread($handle, self::HEADER_LEN) !== self::DATA_HEADER) {
                 throw new \RuntimeException('Invalid event shard header.');
             }
             while (($line = fgets($handle, 131072)) !== false) {
@@ -350,8 +347,8 @@ final class GuardedRingBuffer {
         }
 
         $files = array_merge(
-            glob($dir . '/' . $safeStream . '-*.ring.php') ?: [],
-            glob($dir . '/' . $safeStream . '-*.prev.ring.php') ?: []
+            glob($dir . '/' . $safeStream . '-*.ring') ?: [],
+            glob($dir . '/' . $safeStream . '-*.prev.ring') ?: []
         );
 
         $count = 0;
@@ -375,7 +372,7 @@ final class GuardedRingBuffer {
         $shardCount = max(1, min(32, $shards));
         $pid        = function_exists('getmypid') ? (int) getmypid() : 0;
         $shardId    = $shardCount > 1 ? (abs($pid) % $shardCount) : 0;
-        return $dir . '/' . $safeStream . '-' . $shardId . '.ring.php';
+        return $dir . '/' . $safeStream . '-' . $shardId . '.ring';
     }
 
     /**
@@ -429,7 +426,7 @@ final class GuardedRingBuffer {
                 return false;
             }
             @chmod($filePath, 0600);
-            $buf = self::PHP_GUARD_HEADER . $payload;
+            $buf = self::DATA_HEADER . $payload;
             @ftruncate($fp, 0);
             @rewind($fp);
             return @fwrite($fp, $buf) === strlen($buf);

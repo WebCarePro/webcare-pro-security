@@ -192,6 +192,28 @@ class ServerSecurityEngine {
         return $c;
     }
 
+    private static function get_server_rule_url_paths(): array {
+        $uploads = wp_get_upload_dir();
+        $uploads_url = empty($uploads['error']) ? (string) ($uploads['baseurl'] ?? '') : '';
+        $urls = [
+            'uploads' => $uploads_url,
+            'cache'   => content_url('cache'),
+            'waf'     => content_url('webcare-waf'),
+            'vault'   => $uploads_url !== '' ? trailingslashit($uploads_url) . 'webcare-pro-security' : '',
+        ];
+        $host = wp_parse_url(home_url(), PHP_URL_HOST);
+        foreach ($urls as $key => $url) {
+            $path = wp_parse_url($url, PHP_URL_PATH);
+            $url_host = wp_parse_url($url, PHP_URL_HOST);
+            $urls[$key] = is_string($host) && is_string($url_host) && strcasecmp($url_host, $host) === 0
+                && is_string($path) && preg_match('~^/[A-Za-z0-9._/-]+$~D', $path)
+                ? trailingslashit($path)
+                : '';
+        }
+
+        return $urls;
+    }
+
     /**
      * Generate complete Nginx Security Configuration strictly valid inside a server {} block.
      */
@@ -240,41 +262,18 @@ class ServerSecurityEngine {
             $c .= "}\n\n";
         }
 
-        // Block Uploads & Cache PHP Execution (prefix ^~ wins over regex PHP location regardless of order!)
+        $paths = self::get_server_rule_url_paths();
         if (!empty($opts['block_uploads_php'])) {
-            $c .= "# --- 5. Block Direct PHP Script Execution in Uploads & Cache ---\n";
-            $c .= "location ^~ /wp-content/uploads/ {\n";
-            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
-            $c .= "        deny all;\n";
-            $c .= "        return 403;\n";
-            $c .= "    }\n";
-            $c .= "}\n";
-            $c .= "location ^~ /wp-content/blogs.dir/ {\n";
-            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
-            $c .= "        deny all;\n";
-            $c .= "        return 403;\n";
-            $c .= "    }\n";
-            $c .= "}\n";
-            $c .= "location ^~ /wp-content/cache/ {\n";
-            $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ {\n";
-            $c .= "        deny all;\n";
-            $c .= "        return 403;\n";
-            $c .= "    }\n";
-            $c .= "}\n\n";
+            foreach (array_filter(array_unique([$paths['uploads'], $paths['cache']])) as $path) {
+                $c .= "location ^~ {$path} {\n";
+                $c .= "    location ~* \\.(?:php|phtml|pht|phar)\$ { return 403; }\n";
+                $c .= "}\n";
+            }
         }
-
-        // Protect WebCare Pro Security Vault, Logs & Database Backups
         if (!empty($opts['protect_webcare_data_dir'])) {
-            $c .= "# --- 5b. Shield WebCare Pro Security Data Directory (Logs, Vault, DB Backups) ---\n";
-            $c .= "location ^~ /wp-content/webcare-waf/ {\n";
-            $c .= "    deny all;\n";
-            $c .= "    return 403;\n";
-            $c .= "}\n";
-            $c .= "location ^~ /wp-content/uploads/webcare-pro-security/ {\n";
-            $c .= "    deny all;\n";
-            $c .= "    access_log off;\n";
-            $c .= "    log_not_found off;\n";
-            $c .= "}\n\n";
+            foreach (array_filter(array_unique([$paths['waf'], $paths['vault']])) as $path) {
+                $c .= "location ^~ {$path} { deny all; }\n";
+            }
         }
 
         // Block Sensitive & Hidden Files
@@ -429,17 +428,18 @@ class ServerSecurityEngine {
         $c .= "    RewriteEngine On\n";
         $c .= "    RewriteBase /\n\n";
 
-        // Block PHP in Uploads
-        if (!empty($opts['block_uploads_php'])) {
-            $c .= "    # Block direct PHP script execution in uploads\n";
-            $c .= "    RewriteRule ^wp-content/uploads/.*\\.(php|phtml|phar|sh|pl|py|exe)$ - [F,L,NC]\n\n";
+        $paths = self::get_server_rule_url_paths();
+        if (!empty($opts['block_uploads_php']) && $paths['uploads'] !== '') {
+            $prefix = preg_quote($paths['uploads']);
+            $c .= "    RewriteCond %{REQUEST_URI} ^{$prefix}.*\\.(php|phtml|phar|sh|pl|py|exe)$ [NC]\n";
+            $c .= "    RewriteRule ^ - [F,L]\n\n";
         }
-
-        // Protect WebCare Pro Security Vault, Logs & Database Backups
         if (!empty($opts['protect_webcare_data_dir'])) {
-            $c .= "    # Protect WebCare Pro Security Vault, Logs & Database Backups\n";
-            $c .= "    RewriteRule ^wp-content/webcare-waf/ - [F,L,NC]\n";
-            $c .= "    RewriteRule ^wp-content/uploads/webcare-pro-security/ - [F,L,NC]\n\n";
+            foreach (array_filter(array_unique([$paths['waf'], $paths['vault']])) as $path) {
+                $prefix = preg_quote($path);
+                $c .= "    RewriteCond %{REQUEST_URI} ^{$prefix} [NC]\n";
+                $c .= "    RewriteRule ^ - [F,L]\n";
+            }
         }
 
         // Block Author Scans
@@ -685,17 +685,16 @@ class ServerSecurityEngine {
 
         $c .= "(webcare_security_rules) {\n";
 
-        if (!empty($opts['block_uploads_php'])) {
-            $c .= "    # Deny direct PHP execution in media uploads directory\n";
-            $c .= "    @webcare_uploads_php path /wp-content/uploads/*.php /wp-content/uploads/*.phtml\n";
+        $paths = self::get_server_rule_url_paths();
+        if (!empty($opts['block_uploads_php']) && $paths['uploads'] !== '') {
+            $path = $paths['uploads'];
+            $c .= "    @webcare_uploads_php path {$path}*.php {$path}*.phtml\n";
             $c .= "    respond @webcare_uploads_php 403\n\n";
         }
-
-        if (!empty($opts['protect_webcare_data_dir'])) {
-            $c .= "    # Shield WebCare Pro Security Vault, Logs & Database Backups\n";
-            $c .= "    @webcare_waf_vault path /wp-content/webcare-waf/*\n";
-            $c .= "    respond @webcare_waf_vault 403\n\n";
-            $c .= "    @webcare_data_vault path /wp-content/uploads/webcare-pro-security/*\n";
+        $vault_paths = array_filter(array_unique([$paths['waf'], $paths['vault']]));
+        if (!empty($opts['protect_webcare_data_dir']) && $vault_paths !== []) {
+            $patterns = implode('* ', $vault_paths) . '*';
+            $c .= "    @webcare_data_vault path {$patterns}\n";
             $c .= "    respond @webcare_data_vault 403\n\n";
         }
 
@@ -759,30 +758,31 @@ class ServerSecurityEngine {
             'user-agent'  => 'WEBCARE-Server-Verifier/1.0',
         ];
 
-        // Probe 1: Uploads Executable Probe with randomized temporary probe file and guaranteed try/finally cleanup
-        $upload_dir = wp_upload_dir();
+        // A data-only file with a PHP extension checks the server rule without writing executable code.
+        $upload_dir = wp_get_upload_dir();
         $probe_filename = '.webcare_probe_' . bin2hex(random_bytes(8)) . '.php';
-        $test_probe_file = !empty($upload_dir['basedir']) ? untrailingslashit($upload_dir['basedir']) . '/' . $probe_filename : '';
+        $test_probe_file = empty($upload_dir['error']) && !empty($upload_dir['basedir'])
+            ? trailingslashit($upload_dir['basedir']) . $probe_filename
+            : '';
         $args['redirection'] = 0;
-        $uploads_base_url = (!empty($upload_dir['baseurl']) ? trailingslashit((string) $upload_dir['baseurl']) : trailingslashit(content_url('uploads')));
-        $uploads_probe_url = $uploads_base_url . $probe_filename;
+        $uploads_base_url = empty($upload_dir['error']) && !empty($upload_dir['baseurl'])
+            ? trailingslashit($upload_dir['baseurl'])
+            : '';
+        $uploads_probe_url = $uploads_base_url !== '' ? $uploads_base_url . $probe_filename : '';
         $uploads_code = 0;
-        $uploads_body = '';
-        $uploads_blocked = true;
+        $uploads_blocked = false;
         try {
-            if ($test_probe_file !== '') {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                @file_put_contents($test_probe_file, "<?php echo 'PROBE_FAILED_UNBLOCKED';", LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Temporary data-only policy probe.
+            if ($test_probe_file !== '' && $uploads_probe_url !== '' && @file_put_contents($test_probe_file, 'WebCare Pro upload policy check', LOCK_EX) !== false) {
+                $uploads_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
+                    '',
+                    $uploads_probe_url,
+                    array_merge(['method' => 'GET'], $args),
+                    true
+                );
+                $uploads_code = !is_wp_error($uploads_res) ? (int) wp_remote_retrieve_response_code($uploads_res) : 0;
+                $uploads_blocked = in_array($uploads_code, [401, 403], true);
             }
-            $uploads_res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
-                '',
-                $uploads_probe_url,
-                array_merge(['method' => 'GET'], $args),
-                true
-            );
-            $uploads_code = !is_wp_error($uploads_res) ? (int) wp_remote_retrieve_response_code($uploads_res) : 0;
-            $uploads_body = !is_wp_error($uploads_res) ? wp_remote_retrieve_body($uploads_res) : '';
-            $uploads_blocked = ($uploads_code === 403 || $uploads_code === 401 || strpos($uploads_body, 'PROBE_FAILED_UNBLOCKED') === false);
         } finally {
             if ($test_probe_file !== '' && file_exists($test_probe_file)) {
                 wp_delete_file($test_probe_file);

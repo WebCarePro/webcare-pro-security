@@ -14,7 +14,7 @@ if (!defined('ABSPATH')) {
  *
  * Delegates 100% to the Zero-MySQL WebCareProScanner\Vault\AtomicNonce engine
  * (Tier 1 External Object Cache -> Tier 2 APCu -> Tier 3 sharded O_CREAT|O_EXCL
- * .use.php lock files). Zero wp_options SQL queries are executed.
+ * .nonce lock files). Zero wp_options SQL queries are executed.
  *
  * @package WebCareProScanner\Security
  * @author  Mir Alamin (WebCare Pro)

@@ -345,18 +345,11 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
     try {
         \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
     } catch (\RuntimeException $error) {
-        wp_die(esc_html__(
-            'WebCare Pro Security & Firewall requires writable private storage. Set WEBCARE_WAF_STORAGE_DIR to a directory outside the web server document root.',
-            'webcare-pro-security'
-        ), '', ['back_link' => true]);
+        // The plugin can activate. Its private-data features stay paused until storage is available.
+        return;
     }
     \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
     \WebCareProScanner\Core\CompiledStackManifest::compile();
-
-    // 3. Compile Baseline Preload Micro-WAF Binary
-    if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-        \WebCareProScanner\Firewall\MicroWafCompiler::compile();
-    }
 
     // 4. Archive Clean .htaccess Baseline into Vault
     if (class_exists('\\WebCareProScanner\\Firewall\\HtaccessVaultManager')) {

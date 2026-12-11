@@ -1343,12 +1343,14 @@ final class ScanController extends AbstractApiController {
 
                 // Additionally run AST malware inspection on any modified files to identify injected backdoors
                 $file_scanner = new FileScanner();
+                $wp_roots = PathValidator::get_wordpress_roots();
                 foreach ($modified_items as $mf) {
                     $item = is_array($mf) ? $mf : $mf->to_array();
                     $file_path = $item['file_path'] ?? '';
-                    if ($file_path) {
-                        $abs_path = (strpos($file_path, ABSPATH) === 0) ? $file_path : (rtrim(ABSPATH, '/\\') . '/' . ltrim($file_path, '/\\'));
-                        if (file_exists($abs_path) && is_file($abs_path)) {
+                    if (is_string($file_path) && $file_path !== '' && !str_contains($file_path, "\0") && !str_contains($file_path, '://')) {
+                        $candidate = PathValidator::is_absolute_path($file_path) ? $file_path : ABSPATH . $file_path;
+                        $abs_path = realpath($candidate);
+                        if ($abs_path !== false && is_file($abs_path) && PathValidator::is_inside_any_root($abs_path, $wp_roots)) {
                             $code_findings = $file_scanner->scan_file($abs_path, (string) $scan_id);
                             if (!empty($code_findings)) {
                                 $all_deep_findings = array_merge($all_deep_findings, $code_findings);

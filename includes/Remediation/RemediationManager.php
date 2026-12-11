@@ -46,26 +46,21 @@ class RemediationManager {
      * @return array Result metadata
      */
     public function strip_malware_injection($file_path, $issue_id = null) {
-        $real_path = realpath($file_path);
-        if (!$real_path) {
-            $candidate = wp_normalize_path(ABSPATH . ltrim($file_path, '/\\'));
-            if (file_exists($candidate)) {
-                $real_path = realpath($candidate);
+        $path_validator = \WebCareProScanner\Filesystem\PathValidator::class;
+        $candidate = $path_validator::is_absolute_path($file_path) ? $file_path : ABSPATH . $file_path;
+        $real_path = str_contains($candidate, "\0") || str_contains($candidate, '://') ? false : realpath($candidate);
+        if ($real_path === false || !is_file($real_path)) {
+            return ['success' => false, 'message' => __('The target file could not be found.', 'webcare-pro-security')];
+        }
+
+        if (!$path_validator::allows_direct_remediation($real_path)) {
+            return ['success' => false, 'message' => __('Direct repair of executable or managed files is unavailable. Reinstall the affected component through WordPress or restore it from a trusted host backup.', 'webcare-pro-security')];
+        }
+
+        foreach ($path_validator::get_wordpress_roots() as $root) {
+            if ($path_validator::is_inside_root($real_path, $root, true)) {
+                break;
             }
-        }
-        if (!$real_path || !file_exists($real_path) || is_dir($real_path)) {
-            return ['success' => false, 'message' => 'Target file does not exist or is a directory.'];
-        }
-
-        // Must reside within WordPress installation root (strict directory boundary check)
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_root($real_path, ABSPATH)) {
-            return ['success' => false, 'message' => 'Security restriction: File resides outside ABSPATH.'];
-        }
-        $normalized_real = wp_normalize_path($real_path);
-
-        // Prohibit modifying scanner plugin files
-        if (strpos($normalized_real, '/plugins/webcare-pro-security/') !== false) {
-            return ['success' => false, 'message' => 'Action Blocked: Cannot modify security scanner files.'];
         }
 
         $original_content = @file_get_contents($real_path);
@@ -150,7 +145,7 @@ class RemediationManager {
         }
 
         // Atomically write sanitized content, preventing symlink follower races
-        $bytes_written = \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($real_path, $cleaned_content, ABSPATH);
+        $bytes_written = \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($real_path, $cleaned_content, $root);
         if (!$bytes_written) {
             return ['success' => false, 'message' => 'Filesystem write permission denied. Could not update file.'];
         }

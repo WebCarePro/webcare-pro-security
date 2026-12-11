@@ -36,7 +36,7 @@ if (!defined('ABSPATH')) {
  *   bidirectionally with SettingsManager, NotificationDispatcher, Options, and Setup Studio.
  * - Re-scheduling guardrails so disabled tasks never quietly re-register on init.
  * - Monitored execution wrapper capturing duration, metrics, skips, and exceptions
- *   in the Zero-MySQL vault cron ring buffer (`rings/cron-0.ring.php`).
+ *   in the Zero-MySQL vault cron ring buffer (`rings/cron-0.ring`).
  */
 class CronControlCenter {
 
