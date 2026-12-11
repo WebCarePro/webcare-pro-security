@@ -70,12 +70,30 @@ class WafFileLogger {
             return $ext_base . '/' . self::SUBDIR;
         }
 
-        // 2. Default to hardened WAF Vault directory (WP_CONTENT_DIR/webcare-waf[/sites/{id}]/vault/logs)
+        // 2. Default to hardened WAF Vault / uploads storage root (never raw wp-content/webcare-waf)
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
             return wp_normalize_path(rtrim(\WebCareProScanner\Firewall\Core\WafVaultManager::get_vault_dir(), '/\\') . '/' . self::SUBDIR);
         }
 
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        if (class_exists('\\WebCareProScanner\\Core\\PrivacyGate')) {
+            $pg_root = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(true);
+            if ($pg_root !== '') {
+                return wp_normalize_path(rtrim($pg_root, '/\\') . '/vault/' . self::SUBDIR);
+            }
+        }
+
+        if (class_exists('\\WebCareProScanner\\Vault\\VaultLocator')) {
+            try {
+                return wp_normalize_path(rtrim(\WebCareProScanner\Vault\VaultLocator::resolveRoot(), '/\\') . '/vault/' . self::SUBDIR);
+            } catch (\RuntimeException $error) {
+                // Fall through to protected uploads root when VaultLocator is unavailable
+            }
+        }
+
+        $upload = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
+        $base = (is_array($upload) && empty($upload['error']) && !empty($upload['basedir']))
+            ? (string) $upload['basedir']
+            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/uploads');
         $site_suffix = '';
         if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
             $blog_id = (int) get_current_blog_id();
@@ -83,7 +101,7 @@ class WafFileLogger {
                 $site_suffix = '/sites/' . $blog_id;
             }
         }
-        return wp_normalize_path(rtrim($base, '/\\') . '/webcare-waf' . $site_suffix . '/' . self::SUBDIR);
+        return wp_normalize_path(rtrim($base, '/\\') . '/webcare-pro-security/vault' . $site_suffix . '/' . self::SUBDIR);
     }
 
     /**
@@ -125,13 +143,11 @@ class WafFileLogger {
             @chmod($htaccess_file, 0600);
         }
 
-        // Hardening 2: PHP silence index file with tamper-repair
-        $index_file = $dir . '/index.php';
-        $expected_index = "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n";
-        $current_index = file_exists($index_file) ? (string) @file_get_contents($index_file) : '';
-        if ($current_index !== $expected_index) {
+        // Hardening 2: Silence index guard file (data-only, no PHP code in uploads storage)
+        $index_file = $dir . '/index.html';
+        if (!file_exists($index_file)) {
             // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
-            if (@file_put_contents($index_file, $expected_index, LOCK_EX) === false) {
+            if (@file_put_contents($index_file, '', LOCK_EX) === false) {
                 return false;
             }
             @chmod($index_file, 0600);

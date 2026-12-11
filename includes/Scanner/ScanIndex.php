@@ -811,7 +811,7 @@ final class ScanIndex {
         }
 
         $hmacBin = hash_final($hmacCtx, true);
-        $tmpPath = $target . '.tmp.' . bin2hex(random_bytes(4)) . '.php';
+        $tmpPath = $target . '.tmp.' . bin2hex(random_bytes(4));
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
         $outFp = @fopen($tmpPath, 'wb');

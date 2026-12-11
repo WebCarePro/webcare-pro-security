@@ -562,14 +562,11 @@ final class WafVaultManager {
 
     /**
      * Resolve an isolated private storage subdirectory for WebCare Pro artifacts
-     * (server configs, DB backups, remediation snapshots).
-     * Never defaults to wp-content/uploads/.
+     * (server configs, DB backups, remediation snapshots, quarantine).
      *
      * Priority:
-     * 1. Explicit WEBCARE_WAF_STORAGE_DIR (multisite-scoped if needed)
-     * 2. Above-webroot sibling directory ({dirname(ABSPATH)}/webcare-waf/{subdir}) when strictly outside
-     *    both ABSPATH & DOCUMENT_ROOT and creatable/writable within open_basedir
-     * 3. Hardened WP_CONTENT_DIR/webcare-waf/[sites/{id}/]{subdir}
+     * 1. Explicit WEBCARE_WAF_STORAGE_DIR (outside webroot when configured)
+     * 2. VaultLocator::resolveRoot() (or PrivacyGate::resolve_storage_root()) inside protected uploads vault
      *
      * @param string $subdir Clean subdirectory name (e.g. 'server-configs', 'db-backups', 'remediation-backups').
      * @return array{dir: string, outside_docroot: bool, source: string}
@@ -585,7 +582,7 @@ final class WafVaultManager {
         }
 
         // 1. Explicit operator constant
-        if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
+        if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && trim(WEBCARE_WAF_STORAGE_DIR) !== '') {
             $base = rtrim(wp_normalize_path(WEBCARE_WAF_STORAGE_DIR), '/\\') . $site_suffix;
             $dir  = wp_normalize_path($base . '/' . $clean_sub);
             return [
@@ -595,30 +592,34 @@ final class WafVaultManager {
             ];
         }
 
-        // 2. Above-webroot sibling directory when writable and strictly outside ABSPATH & DOCUMENT_ROOT
-        $abspath_clean = defined('ABSPATH') ? rtrim(str_replace('\\', '/', (string) ABSPATH), '/') : '';
-        if ($abspath_clean !== '') {
-            $parent = rtrim(str_replace('\\', '/', dirname($abspath_clean)), '/');
-            $above_base = ($parent === '' || $parent === '.' || $parent === '/')
-                ? '/var/webcare-waf'
-                : $parent . '/webcare-waf';
-            $above_dir = wp_normalize_path($above_base . $site_suffix . '/' . $clean_sub);
-            if (self::is_path_outside_docroot($above_dir) && self::can_create_or_write_dir($above_base)) {
-                return [
-                    'dir'             => $above_dir,
-                    'outside_docroot' => true,
-                    'source'          => 'above_webroot',
-                ];
+        // 2. Canonical private vault root (outside webroot when configured, else CSPRNG-protected uploads vault)
+        $base_dir = '';
+        if (class_exists('\\WebCareProScanner\\Vault\\VaultLocator')) {
+            try {
+                $base_dir = \WebCareProScanner\Vault\VaultLocator::resolveRoot();
+            } catch (\RuntimeException $error) {
+                $base_dir = '';
+            }
+        }
+        if ($base_dir === '' && class_exists('\\WebCareProScanner\\Core\\PrivacyGate')) {
+            $base_dir = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(true);
+        }
+        if ($base_dir === '') {
+            $upload = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
+            if (is_array($upload) && empty($upload['error']) && !empty($upload['basedir'])) {
+                $base_dir = rtrim(wp_normalize_path((string) $upload['basedir']), '/') . '/webcare-pro-security';
+            } else {
+                $content_dir = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : (rtrim((string) ABSPATH, '/\\') . '/wp-content');
+                $base_dir = rtrim(wp_normalize_path($content_dir), '/') . '/uploads/webcare-pro-security';
             }
         }
 
-        // 3. Fallback under WP_CONTENT_DIR/webcare-waf (outside uploads/)
-        $content_dir = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : (rtrim($abspath_clean, '/') . '/wp-content');
-        $fallback_dir = wp_normalize_path(rtrim(str_replace('\\', '/', $content_dir), '/') . '/webcare-waf' . $site_suffix . '/' . $clean_sub);
+        $dir = wp_normalize_path(rtrim(str_replace('\\', '/', $base_dir), '/') . $site_suffix . '/' . $clean_sub);
+        $outside = self::is_path_outside_docroot($dir);
         return [
-            'dir'             => $fallback_dir,
-            'outside_docroot' => self::is_path_outside_docroot($fallback_dir),
-            'source'          => 'wp_content_waf',
+            'dir'             => $dir,
+            'outside_docroot' => $outside,
+            'source'          => $outside ? 'vault_outside_docroot' : 'uploads_vault',
         ];
     }
 
@@ -665,39 +666,7 @@ final class WafVaultManager {
     }
 
     /**
-     * Verify whether a directory exists (or its parent exists) and is writable within open_basedir.
-     */
-    private static function can_create_or_write_dir(string $dir): bool {
-        $probe = is_dir($dir) ? $dir : dirname(rtrim(str_replace('\\', '/', $dir), '/'));
-        if ($probe === '' || $probe === '.') {
-            return false;
-        }
-        $open_basedir = (string) ini_get('open_basedir');
-        if ($open_basedir !== '') {
-            $sep     = DIRECTORY_SEPARATOR === '\\' ? ';' : ':';
-            $allowed = false;
-            $norm_p  = wp_normalize_path(@realpath($probe) ?: $probe);
-            foreach (explode($sep, $open_basedir) as $base) {
-                $base = trim($base);
-                if ($base === '') {
-                    continue;
-                }
-                $norm_b = rtrim(wp_normalize_path(@realpath($base) ?: $base), '/');
-                if ($norm_b !== '' && ($norm_p === $norm_b || str_starts_with($norm_p . '/', $norm_b . '/'))) {
-                    $allowed = true;
-                    break;
-                }
-            }
-            if (!$allowed) {
-                return false;
-            }
-        }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable
-        return @is_dir($probe) && (function_exists('wp_is_writable') ? @wp_is_writable($probe) : @is_writable($probe));
-    }
-
-    /**
-     * Create and lock down a private WebCare storage directory (.htaccess, index.php, 0750/0600).
+     * Create and lock down a private WebCare storage directory (.htaccess, index.html, 0750/0600).
      */
     public static function ensure_subdir_secured(string $dir): bool {
         $dir = wp_normalize_path(untrailingslashit($dir));
@@ -782,7 +751,7 @@ final class WafVaultManager {
         $can_http_probe = $rel_path !== ''
             && function_exists('home_url')
             && function_exists('wp_safe_remote_get')
-            && (PHP_SAPI !== 'cli' || (function_exists('has_filter') && has_filter('pre_http_request')) || !empty($GLOBALS['wp_mock_http_callback']));
+            && (PHP_SAPI !== 'cli' || (defined('WP_CLI') && WP_CLI) || (function_exists('has_filter') && has_filter('pre_http_request')) || !empty($GLOBALS['wp_mock_http_callback']));
 
         if ($can_http_probe) {
             $probe_name = 'wcp-isolation-probe-' . bin2hex(random_bytes(6)) . '.' . sanitize_key($extension);

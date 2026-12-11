@@ -177,8 +177,10 @@ class BehavioralVaultManager {
             }
 
             global $wp_filesystem;
-            if (empty($wp_filesystem) && file_exists(ABSPATH . 'wp-admin/includes/file.php')) {
+            if (empty($wp_filesystem) && !function_exists('WP_Filesystem') && defined('ABSPATH') && file_exists(ABSPATH . 'wp-admin/includes/file.php')) {
                 require_once ABSPATH . 'wp-admin/includes/file.php';
+            }
+            if (empty($wp_filesystem) && function_exists('WP_Filesystem')) {
                 WP_Filesystem();
             }
 

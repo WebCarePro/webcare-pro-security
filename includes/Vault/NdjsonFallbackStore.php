@@ -416,7 +416,7 @@ final class NdjsonFallbackStore {
     }
 
     private static function replaceFile(string $path, callable $write): bool {
-        $temporary = $path . '.' . bin2hex(random_bytes(8)) . '.tmp.php';
+        $temporary = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';
         $handle = @fopen($temporary, 'xb');
         if ($handle === false) {
             return false;

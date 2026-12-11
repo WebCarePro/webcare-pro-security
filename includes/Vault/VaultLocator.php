@@ -65,12 +65,11 @@ final class VaultLocator {
             return self::$cachedRoot;
         }
 
-        // Keep unit tests strictly isolated under temp WP_CONTENT_DIR unless testing resolution explicitly.
+        // Keep unit tests strictly isolated under a sibling temp directory outside ABSPATH unless testing resolution explicitly.
         $isTesting = (defined('WEBCARE_TESTING') && WEBCARE_TESTING)
             || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING);
         if ($isTesting && !self::$bypassTestDefault) {
-            $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
-            $dir  = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-test';
+            $dir = self::resolveTestDefaultDir();
             self::ensureDirSecured($dir);
             self::$cachedRoot = $dir;
             return $dir;
@@ -251,8 +250,7 @@ final class VaultLocator {
 
         $uploadsParentToClean = '';
         if ($isTesting && !self::$bypassTestDefault) {
-            $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
-            $candidates[] = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-test';
+            $candidates[] = self::resolveTestDefaultDir();
         } else {
             if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR)
                 && WEBCARE_WAF_STORAGE_DIR !== '' && self::isOutsideDocroot(WEBCARE_WAF_STORAGE_DIR)) {
@@ -354,6 +352,11 @@ final class VaultLocator {
             return wp_is_writable($dir);
         }
         return @is_writable($dir);
+    }
+
+    private static function resolveTestDefaultDir(): string {
+        $suffix = defined('ABSPATH') ? substr(hash('sha256', (string) ABSPATH), 0, 12) : 'default';
+        return rtrim(str_replace('\\', '/', sys_get_temp_dir()), '/') . '/webcare-vault-test-' . $suffix;
     }
 
     private static function resolveUploadsBaseDir(): string {

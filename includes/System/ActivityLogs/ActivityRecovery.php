@@ -25,7 +25,9 @@ class ActivityRecovery {
         $dir = ActivityStorage::get_log_dir() . '/.forensic-quarantine';
         if (!file_exists($dir)) {
             wp_mkdir_p($dir);
-            @file_put_contents($dir . '/index.php', "<?php\nexit;\n");
+            @file_put_contents($dir . '/index.html', '');
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir . '/index.html', 0600);
             @file_put_contents($dir . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
         return $dir;

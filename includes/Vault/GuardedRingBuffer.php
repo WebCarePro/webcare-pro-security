@@ -198,7 +198,7 @@ final class GuardedRingBuffer {
     }
 
     /**
-     * Atomically claim non-empty shards for compaction/drain by renaming to .draining.php.
+     * Atomically claim non-empty shards for compaction/drain by renaming to .draining.
      *
      * @return array<int, string> Claimed draining file paths.
      */
@@ -221,7 +221,7 @@ final class GuardedRingBuffer {
             $base = $dir . '/' . $safeStream . '-' . $shard;
             $active = $base . '.ring';
             $previous = $base . '.prev.ring';
-            $pending = glob($base . '.*.draining.php') ?: [];
+            $pending = glob($base . '.*.draining') ?: [];
             if (!is_file($active) && !is_file($previous) && !$pending) {
                 continue;
             }
@@ -231,13 +231,13 @@ final class GuardedRingBuffer {
             }
             try {
                 clearstatcache();
-                $pending = glob($base . '.*.draining.php') ?: [];
+                $pending = glob($base . '.*.draining') ?: [];
                 foreach ($pending as $file) {
                     $claimed[] = $file;
                 }
                 if (!$pending) {
                     foreach ([$previous, $active] as $source) {
-                        $draining = $base . '.' . bin2hex(random_bytes(12)) . '.draining.php';
+                        $draining = $base . '.' . bin2hex(random_bytes(12)) . '.draining';
                         if (@filesize($source) > self::HEADER_LEN && @rename($source, $draining)) {
                             $claimed[] = $draining;
                         }
@@ -392,7 +392,12 @@ final class GuardedRingBuffer {
             return;
         }
 
-        $files = glob($dir . '/' . $safeStream . '-*.php') ?: [];
+        $files = array_merge(
+            glob($dir . '/' . $safeStream . '-*.ring') ?: [],
+            glob($dir . '/' . $safeStream . '-*.prev.ring') ?: [],
+            glob($dir . '/' . $safeStream . '-*.draining') ?: [],
+            glob($dir . '/' . $safeStream . '-*.ring.lock') ?: []
+        );
         foreach ($files as $file) {
             if (is_file($file)) {
                 @unlink($file);

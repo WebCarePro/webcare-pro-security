@@ -12,8 +12,8 @@ if (!defined('ABSPATH')) {
 /**
  * RuntimeConfig
  *
- * Clean-slate Kernel domain OPcache-resident configuration snapshot facade
- * (`runtime-config.php`, 0600 inside private Vault) eliminating non-autoloaded
+ * Clean-slate Kernel domain cached configuration snapshot facade
+ * (`runtime-config.json`, 0600 inside private Vault) eliminating non-autoloaded
  * wp_options queries on public frontend traffic.
  *
  * Author: Mir Alamin (WebCare Pro)

@@ -240,7 +240,9 @@ class CrashGuard {
 
         // Stage 2: Automatic Deactivation if crash loop persists
         if (count($history) >= self::STRIKE_LIMIT) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            if (!function_exists('deactivate_plugins') && defined('ABSPATH') && file_exists(ABSPATH . 'wp-admin/includes/plugin.php')) {
+                require_once ABSPATH . 'wp-admin/includes/plugin.php';
+            }
             if (defined('WEBCAREPROSCAN_FILE') && function_exists('deactivate_plugins')) {
                 deactivate_plugins(WEBCAREPROSCAN_FILE, true);
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
@@ -689,8 +691,10 @@ class CrashGuard {
             wp_die(esc_html__('Unauthorized capability.', 'webcare-pro-security'), 403);
         }
 
-        require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        if (defined('WEBCAREPROSCAN_FILE')) {
+        if (!function_exists('deactivate_plugins') && defined('ABSPATH') && file_exists(ABSPATH . 'wp-admin/includes/plugin.php')) {
+            require_once ABSPATH . 'wp-admin/includes/plugin.php';
+        }
+        if (defined('WEBCAREPROSCAN_FILE') && function_exists('deactivate_plugins')) {
             deactivate_plugins(WEBCAREPROSCAN_FILE);
         }
 

@@ -12,16 +12,16 @@ if (!defined('ABSPATH')) {
 /**
  * RuntimeConfigCache
  *
- * OPcache-resident, secret-free PHP configuration snapshot (`runtime-config.php`)
- * stored in the private WAF vault directory (`0600`). Eliminates 10+ non-autoloaded
- * MySQL `wp_options` SELECT queries on every uncached public frontend request while
+ * Cached, secret-free JSON configuration snapshot (`runtime-config.json`)
+ * stored in the private vault directory (`0600`). Eliminates non-autoloaded
+ * MySQL `wp_options` SELECT queries on uncached public frontend requests while
  * keeping secrets, API keys, and tokens completely outside the compiled file.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class RuntimeConfigCache {
 
-    public const string FILENAME = 'runtime-config.php';
+    public const string FILENAME = 'runtime-config.json';
     private const int SCHEMA_VERSION = 1;
 
     /**
@@ -44,7 +44,7 @@ final class RuntimeConfigCache {
     }
 
     /**
-     * Resolve the absolute path to `runtime-config.php` inside the private WAF storage root.
+     * Resolve the absolute path to `runtime-config.json` inside the private WAF storage root.
      */
     public static function get_cache_path(): string {
         if (self::$custom_cache_path !== null && self::$custom_cache_path !== '') {
@@ -95,7 +95,7 @@ final class RuntimeConfigCache {
     }
 
     /**
-     * Load the OPcache-resident runtime config snapshot for the current request.
+     * Load the cached runtime config snapshot for the current request.
      * Returns null when unavailable (e.g., before first compile or in unconfigured test mode).
      *
      * @return array<string, mixed>|null
@@ -117,8 +117,13 @@ final class RuntimeConfigCache {
             return null;
         }
 
-        // phpcs:ignore WordPressVIPMinimum.Files.IncludingFile.UsingVariable -- Private 0600 OPcache-resident snapshot compiled exclusively by RuntimeConfigCache
-        $data = @include $path;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
+        $raw = @file_get_contents($path);
+        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+            return null;
+        }
+
+        $data = json_decode($raw, true);
         if (!is_array($data) || (int) ($data['version'] ?? 0) !== self::SCHEMA_VERSION) {
             return null;
         }
@@ -130,7 +135,7 @@ final class RuntimeConfigCache {
     }
 
     /**
-     * Compile the current secret-free public runtime routing flags into `runtime-config.php`.
+     * Compile the current secret-free public runtime routing flags into `runtime-config.json`.
      */
     public static function compile(): bool {
         $path = self::get_cache_path();
@@ -179,14 +184,15 @@ final class RuntimeConfigCache {
             'safe_mode_paused_until'   => max(0, $paused_until),
         ];
 
-        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling secret-free scalar config array for PHP OPcache
-        $exported = var_export($snapshot, true);
-        $php_body = "<?php\ndeclare(strict_types=1);\nif (!defined('ABSPATH')) { exit; }\nreturn {$exported};\n";
+        $json_body = wp_json_encode($snapshot);
+        if (!is_string($json_body) || $json_body === '') {
+            return false;
+        }
 
         $tmp = $dir . '/.runtime-config-' . bin2hex(random_bytes(6)) . '.tmp';
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        $written = @file_put_contents($tmp, $php_body, LOCK_EX);
-        if (!is_int($written) || $written !== strlen($php_body)) {
+        $written = @file_put_contents($tmp, $json_body, LOCK_EX);
+        if (!is_int($written) || $written !== strlen($json_body)) {
             if (is_file($tmp)) {
                 if (function_exists('wp_delete_file')) {
                     wp_delete_file($tmp);
@@ -217,10 +223,6 @@ final class RuntimeConfigCache {
             @chmod($path, 0600);
         }
 
-        if (function_exists('opcache_invalidate')) {
-            @opcache_invalidate($path, true);
-        }
-
         self::$memoized = $snapshot;
         return true;
     }
@@ -237,9 +239,6 @@ final class RuntimeConfigCache {
             } else {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
                 @unlink($path);
-            }
-            if (function_exists('opcache_invalidate')) {
-                @opcache_invalidate($path, true);
             }
         }
     }
