@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-11
+- Correct the Blocklist.de terms link in the plugin readme.
 - Correct relocated scan and server paths, use enqueued firewall and recovery assets, keep vault records data-only, and prevent direct repair writes to managed or executable files. Activation now leaves protection paused when private storage is unavailable. Use the canonical signed intelligence endpoint without following redirects, use Spamhaus DROP for public CIDR data, and defer surface profiling until WordPress loads the Abilities API.
 - Document private generation cleanup and standardize the outbound webhook and compiled route hook prefixes for Plugin Check.
 - Require private scanner storage outside the document root and keep failed WAF drain batches available for retry under shared writer locks. Keep evidence in the ring when SQLite is temporarily unavailable.

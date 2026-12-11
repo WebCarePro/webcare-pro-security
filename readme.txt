@@ -100,7 +100,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Synchronizes known SSH/brute-force probe lists and Tor exit nodes to populate the local threat intelligence database when enabled.
 * Data Sent: Requests for public feed files. No site content is included in the feed request.
 * When: On-demand or scheduled refresh when the public threat intelligence feed is enabled.
-* Blocklist.de Terms: https://www.blocklist.de/en/tos.html
+* Blocklist.de Terms: https://www.blocklist.de/en/terms.html
 * Blocklist.de Privacy: https://www.blocklist.de/en/privacy.html
 
 4. OpenAI API (Optional)
