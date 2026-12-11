@@ -20,6 +20,24 @@ final class ScanExecutionTrace {
     public const MAX_EVENTS = 25;
 
     /**
+     * Read trace events directly from database storage by clearing stale in-process
+     * WordPress object-cache entries first.
+     *
+     * @param string $key Transient name.
+     * @return array<int, array<string, mixed>>
+     */
+    private static function read_fresh_events(string $key): array {
+        if (function_exists('wp_cache_delete')) {
+            wp_cache_delete('_transient_' . $key, 'options');
+            wp_cache_delete('_transient_timeout_' . $key, 'options');
+            wp_cache_delete('alloptions', 'options');
+            wp_cache_delete($key, 'transient');
+        }
+        $events = get_transient($key);
+        return is_array($events) ? $events : [];
+    }
+
+    /**
      * Append a diagnostic event to the scan's bounded flight-recorder trace.
      *
      * @param int                  $scan_id Target scan ID.
@@ -34,14 +52,7 @@ final class ScanExecutionTrace {
 
         $key       = self::TRANSIENT_PREFIX . $scan_id;
         $event_key = sanitize_key($event) ?: 'event';
-        if ($event_key === 'scan_started') {
-            $events = [];
-        } else {
-            $events = get_transient($key);
-            if (!is_array($events)) {
-                $events = [];
-            }
-        }
+        $events    = ($event_key === 'scan_started') ? [] : self::read_fresh_events($key);
 
         $clean_meta = [];
         foreach ($meta as $mk => $mv) {
@@ -57,7 +68,7 @@ final class ScanExecutionTrace {
         $events[] = [
             'ts'     => gmdate('H:i:s') . ' UTC',
             'unix'   => round(microtime(true), 2),
-            'event'  => sanitize_key($event) ?: 'event',
+            'event'  => $event_key,
             'detail' => substr(trim($detail), 0, 260),
             'sapi'   => (string) (php_sapi_name() ?: 'unknown'),
             'mem_mb' => round(memory_get_usage(true) / 1048576, 1),
@@ -68,8 +79,15 @@ final class ScanExecutionTrace {
             $events = array_slice($events, -self::MAX_EVENTS);
         }
 
-        $ttl = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
-        set_transient($key, $events, $ttl);
+        $ttl   = defined('DAY_IN_SECONDS') ? DAY_IN_SECONDS : 86400;
+        $write = static function () use ($key, $events, $ttl): void {
+            set_transient($key, $events, $ttl);
+        };
+        if (class_exists(\WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::class)) {
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query($write);
+        } else {
+            $write();
+        }
     }
 
     /**
@@ -82,8 +100,7 @@ final class ScanExecutionTrace {
         if ($scan_id <= 0) {
             return [];
         }
-        $events = get_transient(self::TRANSIENT_PREFIX . $scan_id);
-        return is_array($events) ? array_values($events) : [];
+        return array_values(self::read_fresh_events(self::TRANSIENT_PREFIX . $scan_id));
     }
 
     /**

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T05:15:51.981Z",
+  "generated_at": "2026-12-11T05:31:32.345Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -173,7 +173,7 @@
       "size": 33860
     },
     "build/webcare-common.asset.php": {
-      "sha256": "d01cea41e0ccaa43379a697fd429b37c25b9f0a291a5a86a7eb0c1e085f46265",
+      "sha256": "072291e67cec9a788e0de6cdadb00aeb729e718371a86e12c1edcd9a3442e62a",
       "size": 174
     },
     "build/webcare-common.css": {
@@ -181,8 +181,8 @@
       "size": 33855
     },
     "build/webcare-common.js": {
-      "sha256": "0dcce7a36ed5ae075f4b3d2e89dfc8c76c6c46b1e1987e9e2562bf75c6bb4544",
-      "size": 3229957
+      "sha256": "76bb648469107b541c9798828bf7149278c42253f994fd934f46a0b2bf644888",
+      "size": 3230024
     },
     "build/webcare-vendor.asset.php": {
       "sha256": "9b76e83d0fc547d8624ba98718a3c07c5d11a0c8054768e59a06e02daab5680b",
@@ -277,8 +277,8 @@
       "size": 45339
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "afba8194bbd3b261ba7b038ba98f1f607cc3b904cd3cde0f55287b0d87ec9cc4",
-      "size": 369286
+      "sha256": "3b303e155796f1255b746b33d75212f96158692270d1edcdc3777af24889f404",
+      "size": 369636
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "1d06aba515cf717b57b7445cf834a66b7786ef6165cbd45652d7b191afbddc0c",
@@ -1145,12 +1145,12 @@
       "size": 2607
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "0f8883781c78a2297ebb76a59f1be91eab318ba21e075632b7504f7748f8bec4",
-      "size": 45014
+      "sha256": "5a1f6cc8d07322c3ae4b48c6d492b53711486e470356a4fa6299068ec75623d5",
+      "size": 52057
     },
     "includes/Scan/ScanExecutionTrace.php": {
-      "sha256": "5eb0b04b29091b1afad3e65754fdae50a0ebe5229dfdeeae535a980df732c55f",
-      "size": 5330
+      "sha256": "ff275867106bd55d8f6ca5873de18be51e4567434256e1d964ab3d4b1ccf1cb8",
+      "size": 6162
     },
     "includes/Scan/ScanInterruptionForensics.php": {
       "sha256": "db72b7c882b62c7076aafb76b155964ca47ad7a6f2a5cef4e92e0894c81b1264",

@@ -641,9 +641,14 @@ final class ScanController extends AbstractApiController {
                 }
 
                 if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
+                    $conn_aborted = function_exists('connection_aborted') && connection_aborted();
+                    if ($conn_aborted && $is_from_browser) {
+                        set_transient("webcareproscan_bg_handoff_at_{$scan_id}", microtime(true), 300);
+                        delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
+                    }
                     \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(3);
-                    if (!$is_from_browser || (function_exists('connection_aborted') && connection_aborted())) {
-                        \WebCareProScanner\Scan\ScanBackgroundWorker::trigger_loopback_tick($scan_id);
+                    if (!$is_from_browser || $conn_aborted) {
+                        \WebCareProScanner\Scan\ScanBackgroundWorker::trigger_loopback_tick($scan_id, true, true);
                     }
                 }
             });

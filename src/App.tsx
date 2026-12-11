@@ -3049,8 +3049,9 @@ Source Code,${escapeCsv(code)}
         // Prefer form-encoded navigator.sendBeacon on unload/pagehide so OS/Chrome teardown delivers reliably
         // without JSON-Blob preflight drops, falling back to keepalive fetch if unavailable or declined.
         if (!graceful && typeof navigator !== 'undefined' && typeof navigator.sendBeacon === 'function') {
+          const sep = cleanRoot.includes('?') ? '&' : '?';
           const beaconUrl = nonce
-            ? `${cleanRoot}/scan/handoff?_wpnonce=${encodeURIComponent(nonce)}`
+            ? `${cleanRoot}/scan/handoff${sep}_wpnonce=${encodeURIComponent(nonce)}`
             : `${cleanRoot}/scan/handoff`;
           const sent = navigator.sendBeacon(beaconUrl, new URLSearchParams({
             scan_id: String(activeId),
@@ -3902,6 +3903,7 @@ Source Code,${escapeCsv(code)}
       }
 
       const scanId = startRes.scan_id;
+      activeScanIdRef.current = scanId;
       const total = startRes.total_files || 0;
       const scanned = startRes.scanned_files || 0;
       const leaseToken = startRes.lease_token || '';
@@ -3974,6 +3976,7 @@ Source Code,${escapeCsv(code)}
       }
 
       const scanId = startRes.scan_id;
+      activeScanIdRef.current = scanId;
       const leaseToken = startRes.lease_token || '';
       await resumeTargetedScan(scanId, targetType, 0, extraOptions, leaseToken);
     } catch (err: any) {
