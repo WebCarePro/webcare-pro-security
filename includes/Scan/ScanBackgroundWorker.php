@@ -489,30 +489,42 @@ final class ScanBackgroundWorker {
     }
 
     /**
+     * Execute internal background worker option/transient mutations under RuntimeSqlRaspEngine's re-entrancy guard.
+     */
+    private static function run_internal_db(callable $callback): mixed {
+        if (class_exists(\WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::class)) {
+            return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query($callback);
+        }
+        return $callback();
+    }
+
+    /**
      * Schedule a delayed background continuation tick if one is not already queued.
      *
      * @param int $delay_seconds Delay in seconds before running (default: 5s).
      */
     public static function schedule_continuation(int $delay_seconds = 5): void {
-        if (class_exists(CronControlCenter::class) && !CronControlCenter::is_task_enabled(self::CRON_HOOK)) {
-            self::unschedule_continuation();
-            return;
-        }
+        self::run_internal_db(static function () use ($delay_seconds): void {
+            if (class_exists(CronControlCenter::class) && !CronControlCenter::is_task_enabled(self::CRON_HOOK)) {
+                self::unschedule_continuation();
+                return;
+            }
 
-        $next_ts = wp_next_scheduled(self::CRON_HOOK);
-        // Clear stale overdue WP-Cron entries stuck more than 60s in the past so a fresh continuation can be queued
-        if (is_int($next_ts) && $next_ts > 0 && $next_ts < (time() - 60)) {
-            wp_unschedule_event($next_ts, self::CRON_HOOK);
             $next_ts = wp_next_scheduled(self::CRON_HOOK);
-        }
+            // Clear stale overdue WP-Cron entries stuck more than 60s in the past so a fresh continuation can be queued
+            if (is_int($next_ts) && $next_ts > 0 && $next_ts < (time() - 60)) {
+                wp_unschedule_event($next_ts, self::CRON_HOOK);
+                $next_ts = wp_next_scheduled(self::CRON_HOOK);
+            }
 
-        if (!$next_ts) {
-            wp_schedule_single_event(time() + max(2, $delay_seconds), self::CRON_HOOK);
-        }
-        if ($delay_seconds <= 5 && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()
-            && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
-            @spawn_cron();
-        }
+            if (!$next_ts) {
+                wp_schedule_single_event(time() + max(2, $delay_seconds), self::CRON_HOOK);
+            }
+            if ($delay_seconds <= 5 && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()
+                && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
+                @spawn_cron();
+            }
+        });
     }
 
     /**
@@ -624,14 +636,16 @@ final class ScanBackgroundWorker {
      * Cancel and remove any scheduled background scan continuation events.
      */
     public static function unschedule_continuation(): void {
-        $ts = wp_next_scheduled(self::CRON_HOOK);
-        while ($ts) {
-            wp_unschedule_event($ts, self::CRON_HOOK);
+        self::run_internal_db(static function (): void {
             $ts = wp_next_scheduled(self::CRON_HOOK);
-        }
-        if (function_exists('wp_clear_scheduled_hook')) {
-            wp_clear_scheduled_hook(self::CRON_HOOK);
-        }
+            while ($ts) {
+                wp_unschedule_event($ts, self::CRON_HOOK);
+                $ts = wp_next_scheduled(self::CRON_HOOK);
+            }
+            if (function_exists('wp_clear_scheduled_hook')) {
+                wp_clear_scheduled_hook(self::CRON_HOOK);
+            }
+        });
     }
 
     /**
@@ -642,6 +656,17 @@ final class ScanBackgroundWorker {
      * @return array<string, mixed> Execution status report.
      */
     public static function run_background_step(bool $bypass_idle_check = false, ?int $expected_scan_id = null): array {
+        return self::run_internal_db(
+            static fn(): array => self::run_background_step_internal($bypass_idle_check, $expected_scan_id)
+        );
+    }
+
+    /**
+     * Internal background worker slice runner executed under RuntimeSqlRaspEngine re-entrancy guard.
+     *
+     * @return array<string, mixed>
+     */
+    private static function run_background_step_internal(bool $bypass_idle_check = false, ?int $expected_scan_id = null): array {
         global $wpdb;
 
         $locked_id = ScanLock::get_locked_scan_id();

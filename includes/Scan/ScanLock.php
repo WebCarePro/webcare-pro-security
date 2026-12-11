@@ -15,6 +15,16 @@ class ScanLock {
     const BATCH_LOCK_TTL_SECONDS = 45;  // Short-TTL per-batch lease so dead/persistent DB workers never stall scans for 15m
 
     /**
+     * Execute internal ScanLock database/option queries under RuntimeSqlRaspEngine's re-entrancy guard.
+     */
+    private static function run_internal_db(callable $callback): mixed {
+        if (class_exists(\WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::class)) {
+            return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query($callback);
+        }
+        return $callback();
+    }
+
+    /**
      * Execute a critical lease-mutation callback while holding the MySQL advisory mutex.
      * Guarantees that read-validate-write and read-validate-delete sequences against
      * the shared lease option are strictly serialized across concurrent PHP/HTTP requests.
@@ -23,25 +33,27 @@ class ScanLock {
      * @return mixed Return value of callback, or false on lock acquisition failure.
      */
     private static function execute_with_mutation_mutex(callable $callback) {
-        global $wpdb;
-        if (!($wpdb instanceof \wpdb)) {
-            return false;
-        }
-
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $lock_res = $wpdb->get_var($wpdb->prepare("SELECT GET_LOCK(%s, %d)", self::ADVISORY_LOCK_NAME, 5));
-        if ($lock_res === null || (int) $lock_res !== 1) {
-            return false;
-        }
-
-        try {
-            return $callback();
-        } finally {
-            if ($wpdb instanceof \wpdb) {
-                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-                $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::ADVISORY_LOCK_NAME));
+        return self::run_internal_db(static function () use ($callback) {
+            global $wpdb;
+            if (!($wpdb instanceof \wpdb)) {
+                return false;
             }
-        }
+
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $lock_res = $wpdb->get_var($wpdb->prepare("SELECT GET_LOCK(%s, %d)", self::ADVISORY_LOCK_NAME, 5));
+            if ($lock_res === null || (int) $lock_res !== 1) {
+                return false;
+            }
+
+            try {
+                return $callback();
+            } finally {
+                if ($wpdb instanceof \wpdb) {
+                    // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                    $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::ADVISORY_LOCK_NAME));
+                }
+            }
+        });
     }
 
     /**
@@ -167,8 +179,10 @@ class ScanLock {
         // 3. Best-effort session advisory lock for non-persistent DB serialization;
         // if a stranded persistent DB connection holds GET_LOCK after a crash while the
         // short-TTL BATCH_LOCK_OPTION was free/expired, do NOT deadlock for 15 minutes.
-        // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-        $wpdb->get_var($wpdb->prepare("SELECT GET_LOCK(%s, %d)", self::BATCH_LOCK_NAME, 0));
+        self::run_internal_db(static function () use ($wpdb): void {
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+            $wpdb->get_var($wpdb->prepare("SELECT GET_LOCK(%s, %d)", self::BATCH_LOCK_NAME, 0));
+        });
 
         return true;
     }
@@ -238,8 +252,10 @@ class ScanLock {
         });
 
         if ($wpdb instanceof \wpdb) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::BATCH_LOCK_NAME));
+            self::run_internal_db(static function () use ($wpdb): void {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::BATCH_LOCK_NAME));
+            });
         }
     }
 
@@ -411,8 +427,10 @@ class ScanLock {
         });
 
         if ($wpdb instanceof \wpdb) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
-            $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::BATCH_LOCK_NAME));
+            self::run_internal_db(static function () use ($wpdb): void {
+                // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, PluginCheck.Security.DirectDB.UnescapedDBParameter
+                $wpdb->query($wpdb->prepare("SELECT RELEASE_LOCK(%s)", self::BATCH_LOCK_NAME));
+            });
         }
 
         if ($deleted) {
