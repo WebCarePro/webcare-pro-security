@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T02:57:16.095Z",
+  "generated_at": "2026-12-11T03:06:17.568Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1409,8 +1409,8 @@
       "size": 15003
     },
     "includes/Vault/NdjsonFallbackStore.php": {
-      "sha256": "16e33c7080387adfd5b4fa51aa995dddf9a2e4dedd303339a3eef132e25d4135",
-      "size": 16666
+      "sha256": "8d90e32a4ba1943a878e02150e236497b6e6b517071f75f065dc365188830ebc",
+      "size": 18678
     },
     "includes/Vault/SecretVault.php": {
       "sha256": "0bfe109043cf61f4e968ce9c06a2276b5187681a105b2bcc453e61f69a1c6c93",
