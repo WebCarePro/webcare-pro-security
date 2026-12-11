@@ -1,4 +1,5 @@
 import { useState, useEffect } from '@wordpress/element';
+import { copyToClipboard } from './utils/clipboard';
 import {
   Archive,
   Database,
@@ -255,9 +256,12 @@ export const WebCareVaultPage = ({
   };
 
   const handleCopyKey = (keyText: string) => {
-    navigator.clipboard.writeText(keyText);
-    setCopiedKey(true);
-    setTimeout(() => setCopiedKey(false), 3000);
+    void copyToClipboard(keyText).then((copied) => {
+      if (copied) {
+        setCopiedKey(true);
+        setTimeout(() => setCopiedKey(false), 3000);
+      }
+    });
   };
 
   const handleExecuteKeyRotation = async () => {

@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
 import { showConfirm } from '../utils/dialog';
+import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
   Layers,
   ShieldCheck,
@@ -276,13 +277,12 @@ export const SbomSupplyChainCard = ({
 
   const copyToClipboard = (text: string, id: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedHash(id);
-      setTimeout(() => setCopiedHash(null), 2000);
-    } catch {
-      // ignore
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedHash(id);
+        setTimeout(() => setCopiedHash(null), 2000);
+      }
+    });
   };
 
   // Fetch SBOM

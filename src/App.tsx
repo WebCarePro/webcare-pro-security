@@ -1,6 +1,7 @@
 import { Fragment, useState, useEffect, useRef, useMemo, Component, ReactNode } from '@wordpress/element';
 import apiFetch from '@wordpress/api-fetch';
 import { __ } from '@wordpress/i18n';
+import { copyToClipboard } from './utils/clipboard';
 import { 
   ShieldAlert, 
   ShieldCheck, 
@@ -2518,9 +2519,12 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
 
   const handleCopyFileContent = () => {
     if (fileViewer.data?.content) {
-      navigator.clipboard.writeText(fileViewer.data.content);
-      setCopiedFileContent(true);
-      setTimeout(() => setCopiedFileContent(false), 2000);
+      void copyToClipboard(fileViewer.data.content).then((copied) => {
+        if (copied) {
+          setCopiedFileContent(true);
+          setTimeout(() => setCopiedFileContent(false), 2000);
+        }
+      });
     }
   };
 
@@ -2671,26 +2675,30 @@ Source Code,${escapeCsv(code)}
 `;
     }
 
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(payload);
-      const labelMap = {
-        text: 'Code Copied!',
-        forensic_text: 'Forensic Text Copied!',
-        markdown: 'Markdown Copied!',
-        html: 'HTML Copied!',
-        csv: 'CSV Copied!',
-      };
-      setFileCopyFeedback(labelMap[format]);
-      setFileCopyDropdownOpen(false);
-      setTimeout(() => setFileCopyFeedback(null), 2500);
-    }
+    void copyToClipboard(payload).then((copied) => {
+      if (copied) {
+        const labelMap = {
+          text: 'Code Copied!',
+          forensic_text: 'Forensic Text Copied!',
+          markdown: 'Markdown Copied!',
+          html: 'HTML Copied!',
+          csv: 'CSV Copied!',
+        };
+        setFileCopyFeedback(labelMap[format]);
+        setFileCopyDropdownOpen(false);
+        setTimeout(() => setFileCopyFeedback(null), 2500);
+      }
+    });
   };
 
   const handleCopyPostContent = () => {
     if (postViewer.data?.content) {
-      navigator.clipboard.writeText(postViewer.data.content);
-      setCopiedPostContent(true);
-      setTimeout(() => setCopiedPostContent(false), 2000);
+      void copyToClipboard(postViewer.data.content).then((copied) => {
+        if (copied) {
+          setCopiedPostContent(true);
+          setTimeout(() => setCopiedPostContent(false), 2000);
+        }
+      });
     }
   };
 
@@ -6665,11 +6673,12 @@ Source Code,${escapeCsv(code)}
                                       type="button"
                                       onClick={(e) => {
                                         e.stopPropagation();
-                                        if (navigator.clipboard) {
-                                          navigator.clipboard.writeText(iss.file_path);
-                                          setCopiedIssuePath(iss.file_path);
-                                          setTimeout(() => setCopiedIssuePath(null), 2000);
-                                        }
+                                        void copyToClipboard(iss.file_path).then((copied) => {
+                                          if (copied) {
+                                            setCopiedIssuePath(iss.file_path);
+                                            setTimeout(() => setCopiedIssuePath(null), 2000);
+                                          }
+                                        });
                                       }}
                                       style={{ background: 'none', border: 'none', padding: '2px', cursor: 'pointer', color: copiedIssuePath === iss.file_path ? '#16a34a' : '#64748b', display: 'inline-flex', alignItems: 'center' }}
                                       title="Copy file path"
@@ -7596,10 +7605,13 @@ Source Code,${escapeCsv(code)}
                       type="button"
                       onClick={() => {
                         const targetToCopy = fileViewer.data?.full_path || fileViewer.filePath;
-                        if (targetToCopy && navigator.clipboard) {
-                          navigator.clipboard.writeText(targetToCopy);
-                          setCopiedFilePathModal(true);
-                          setTimeout(() => setCopiedFilePathModal(false), 2000);
+                        if (targetToCopy) {
+                          void copyToClipboard(targetToCopy).then((copied) => {
+                            if (copied) {
+                              setCopiedFilePathModal(true);
+                              setTimeout(() => setCopiedFilePathModal(false), 2000);
+                            }
+                          });
                         }
                       }}
                       style={{
@@ -7626,10 +7638,13 @@ Source Code,${escapeCsv(code)}
                         type="button"
                         onClick={() => {
                           const targetHash = fileViewer.data?.sha256 || fileViewer.issue?.sha256 || fileViewer.issue?.file_sha256;
-                          if (targetHash && navigator.clipboard) {
-                            navigator.clipboard.writeText(targetHash);
-                            setCopiedFileShaModal(true);
-                            setTimeout(() => setCopiedFileShaModal(false), 2000);
+                          if (targetHash) {
+                            void copyToClipboard(targetHash).then((copied) => {
+                              if (copied) {
+                                setCopiedFileShaModal(true);
+                                setTimeout(() => setCopiedFileShaModal(false), 2000);
+                              }
+                            });
                           }
                         }}
                         style={{
@@ -9197,11 +9212,12 @@ Source Code,${escapeCsv(code)}
         modal={changelogModal}
         onClose={() => setChangelogModal((prev) => ({ ...prev, isOpen: false }))}
         onCopy={(text) => {
-          if (navigator.clipboard) {
-            navigator.clipboard.writeText(text);
-            setCopiedChangelog(true);
-            setTimeout(() => setCopiedChangelog(false), 2000);
-          }
+          void copyToClipboard(text).then((copied) => {
+            if (copied) {
+              setCopiedChangelog(true);
+              setTimeout(() => setCopiedChangelog(false), 2000);
+            }
+          });
         }}
         copied={copiedChangelog}
       />

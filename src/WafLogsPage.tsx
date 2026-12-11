@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { generateStandardLogFilename } from './exportUtils';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Archive,
   ShieldAlert,
@@ -1255,11 +1256,12 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   // Action: Copy text
   const copyToClipboard = (text: string, label: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedKey(label);
-      setTimeout(() => setCopiedKey(null), 2500);
-    } catch {}
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedKey(label);
+        setTimeout(() => setCopiedKey(null), 2500);
+      }
+    });
   };
 
   // Helper: Trigger File Download in browser

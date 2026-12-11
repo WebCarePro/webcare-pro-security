@@ -1,5 +1,6 @@
 import React, { useState, useEffect, Fragment } from 'react';
 import { __ } from '@wordpress/i18n';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -234,11 +235,12 @@ export const FindingForensicsDrawer: React.FC<FindingForensicsDrawerProps> = ({
       : null;
 
   const copyText = (text: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedSnippet(true);
-      setTimeout(() => setCopiedSnippet(false), 2000);
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedSnippet(true);
+        setTimeout(() => setCopiedSnippet(false), 2000);
+      }
+    });
   };
 
   // Plain-English Smart Recommendation

@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo } from '@wordpress/element';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Archive,
   ShieldAlert,
@@ -743,13 +744,12 @@ export const FirewallPage = ({
 
   const copyToClipboard = (text: string, label: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedIp(label);
-      setTimeout(() => setCopiedIp(null), 2500);
-    } catch {
-      // fallback
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedIp(label);
+        setTimeout(() => setCopiedIp(null), 2500);
+      }
+    });
   };
 
   useEffect(() => {
@@ -1509,11 +1509,12 @@ export const FirewallPage = ({
   };
 
   const copyIncidentToClipboard = (text: string) => {
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(text);
-      setCopiedIncidentId(text);
-      setTimeout(() => setCopiedIncidentId(null), 2000);
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedIncidentId(text);
+        setTimeout(() => setCopiedIncidentId(null), 2000);
+      }
+    });
   };
 
   const handleAddManualBlock = async (e: any) => {
@@ -2288,11 +2289,12 @@ export const FirewallPage = ({
   };
 
   const handleCopyExpression = (ruleId: string, expr: string) => {
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(expr);
-    }
-    setCopiedRuleId(ruleId);
-    setTimeout(() => setCopiedRuleId(null), 2500);
+    void copyTextToClipboard(expr).then((copied) => {
+      if (copied) {
+        setCopiedRuleId(ruleId);
+        setTimeout(() => setCopiedRuleId(null), 2500);
+      }
+    });
   };
 
   const handleVerifyCloudflare = async () => {

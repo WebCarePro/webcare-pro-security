@@ -1,4 +1,5 @@
 import { useState, useEffect } from '@wordpress/element';
+import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
   Sliders,
   ShieldCheck,
@@ -153,13 +154,12 @@ export const BehavioralWafCard = ({
 
   const copyToClipboard = (text: string, id: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedText(id);
-      setTimeout(() => setCopiedText(null), 2000);
-    } catch {
-      // ignore
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedText(id);
+        setTimeout(() => setCopiedText(null), 2000);
+      }
+    });
   };
 
   // Fetch full telemetry

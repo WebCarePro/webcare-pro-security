@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from '@wordpress/element';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Lock,
   Unlock,
@@ -322,23 +323,21 @@ export const AuthSecurityPage = ({
   };
 
   const copyIpToClipboard = (text: string) => {
-    try {
-      if (navigator?.clipboard?.writeText) {
-        navigator.clipboard.writeText(text);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
         setCopiedIp(text);
         setTimeout(() => setCopiedIp(null), 2000);
       }
-    } catch (e) {}
+    });
   };
 
   const copyUaToClipboard = (text: string) => {
-    try {
-      if (navigator?.clipboard?.writeText) {
-        navigator.clipboard.writeText(text);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
         setCopiedUa(text);
         setTimeout(() => setCopiedUa(null), 2000);
       }
-    } catch (e) {}
+    });
   };
 
   // Settings State
@@ -1332,10 +1331,13 @@ export const AuthSecurityPage = ({
   };
 
   const copyToClipboard = (text: string, setCopied: (v: boolean) => void) => {
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setSavedBackupCodes(true);
-    setTimeout(() => setCopied(false), 2500);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopied(true);
+        setSavedBackupCodes(true);
+        setTimeout(() => setCopied(false), 2500);
+      }
+    });
   };
 
 

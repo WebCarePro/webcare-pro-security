@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from '@wordpress/element';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { EmptyStateCard } from './components/ui/EmptyStateCard';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Archive,
   RotateCcw,
@@ -146,11 +147,12 @@ export const QuarantinePage = ({ apiRequest, onNavigateToDashboard, isEmbedded }
   };
 
   const copyToClipboard = (text: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedPath(text);
-      setTimeout(() => setCopiedPath(null), 2000);
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedPath(text);
+        setTimeout(() => setCopiedPath(null), 2000);
+      }
+    });
   };
 
   const activeCount = useMemo(() => records.filter((r) => r.status === 'quarantined').length, [records]);

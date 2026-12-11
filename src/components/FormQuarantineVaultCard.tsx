@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { ConfirmDialog } from './ConfirmDialog';
 import { toast } from '../utils/dialog';
+import { copyToClipboard } from '../utils/clipboard';
 
 export interface FormQuarantineEntry {
   id: string;
@@ -275,8 +276,13 @@ export const FormQuarantineVaultCard: React.FC<FormQuarantineVaultCardProps> = (
                 type="button"
                 className="webcare-btn-micro"
                 onClick={() => {
-                  navigator.clipboard?.writeText(JSON.stringify(recoveredView.payload, null, 2));
-                  toast.success('Copied decrypted submission JSON to clipboard.');
+                  void copyToClipboard(JSON.stringify(recoveredView.payload, null, 2)).then((copied) => {
+                    if (copied) {
+                      toast.success('Copied decrypted submission JSON to clipboard.');
+                    } else {
+                      toast.error('Failed to copy decrypted submission JSON.');
+                    }
+                  });
                 }}
               >
                 Copy JSON

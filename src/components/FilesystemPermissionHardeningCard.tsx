@@ -1,5 +1,6 @@
 import { useState, useEffect } from '@wordpress/element';
 import { showConfirm } from '../utils/dialog';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -160,9 +161,12 @@ export function FilesystemPermissionHardeningCard({ apiRequest, onPermissionsFix
 
   const copyCliCommands = () => {
     if (!auditData?.cli_commands) return;
-    navigator.clipboard.writeText(auditData.cli_commands);
-    setCopiedCli(true);
-    setTimeout(() => setCopiedCli(false), 2500);
+    void copyToClipboard(auditData.cli_commands).then((copied) => {
+      if (copied) {
+        setCopiedCli(true);
+        setTimeout(() => setCopiedCli(false), 2500);
+      }
+    });
   };
 
   return (

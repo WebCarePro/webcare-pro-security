@@ -1,4 +1,5 @@
 ﻿import React, { useState } from 'react';
+import { copyToClipboard } from '../../../utils/clipboard';
 import {
   Shield,
   Zap,
@@ -112,13 +113,10 @@ export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
     `# Block public HTTP access to .user.ini and WebCare Micro-WAF vault artifacts:\nlocation ~* /(?:\\.user\\.ini|\\.htaccess|wp-content/webcare-waf/) {\n    deny all;\n    return 403;\n}`;
 
   const handleCopySnippet = async (text: string, key: string) => {
-    try {
-      if (!navigator.clipboard?.writeText) return;
-      await navigator.clipboard.writeText(text);
+    const copied = await copyToClipboard(text);
+    if (copied) {
       setCopiedSnippet(key);
       setTimeout(() => setCopiedSnippet(null), 2000);
-    } catch {
-      // ignore clipboard errors
     }
   };
 

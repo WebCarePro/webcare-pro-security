@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo } from '@wordpress/element';
+import { copyToClipboard } from './utils/clipboard';
 import {
   Laptop,
   Smartphone,
@@ -203,14 +204,16 @@ export const UserSessionForensicsModal = ({
   if (!isOpen) return null;
 
   const handleCopy = (text: string, type: 'ip' | 'ua', id?: number) => {
-    navigator.clipboard.writeText(text);
-    if (type === 'ip') {
-      setCopiedIp(text);
-      setTimeout(() => setCopiedIp(null), 2000);
-    } else if (id !== undefined) {
-      setCopiedUa(id);
-      setTimeout(() => setCopiedUa(null), 2000);
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (!copied) return;
+      if (type === 'ip') {
+        setCopiedIp(text);
+        setTimeout(() => setCopiedIp(null), 2000);
+      } else if (id !== undefined) {
+        setCopiedUa(id);
+        setTimeout(() => setCopiedUa(null), 2000);
+      }
+    });
   };
 
   const getDeviceIcon = (deviceType: string) => {

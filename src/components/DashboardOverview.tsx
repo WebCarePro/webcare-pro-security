@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -217,11 +218,12 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   };
 
   const handleCopyRuleExpression = (slot: number, expr: string) => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard) {
-      navigator.clipboard.writeText(expr).catch(() => {});
-      setCopiedRuleSlot(slot);
-      setTimeout(() => setCopiedRuleSlot((prev) => (prev === slot ? null : prev)), 2000);
-    }
+    void copyToClipboard(expr).then((copied) => {
+      if (copied) {
+        setCopiedRuleSlot(slot);
+        setTimeout(() => setCopiedRuleSlot((prev) => (prev === slot ? null : prev)), 2000);
+      }
+    });
   };
 
   useEffect(() => {

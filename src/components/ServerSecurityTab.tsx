@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { showConfirm } from '../utils/dialog';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   Server,
   Shield,
@@ -680,13 +681,12 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
 
   const handleCopy = (text: string, key: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2500);
-    } catch {
-      // fallback
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 2500);
+      }
+    });
   };
 
   const handleSaveConfig = async () => {

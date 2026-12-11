@@ -1,4 +1,5 @@
 import React, { Fragment, useState, useEffect, useMemo } from '@wordpress/element';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   Trash2,
   Play,
@@ -497,8 +498,8 @@ export const VisualRuleBuilderPanel: React.FC<{
       discoveredEndpoints,
       cfProxied: cloudflareStatus.proxied,
     });
-    try {
-      await navigator.clipboard?.writeText(markdown);
+    const copied = await copyToClipboard(markdown);
+    if (copied) {
       setCopiedAiPrompt(true);
       setShowAiAssistant(true);
       setShowPasteBox(true);
@@ -511,7 +512,7 @@ export const VisualRuleBuilderPanel: React.FC<{
       if (pasteArea) {
         pasteArea.focus();
       }
-    } catch {
+    } else {
       setStatusMsg({ type: 'error', text: 'Clipboard access blocked. Please allow clipboard permissions.' });
     }
   };
@@ -1207,9 +1208,12 @@ export const VisualRuleBuilderPanel: React.FC<{
                     type="button"
                     className="webcare-cf-vrb-link-btn"
                     onClick={() => {
-                      navigator.clipboard?.writeText(activeWirefilter);
-                      setCopiedWf(true);
-                      setTimeout(() => setCopiedWf(false), 1800);
+                      void copyToClipboard(activeWirefilter).then((copied) => {
+                        if (copied) {
+                          setCopiedWf(true);
+                          setTimeout(() => setCopiedWf(false), 1800);
+                        }
+                      });
                     }}
                   >
                     {copiedWf ? <Check size={12} /> : <Copy size={12} />} {copiedWf ? 'Copied' : 'Copy'}

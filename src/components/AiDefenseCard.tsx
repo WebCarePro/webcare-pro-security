@@ -1,4 +1,5 @@
 import { useState, useEffect } from '@wordpress/element';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   Sparkles,
   Shield,
@@ -1804,9 +1805,12 @@ export const AiDefenseCard = ({
                         <button
                           type="button"
                           onClick={() => {
-                            navigator.clipboard.writeText(simResult.cleaned_text);
-                            setCopiedCleaned(true);
-                            setTimeout(() => setCopiedCleaned(false), 2000);
+                            void copyToClipboard(simResult.cleaned_text).then((copied) => {
+                              if (copied) {
+                                setCopiedCleaned(true);
+                                setTimeout(() => setCopiedCleaned(false), 2000);
+                              }
+                            });
                           }}
                           style={{
                             display: 'flex',

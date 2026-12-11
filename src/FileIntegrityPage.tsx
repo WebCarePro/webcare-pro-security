@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, Fragment } from '@wordpress/element';
+import { copyToClipboard } from './utils/clipboard';
 import {
   FileCode,
   Shield,
@@ -1902,9 +1903,12 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
                               <button
                                 type="button"
                                 onClick={() => {
-                                  navigator.clipboard?.writeText(item.file_hash || '');
-                                  setCopiedHash(item.file_hash || '');
-                                  setTimeout(() => setCopiedHash(null), 2000);
+                                  void copyToClipboard(item.file_hash || '').then((copied) => {
+                                    if (copied) {
+                                      setCopiedHash(item.file_hash || '');
+                                      setTimeout(() => setCopiedHash(null), 2000);
+                                    }
+                                  });
                                 }}
                                 title={`Full MD5: ${item.file_hash} (Click to copy)`}
                                 className="webcare-fim-hash-btn"

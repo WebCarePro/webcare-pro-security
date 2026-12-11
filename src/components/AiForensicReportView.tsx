@@ -1,4 +1,5 @@
 import { useState, useMemo } from '@wordpress/element';
+import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -118,11 +119,12 @@ export default function AiForensicReportView({
 
   // Copy helper
   const handleCopyFull = () => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(analysis);
-      setCopiedFull(true);
-      setTimeout(() => setCopiedFull(false), 2000);
-    }
+    void copyToClipboard(analysis).then((copied) => {
+      if (copied) {
+        setCopiedFull(true);
+        setTimeout(() => setCopiedFull(false), 2000);
+      }
+    });
   };
 
   /**

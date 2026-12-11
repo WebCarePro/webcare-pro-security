@@ -77,6 +77,7 @@ import {
 } from './timeUtils';
 import type { IssueData, ScanTargetInfo } from './App';
 import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile, isDiffRestrictedSensitiveFile } from './App';
+import { copyToClipboard } from './utils/clipboard';
 
 export interface SecurityScannerPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -610,11 +611,12 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   };
 
   const handleCopyPath = (path: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(path);
-      setCopiedIssuePath(path);
-      setTimeout(() => setCopiedIssuePath(null), 2000);
-    }
+    void copyToClipboard(path).then((copied) => {
+      if (copied) {
+        setCopiedIssuePath(path);
+        setTimeout(() => setCopiedIssuePath(null), 2000);
+      }
+    });
   };
 
   // Concept D Smart Recommendation Guidance
@@ -1360,15 +1362,20 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                       <button
                         type="button"
                         className="webcare-interruption-copy-btn"
-                        onClick={(e) => {
+                        onClick={async (e) => {
                           e.preventDefault();
+                          e.stopPropagation();
                           try {
                             const dump = JSON.stringify({
                               worker_env: workerEnv,
                               execution_trace: scanExecutionTrace,
                             }, null, 2);
-                            navigator.clipboard?.writeText(dump);
-                            showGlobalToast('success', 'Copied live scan execution trace JSON.');
+                            const copied = await copyToClipboard(dump);
+                            if (copied) {
+                              showGlobalToast('success', 'Copied live scan execution trace JSON.');
+                            } else {
+                              showGlobalToast('error', 'Could not copy trace JSON.');
+                            }
                           } catch {
                             showGlobalToast('error', 'Could not copy trace JSON.');
                           }

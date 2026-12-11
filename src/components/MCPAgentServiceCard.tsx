@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from '@wordpress/element';
 import { showConfirm } from '../utils/dialog';
+import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
   Copy,
   RefreshCw,
@@ -550,13 +551,12 @@ export const MCPAgentServiceCard = ({
   };
 
   const copyToClipboard = (text: string, type: string) => {
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedType(type);
-      setTimeout(() => setCopiedType(null), 2500);
-    } catch (e) {
-      console.error('Failed to copy to clipboard', e);
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedType(type);
+        setTimeout(() => setCopiedType(null), 2500);
+      }
+    });
   };
 
   const handleTestHandshake = async () => {

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { generateStandardLogFilename } from '../exportUtils';
 import { showAlert } from '../utils/dialog';
+import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
   Activity,
   ShieldCheck,
@@ -1154,20 +1155,12 @@ export function ActivityLogsPage({ apiRequest }: ActivityLogsPageProps) {
   };
 
   const copyToClipboard = (text: string, key: string) => {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text);
-    } else {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
-    }
-    setCopiedKey(key);
-    setTimeout(() => setCopiedKey(null), 2000);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 2000);
+      }
+    });
   };
 
   useEffect(() => {

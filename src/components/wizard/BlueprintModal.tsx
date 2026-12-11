@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { Download, Upload, X, CheckCircle2, AlertTriangle, FileJson, Copy, Check } from 'lucide-react';
+import { copyToClipboard } from '../../utils/clipboard';
 
 interface BlueprintModalProps {
   isOpen: boolean;
@@ -65,9 +66,12 @@ export const BlueprintModal: React.FC<BlueprintModalProps> = ({
   };
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(jsonString);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    void copyToClipboard(jsonString).then((wasCopied) => {
+      if (wasCopied) {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      }
+    });
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {

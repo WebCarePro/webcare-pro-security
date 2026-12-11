@@ -1,6 +1,7 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
 import apiFetch from '@wordpress/api-fetch';
 import { showConfirm, showAlert } from '../utils/dialog';
+import { copyToClipboard as copyTextToClipboard } from '../utils/clipboard';
 import {
   Database,
   Download,
@@ -501,9 +502,12 @@ export default function DatabaseBackupVault() {
   };
 
   const copyToClipboard = (text: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedFilename(text);
-    setTimeout(() => setCopiedFilename(null), 2500);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedFilename(text);
+        setTimeout(() => setCopiedFilename(null), 2500);
+      }
+    });
   };
 
   const totalVaultSizeMb = backups.reduce((acc, b) => acc + (b.size_mb || 0), 0);

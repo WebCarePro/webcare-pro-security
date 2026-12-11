@@ -1,4 +1,5 @@
 import { Fragment, useState } from '@wordpress/element';
+import { copyToClipboard } from './utils/clipboard';
 import {
   ShieldAlert,
   ShieldCheck,
@@ -82,11 +83,12 @@ export const FilesystemForensicsCard = ({
   const isWorldWritable = currentPerms === '0777' || currentPerms.endsWith('7') || currentPerms.endsWith('6');
 
   const handleCopy = (text: string, label: string) => {
-    if (navigator?.clipboard?.writeText) {
-      navigator.clipboard.writeText(text);
-      setCopiedField(label);
-      setTimeout(() => setCopiedField(null), 2000);
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedField(label);
+        setTimeout(() => setCopiedField(null), 2000);
+      }
+    });
   };
 
   const isPermissionIssue = issue.type === 'unsafe_permissions';

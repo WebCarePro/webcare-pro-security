@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from '@wordpress/element';
+import { copyToClipboard } from './utils/clipboard';
 import {
   FileCode,
   AlertTriangle,
@@ -355,20 +356,22 @@ ${rawPatch}
       ].join('\n');
     }
 
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(payload);
-      setCopiedFormat(format);
-      setTimeout(() => setCopiedFormat(null), 2200);
-      setCopyDropdownOpen(false);
-    }
+    void copyToClipboard(payload).then((copied) => {
+      if (copied) {
+        setCopiedFormat(format);
+        setTimeout(() => setCopiedFormat(null), 2200);
+        setCopyDropdownOpen(false);
+      }
+    });
   };
 
   const handleCopy = (text: string) => {
-    if (navigator.clipboard) {
-      navigator.clipboard.writeText(text);
-      setCopiedPath(true);
-      setTimeout(() => setCopiedPath(false), 2000);
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedPath(true);
+        setTimeout(() => setCopiedPath(false), 2000);
+      }
+    });
   };
 
   // In-App Confirm Dialog State

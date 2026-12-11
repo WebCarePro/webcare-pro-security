@@ -56,6 +56,7 @@ import { formatRelativeTime, formatTelemetryDateFull, formatDateTimeComprehensiv
 import { FindingForensicsDrawer } from './components/FindingForensicsDrawer';
 import { EmptyStateCard } from './components/ui/EmptyStateCard';
 import { toast, showConfirm } from './utils/dialog';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   normalizeScanLogDetail,
   resolveScanInterruptionRecord,
@@ -359,38 +360,8 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
     return filteredLogIssues.slice(startIndex, startIndex + findingsPageSize);
   }, [filteredLogIssues, findingsPage, findingsPageSize]);
 
-  const copyTextWithFallback = async (text: string): Promise<boolean> => {
-    try {
-      if (window.isSecureContext && navigator.clipboard?.writeText) {
-        await navigator.clipboard.writeText(text);
-        return true;
-      }
-    } catch {
-      // Fall back to execCommand when Clipboard API rejects or is unavailable on HTTP origins.
-    }
-
-    const textarea = document.createElement('textarea');
-    textarea.value = text;
-    textarea.setAttribute('readonly', '');
-    textarea.style.position = 'fixed';
-    textarea.style.top = '-9999px';
-    textarea.style.left = '-9999px';
-    textarea.style.opacity = '0';
-    document.body.appendChild(textarea);
-    try {
-      textarea.focus();
-      textarea.select();
-      textarea.setSelectionRange(0, text.length);
-      return Boolean(document.execCommand('copy'));
-    } catch {
-      return false;
-    } finally {
-      document.body.removeChild(textarea);
-    }
-  };
-
   const copyToClipboard = (text: string) => {
-    void copyTextWithFallback(text).then((copied) => {
+    void copyTextToClipboard(text).then((copied) => {
       if (copied) {
         setCopiedIssuePath(text);
         setTimeout(() => setCopiedIssuePath(null), 2000);
@@ -1028,7 +999,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                         onClick={async () => {
                           try {
                             const dump = JSON.stringify(buildScanDebugDossier(selectedScanDetail), null, 2);
-                            const copied = await copyTextWithFallback(dump);
+                            const copied = await copyTextToClipboard(dump);
                             if (copied) {
                               toast.success('Copied abort & flight-recorder debug dossier to clipboard.');
                             } else {
@@ -1244,7 +1215,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                             execution_trace: standaloneTrace,
                             manifest_summary: selectedScanDetail?.manifest_summary ?? null,
                           }, null, 2);
-                          const copied = await copyTextWithFallback(dump);
+                          const copied = await copyTextToClipboard(dump);
                           if (copied) {
                             toast.success('Copied scan execution timeline JSON to clipboard.');
                           } else {

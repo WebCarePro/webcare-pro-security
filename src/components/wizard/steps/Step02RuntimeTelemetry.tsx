@@ -1,4 +1,5 @@
 ﻿import React, { useState } from '@wordpress/element';
+import { copyToClipboard as copyTextToClipboard } from '../../../utils/clipboard';
 import {
   Server,
   Terminal,
@@ -68,9 +69,12 @@ export const Step02RuntimeTelemetry: React.FC<Step02Props> = ({
   };
 
   const copyToClipboard = (text: string, id: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedTab(id);
-    setTimeout(() => setCopiedTab(null), 2000);
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedTab(id);
+        setTimeout(() => setCopiedTab(null), 2000);
+      }
+    });
   };
 
   const proxyIpsDraft = useDelimitedListDraft(

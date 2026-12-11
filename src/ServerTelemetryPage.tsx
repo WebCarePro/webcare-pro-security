@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Server,
   HardDrive,
@@ -44,13 +45,12 @@ export const ServerTelemetryPage: React.FC<ServerTelemetryPageProps> = ({
 
   const copyToClipboard = (text: string, label: string) => {
     if (!text) return;
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedIp(label);
-      setTimeout(() => setCopiedIp(null), 2500);
-    } catch {
-      // fallback
-    }
+    void copyTextToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedIp(label);
+        setTimeout(() => setCopiedIp(null), 2500);
+      }
+    });
   };
 
   const loadData = async (isManualRefresh = false) => {

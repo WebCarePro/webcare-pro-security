@@ -1,4 +1,5 @@
 ﻿import React, { useState } from 'react';
+import { copyToClipboard } from '../../../utils/clipboard';
 import {
   UserCheck,
   ShieldCheck,
@@ -164,9 +165,12 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
 
   const handleCopyOverride = () => {
     const snippet = `// WebCare Pro Emergency Firewall Rescue Override\ndefine( 'WEBCAREPROSCAN_DISABLE_WAF', true );`;
-    navigator.clipboard.writeText(snippet);
-    setCopiedSnippet(true);
-    setTimeout(() => setCopiedSnippet(false), 2500);
+    void copyToClipboard(snippet).then((copied) => {
+      if (copied) {
+        setCopiedSnippet(true);
+        setTimeout(() => setCopiedSnippet(false), 2500);
+      }
+    });
   };
 
   return (

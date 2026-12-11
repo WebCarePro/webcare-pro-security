@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { copyToClipboard } from './utils/clipboard';
 import {
   Sparkles,
   Shield,
@@ -521,11 +522,12 @@ export const ForensicsPage: React.FC<ForensicsPageProps> = ({
                                   <button
                                     type="button"
                                     onClick={() => {
-                                      if (navigator.clipboard) {
-                                        navigator.clipboard.writeText(file.file_path);
-                                        setCopiedPath('path_' + (file.id || idx));
-                                        setTimeout(() => setCopiedPath(null), 2000);
-                                      }
+                                      void copyToClipboard(file.file_path).then((copied) => {
+                                        if (copied) {
+                                          setCopiedPath('path_' + (file.id || idx));
+                                          setTimeout(() => setCopiedPath(null), 2000);
+                                        }
+                                      });
                                     }}
                                     style={{ background: 'none', border: 'none', padding: '2px', cursor: 'pointer', color: copiedPath === 'path_' + (file.id || idx) ? '#16a34a' : '#94a3b8' }}
                                     title="Copy file path"

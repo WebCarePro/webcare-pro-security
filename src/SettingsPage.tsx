@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
 import { CronManagerPage } from './CronManager/CronManagerPage';
 import { NotificationsPage } from './NotificationsPage';
+import { copyToClipboard } from './utils/clipboard';
 import {
   Settings,
   Calendar,
@@ -804,9 +805,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       const url = new URL(window.location.href);
       url.searchParams.set('tab', activeSubTab);
       url.searchParams.delete('subtab');
-      navigator.clipboard.writeText(url.toString());
-      setCopiedQuery(true);
-      setTimeout(() => setCopiedQuery(false), 2500);
+      void copyToClipboard(url.toString()).then((copied) => {
+        if (copied) {
+          setCopiedQuery(true);
+          setTimeout(() => setCopiedQuery(false), 2500);
+        }
+      });
     } catch (e) {}
   };
 

@@ -1,4 +1,5 @@
 ﻿import React, { useState } from 'react';
+import { copyToClipboard } from '../../../utils/clipboard';
 import {
   Server,
   Shield,
@@ -201,13 +202,12 @@ autoindex off;`;
   const effectiveNginxPreview = liveNginxInfo?.nginx_content || serverSecurity.nginx_content || fallbackNginxSnippet;
 
   const handleCopy = (text: string, key: string) => {
-    try {
-      navigator.clipboard.writeText(text);
-      setCopiedKey(key);
-      setTimeout(() => setCopiedKey(null), 2000);
-    } catch {
-      // ignore clipboard restrictions
-    }
+    void copyToClipboard(text).then((copied) => {
+      if (copied) {
+        setCopiedKey(key);
+        setTimeout(() => setCopiedKey(null), 2000);
+      }
+    });
   };
 
   return (
