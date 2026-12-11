@@ -459,13 +459,25 @@ class VisualRuleExpressionEngine {
                 @ini_set('pcre.backtrack_limit', '10000');
                 try {
                     $rx = self::wrap_regex($want);
-                    return @preg_match($rx, $capped_subject) === 1;
+                    $matched = @preg_match($rx, $capped_subject);
+                    $match_error = $matched === false ? preg_last_error() : PREG_NO_ERROR;
                 } finally {
                     if ($prev_backtrack !== false) {
                         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
                         @ini_set('pcre.backtrack_limit', (string) $prev_backtrack);
                     }
                 }
+
+                if ($match_error === PREG_BACKTRACK_LIMIT_ERROR || $match_error === PREG_RECURSION_LIMIT_ERROR
+                    || $match_error === PREG_JIT_STACKLIMIT_ERROR) {
+                    // Local diagnostics only. The action exposes neither the regex nor request data.
+                    static $reported_limit = false;
+                    if (!$reported_limit) {
+                        $reported_limit = true;
+                        do_action('webcareproscan_waf_regex_limit_reached', $match_error);
+                    }
+                }
+                return $matched === 1;
             case 'in':
                 return in_array($subj_l, self::split_list_values($want), true);
             case 'not_in':

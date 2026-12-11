@@ -639,6 +639,8 @@ class MicroWafCompiler {
             }
         }
 
+        $learning_until = !empty($settings['waf_enabled']) && ($settings['waf_mode'] ?? '') === 'learning'
+            ? (int) ($settings['waf_learning_until'] ?? 0) : 0;
         $waf_preload_enforced = !empty($settings['waf_enabled']) && (($settings['waf_mode'] ?? 'enabled') === 'enabled');
         $wl_require_admin     = isset($settings['waf_whitelist_require_admin']) ? !empty($settings['waf_whitelist_require_admin']) : true;
 
@@ -687,7 +689,8 @@ class MicroWafCompiler {
             $auth_salt,
             !empty($settings['cloudflare_enabled']),
             $cf_trust_mode,
-            $cf_secret_hmac
+            $cf_secret_hmac,
+            learning_until: $learning_until
         );
 
         // Write compiled file atomically
@@ -779,7 +782,8 @@ class MicroWafCompiler {
         bool $cf_enabled = false,
         string $cf_trust_mode = 'disabled',
         string $cf_secret_hmac = '',
-        string $rings_dir = ''
+        string $rings_dir = '',
+        int $learning_until = 0
     ): string {
         // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling static array representation for OPcache.
         $ips_export = var_export($blocked_ips, true);
@@ -1010,7 +1014,7 @@ class MicroWafCompiler {
         $out .= "        \$whitelisted_ips = " . $wl_ips_export . ";\n";
         $out .= "        \$whitelisted_urls = " . $wl_urls_export . ";\n";
         $out .= "        \$wl_require_admin = {$wl_req_admin_bool_str};\n";
-        $out .= "        \$waf_preload_enforced = {$waf_preload_bool_str};\n";
+        $out .= "        \$waf_preload_enforced = {$waf_preload_bool_str} || ({$learning_until} > 0 && time() >= {$learning_until});\n";
         $out .= "        \$cf_enabled = {$cf_enabled_bool_str};\n";
         $cf_trust_mode_escaped = addslashes($cf_trust_mode);
         $cf_secret_hmac_escaped = addslashes($cf_secret_hmac);

@@ -757,7 +757,7 @@ final class RequestPipeline {
         } elseif ($mode === 'enabled' && class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
             $route_key = \WebCareProScanner\Firewall\LearningModeEngine::get_current_route_key();
             $profiles  = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_PROFILES, []);
-            if (is_array($profiles) && ($profiles[$route_key]['forced_status'] ?? '') === 'learning') {
+            if (is_array($profiles) && \WebCareProScanner\Firewall\LearningModeEngine::is_forced_learning_active($profiles[$route_key] ?? [])) {
                 return 'bypass_learning';
             }
         }

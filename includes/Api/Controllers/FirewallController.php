@@ -1521,6 +1521,9 @@ final class FirewallController extends AbstractApiController {
                 );
             }
             $batch_rules[$key] = $params['value'] ?? null;
+            if ($key === 'waf_mode' && $batch_rules[$key] === 'learning') {
+                $batch_rules['waf_restart_learning'] = true;
+            }
         }
 
         if (
@@ -1553,7 +1556,7 @@ final class FirewallController extends AbstractApiController {
         $primary_key = (string) array_key_first($batch_rules);
         $primary_val = $batch_rules[$primary_key];
         $ui_settings = \WebCareProScanner\System\SettingsManager::get_settings_for_ui($saved);
-        $saved_keys  = array_keys($batch_rules);
+        $saved_keys  = array_values(array_diff(array_keys($batch_rules), ['waf_restart_learning']));
 
         return rest_ensure_response([
             'success'    => true,

@@ -397,6 +397,7 @@ export const FirewallPage = ({
   const [wafSettings, setWafSettings] = useState<{
     waf_enabled: boolean;
     waf_mode: 'enabled' | 'learning' | 'disabled';
+    waf_learning_until: number;
     waf_complementary_mode: boolean;
     waf_ecommerce_safe_mode: boolean;
     waf_woo_carding_protection: boolean;
@@ -512,6 +513,7 @@ export const FirewallPage = ({
   }>({
     waf_enabled: true,
     waf_mode: 'enabled',
+    waf_learning_until: 0,
     waf_complementary_mode: true,
     waf_ecommerce_safe_mode: false,
     waf_woo_carding_protection: true,
@@ -2062,6 +2064,7 @@ export const FirewallPage = ({
         const loadedWafSettings = {
           waf_enabled: s.waf_enabled !== false,
           waf_mode: s.waf_mode || 'enabled',
+          waf_learning_until: Number(s.waf_learning_until) || 0,
           waf_complementary_mode: s.waf_complementary_mode !== false,
           waf_block_sqli: s.waf_block_sqli !== false,
           waf_block_xss: s.waf_block_xss !== false,
@@ -2700,7 +2703,13 @@ export const FirewallPage = ({
       });
 
       if (res && res.success) {
-        if (explicitValue !== undefined) {
+        if (key === 'waf_mode') {
+          setWafSettings(prev => ({
+            ...prev,
+            waf_mode: res.settings?.waf_mode ?? valToSave,
+            waf_learning_until: Number(res.settings?.waf_learning_until) || 0,
+          }));
+        } else if (explicitValue !== undefined) {
           setWafSettings(prev => ({ ...prev, [key]: valToSave }));
         }
         setSavedSingleRuleSuccess(prev => ({ ...prev, [key]: true }));
@@ -4071,7 +4080,7 @@ export const FirewallPage = ({
                     disabled={savingSingleRuleKey === 'waf_mode'}
                   >
                     {savingSingleRuleKey === 'waf_mode' ? <Loader2 size={11} className="webcare-spin-icon" /> : (savedSingleRuleSuccess['waf_mode'] ? <Check size={11} /> : <Save size={11} />)}
-                    {savedSingleRuleSuccess['waf_mode'] ? 'Saved' : 'Save Mode'}
+                    {savedSingleRuleSuccess['waf_mode'] ? 'Saved' : wafSettings.waf_mode === 'learning' ? 'Start or renew 24 hours' : 'Save Mode'}
                   </button>
                 </div>
                 <select
@@ -4081,11 +4090,12 @@ export const FirewallPage = ({
                   style={{ width: '100%', padding: '9px 12px', fontSize: '13px' }}
                 >
                   <option value="enabled">Enabled & Actively Blocking (Recommended - Drops malicious payloads with 403)</option>
-                  <option value="learning">Learning Mode (Audit & Log Only - Zero blocks, safe monitoring)</option>
+                  <option value="learning">Learning Mode (24 hours)</option>
                   <option value="disabled">Disabled (Bypass all inspection)</option>
                 </select>
                 <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '6px' }}>
-                  In <strong>Learning Mode</strong>, suspicious exploits and bots are fully logged into forensic logs without dropping traffic, allowing safe baselining.
+                  <LearningModeCountdown deadline={wafSettings.waf_learning_until} />
+                  Learning Mode records observations for eligible traffic. Confirmed exploit checks remain active.
                 </div>
 
                 {/* Coexistence / Complementary Checkbox */}
@@ -12794,5 +12804,31 @@ export const FirewallPage = ({
     </div>
   );
 };
+
+function LearningModeCountdown({ deadline }: { deadline: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const tick = () => setNow(Date.now());
+    tick();
+    if (deadline * 1000 <= Date.now()) return;
+    const timer = window.setInterval(() => {
+      tick();
+      if (deadline * 1000 <= Date.now()) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [deadline]);
+
+  if (deadline <= 0) return null;
+  const seconds = Math.max(0, Math.ceil(deadline - now / 1000));
+  if (seconds === 0) return <div role="status">Learning Mode ended. Enforcement has resumed.</div>;
+
+  const countdown = [
+    Math.floor(seconds / 3600),
+    Math.floor(seconds / 60) % 60,
+    seconds % 60,
+  ].map(part => String(part).padStart(2, '0')).join(':');
+
+  return <div>Enforcement resumes in {countdown}. Review recent firewall events before the window ends.</div>;
+}
 
 export default FirewallPage;

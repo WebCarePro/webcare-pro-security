@@ -51,6 +51,8 @@ The vault encrypts supported plugin secrets at rest. Protect the server-side key
 Cloudflare integration is optional. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them.
 
 = Does this plugin phone home or collect telemetry? =
+Learning Mode lasts 24 hours, including when a route is manually put into learning. The Firewall settings show the remaining time and let administrators start a new window. Confirmed exploit checks continue during learning.
+
 Strict Local Mode is enabled by default for outbound HTTP channels. DNS reputation checks require the Site DNS and TLS Diagnostics channel. Strict Local Mode uses local scheduling or browser batches for scan continuation. The plugin has no product analytics or phone-home tracking. Review and enable individual outbound channels in Privacy settings to use optional external services.
 
 = Does this plugin support WordPress Multisite? =

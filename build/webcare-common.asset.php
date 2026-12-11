@@ -7,6 +7,6 @@ return array(
 	'dependencies' => array(
 		
 	),
-	'version' => 'cdd7aea76a43fd7ca603',
+	'version' => '71e26acf96f766007f8f',
 	'handle' => 'scripts-webcare-common'
 );

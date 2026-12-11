@@ -123,7 +123,9 @@ final class RuntimeConfigCache {
             return null;
         }
 
-        self::$memoized = $data;
+        self::$memoized = ($data['waf_mode'] ?? '') === 'learning'
+            ? SettingsManager::apply_learning_deadline($data)
+            : $data;
         return self::$memoized;
     }
 
@@ -163,6 +165,7 @@ final class RuntimeConfigCache {
             'version'                  => self::SCHEMA_VERSION,
             'compiled_at'              => time(),
             'waf_enabled'              => !empty($settings['waf_enabled']),
+            'waf_learning_until'       => (int) ($settings['waf_learning_until'] ?? 0),
             'waf_mode'                 => in_array((string) ($settings['waf_mode'] ?? 'enabled'), ['enabled', 'learning', 'disabled'], true)
                 ? (string) ($settings['waf_mode'] ?? 'enabled')
                 : 'enabled',

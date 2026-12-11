@@ -92,6 +92,7 @@ final class PolicyManager {
     public const PROTECTED_SETTINGS_DENYLIST = [
         'waf_enabled',
         'waf_mode',
+        'waf_learning_until',
         'waf_complementary_mode',
         'waf_block_sqli',
         'waf_block_xss',

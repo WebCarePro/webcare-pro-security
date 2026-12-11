@@ -905,7 +905,7 @@ final class ViolationResponder {
             }
         }
 
-        if ($mode === 'learning') {
+        if ($tier !== FirewallEngine::TIER_CONFIRMED_EXPLOIT && $mode === 'learning') {
             if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine') && \WebCareProScanner\Firewall\LearningModeEngine::is_route_graduated()) {
                 // Route has graduated: enforce blocking even during global learning mode!
             } else {
@@ -915,12 +915,12 @@ final class ViolationResponder {
                 self::log_incident($rule, 'detected');
                 return;
             }
-        } elseif ($mode === 'enabled') {
+        } elseif ($tier !== FirewallEngine::TIER_CONFIRMED_EXPLOIT && $mode === 'enabled') {
             // Check if specific route was explicitly forced into learning mode by admin
             if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
                 $route_key = \WebCareProScanner\Firewall\LearningModeEngine::get_current_route_key();
                 $profiles = get_option(\WebCareProScanner\Firewall\LearningModeEngine::OPTION_PROFILES, []);
-                if (isset($profiles[$route_key]['forced_status']) && $profiles[$route_key]['forced_status'] === 'learning') {
+                if (\WebCareProScanner\Firewall\LearningModeEngine::is_forced_learning_active($profiles[$route_key] ?? [])) {
                     \WebCareProScanner\Firewall\LearningModeEngine::record_threat_encountered($route_key);
                     self::log_incident($rule, 'detected');
                     return;

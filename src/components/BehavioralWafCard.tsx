@@ -906,6 +906,9 @@ export const BehavioralWafCard = ({
                           <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px' }}>
                             Params learned: {Object.keys(p.learned_params || {}).length} parameters • Last seen{' '}
                             {formatRelativeTime(p.last_seen)}
+                            {isForcedLearning && Number(p.learning_until) > 0 && (
+                              <> ? Enforcement resumes {new Date(Number(p.learning_until) * 1000).toLocaleString()}</>
+                            )}
                           </div>
                         </td>
 

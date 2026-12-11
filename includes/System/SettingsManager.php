@@ -1226,6 +1226,7 @@ class SettingsManager {
 
             // 8. Web Application Firewall (WAF) Lite
             'waf_enabled'              => true,
+            'waf_learning_until'       => 0,
             'waf_mode'                 => 'enabled', // 'enabled' | 'learning' | 'disabled'
             'waf_complementary_mode'   => true, // Auto-negotiate if Wordfence/Cloudflare active
             'waf_block_sqli'           => true,
@@ -1909,7 +1910,7 @@ class SettingsManager {
             if (function_exists('apply_filters')) {
                 $merged = apply_filters('webcareproscan_settings', $merged);
             }
-            return $merged;
+            return self::apply_learning_deadline($merged);
         }
 
         $defaults = self::get_defaults();
@@ -1969,7 +1970,17 @@ class SettingsManager {
             $merged = apply_filters('webcareproscan_settings', $merged);
         }
 
-        return $merged;
+        return self::apply_learning_deadline($merged);
+    }
+
+    public const int WAF_LEARNING_WINDOW = 86400;
+
+    public static function apply_learning_deadline(array $settings): array {
+        if (($settings['waf_mode'] ?? '') === 'learning' && (int) ($settings['waf_learning_until'] ?? 0) <= time()) {
+            $settings['waf_mode'] = 'enabled';
+        }
+
+        return $settings;
     }
 
     /**
@@ -1980,7 +1991,7 @@ class SettingsManager {
      * @return array<string, mixed>
      */
     public static function get_settings_for_ui(?array $settings = null): array {
-        $ui = $settings ?? self::get_settings();
+        $ui = $settings === null ? self::get_settings() : self::apply_learning_deadline($settings);
 
         $ui['has_openai_key']               = !empty($ui['openai_api_key']) || !empty($ui['has_openai_key']);
         $ui['has_gemini_key']               = !empty($ui['gemini_api_key']) || !empty($ui['has_gemini_key']);
@@ -2245,6 +2256,12 @@ class SettingsManager {
         $clean['waf_enabled']             = !empty($merged['waf_enabled']);
         $valid_waf_modes                  = ['enabled', 'learning', 'disabled'];
         $clean['waf_mode']                = in_array($merged['waf_mode'] ?? '', $valid_waf_modes, true) ? $merged['waf_mode'] : 'enabled';
+        $deadline = max(0, (int) ($current['waf_learning_until'] ?? 0));
+        if ($clean['waf_mode'] === 'learning'
+            && (($current['waf_mode'] ?? '') !== 'learning' || ($input['waf_restart_learning'] ?? false) === true)) {
+            $deadline = time() + self::WAF_LEARNING_WINDOW;
+        }
+        $clean['waf_learning_until'] = $clean['waf_mode'] === 'learning' ? $deadline : 0;
         $clean['waf_complementary_mode']  = !empty($merged['waf_complementary_mode']);
         $clean['waf_block_sqli']          = !empty($merged['waf_block_sqli']);
         $clean['waf_block_xss']           = !empty($merged['waf_block_xss']);

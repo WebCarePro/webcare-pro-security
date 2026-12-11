@@ -168,7 +168,8 @@ class LearningModeEngine {
 
         // Manual override takes precedence
         if (!empty($p['forced_status'])) {
-            return $p['forced_status'] === 'enforcing';
+            return $p['forced_status'] === 'enforcing'
+                || ($p['forced_status'] === 'learning' && !self::is_forced_learning_active($p));
         }
 
         return ($p['status'] ?? 'learning') === 'graduated';
@@ -289,9 +290,21 @@ class LearningModeEngine {
             return [];
         }
 
+        foreach ($profiles as &$profile) {
+            if (($profile['forced_status'] ?? '') === 'learning' && !self::is_forced_learning_active($profile)) {
+                $profile['forced_status'] = 'enforcing';
+            }
+        }
+        unset($profile);
+
         // Sort by request count descending
         uasort($profiles, fn($a, $b) => ($b['request_count'] ?? 0) <=> ($a['request_count'] ?? 0));
         return array_values($profiles);
+    }
+
+    public static function is_forced_learning_active(mixed $profile): bool {
+        return is_array($profile) && ($profile['forced_status'] ?? '') === 'learning'
+            && (int) ($profile['learning_until'] ?? 0) > time();
     }
 
     /**
@@ -336,6 +349,9 @@ class LearningModeEngine {
             $profiles[$route_key]['status'] = 'learning';
         }
 
+        $profiles[$route_key]['learning_until'] = $action === 'learn'
+            ? time() + \WebCareProScanner\System\SettingsManager::WAF_LEARNING_WINDOW
+            : 0;
         RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
 
         AuditLogger::log(
@@ -369,7 +385,8 @@ class LearningModeEngine {
             $total_threats  += $p['threat_count'] ?? 0;
             $sum_confidence += $p['confidence'] ?? 0;
 
-            if (($p['status'] ?? '') === 'graduated' || ($p['forced_status'] ?? '') === 'enforcing') {
+            if (!self::is_forced_learning_active($p)
+                && (($p['status'] ?? '') === 'graduated' || !empty($p['forced_status']))) {
                 $graduated++;
             } else {
                 $learning++;
