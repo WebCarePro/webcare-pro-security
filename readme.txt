@@ -84,7 +84,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Compares installed WordPress Core files against official release checksums to detect modified or malicious core files.
 * Data Sent: WordPress version and locale are included in the checksum request. Standard WordPress HTTP metadata can include the site URL.
 * When: Triggered when running Core Integrity checks or starting a Full Deep Audit.
-* Terms of Service: https://wordpress.org/about/privacy/
+* WordPress licensing: https://wordpress.org/about/license/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
 2. WordPress.org Subversion Repository Mirrors
@@ -92,7 +92,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Fetches clean, authentic source code copies of official plugins and themes for side-by-side visual diffing (FIM).
 * Data Sent: Plugin/theme slug, file path, and version number.
 * When: When an administrator requests a file comparison or a supported integrity or repair workflow needs an official file or package.
-* Terms of Service: https://wordpress.org/about/privacy/
+* WordPress licensing: https://wordpress.org/about/license/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
 3. Blocklist.de & Tor Project Exit List Threat Feeds
@@ -100,23 +100,24 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Synchronizes known SSH/brute-force probe lists and Tor exit nodes to populate the local threat intelligence database when enabled.
 * Data Sent: Requests for public feed files. No site content is included in the feed request.
 * When: On-demand or scheduled refresh when the public threat intelligence feed is enabled.
-* Blocklist.de Terms: https://www.blocklist.de/en/terms.html
-* Blocklist.de Privacy: https://www.blocklist.de/en/privacy.html
+* Blocklist.de Terms and Privacy Policy: https://www.blocklist.de/en/terms.html
+* Tor exit-list documentation: https://metrics.torproject.org/collector.html
+* Tor Project published privacy policy (Tor Browser and Tor VPN): https://www.torproject.org/about/privacy_policy/
 
 4. OpenAI API (Optional)
 * Service: OpenAI, LLC (https://openai.com).
 * Purpose: AI code analysis of suspicious code snippets.
 * Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
 * When: Only on-demand when the administrator inputs their own OpenAI API key and clicks "Analyze with AI".
-* Terms of Service: https://openai.com/policies/terms-of-use
-* Privacy Policy: https://openai.com/policies/privacy-policy
+* Terms of Service: https://openai.com/policies/services-agreement/
+* Privacy Policy: https://openai.com/policies/privacy-policy/
 
 5. Google Gemini API (Optional)
 * Service: Google LLC (https://ai.google.dev).
 * Purpose: AI code analysis of suspicious code snippets.
 * Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
 * When: Only on-demand when the administrator inputs their own Gemini API key and clicks "Analyze with AI".
-* Terms of Service: https://ai.google.dev/terms
+* Terms of Service: https://aistudio.google.com/docs/terms
 * Privacy Policy: https://policies.google.com/privacy
 
 6. Anthropic Claude API (Optional)
@@ -124,7 +125,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: AI code analysis of suspicious code snippets.
 * Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
 * When: Only on-demand when the administrator inputs their own Anthropic API key and clicks "Analyze with AI".
-* Terms of Service: https://www.anthropic.com/legal/consumer-terms
+* Terms of Service: https://www.anthropic.com/legal/commercial-terms
 * Privacy Policy: https://www.anthropic.com/legal/privacy
 
 7. DeepSeek & OpenRouter APIs (Optional)
@@ -132,16 +133,19 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Alternative AI code analysis providers for suspicious code snippets and threat explanations.
 * Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
 * When: Only on-demand when configured by the administrator as their active AI provider and triggered via "Analyze with AI".
-* DeepSeek Terms & Privacy: https://platform.deepseek.com/downloads/DeepSeek%20Privacy%20Policy.html
-* OpenRouter Terms & Privacy: https://openrouter.ai/privacy
+* DeepSeek API Terms: https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html
+* DeepSeek Terms of Use: https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html
+* DeepSeek Privacy Policy: https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html
+* OpenRouter Terms of Service: https://openrouter.ai/terms
+* OpenRouter Privacy Policy: https://openrouter.ai/privacy
 
 8. Slack Webhook API (Optional)
 * Service: Slack Technologies (https://slack.com).
 * Purpose: Sends optional security incident notifications to the administrator's designated Slack channel.
 * Data Sent: Alert notification message, site name, threat severity, and incident timestamp.
 * When: Triggered only if configured and enabled by the administrator in Scanner Settings.
-* Terms of Service: https://slack.com/terms-of-service
-* Privacy Policy: https://slack.com/privacy-policy
+* Terms of Service: https://slack.com/main-services-agreement
+* Privacy Policy: https://slack.com/trust/privacy/privacy-policy
 
 9. Discord Webhook API (Optional)
 * Service: Discord Inc. (https://discord.com).
@@ -157,21 +161,25 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Data Sent: Task name, description with site name, risk score, findings count, and incident timestamp.
 * When: Only if configured and enabled by the administrator in Scanner Settings.
 * Terms of Service: https://clickup.com/terms
-* Privacy Policy: https://clickup.com/privacy
+* Privacy Policy: https://clickup.com/terms/privacy
 
 11. Asana API & Automations (Optional)
 * Service: Asana Inc. (https://asana.com).
 * Purpose: Creates automated project management tasks on security findings.
 * Data Sent: Task name, forensic notes, site name, risk score, and incident timestamp.
 * When: Only if configured and enabled by the administrator in Scanner Settings.
-* Terms of Service: https://asana.com/terms
-* Privacy Policy: https://asana.com/privacy
+* Terms of Service: https://asana.com/terms/api-terms
+* Privacy Policy: https://asana.com/terms/privacy-statement
 
 12. Generic Automation Webhooks (Zapier, Make.com, n8n) (Optional)
 * Service: User-specified automation endpoints.
 * Purpose: Dispatches structured JSON event payloads to trigger custom enterprise DevSecOps automation workflows.
 * Data Sent: JSON event payload with event type, site name, site URL, risk score, issue count, and timestamp.
 * When: Only if configured and enabled by the administrator in Scanner Settings.
+
+* Zapier Terms and Privacy: https://zapier.com/legal/terms-of-service and https://zapier.com/privacy
+* Make Terms and Privacy: https://www.make.com/terms-and-conditions and https://www.make.com/privacy-notice
+* n8n hosted service Terms and Privacy: https://n8n.io/legal/self-serve-terms/ and https://n8n.io/legal/privacy/
 
 13. Cloudflare API v4 (Optional)
 * Service: Cloudflare Inc. (https://www.cloudflare.com).
@@ -186,7 +194,8 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Verifies whether user-submitted passwords or administrator accounts have been compromised in known global data breaches using k-Anonymity mathematical privacy model.
 * Data Sent: Only the first 5 characters of the SHA-1 hash of the password (k-Anonymity prefix). The full password or hash is never transmitted over the network.
 * When: Triggered during password audits or administrator login checks when HIBP Breach Shield is enabled.
-* Terms of Service: https://haveibeenpwned.com/API/v3
+* Terms of Use: https://haveibeenpwned.com/TermsOfUse
+* API documentation: https://haveibeenpwned.com/API/v3
 * Privacy Policy: https://haveibeenpwned.com/Privacy
 
 15. NIST National Vulnerability Database (NVD)
@@ -194,33 +203,36 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Queries official CVE vulnerability descriptions and severity metrics for detected WordPress core, theme, and plugin vulnerabilities.
 * Data Sent: Public feed filters such as dates or software identifiers, or a CVE identifier for individual lookups.
 * When: During configured feed refreshes or on-demand vulnerability lookups when the matching channel is enabled.
-* Terms of Service: https://www.nist.gov/copyrights-disclaimers
-* Privacy Policy: https://www.nist.gov/privacy-policy
+* Copyright and disclaimers: https://www.nist.gov/copyrights-disclaimers
+* Privacy Policy: https://www.nist.gov/admr/oism/site-privacy
 
 16. Stamparm Ipsum & Threat Intelligence Feeds
 * Service: Stamparm Ipsum Project (https://github.com/stamparm/ipsum).
 * Purpose: Downloads curated feeds of suspicious IP addresses and known malicious scanners to update the local firewall blocklist.
 * Data Sent: Requests for public feed files. No site content is included in the feed request.
 * When: Triggered on-demand or during scheduled threat intelligence sync when enabled by administrator.
-* Terms of Service: https://github.com/stamparm/ipsum/blob/master/README.md
-* Privacy Policy: https://github.com/stamparm/ipsum
+* Feed license: https://github.com/stamparm/ipsum/blob/master/LICENSE
+* GitHub Privacy Statement (feed hosting): https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 
 17. Spamhaus DROP (Optional Threat Intelligence Feed)
 * Service: Spamhaus Don't Route Or Peer (DROP) public CIDR feed (https://www.spamhaus.org/blocklists/do-not-route-or-peer/).
 * Purpose: Downloads public CIDR data for local firewall checks.
 * Data Sent: An HTTPS GET request for the public list, without the WordPress site URL or visitor data.
 * When: Runs only when Strict Local Mode is off and both the Threat Intelligence IP feed channel and the public CIDR feed are enabled.
-* Terms and privacy: https://www.spamhaus.com/terms-and-conditions/ and https://www.spamhaus.com/privacy-notice/
+* DROP Fair Use Policy: https://www.spamhaus.org/blocklists/drop-fair-use-policy/
+* Privacy Notice: https://www.spamhaus.com/privacy-notice/
 
 18. Domain Reputation & DNSBL Threat Providers (Spamhaus, SURBL, SpamCop, Barracuda) (Optional)
 * Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.com, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net).
 * Purpose: Queries domain and host IP reputation against public DNSBL zones to alert administrators if the site domain or server IP has been blacklisted for malware or spam distribution.
 * Data Sent: DNS queries can disclose the site domain name or resolved IP address to the configured DNS resolver and DNSBL provider.
 * When: Disabled by default (`privacy_allow_site_diagnostics = false`). Runs only when the administrator explicitly enables Site DNS and TLS Diagnostics and Strict Local Mode is off.
-* Spamhaus Terms of Use: https://www.spamhaus.com/terms-and-conditions/ (DNSBL Usage: https://www.spamhaus.org/organization/dnsblusage/)
+* Spamhaus Terms of Use: https://www.spamhaus.com/terms-and-conditions/ (DNSBL Usage: https://www.spamhaus.org/blocklists/dnsbl-fair-use-policy/)
 * Spamhaus Privacy Notice: https://www.spamhaus.com/privacy-notice/
 * SURBL Terms: https://www.surbl.org/tld/lookup/usage-policy
-* SpamCop Privacy: https://www.spamcop.net/fom-serve/cache/37.html
+* SpamCop Policies and Disclaimers: https://www.spamcop.net/fom-serve/cache/400.html
+* SpamCop Privacy FAQ: https://mailsc.spamcop.net/fom-serve/cache/168.html
+* Barracuda Privacy Notice: https://trust.barracuda.com/privacy
 
 19. WPVulnerability API (WordPress CVE Feed)
 * Service: WPVulnerability (https://www.wpvulnerability.net).
@@ -242,8 +254,8 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Purpose: Refreshes official IP ranges used to verify legitimate search and AI crawlers locally in the firewall without trusting spoofed User-Agent headers.
 * Data Sent: Standard outbound HTTPS GET requests to fetch public JSON IP range files. No site visitor data or user credentials are sent.
 * When: Disabled by default. Runs only when Strict Local Mode is off and the Verified Search & AI Crawler IP Feeds channel is explicitly enabled.
-* Google Terms & Privacy: https://policies.google.com/terms and https://policies.google.com/privacy (Crawler docs: https://developers.google.com/search/docs/crawling-indexing/verifying-googlebot)
-* Bing (Microsoft) Privacy & Services Agreement: https://www.microsoft.com/en-us/privacy/privacystatement and https://www.microsoft.com/en-us/servicesagreement/
+* Google Terms & Privacy: https://policies.google.com/terms and https://policies.google.com/privacy (Crawler docs: https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
+* Bing (Microsoft) Privacy & Services Agreement: https://www.microsoft.com/en-US/privacy/privacystatement and https://www.microsoft.com/en-us/servicesagreement/
 * Apple Terms & Privacy: https://www.apple.com/legal/internet-services/terms/site.html and https://www.apple.com/legal/privacy/
 * DuckDuckGo Terms & Privacy: https://duckduckgo.com/terms and https://duckduckgo.com/privacy
 * OpenAI Terms & Privacy: https://openai.com/policies/terms-of-use/ and https://openai.com/policies/privacy-policy/
@@ -251,7 +263,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Mojeek Terms & Privacy: https://www.mojeek.com/about/terms.html and https://www.mojeek.com/about/privacy/
 
 22. WebCare Pro Selective Intelligence CDN (Optional)
-* Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcare-intelligence.webcarepro.dev/v1).
+* Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcare-intelligence.webcarepro.dev/v1/meta.json).
 * Purpose: Downloads Ed25519-signed, inventory-selected stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
 * Privacy: The feed host can correlate bucket requests with an installation’s component inventory. The request uses a fixed product User-Agent. Strict Local Mode uses bundled data and signed local imports.
 * Data Sent: HTTPS GET requests for public `meta.json` and 3-character hex prefix shard files (`000.dat` through `fff.dat`). Exact plugin or theme slugs and installed version numbers are never transmitted in request URLs.
