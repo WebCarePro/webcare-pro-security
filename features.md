@@ -1312,7 +1312,7 @@ Your security plugin sends instant alerts to your communication channels (like S
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Authorized Notification Webhook Exemption (`OutboundEgressFirewall.php`):** Implemented `is_authorized_notification_webhook()` in `OutboundEgressFirewall` to automatically exempt configured administrator DevSecOps notification webhooks (`discord_webhook_url`, `slack_webhook_url`, `clickup_webhook_url`, `asana_webhook_url`, `generic_webhook_url`) from the malicious exfiltration drop-point check (`MALICIOUS_SINK_PATTERNS`). Eliminates false-positive WAF incident logging against administrator sessions and legitimate IP addresses when dispatching security notifications.
 - **Accurate Scanner Caller Attribution (`extract_calling_component()`):** Refined backtrace stack analysis to specifically skip only `OutboundEgressFirewall.php` rather than all scanner paths, accurately attributing outbound HTTP calls from WebCare Pro Security (Cloudflare API sync, AI providers, update checks, DevSecOps webhook notifications) to 'WebCare Pro Security & Firewall' instead of falling through to 'WordPress Core (unknown)'.
-- **DevSecOps Host Allowlist Expansion:** Added `hooks.slack.com`, `slack.com`, `api.clickup.com`, and `app.asana.com` to `DEFAULT_APPROVED_HOSTS`, and introduced the `webcare_approved_outbound_webhooks` filter for custom integration endpoints.
+- **DevSecOps Host Allowlist Expansion:** Added `hooks.slack.com`, `slack.com`, `api.clickup.com`, and `app.asana.com` to `DEFAULT_APPROVED_HOSTS`, and introduced the `webcareproscan_approved_outbound_webhooks` filter for custom integration endpoints.
 
 ---
 

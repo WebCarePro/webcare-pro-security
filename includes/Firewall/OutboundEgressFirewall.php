@@ -803,7 +803,7 @@ class OutboundEgressFirewall {
         }
 
         // 5. Extensibility filter: allow other plugins to register approved webhook destinations
-        $approved_webhooks = apply_filters('webcare_approved_outbound_webhooks', []);
+        $approved_webhooks = apply_filters('webcareproscan_approved_outbound_webhooks', []);
         if (is_array($approved_webhooks)) {
             foreach ($approved_webhooks as $approved_url) {
                 $clean_approved = strtolower(trim((string) $approved_url));

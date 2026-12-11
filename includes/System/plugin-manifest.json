@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T00:41:42.238Z",
+  "generated_at": "2026-12-11T00:52:57.485Z",
   "algorithm": "sha256",
   "files": {
     "assets/cubes.svg": {
@@ -433,8 +433,8 @@
       "size": 7786
     },
     "includes/Core/CompiledStackManifest.php": {
-      "sha256": "9c6e388a14b18ccc9bab7499cd13800d48e5f1baf6da4d78a7c920531cdaf5a6",
-      "size": 45421
+      "sha256": "274fbaa1288a07b2c492e4d168681fb49e0d1fa9d650f62e16558f869c0b55b8",
+      "size": 45428
     },
     "includes/Core/MemoryGuard.php": {
       "sha256": "8d27e8dffc66d0b05d2783199106f9513bbcbafa5361d489cdefcd8bcf713209",
@@ -853,8 +853,8 @@
       "size": 49363
     },
     "includes/Firewall/OutboundEgressFirewall.php": {
-      "sha256": "1a9bf2280b835da494d9d3b74c058006f67b4bc17ad766c8bb5146510c7131ee",
-      "size": 60761
+      "sha256": "85d1b060f7a7a5900a647bdc8e46863c300f90ecb4bc05c320700e580286657d",
+      "size": 60768
     },
     "includes/Firewall/PreloadCompiler.php": {
       "sha256": "10e5a37728827d9ae27e1686ae07a1e2c9121a5a568436db2469a91ea1e3a917",
@@ -1213,8 +1213,8 @@
       "size": 11466
     },
     "includes/Scanner/SelectiveIntelSync.php": {
-      "sha256": "965695221b694173c41bec6749fd85c6176aeb1cf8c0a208ecd62e35495f22a0",
-      "size": 56880
+      "sha256": "18f5ade9ad9305d567864625febca8b702c18c6ae512b552bf81c729f7b96086",
+      "size": 57234
     },
     "includes/Scanner/SignedModelData.php": {
       "sha256": "a030a3d0c490bd1949cd899bdae29f5e78edb46ce423807c9767707629fd085f",

@@ -136,9 +136,11 @@ final class SelectiveIntelSync {
             }
         }
         if (is_dir($directory . '/packages')) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Remove only an empty private staging directory without requesting FTP credentials.
             @rmdir($directory . '/packages');
         }
         if (is_dir($directory)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Remove only an empty private staging directory without requesting FTP credentials.
             @rmdir($directory);
         }
     }

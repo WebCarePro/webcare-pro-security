@@ -351,7 +351,7 @@ final class CompiledStackManifest {
 
         // Custom evaluator registration hook for developers via policy
         if (function_exists('apply_filters')) {
-            $filtered_routes = apply_filters('webcare/waf/manifest_routes', $routes, $archetype);
+            $filtered_routes = apply_filters('webcareproscan_waf_manifest_routes', $routes, $archetype);
             if (is_array($filtered_routes)) {
                 // Sanitize route mappings: ensure only valid class names are accepted
                 foreach ($filtered_routes as $r_key => $evaluators) {
