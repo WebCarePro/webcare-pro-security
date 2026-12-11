@@ -497,6 +497,7 @@ final class AdvisorySnapshotStore {
 
         update_option(self::OPTION_META, $meta, false);
         self::reset_memory_cache();
+        \WebCareProScanner\Scanner\AdvisoryMatcher::resetCache();
 
         return [
             'success' => true,
@@ -670,21 +671,7 @@ final class AdvisorySnapshotStore {
                 continue;
             }
 
-            $range_input = [];
-            if (!empty($bounds['min_inclusive'])) {
-                $range_input['versionStartIncluding'] = (string) $bounds['min_inclusive'];
-            }
-            if (!empty($bounds['min_exclusive'])) {
-                $range_input['versionStartExcluding'] = (string) $bounds['min_exclusive'];
-            }
-            if (!empty($bounds['max_inclusive'])) {
-                $range_input['versionEndIncluding'] = (string) $bounds['max_inclusive'];
-            }
-            if (!empty($bounds['max_exclusive'])) {
-                $range_input['versionEndExcluding'] = (string) $bounds['max_exclusive'];
-            }
-
-            $verdict = CVEIntelligenceService::evaluate_version_range_tri_state($installed_version, $range_input);
+            $verdict = self::evaluate_snapshot_bounds($installed_version, $bounds);
             if ($verdict === 'vulnerable') {
                 $affected[] = [
                     'id'               => (string) ($adv['id'] ?? ''),
@@ -715,6 +702,25 @@ final class AdvisorySnapshotStore {
             'unknown_advisories' => $unknown,
             'withdrawn_count'    => $withdrawn_count,
         ];
+    }
+
+    /** @return 'vulnerable'|'not_vulnerable'|'safe'|'unknown' */
+    public static function evaluate_snapshot_bounds(string $installed_version, array $bounds): string {
+        $range_input = [];
+        if (!empty($bounds['min_inclusive'])) {
+            $range_input['versionStartIncluding'] = (string) $bounds['min_inclusive'];
+        }
+        if (!empty($bounds['min_exclusive'])) {
+            $range_input['versionStartExcluding'] = (string) $bounds['min_exclusive'];
+        }
+        if (!empty($bounds['max_inclusive'])) {
+            $range_input['versionEndIncluding'] = (string) $bounds['max_inclusive'];
+        }
+        if (!empty($bounds['max_exclusive'])) {
+            $range_input['versionEndExcluding'] = (string) $bounds['max_exclusive'];
+        }
+
+        return $range_input === [] ? 'unknown' : CVEIntelligenceService::evaluate_version_range_tri_state($installed_version, $range_input);
     }
 
     /**

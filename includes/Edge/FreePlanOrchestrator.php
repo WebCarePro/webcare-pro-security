@@ -70,7 +70,10 @@ final class FreePlanOrchestrator {
      * @param array<string, mixed> $context Optional overrides: `installed_slugs`, `has_account_blocklist`, `xmlrpc_disabled`, `blocklist_name`.
      * @return array<string, array<string, mixed>> Map of stable suffixes ('1'..'4') => Cloudflare rule payloads.
      */
-    public static function compileCustomWafRules(array $context = []): array {
+    public static function compileCustomWafRules(array $context = [], ?array &$omitted = null): array {
+        $omitted = [];
+        $hostExpression = CloudflareClient::siteHostExpression();
+        $clauseBudget = self::MAX_WIREFILTER_BYTES - strlen($hostExpression) - strlen('() and ()');
         $settings        = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
         $installedSlugs  = isset($context['installed_slugs']) && is_array($context['installed_slugs'])
             ? array_values(array_unique(array_map('strtolower', array_map('strval', $context['installed_slugs']))))
@@ -91,13 +94,13 @@ final class FreePlanOrchestrator {
             '(lower(http.request.uri.path) contains "/wp-config")',
             '(lower(http.request.uri.path) contains "/wc-logs/")',
             '(lower(http.request.uri.path) contains ".user.ini")',
-            '(lower(http.request.uri.path) contains "/wp-content/uploads/" and lower(http.request.uri.path) ends_with ".php")',
-            '(lower(http.request.uri.path) ends_with ".sql" or lower(http.request.uri.path) ends_with ".bak")',
+            '(lower(http.request.uri.path) contains "/wp-content/uploads/" and ends_with(lower(http.request.uri.path), ".php"))',
+            '(ends_with(lower(http.request.uri.path), ".sql") or ends_with(lower(http.request.uri.path), ".bak"))',
         ];
         if ($hasBlocklist) {
             $r1Clauses[] = '(ip.src in $' . $listName . ')';
         }
-        $r1Expr = self::packWirefilterClauses($r1Clauses);
+        $r1Expr = self::packWirefilterClauses($r1Clauses, $clauseBudget, $omitted[1]);
 
         // Rule 2: Stack-Aware Dormant Surface Lockdown (only blocks surfaces not installed on this site)
         $r2Clauses = [];
@@ -105,16 +108,16 @@ final class FreePlanOrchestrator {
             $r2Clauses[] = '(lower(http.request.uri.path) eq "/xmlrpc.php")';
         }
         if (!in_array('woocommerce', $installedSlugs, true)) {
-            $r2Clauses[] = '(lower(http.request.uri.path) starts_with "/wc-api/" or lower(http.request.uri.path) starts_with "/wp-json/wc/")';
+            $r2Clauses[] = '(starts_with(lower(http.request.uri.path), "/wc-api/") or starts_with(lower(http.request.uri.path), "/wp-json/wc/"))';
         }
         if (!in_array('easy-digital-downloads', $installedSlugs, true) && !in_array('easy-digital-downloads-pro', $installedSlugs, true)) {
-            $r2Clauses[] = '(lower(http.request.uri.path) starts_with "/edd-api/" or lower(http.request.uri.path) starts_with "/wp-json/edd/")';
+            $r2Clauses[] = '(starts_with(lower(http.request.uri.path), "/edd-api/") or starts_with(lower(http.request.uri.path), "/wp-json/edd/"))';
         }
         if (empty($r2Clauses)) {
             // Active full-stack fallback: block legacy Windows/cross-CMS recon noise at edge
             $r2Clauses[] = '(lower(http.request.uri.path) contains "/wlwmanifest.xml" or lower(http.request.uri.path) contains "/vendor/phpunit/phpunit/src/util/php/eval-stdin.php")';
         }
-        $r2Expr = self::packWirefilterClauses($r2Clauses);
+        $r2Expr = self::packWirefilterClauses($r2Clauses, $clauseBudget, $omitted[2]);
 
         // Rule 3: Login, Brute-Force & Unauthenticated Bot Scrubbing (exempts verified bots & payment/Jetpack webhooks)
         $webhookExempt = 'not (lower(http.request.uri.path) contains "/wc-api/" '
@@ -138,7 +141,7 @@ final class FreePlanOrchestrator {
             foreach (AdvisoryMatcher::getVirtualPatchClausesForInstalled($installedSlugs) as $vp) {
                 $wf = trim((string) ($vp['wirefilter'] ?? ''));
                 if ($wf !== '' && strlen($wf) <= 500) {
-                    $r4Clauses[]      = '(' . trim($wf, '()') . ')';
+                    $r4Clauses[]      = '(' . $wf . ')';
                     $activePatchIds[] = (string) ($vp['id'] ?? 'VP-ADVISORY');
                 }
             }
@@ -151,31 +154,31 @@ final class FreePlanOrchestrator {
         }
         // Always include compact zero-FP protocol/stream-wrapper virtual-patch guard
         $r4Clauses[] = '(lower(http.request.uri.query) contains "php://filter" or lower(http.request.uri.query) contains "php://input" or lower(http.request.uri.query) contains "phar://")';
-        $r4Expr = self::packWirefilterClauses($r4Clauses);
+        $r4Expr = self::packWirefilterClauses($r4Clauses, $clauseBudget, $omitted[4]);
 
         return [
             '1' => [
                 'action'      => 'block',
                 'description' => CloudflareService::WEBCARE_RULE_TAG . ' Rule 1: Perimeter Configs, Uploads PHP & Dynamic IP List',
-                'expression'  => $r1Expr,
+                'expression'  => '(' . $hostExpression . ') and (' . $r1Expr . ')',
                 'enabled'     => true,
             ],
             '2' => [
                 'action'      => 'block',
                 'description' => CloudflareService::WEBCARE_RULE_TAG . ' Rule 2: Stack-Aware Dormant Surface Lockdown',
-                'expression'  => $r2Expr,
+                'expression'  => '(' . $hostExpression . ') and (' . $r2Expr . ')',
                 'enabled'     => true,
             ],
             '3' => [
                 'action'      => 'managed_challenge',
                 'description' => CloudflareService::WEBCARE_RULE_TAG . ' Rule 3: Login Brute-Force & Unauthenticated Bot Scrubbing',
-                'expression'  => $r3Expr,
+                'expression'  => '(' . $hostExpression . ') and (' . $r3Expr . ')',
                 'enabled'     => true,
             ],
             '4' => [
                 'action'      => 'block',
                 'description' => CloudflareService::WEBCARE_RULE_TAG . ' Rule 4: Targeted Declarative CVE Virtual Patches',
-                'expression'  => $r4Expr,
+                'expression'  => '(' . $hostExpression . ') and (' . $r4Expr . ')',
                 'enabled'     => true,
             ],
         ];
@@ -217,7 +220,7 @@ final class FreePlanOrchestrator {
      * @return array<string, mixed>
      */
     public static function compilePlanPreview(array $context = []): array {
-        $customRules = self::compileCustomWafRules($context);
+        $customRules = self::compileCustomWafRules($context, $omitted);
         $rateLimit   = self::compileFreeRateLimitRule();
         $transform   = self::compileOriginSecretTransformRule((string) ($context['origin_secret'] ?? ''));
 
@@ -230,6 +233,7 @@ final class FreePlanOrchestrator {
                 'description'        => $rule['description'],
                 'expression'         => $rule['expression'],
                 'expression_bytes'   => $len,
+                'omitted_clause_count' => $omitted[$slot] ?? 0,
                 'within_4000_budget' => ($len <= self::MAX_WIREFILTER_BYTES),
                 'budget_pct'         => round(($len / self::MAX_WIREFILTER_BYTES) * 100, 1),
             ];
@@ -272,6 +276,18 @@ final class FreePlanOrchestrator {
             ];
         }
 
+        $siteHost = wp_parse_url(home_url('/'), PHP_URL_HOST);
+        $zoneInfo = CloudflareClient::verifyZone($cleanZone);
+        $zoneHost = $zoneInfo['zone_name'] ?? '';
+        if (!is_string($siteHost) || $siteHost === '' || !is_string($zoneHost)
+            || strcasecmp(rtrim($siteHost, '.'), rtrim($zoneHost, '.')) !== 0) {
+            return [
+                'success' => false,
+                'reason' => 'zone_wide_rate_limit_scope',
+                'message' => __('Automatic Free Plan deployment is unavailable for this hostname. Cloudflare Free applies the login rate limit across the zone.', 'webcare-pro-security'),
+            ];
+        }
+
         $rateLimit = ['free_rl_1' => self::compileFreeRateLimitRule()];
         $customPreview = self::compileCustomWafRules($context);
         $preflight = self::preflight($cleanZone, $customPreview, $rateLimit);
@@ -301,7 +317,7 @@ final class FreePlanOrchestrator {
             'has_account_blocklist' => !empty($listProvision['success']) && $listProvision['list_id'] !== '',
             'blocklist_name'        => $listProvision['name'] ?? 'webcare_blocklist',
         ]);
-        $customRules = self::compileCustomWafRules($compileCtx);
+        $customRules = self::compileCustomWafRules($compileCtx, $omitted);
         $rlSync = OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::RATE_LIMIT, $rateLimit);
         $wafSync = !empty($rlSync['success'])
             ? OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::CUSTOM, $customRules)
@@ -323,6 +339,7 @@ final class FreePlanOrchestrator {
             'custom_rules_ok'     => !empty($wafSync['success']),
             'rate_limit_ok'       => !empty($rlSync['success']),
             'origin_transform_ok' => !empty($transformSync['success']),
+            'omitted_clause_count' => array_sum($omitted),
             'deployed_at'         => time(),
         ];
         FastStateStore::set(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, $state, 30 * DAY_IN_SECONDS);
@@ -377,7 +394,12 @@ final class FreePlanOrchestrator {
      *
      * @param list<string> $clauses
      */
-    public static function packWirefilterClauses(array $clauses, int $maxBytes = self::MAX_WIREFILTER_BYTES): string {
+    public static function packWirefilterClauses(
+        array $clauses,
+        int $maxBytes = self::MAX_WIREFILTER_BYTES,
+        ?int &$omitted = null
+    ): string {
+        $omitted = 0;
         $packed = '';
         foreach ($clauses as $clause) {
             $trimmed = trim($clause);
@@ -387,6 +409,8 @@ final class FreePlanOrchestrator {
             $candidate = ($packed === '') ? $trimmed : ($packed . ' or ' . $trimmed);
             if (strlen($candidate) <= $maxBytes) {
                 $packed = $candidate;
+            } else {
+                $omitted++;
             }
         }
         return $packed !== '' ? $packed : '(false)';

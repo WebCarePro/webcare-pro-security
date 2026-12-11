@@ -109,9 +109,8 @@ final class VaultLocator {
     }
 
     public static function getNoncesDir(): string {
-        $dir = self::getStateDir() . '/nonces';
-        self::ensureDirSecured($dir, 0700);
-        return $dir;
+        self::getStateDir();
+        return self::ensureSubdir('state/nonces', 0700);
     }
 
     public static function getCollectionsDir(): string {
@@ -207,9 +206,14 @@ final class VaultLocator {
         self::$cachedRoot = null;
     }
 
-    private static function ensureSubdir(string $name): string {
-        $dir = self::resolveRoot() . '/' . trim($name, '/\\');
-        self::ensureDirSecured($dir);
+    private static function ensureSubdir(string $name, int $mode = 0750): string {
+        $root = self::resolveRoot();
+        $dir = $root . '/' . $name;
+        if (is_link($dir) || !self::ensureDirSecured($dir, $mode)
+            || !str_starts_with(self::normalizeForCompare($dir), self::normalizeForCompare($root) . '/')) {
+            throw new \RuntimeException('Private vault directory is unavailable: ' . $name);
+        }
+
         return $dir;
     }
 

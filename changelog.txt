@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-11
+- Keep route-learning counts across requests and remove query values from new observations. Report incomplete findings reads and unavailable private vault directories. Scope Cloudflare custom rules and origin headers to the site hostname, correct rule syntax and align rate-limit previews. Use the freshest verified advisory generation and match signed edge patches to affected versions.
 - End global and manually selected route Learning Mode after 24 hours, show the remaining time, and expose a local custom-rule regex limit diagnostic.
 - Verify and correct provider terms and privacy links in the External Services disclosures.
 - Correct the Blocklist.de terms link in the plugin readme.

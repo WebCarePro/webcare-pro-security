@@ -1780,10 +1780,11 @@ final class ScanController extends AbstractApiController {
             ]);
         }
 
-        // Prune any duplicate issue rows for this scan to keep vault clean
-        self::prune_duplicate_issues((int) $latest_scan['id']);
-
-        $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $latest_scan['id'], 0, 0, true, 'DESC');
+        try {
+            $issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $latest_scan['id'], 0, 0, true, 'DESC');
+        } catch (\RuntimeException $error) {
+            return self::findings_read_unavailable();
+        }
         $issues = self::enrich_issues($issues);
 
         // Recalculate true active open issues count for latest scan record
@@ -1969,6 +1970,14 @@ final class ScanController extends AbstractApiController {
         ]);
     }
 
+    private static function findings_read_unavailable(): \WP_Error {
+        return new \WP_Error(
+            'webcareproscan_scan_results_unavailable',
+            __('Scan findings could not be read completely. Check private storage and available PHP memory before retrying.', 'webcare-pro-security'),
+            ['status' => 503]
+        );
+    }
+
     public static function get_scan_log_detail(\WP_REST_Request $request) {
         $scan_id = (int) $request->get_param('id');
         $scan    = \WebCareProScanner\Vault\SqliteVault::getScan($scan_id);
@@ -1976,24 +1985,20 @@ final class ScanController extends AbstractApiController {
             return new \WP_Error('scan_not_found', 'Scan log not found', ['status' => 404]);
         }
 
-        // Prune any duplicate issue rows for this historical log to heal vault
-        self::prune_duplicate_issues($scan_id);
-
-        // 1. Severity aggregation across findings for this scan
-        $all_scan_findings  = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 0, 0, true, 'DESC');
-        $severity_counts    = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
-        $total_issues_count = count($all_scan_findings);
-        foreach ($all_scan_findings as $sr) {
-            $sev_key = strtolower((string) ($sr['severity'] ?? 'info'));
-            if (isset($severity_counts[$sev_key])) {
-                $severity_counts[$sev_key]++;
-            }
+        $limit = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
+        $offset = max(0, (int) ($request->get_param('offset') ?: 0));
+        try {
+            $counts = \WebCareProScanner\Vault\SqliteVault::countFindingsBySeverity($scan_id);
+            $total_issues_count = array_sum($counts);
+            $issues = $offset < $total_issues_count
+                ? \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, $limit, $offset, true, 'DESC')
+                : [];
+        } catch (\RuntimeException $error) {
+            return self::findings_read_unavailable();
         }
+        $severity_counts = ['critical' => 0, 'high' => 0, 'medium' => 0, 'low' => 0, 'info' => 0];
+        $severity_counts = array_replace($severity_counts, array_intersect_key($counts, $severity_counts));
 
-        // 2. Paginated / hard-capped issue fetch (max 2,000 rows per request)
-        $limit                = min(2000, max(1, (int) ($request->get_param('limit') ?: 2000)));
-        $offset               = max(0, (int) ($request->get_param('offset') ?: 0));
-        $issues               = array_slice($all_scan_findings, $offset, $limit);
         $enrichment_truncated = false;
         $issues               = self::enrich_issues($issues, $enrichment_truncated);
 

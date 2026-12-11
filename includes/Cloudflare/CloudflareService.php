@@ -233,7 +233,9 @@ class CloudflareService {
             $only_zone = $zones[0];
             $z_name = strtolower($only_zone['name'] ?? '');
             // Only auto-bind if the single accessible zone is relevant or root domain matches
-            if (empty($candidate_domain) || str_ends_with(strtolower($site_host), $z_name) || $z_name === strtolower($candidate_domain)) {
+            $host = strtolower(rtrim($site_host, '.'));
+            $z_name = rtrim($z_name, '.');
+            if ($host !== '' && $z_name !== '' && ($host === $z_name || str_ends_with($host, '.' . $z_name))) {
                 $matched_zone = $only_zone;
             }
         }
@@ -2112,7 +2114,7 @@ class CloudflareService {
                 'action'            => 'rewrite',
                 'description'       => self::WEBCARE_RULE_TAG . ' Inject Origin Secret Header',
                 'enabled'           => true,
-                'expression'        => 'true',
+                'expression'        => \WebCareProScanner\Edge\CloudflareClient::siteHostExpression(),
                 'action_parameters' => [
                     'headers' => [
                         'X-WebCare-Origin-Secret' => [

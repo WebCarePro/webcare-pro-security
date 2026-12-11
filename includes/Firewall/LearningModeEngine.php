@@ -23,6 +23,7 @@ if (!defined('ABSPATH')) {
 class LearningModeEngine {
 
     const OPTION_PROFILES              = 'webcareproscan_learning_route_profiles';
+    private const string COUNTER_NAMESPACE = 'learning_route_requests';
     const OPTION_SETTINGS              = 'webcareproscan_learning_settings';
     const DEFAULT_GRADUATION_THRESHOLD = 25; // Legitimate requests required to graduate a route
     public const OPTION_OBSERVATIONS   = 'webcareproscan_caf_learning_observations';
@@ -198,14 +199,27 @@ class LearningModeEngine {
             $profiles = [];
         }
 
-        $now = time();
         $threshold = $settings['graduation_threshold'] ?? self::DEFAULT_GRADUATION_THRESHOLD;
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $get_keys = array_keys($_GET);
         // phpcs:ignore WordPress.Security.NonceVerification.Missing
         $post_keys = array_keys($_POST);
-        $observed_params = array_values(array_unique(array_map('sanitize_key', array_merge($get_keys, $post_keys))));
+        $observed_params = array_slice(array_values(array_unique(array_filter(array_map(
+            static fn($key): string => substr(sanitize_key((string) $key), 0, 80),
+            array_slice(array_merge($get_keys, $post_keys), 0, 64)
+        )))), 0, 64);
+        $profile = $profiles[$route_key] ?? [];
+        if (($profile['status'] ?? '') === 'graduated'
+            && !array_diff($observed_params, $profile['learned_params'] ?? [])) {
+            return;
+        }
+        try {
+            $progress = \WebCareProScanner\Vault\FastStateStore::increment(self::COUNTER_NAMESPACE, $route_key, DAY_IN_SECONDS)['count'];
+        } catch (\RuntimeException $error) {
+            // Route profiling is optional. An unavailable counter must not block the request.
+            return;
+        }
 
         if (!isset($profiles[$route_key])) {
             $profiles[$route_key] = [
@@ -226,12 +240,12 @@ class LearningModeEngine {
             $prev_status = $p['status'] ?? 'learning';
             $prev_param_count = count($p['learned_params'] ?? []);
 
-            $p['request_count']++;
-            $p['benign_count']++;
+            $p['request_count'] = max((int) $p['request_count'], $progress);
+            $p['benign_count'] = max((int) $p['benign_count'], $progress);
             $p['last_seen'] = current_time('mysql');
 
             // Merge newly observed parameters
-            $p['learned_params'] = array_values(array_unique(array_merge($p['learned_params'] ?? [], $observed_params)));
+            $p['learned_params'] = array_slice(array_values(array_unique(array_merge($p['learned_params'] ?? [], $observed_params))), 0, 64);
 
             // Recalculate confidence
             $p['confidence'] = min(100, intval(($p['benign_count'] / $threshold) * 100));
@@ -247,7 +261,7 @@ class LearningModeEngine {
             // Only flag option updates if new params were discovered or graduation status shifted
             $params_changed = count($p['learned_params']) > $prev_param_count;
             $status_changed = ($p['status'] !== $prev_status);
-            $should_save = $params_changed || $status_changed || ($p['request_count'] % 20 === 0);
+            $should_save = $params_changed || $status_changed || ($progress > 0 && $progress % 20 === 0);
         }
 
         if (!$should_save) {
@@ -318,6 +332,7 @@ class LearningModeEngine {
         $profiles = get_option(self::OPTION_PROFILES, []);
 
         if ($action === 'reset') {
+            \WebCareProScanner\Vault\FastStateStore::delete(self::COUNTER_NAMESPACE, $route_key);
             unset($profiles[$route_key]);
             RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
             return ['success' => true, 'message' => "Route profile for '{$route_key}' was reset."];
@@ -480,7 +495,7 @@ class LearningModeEngine {
             'rule_category'  => $rule['category'] ?? 'Security Policy',
             'ip'             => $client_ip,
             'method'         => $method,
-            'uri'            => substr($request_uri, 0, 300),
+            'uri'            => substr($clean_uri, 0, 300),
             'clean_route'    => substr($clean_uri, 0, 150),
             'payload_sample' => substr((string) wp_json_encode($redacted_payload), 0, 500),
             'is_logged_in'   => $is_logged,

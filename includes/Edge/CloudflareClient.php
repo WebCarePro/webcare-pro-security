@@ -293,12 +293,25 @@ final class CloudflareClient {
      * @param string|null $token
      * @return array<string, mixed>
      */
+    public static function siteHostExpression(): string {
+        $host = wp_parse_url(home_url('/'), PHP_URL_HOST);
+        if (!is_string($host)) {
+            return 'false';
+        }
+        $host = strtolower(rtrim($host, '.'));
+        if (!str_contains($host, '.') || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) {
+            return 'false';
+        }
+        return 'http.host eq "' . $host . '"';
+    }
+
     public static function syncOriginSecretTransformRule(
         string $zoneId,
         string $originSecret,
         ?string $token = null
     ): array {
-        if ($zoneId === '' || trim($originSecret) === '') {
+        $hostExpression = self::siteHostExpression();
+        if ($zoneId === '' || trim($originSecret) === '' || $hostExpression === 'false') {
             return ['success' => false, 'message' => __('Zone ID and Origin Secret are required.', 'webcare-pro-security')];
         }
 
@@ -313,7 +326,7 @@ final class CloudflareClient {
             'action'            => 'rewrite',
             'description'       => self::WEBCARE_TRANSFORM_PREFIX . ' Header Lock',
             'enabled'           => true,
-            'expression'        => 'true',
+            'expression'        => $hostExpression,
             'action_parameters' => [
                 'headers' => [
                     'X-WebCare-Origin-Secret' => [

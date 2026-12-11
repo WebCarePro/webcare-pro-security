@@ -88,6 +88,7 @@ final class AdvisoryMatcher {
             return self::$memoizedIndex;
         }
 
+        $active = null;
         $candidates = [
             ['source' => 'vault_live', 'path' => self::getLiveSnapshotPath()],
             ['source' => 'bundled_seed', 'path' => self::getBundledSeedPath()],
@@ -119,6 +120,10 @@ final class AdvisoryMatcher {
                 continue;
             }
 
+            if ($active !== null && (int) ($decoded['generated_at'] ?? 0) <= $active['generated_at']) {
+                continue;
+            }
+
             $byComponent = [];
             foreach ($decoded['advisories'] as $adv) {
                 if (!is_array($adv)) {
@@ -132,7 +137,7 @@ final class AdvisoryMatcher {
                 $byComponent[$type . '/' . $slug][] = $adv;
             }
 
-            self::$memoizedIndex = [
+            $active = [
                 'loaded'       => true,
                 'verified'     => true,
                 'source'       => $cand['source'],
@@ -140,13 +145,15 @@ final class AdvisoryMatcher {
                 'generated_at' => (int) ($decoded['generated_at'] ?? 0),
                 'by_component' => $byComponent,
             ];
-            return self::$memoizedIndex;
+
         }
 
-        // Fallback to AdvisorySnapshotStore if an administrator imported a custom signed JSON snapshot
+        // Compare the verified imported generation with the bundled and selective-sync snapshots.
         if (class_exists(AdvisorySnapshotStore::class)) {
             $loaded = AdvisorySnapshotStore::load_snapshot();
-            if (is_array($loaded) && is_array($loaded['advisories'] ?? null)) {
+            if (is_array($loaded) && is_array($loaded['advisories'] ?? null)
+                && ($active === null || (int) ($loaded['generated_at'] ?? 0) >= $active['generated_at'])
+                && !empty(AdvisorySnapshotStore::verify_snapshot($loaded)['verified_signature'])) {
                 $byComponent = [];
                 foreach ($loaded['advisories'] as $adv) {
                     if (!is_array($adv)) {
@@ -158,7 +165,7 @@ final class AdvisoryMatcher {
                         $byComponent[$type . '/' . $slug][] = $adv;
                     }
                 }
-                self::$memoizedIndex = [
+                $active = [
                     'loaded'       => true,
                     'verified'     => true,
                     'source'       => 'advisory_snapshot_store',
@@ -166,8 +173,12 @@ final class AdvisoryMatcher {
                     'generated_at' => (int) ($loaded['generated_at'] ?? 0),
                     'by_component' => $byComponent,
                 ];
-                return self::$memoizedIndex;
+
             }
+        }
+
+        if ($active !== null) {
+            return self::$memoizedIndex = $active;
         }
 
         self::$memoizedIndex = [
@@ -214,6 +225,9 @@ final class AdvisoryMatcher {
         $hasUnknown     = false;
 
         foreach ($records as $adv) {
+            if (!empty($adv['withdrawn'])) {
+                continue;
+            }
             $bounds = is_array($adv['version_bounds'] ?? null) ? $adv['version_bounds'] : [];
             $state  = self::evaluateVersionBounds($cleanVer, $bounds);
             if ($state === 'affected') {
@@ -313,30 +327,30 @@ final class AdvisoryMatcher {
             return [];
         }
 
-        $slugSet = [];
-        if ($installedSlugs !== null) {
-            foreach ($installedSlugs as $s) {
-                $slugSet[strtolower(trim($s))] = true;
-            }
-        } else {
-            $inv = self::collectLocalInventory();
-            foreach (array_keys($inv['plugins']) as $s) {
-                $slugSet[strtolower($s)] = true;
-            }
-            foreach (array_keys($inv['themes']) as $s) {
-                $slugSet[strtolower($s)] = true;
-            }
-        }
+        $inventory = self::collectLocalInventory();
+        $slugSet = $installedSlugs === null ? null : array_fill_keys(
+            array_map(static fn(string $slug): string => strtolower(trim($slug)), $installedSlugs),
+            true
+        );
 
         $clauses = [];
         $seen    = [];
         foreach ($index['by_component'] as $compKey => $list) {
             $parts = explode('/', $compKey, 2);
             $slug  = $parts[1] ?? '';
-            if ($slug === '' || !isset($slugSet[$slug])) {
+            $version = match ($parts[0]) {
+                'plugin' => $inventory['plugins'][$slug] ?? '',
+                'theme' => $inventory['themes'][$slug] ?? '',
+                default => '',
+            };
+            if ($version === '' || ($slugSet !== null && !isset($slugSet[$slug]))) {
                 continue;
             }
             foreach ($list as $adv) {
+                $bounds = is_array($adv['version_bounds'] ?? null) ? $adv['version_bounds'] : [];
+                if (!empty($adv['withdrawn']) || self::evaluateVersionBounds(ltrim(trim($version), 'vV'), $bounds) !== 'affected') {
+                    continue;
+                }
                 $vp = $adv['virtual_patch'] ?? null;
                 if (!is_array($vp) || empty($vp['wirefilter'])) {
                     continue;
@@ -568,6 +582,14 @@ final class AdvisoryMatcher {
             if (!version_compare($installedVersion, $maxAff, '<=')) {
                 return 'unaffected';
             }
+        }
+
+        if (!$hasConstraint && array_intersect_key($bounds, array_flip(['min_inclusive', 'min_exclusive', 'max_inclusive', 'max_exclusive']))) {
+            return match (AdvisorySnapshotStore::evaluate_snapshot_bounds($installedVersion, $bounds)) {
+                'vulnerable' => 'affected',
+                'safe', 'not_vulnerable' => 'unaffected',
+                default => 'unknown',
+            };
         }
 
         if (!$hasConstraint && !empty($bounds['range']) && is_string($bounds['range']) && class_exists(CVEIntelligenceService::class)) {

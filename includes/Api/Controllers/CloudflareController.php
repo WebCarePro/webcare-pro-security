@@ -895,13 +895,14 @@ final class CloudflareController extends AbstractApiController {
             ],
         ];
 
+        $rate_limit = \WebCareProScanner\Edge\FreePlanOrchestrator::compileFreeRateLimitRule();
         $rate_limit_preview = [
-            'name'          => 'Optional Login Burst Rate Limit (10s window)',
-            'action'        => 'managed_challenge',
-            'period_secs'   => 10,
-            'requests_max'  => 20,
-            'expression'    => '(http.request.uri.path eq "/wp-login.php" and http.request.method eq "POST")',
-            'notes'         => __('Cloudflare Free includes 1 IP-based rate-limiting rule (10-second counting window). Keep per-account lockouts at the WordPress origin so shared NAT users are not locked out.', 'webcare-pro-security'),
+            'name'         => __('Optional Login Burst Rate Limit (zone-wide)', 'webcare-pro-security'),
+            'action'       => $rate_limit['action'],
+            'period_secs'  => $rate_limit['ratelimit']['period'],
+            'requests_max' => $rate_limit['ratelimit']['requests_per_period'],
+            'expression'   => $rate_limit['expression'],
+            'notes'        => __('The Free Plan rule applies to all request methods on this path across the zone. Per-account lockouts remain at the WordPress origin.', 'webcare-pro-security'),
         ];
 
         return rest_ensure_response([
@@ -920,7 +921,7 @@ final class CloudflareController extends AbstractApiController {
             'edge_state'             => self::build_edge_connection_state(),
             'rules'                  => $preview_rules,
             'rate_limit_preview'     => $rate_limit_preview,
-            'free_plan_orchestrator' => \WebCareProScanner\Edge\FreePlanOrchestrator::compilePlanPreview(['installed_slugs' => []]),
+            'free_plan_orchestrator' => \WebCareProScanner\Edge\FreePlanOrchestrator::compilePlanPreview(),
         ]);
     }
 

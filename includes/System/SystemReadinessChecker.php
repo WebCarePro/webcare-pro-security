@@ -349,7 +349,11 @@ class SystemReadinessChecker {
         } catch (\RuntimeException $error) {
             return [
                 'ok'      => false,
-                'message' => __('Protection is paused while writable private storage is unavailable.', 'webcare-pro-security'),
+                'message' => sprintf(
+                    /* translators: %s: Private vault readiness failure. */
+                    __('Protection is paused while private storage is unavailable. %s', 'webcare-pro-security'),
+                    $error->getMessage()
+                ),
             ];
         }
 

@@ -716,7 +716,7 @@ final class SqliteVault {
         }
 
         $targetLine = (int) ($lineNumber ?? 0);
-        foreach (NdjsonFallbackStore::all('findings') as $row) {
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
             if ((int) ($row['scan_id'] ?? 0) !== $scanId) {
                 continue;
             }
@@ -750,7 +750,7 @@ final class SqliteVault {
             return is_array($row) ? self::castFindingRow($row) : null;
         }
 
-        foreach (NdjsonFallbackStore::all('findings') as $row) {
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
             if ((int) ($row['id'] ?? 0) === $id) {
                 return self::castFindingRow($row);
             }
@@ -790,12 +790,7 @@ final class SqliteVault {
             return array_map([self::class, 'castFindingRow'], $rows);
         }
 
-        $rows = array_values(array_filter(
-            NdjsonFallbackStore::all('findings'),
-            static fn(array $r): bool => (int) ($r['scan_id'] ?? 0) === $scanId
-        ));
-
-        usort($rows, static function (array $a, array $b) use ($severitySorted, $dir): int {
+        $compare = static function (array $a, array $b) use ($severitySorted, $dir): int {
             if ($severitySorted) {
                 $cmp = self::severityRank((string) ($a['severity'] ?? '')) <=> self::severityRank((string) ($b['severity'] ?? ''));
                 if ($cmp !== 0) {
@@ -805,7 +800,21 @@ final class SqliteVault {
             $ia = (int) ($a['id'] ?? 0);
             $ib = (int) ($b['id'] ?? 0);
             return $dir === 'ASC' ? ($ia <=> $ib) : ($ib <=> $ia);
-        });
+        };
+
+        $rows = [];
+        $window = $limit > 0 ? max(0, $offset) + $limit : 0;
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
+            if ((int) ($row['scan_id'] ?? 0) !== $scanId) {
+                continue;
+            }
+            $rows[] = $row;
+            if ($window > 0 && count($rows) > $window * 2) {
+                usort($rows, $compare);
+                $rows = array_slice($rows, 0, $window);
+            }
+        }
+        usort($rows, $compare);
 
         if ($limit > 0) {
             $rows = array_slice($rows, max(0, $offset), $limit);
@@ -885,9 +894,9 @@ final class SqliteVault {
             return array_map([self::class, 'castFindingRow'], $rows);
         }
 
-        $rows = NdjsonFallbackStore::all('findings');
-        $out  = [];
-        foreach ($rows as $row) {
+        $out = [];
+        $compare = static fn(array $a, array $b): int => (int) ($b['id'] ?? 0) <=> (int) ($a['id'] ?? 0);
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
             if ($status !== '' && $status !== 'all' && (string) ($row['status'] ?? '') !== $status) {
                 continue;
             }
@@ -908,11 +917,38 @@ final class SqliteVault {
                     continue;
                 }
             }
-            $out[] = self::castFindingRow($row);
+            $out[] = $row;
+            if (count($out) > $cap * 2) {
+                usort($out, $compare);
+                $out = array_slice($out, 0, $cap);
+            }
         }
 
-        usort($out, static fn(array $a, array $b): int => ((int) ($b['id'] ?? 0)) <=> ((int) ($a['id'] ?? 0)));
-        return array_slice($out, 0, $cap);
+        usort($out, $compare);
+        return array_map([self::class, 'castFindingRow'], array_slice($out, 0, $cap));
+    }
+
+    /** @return array<string, int> */
+    public static function countFindingsBySeverity(int $scanId): array {
+        $pdo = self::getConnection();
+        $counts = [];
+        if ($pdo instanceof \PDO) {
+            $stmt = $pdo->prepare('SELECT severity, COUNT(*) AS total FROM findings WHERE scan_id = :scan_id GROUP BY severity');
+            $stmt->execute(['scan_id' => $scanId]);
+            while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
+                $key = strtolower((string) $row['severity']);
+                $counts[$key] = ($counts[$key] ?? 0) + (int) $row['total'];
+            }
+            return $counts;
+        }
+
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
+            if ((int) ($row['scan_id'] ?? 0) === $scanId) {
+                $key = strtolower((string) ($row['severity'] ?? 'info'));
+                $counts[$key] = ($counts[$key] ?? 0) + 1;
+            }
+        }
+        return $counts;
     }
 
     public static function countFindings(int $scanId, ?string $status = 'open'): int {
@@ -929,7 +965,7 @@ final class SqliteVault {
         }
 
         $count = 0;
-        foreach (NdjsonFallbackStore::all('findings') as $row) {
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
             if ((int) ($row['scan_id'] ?? 0) !== $scanId) {
                 continue;
             }
