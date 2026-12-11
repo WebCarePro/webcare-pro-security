@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-11
+- Restore zero-config protected uploads vault resolution (`wp_upload_dir()['basedir']/webcare-pro-security/webcare-vault-<32hex>` with `.htaccess` `Require all denied` + `index.html`) when `WEBCARE_WAF_STORAGE_DIR` is not manually defined, preventing standard WordPress installs from pausing on activation or upgrade.
 - Append unbounded private vault batches without copying committed records. Recover interrupted writes before exposing findings or accepting another batch.
 - Keep route-learning counts across requests and remove query values from new observations. Report incomplete findings reads and unavailable private vault directories. Scope Cloudflare custom rules and origin headers to the site hostname, correct rule syntax and align rate-limit previews. Use the freshest verified advisory generation and match signed edge patches to affected versions.
 - End global and manually selected route Learning Mode after 24 hours, show the remaining time, and expose a local custom-rule regex limit diagnostic.

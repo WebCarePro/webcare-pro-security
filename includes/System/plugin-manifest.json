@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T03:06:17.568Z",
+  "generated_at": "2026-12-11T03:50:35.363Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1089,8 +1089,8 @@
       "size": 17751
     },
     "includes/Plugin.php": {
-      "sha256": "c52895f5a4576e9db05bc1e6ed3ed30d8c346d26371456da37662f25bee90589",
-      "size": 70800
+      "sha256": "b27e8b030b4fbcd2dccaae6768b83ef6ec0d6017aec72946cd5e670420ef62b3",
+      "size": 70930
     },
     "includes/Quarantine/CoreRepairManager.php": {
       "sha256": "e4b6a6438e72eefdfcc59fe1b4db45caf4cf269c62a1143b0f61ba998a90e3b9",
@@ -1385,8 +1385,8 @@
       "size": 65916
     },
     "includes/System/SystemReadinessChecker.php": {
-      "sha256": "0d15306170499f1575fdb591c333fe88c0eddecd6e630e3c35c25da86f71e16b",
-      "size": 25960
+      "sha256": "8e9dbfcf1b8dd3cd6fc74911016c820a43c30201a927e077aa0777a224e79116",
+      "size": 27635
     },
     "includes/System/TelemetrySnapshot.php": {
       "sha256": "367e959b5298ff9fe8f2f196d86f8a7ad9499d32b52b5cd4b91cbf91873935e9",
@@ -1421,8 +1421,8 @@
       "size": 94247
     },
     "includes/Vault/VaultLocator.php": {
-      "sha256": "13dc816da5629168fabadd8080837b23baf58faf8a005d78eb41b1536ef11951",
-      "size": 12403
+      "sha256": "7c8ffb3292c9e966704981f72a2ee2356dd8fb528e9edd3f2c7d52550cdf68d5",
+      "size": 19193
     },
     "includes/WordPress/ConfigScanner.php": {
       "sha256": "aa0a8e1258c8020ece4c01344ba5599ca2f737474d7db9fe170f63a1ff84b4f2",

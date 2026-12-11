@@ -26,12 +26,14 @@ class Plugin {
         try {
             \WebCareProScanner\Vault\VaultLocator::resolveRoot();
         } catch (\RuntimeException $error) {
-            add_action('admin_notices', static function (): void {
+            $error_message = $error->getMessage();
+            add_action('admin_notices', static function () use ($error_message): void {
                 if (current_user_can('activate_plugins')) {
-                    echo '<div class="notice notice-error"><p>' . esc_html__(
-                        'WebCare Pro Security & Firewall is paused. Configure WEBCARE_WAF_STORAGE_DIR to point to a writable directory outside the web server document root.',
-                        'webcare-pro-security'
-                    ) . '</p></div>';
+                    echo '<div class="notice notice-error"><p>' . esc_html(sprintf(
+                        /* translators: %s: Storage initialization error details. */
+                        __('WebCare Pro Security & Firewall is paused because writable private storage is unavailable. %s', 'webcare-pro-security'),
+                        $error_message
+                    )) . '</p></div>';
                 }
             });
             return;

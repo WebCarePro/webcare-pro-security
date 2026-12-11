@@ -235,17 +235,20 @@ class SystemReadinessChecker {
 
         // Private storage is required for protection. Activation can finish while protection is paused.
         $vault_check = self::test_vault_storage();
+        $vault_status = $vault_check['status'] ?? ($vault_check['ok'] ? 'pass' : 'warn');
         $checks['vault_storage'] = [
             'key'         => 'vault_storage',
             'title'       => __('Private Vault Storage', 'webcare-pro-security'),
             'category'    => 'filesystem',
-            'status'      => $vault_check['ok'] ? 'pass' : 'warn',
+            'status'      => $vault_status,
             'is_critical' => false,
             'current'     => $vault_check['message'],
             'required'    => __('Writable private storage for active protection', 'webcare-pro-security'),
-            'recommended' => __('Private directory outside the web server document root', 'webcare-pro-security'),
+            'recommended' => __('Private directory outside the web server document root (or hardened uploads vault)', 'webcare-pro-security'),
             'description' => __('This directory stores scanner telemetry, quarantine, and firewall events.', 'webcare-pro-security'),
-            'remedy'      => __('Ask your host to provision a writable private directory and set WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security'),
+            'remedy'      => ($vault_check['ok'] && $vault_status === 'warn')
+                ? __('Add a web server rule denying public access to /wp-content/uploads/webcare-pro-security/ or define WEBCARE_WAF_STORAGE_DIR outside the document root.', 'webcare-pro-security')
+                : __('Ensure the WordPress uploads directory is writable, or ask your host to provision a writable private directory and set WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security'),
         ];
 
         $db_check = self::test_database_permissions();
@@ -343,12 +346,14 @@ class SystemReadinessChecker {
      */
     private static function test_vault_storage(): array {
         try {
-            \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+            $root = \WebCareProScanner\Vault\VaultLocator::ensureInitialized();
+            $iso  = \WebCareProScanner\Vault\VaultLocator::verifyWebIsolation($root);
             \WebCareProScanner\Vault\SqliteVault::ensureInitialized();
             $driver = \WebCareProScanner\Vault\SqliteVault::getDriverMode();
         } catch (\RuntimeException $error) {
             return [
                 'ok'      => false,
+                'status'  => 'warn',
                 'message' => sprintf(
                     /* translators: %s: Private vault readiness failure. */
                     __('Protection is paused while private storage is unavailable. %s', 'webcare-pro-security'),
@@ -357,11 +362,34 @@ class SystemReadinessChecker {
             ];
         }
 
+        $driver_label = $driver === 'sqlite_wal' ? 'SQLite3 WAL' : 'NDJSON fallback';
+
+        if (!empty($iso['protected'])) {
+            return [
+                'ok'      => true,
+                'status'  => 'pass',
+                'message' => !empty($iso['outside_docroot'])
+                    ? sprintf(
+                        /* translators: %s: Vault storage engine mode (SQLite3 WAL or NDJSON fallback). */
+                        __('Private Vault Ready outside webroot (%s)', 'webcare-pro-security'),
+                        $driver_label
+                    )
+                    : sprintf(
+                        /* translators: %s: Vault storage engine mode (SQLite3 WAL or NDJSON fallback). */
+                        __('Private Vault Ready in protected uploads directory (%s)', 'webcare-pro-security'),
+                        $driver_label
+                    ),
+            ];
+        }
+
         return [
             'ok'      => true,
-            'message' => $driver === 'sqlite_wal'
-                ? __('Private Vault Ready (SQLite3 WAL)', 'webcare-pro-security')
-                : __('Private Vault Ready (NDJSON fallback)', 'webcare-pro-security'),
+            'status'  => 'warn',
+            'message' => sprintf(
+                /* translators: %s: Vault storage engine mode (SQLite3 WAL or NDJSON fallback). */
+                __('Active in unguessable uploads vault (%s). Add an Nginx/Caddy deny rule for /wp-content/uploads/webcare-pro-security/ or define WEBCARE_WAF_STORAGE_DIR outside the document root.', 'webcare-pro-security'),
+                $driver_label
+            ),
         ];
     }
 

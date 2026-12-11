@@ -13,11 +13,14 @@ if (!defined('ABSPATH')) {
  * VaultLocator
  *
  * Resolves and hardens the private runtime vault root directory:
- * Uses the administrator-configured WEBCARE_WAF_STORAGE_DIR when it is outside the web roots.
+ *  1. Administrator-configured WEBCARE_WAF_STORAGE_DIR when outside web roots.
+ *  2. Zero-config protected uploads vault (`wp_upload_dir()['basedir']/webcare-pro-security/webcare-vault-<32hex>`).
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class VaultLocator {
+
+    private const string VAULT_TOKEN_OPTION = 'webcareproscan_vault_dir_token';
 
     private static ?string $testRootOverride  = null;
     private static bool    $bypassTestDefault = false;
@@ -80,9 +83,25 @@ final class VaultLocator {
                 self::$cachedRoot = $dir;
                 return $dir;
             }
+
+            throw new \RuntimeException('Configured WEBCARE_WAF_STORAGE_DIR must point to a writable directory outside the web server document root.');
         }
 
-        throw new \RuntimeException('Writable private storage outside the document root is required.');
+        // 2. Zero-config WordPress.org-compliant protected uploads vault with 128-bit CSPRNG subdirectory
+        $uploadsBase = self::resolveUploadsBaseDir();
+        if ($uploadsBase !== '' && self::isAllowedByOpenBasedir($uploadsBase)) {
+            $parentDir = $uploadsBase . '/webcare-pro-security';
+            if (!is_link($parentDir) && self::isAllowedByOpenBasedir($parentDir) && self::ensureDirSecured($parentDir)) {
+                $token = self::getOrCreateVaultToken($parentDir);
+                $dir   = $parentDir . '/webcare-vault-' . $token;
+                if (!is_link($dir) && self::isAllowedByOpenBasedir($dir) && self::ensureDirSecured($dir)) {
+                    self::$cachedRoot = $dir;
+                    return $dir;
+                }
+            }
+        }
+
+        throw new \RuntimeException('Writable private storage is unavailable. Ensure the WordPress uploads directory is writable or define WEBCARE_WAF_STORAGE_DIR outside the document root.');
     }
 
     /**
@@ -157,15 +176,60 @@ final class VaultLocator {
     /** @return array{protected: bool, outside_docroot: bool, http_status: null, reason: string} */
     public static function verifyWebIsolation(?string $dir = null): array {
         try {
-            $outside = self::isOutsideDocroot($dir);
+            $target  = ($dir !== null && $dir !== '') ? $dir : self::resolveRoot();
+            $outside = self::isOutsideDocroot($target);
         } catch (\RuntimeException $error) {
-            $outside = false;
+            return [
+                'protected'       => false,
+                'outside_docroot' => false,
+                'http_status'     => null,
+                'reason'          => 'private_storage_unavailable',
+            ];
         }
+
+        if ($outside) {
+            return [
+                'protected'       => true,
+                'outside_docroot' => true,
+                'http_status'     => null,
+                'reason'          => 'outside_docroot',
+            ];
+        }
+
+        $normTarget = rtrim(str_replace('\\', '/', $target), '/');
+        $baseName   = basename($normTarget);
+        $htaccess   = $normTarget . '/.htaccess';
+        $hasDeny    = is_file($htaccess) && str_contains((string) @file_get_contents($htaccess), 'Require all denied');
+        $hasIndex   = is_file($normTarget . '/index.html');
+
+        if (preg_match('/^webcare-vault-[a-f0-9]{32}$/', $baseName) === 1 && $hasDeny && $hasIndex) {
+            $software = '';
+            if (!empty($_SERVER['SERVER_SOFTWARE']) && is_string($_SERVER['SERVER_SOFTWARE'])) {
+                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Lowercased web server banner check only.
+                $software = strtolower($_SERVER['SERVER_SOFTWARE']);
+            }
+            if (str_contains($software, 'nginx') || str_contains($software, 'caddy')) {
+                return [
+                    'protected'       => false,
+                    'outside_docroot' => false,
+                    'http_status'     => null,
+                    'reason'          => 'uploads_vault_csprng_nginx_unverified',
+                ];
+            }
+
+            return [
+                'protected'       => true,
+                'outside_docroot' => false,
+                'http_status'     => null,
+                'reason'          => 'uploads_vault_htaccess_csprng',
+            ];
+        }
+
         return [
-            'protected'       => $outside,
-            'outside_docroot' => $outside,
+            'protected'       => false,
+            'outside_docroot' => false,
             'http_status'     => null,
-            'reason'          => $outside ? 'outside_docroot' : 'private_storage_unavailable',
+            'reason'          => 'private_storage_unavailable',
         ];
     }
 
@@ -185,12 +249,35 @@ final class VaultLocator {
         $isTesting = (defined('WEBCARE_TESTING') && WEBCARE_TESTING)
             || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING);
 
+        $uploadsParentToClean = '';
         if ($isTesting && !self::$bypassTestDefault) {
             $base = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : rtrim((string) ABSPATH, '/\\') . '/wp-content';
             $candidates[] = rtrim(str_replace('\\', '/', $base), '/') . '/webcare-vault-test';
-        } elseif (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR)
-            && WEBCARE_WAF_STORAGE_DIR !== '' && self::isOutsideDocroot(WEBCARE_WAF_STORAGE_DIR)) {
-            $candidates[] = rtrim(WEBCARE_WAF_STORAGE_DIR, '/\\');
+        } else {
+            if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR)
+                && WEBCARE_WAF_STORAGE_DIR !== '' && self::isOutsideDocroot(WEBCARE_WAF_STORAGE_DIR)) {
+                $candidates[] = rtrim(WEBCARE_WAF_STORAGE_DIR, '/\\');
+            }
+            $uploadsBase = self::resolveUploadsBaseDir();
+            if ($uploadsBase !== '') {
+                $uploadsParentToClean = $uploadsBase . '/webcare-pro-security';
+                if (function_exists('get_option')) {
+                    $storedToken = get_option(self::VAULT_TOKEN_OPTION, '');
+                    if (is_string($storedToken) && preg_match('/^[a-f0-9]{32}$/', $storedToken) === 1) {
+                        $candidates[] = $uploadsParentToClean . '/webcare-vault-' . $storedToken;
+                    }
+                }
+                if (is_dir($uploadsParentToClean)) {
+                    $vaultDirs = glob($uploadsParentToClean . '/webcare-vault-*', GLOB_ONLYDIR);
+                    if (is_array($vaultDirs)) {
+                        foreach ($vaultDirs as $vaultDir) {
+                            if (preg_match('/^webcare-vault-[a-f0-9]{32}$/', basename($vaultDir)) === 1) {
+                                $candidates[] = rtrim(str_replace('\\', '/', $vaultDir), '/');
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         foreach (array_unique($candidates) as $dir) {
@@ -201,6 +288,20 @@ final class VaultLocator {
             if (is_dir($dir)) {
                 self::deleteRecursive($dir);
             }
+        }
+
+        if ($uploadsParentToClean !== '' && is_dir($uploadsParentToClean) && !is_link($uploadsParentToClean)) {
+            $remaining = @scandir($uploadsParentToClean);
+            if (is_array($remaining)) {
+                $nonGuard = array_diff($remaining, ['.', '..', '.htaccess', 'index.html']);
+                if ($nonGuard === []) {
+                    self::deleteRecursive($uploadsParentToClean);
+                }
+            }
+        }
+
+        if (function_exists('delete_option') && !($isTesting && !self::$bypassTestDefault)) {
+            delete_option(self::VAULT_TOKEN_OPTION);
         }
 
         self::$cachedRoot = null;
@@ -253,6 +354,52 @@ final class VaultLocator {
             return wp_is_writable($dir);
         }
         return @is_writable($dir);
+    }
+
+    private static function resolveUploadsBaseDir(): string {
+        if (function_exists('wp_upload_dir')) {
+            $upload = wp_upload_dir();
+            if (is_array($upload) && empty($upload['error']) && !empty($upload['basedir']) && is_string($upload['basedir'])) {
+                return rtrim(str_replace('\\', '/', $upload['basedir']), '/');
+            }
+        }
+
+        if (defined('WP_CONTENT_DIR') && is_string(WP_CONTENT_DIR) && WP_CONTENT_DIR !== '') {
+            return rtrim(str_replace('\\', '/', WP_CONTENT_DIR), '/') . '/uploads';
+        }
+
+        return '';
+    }
+
+    private static function getOrCreateVaultToken(string $parentDir): string {
+        if (function_exists('get_option')) {
+            $stored = get_option(self::VAULT_TOKEN_OPTION, '');
+            if (is_string($stored) && preg_match('/^[a-f0-9]{32}$/', $stored) === 1) {
+                return $stored;
+            }
+        }
+
+        if (is_dir($parentDir)) {
+            $existing = glob($parentDir . '/webcare-vault-*', GLOB_ONLYDIR);
+            if (is_array($existing)) {
+                foreach ($existing as $candidate) {
+                    if (!is_link($candidate) && preg_match('/^webcare-vault-([a-f0-9]{32})$/', basename($candidate), $matches) === 1) {
+                        $token = $matches[1];
+                        if (function_exists('update_option')) {
+                            update_option(self::VAULT_TOKEN_OPTION, $token, false);
+                        }
+                        return $token;
+                    }
+                }
+            }
+        }
+
+        $token = bin2hex(random_bytes(16));
+        if (function_exists('update_option')) {
+            update_option(self::VAULT_TOKEN_OPTION, $token, false);
+        }
+
+        return $token;
     }
 
     private static function isAllowedByOpenBasedir(string $path): bool {
