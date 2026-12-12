@@ -1914,9 +1914,6 @@ class BotReconDefense {
             ? $referer_url
             : (function_exists('home_url') ? home_url('/') : '/');
 
-        wp_enqueue_style('webcareproscan-firewall-challenge', WEBCAREPROSCAN_URL . 'assets/firewall-challenge.css', [], WEBCAREPROSCAN_VERSION);
-        wp_enqueue_script('webcareproscan-firewall-challenge', WEBCAREPROSCAN_URL . 'assets/firewall-challenge.js', [], WEBCAREPROSCAN_VERSION, false);
-
         $ob_level = ob_get_level();
         ob_start();
         try {
@@ -1927,7 +1924,7 @@ class BotReconDefense {
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width,initial-scale=1">
             <title><?php echo $title_text; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped ?></title>
-            <?php wp_print_styles(['webcareproscan-firewall-challenge']); ?>
+            <?php self::render_challenge_stylesheet(); ?>
         </head>
         <body class="webcare-challenge-page">
             <div class="webcare-challenge-card">
@@ -1948,7 +1945,7 @@ class BotReconDefense {
                     <input type="hidden" name="webcare_pow_nonce" id="webcare-pow-nonce" value="">
                 </form>
             </div>
-            <?php wp_print_scripts(['webcareproscan-firewall-challenge']); ?>
+            <?php self::render_challenge_script(); ?>
 
         </body>
         </html>
@@ -1958,6 +1955,78 @@ class BotReconDefense {
             while (ob_get_level() > $ob_level) {
                 ob_end_clean();
             }
+        }
+    }
+
+    /**
+     * Render the PoW challenge stylesheet safely even when invoked before `init` / `wp_functionality_constants()`.
+     */
+    private static function render_challenge_stylesheet(): void {
+        $src = WEBCAREPROSCAN_URL . 'assets/firewall-challenge.css';
+        if (function_exists('did_action') && did_action('init') && function_exists('wp_enqueue_style') && function_exists('wp_print_styles')) {
+            wp_enqueue_style('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION);
+            wp_print_styles(['webcareproscan-firewall-challenge']);
+            return;
+        }
+
+        if (class_exists('\WP_Styles')) {
+            $styles = new class extends \WP_Styles {
+                public function __construct() {
+                    $this->default_version = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+                    $this->text_direction  = (function_exists('is_rtl') && is_rtl()) ? 'rtl' : 'ltr';
+                    $this->base_url        = function_exists('site_url') ? (string) site_url() : '';
+                    $this->content_url     = defined('WP_CONTENT_URL') ? (string) WP_CONTENT_URL : '';
+                }
+            };
+            $styles->add('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION);
+            $styles->do_items(['webcareproscan-firewall-challenge']);
+            return;
+        }
+
+        if (function_exists('wp_enqueue_style') && function_exists('wp_print_styles')) {
+            wp_enqueue_style('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION);
+            wp_print_styles(['webcareproscan-firewall-challenge']);
+        }
+    }
+
+    /**
+     * Render the PoW challenge script without invoking `wp_print_scripts()` / `wp_default_scripts()` before `AUTOSAVE_INTERVAL` is defined.
+     */
+    private static function render_challenge_script(): void {
+        $src = WEBCAREPROSCAN_URL . 'assets/firewall-challenge.js';
+        if (defined('AUTOSAVE_INTERVAL') && function_exists('did_action') && did_action('init') && function_exists('wp_enqueue_script') && function_exists('wp_print_scripts')) {
+            wp_enqueue_script('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION, false);
+            wp_print_scripts(['webcareproscan-firewall-challenge']);
+            return;
+        }
+
+        if (function_exists('wp_print_script_tag')) {
+            $versioned_src = function_exists('add_query_arg')
+                ? (string) add_query_arg('ver', WEBCAREPROSCAN_VERSION, $src)
+                : $src;
+            wp_print_script_tag([
+                'id'  => 'webcareproscan-firewall-challenge-js',
+                'src' => $versioned_src,
+            ]);
+            return;
+        }
+
+        if (class_exists('\WP_Scripts')) {
+            $scripts = new class extends \WP_Scripts {
+                public function __construct() {
+                    $this->default_version = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+                    $this->base_url        = function_exists('site_url') ? (string) site_url() : '';
+                    $this->content_url     = defined('WP_CONTENT_URL') ? (string) WP_CONTENT_URL : '';
+                }
+            };
+            $scripts->add('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION);
+            $scripts->do_items(['webcareproscan-firewall-challenge']);
+            return;
+        }
+
+        if (function_exists('wp_enqueue_script') && function_exists('wp_print_scripts')) {
+            wp_enqueue_script('webcareproscan-firewall-challenge', $src, [], WEBCAREPROSCAN_VERSION, false);
+            wp_print_scripts(['webcareproscan-firewall-challenge']);
         }
     }
 

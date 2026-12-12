@@ -208,6 +208,15 @@ final class RequestPipeline {
             }
         } catch (\Throwable $e) {
             // Fail-closed invariant with 4-tier exception classification:
+            $is_rescue = false;
+            try {
+                $ctx_for_rescue = isset($ctx) && $ctx instanceof RequestContext ? $ctx : RequestContext::from_globals();
+                $is_rescue = self::is_read_only_rescue_request($ctx_for_rescue);
+            } catch (\Throwable) {
+                $ctx_for_rescue = null;
+                $is_rescue = false;
+            }
+
             // Log critical failure
             try {
                 if (class_exists(FirewallEngine::class)) {
@@ -219,6 +228,7 @@ final class RequestPipeline {
                         'match_type'  => 'Exception Guard',
                         'match_value' => $e->getCode(),
                         'payload'     => $e->getFile() . ':' . $e->getLine(),
+                        'status_code' => $is_rescue ? 200 : 503,
                     ], 'blocked');
                 }
             } catch (\Throwable) {
@@ -226,8 +236,7 @@ final class RequestPipeline {
             }
 
             // Tier 4: Outer exception boundary - strictly permit read-only admin console rescue to prevent permanent admin lockout
-            $ctx_for_rescue = isset($ctx) && $ctx instanceof RequestContext ? $ctx : RequestContext::from_globals();
-            if (self::is_read_only_rescue_request($ctx_for_rescue)) {
+            if ($is_rescue && $ctx_for_rescue instanceof RequestContext) {
                 self::$last_terminated_status = 200;
                 try {
                     if (class_exists(\WebCareProScanner\System\AuditLogger::class)) {

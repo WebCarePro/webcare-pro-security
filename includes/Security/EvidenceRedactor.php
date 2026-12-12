@@ -10,6 +10,9 @@ if (!defined('ABSPATH')) {
 final class EvidenceRedactor {
     public static function request_path(string $url): string {
         $path = wp_parse_url($url, PHP_URL_PATH);
+        if (!is_string($path) && str_starts_with($url, '//')) {
+            $path = wp_parse_url('/' . ltrim($url, '/'), PHP_URL_PATH);
+        }
         return is_string($path) ? substr(self::text($path), 0, 500) : '';
     }
 

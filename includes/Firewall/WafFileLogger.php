@@ -279,7 +279,7 @@ class WafFileLogger {
         $referer    = \WebCareProScanner\Security\EvidenceRedactor::request_path($raw_ref);
 
         // Rich User Identity Detection
-        $user_id          = 0;
+        $user_id          = (isset($rule['user_id']) && is_numeric($rule['user_id'])) ? (int) $rule['user_id'] : 0;
         $username         = !empty($rule['username']) ? sanitize_user($rule['username']) : '';
         $user_role        = !empty($rule['user_role']) ? sanitize_key($rule['user_role']) : '';
         $is_authenticated = isset($rule['is_authenticated']) ? (bool) $rule['is_authenticated'] : false;
@@ -341,7 +341,7 @@ class WafFileLogger {
             'cf_sync_enabled'  => class_exists('\\WebCareProScanner\\System\\SettingsManager') ? (!empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_enabled']) && !empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_auto_sync_bans'])) : false,
             'cf_connected'     => class_exists('\\WebCareProScanner\\System\\SettingsManager') ? (!empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_enabled']) && !empty(\WebCareProScanner\System\SettingsManager::get_settings()['has_cloudflare_key'])) : false,
             'decision'             => !empty($rule['decision']) ? sanitize_key($rule['decision']) : (in_array($action, ['blocked', 'block'], true) ? 'block' : ($action === 'warned' ? 'warn' : ($action === 'challenged' ? 'challenge' : ($action === 'detected' ? 'allow' : sanitize_key($action))))),
-            'enforcement_outcome'  => !empty($rule['enforcement_outcome']) ? sanitize_key($rule['enforcement_outcome']) : (in_array($action, ['blocked', 'warned', 'challenged'], true) ? 'completed' : 'degraded'),
+            'enforcement_outcome'  => !empty($rule['enforcement_outcome']) ? sanitize_key($rule['enforcement_outcome']) : (in_array($action, ['blocked', 'warned', 'challenged', 'allowed', 'bypassed', 'detected', 'monitored'], true) ? 'completed' : 'degraded'),
             'cf_operation_id'      => !empty($rule['cf_operation_id']) ? sanitize_text_field($rule['cf_operation_id']) : null,
             'cf_sync_state'        => !empty($rule['cf_sync_state'])
                 ? sanitize_key($rule['cf_sync_state'])

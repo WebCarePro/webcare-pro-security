@@ -323,8 +323,6 @@ class EmergencyContainmentManager {
         header('Retry-After: 1800');
         header('Content-Type: text/html; charset=utf-8');
 
-        wp_enqueue_style('webcareproscan-emergency-containment', WEBCAREPROSCAN_URL . 'assets/emergency-containment.css', [], WEBCAREPROSCAN_VERSION);
-
         $site_name = esc_html(get_bloginfo('name') ?: 'This WordPress Site');
         ?>
         <!DOCTYPE html>
@@ -333,7 +331,7 @@ class EmergencyContainmentManager {
             <meta charset="utf-8">
             <meta name="viewport" content="width=device-width, initial-scale=1.0">
             <title>Emergency Security Containment — <?php echo esc_html($site_name); ?></title>
-            <?php wp_print_styles(['webcareproscan-emergency-containment']); ?>
+            <?php self::render_containment_stylesheet(); ?>
         </head>
         <body>
             <div class="containment-card">
@@ -361,6 +359,37 @@ class EmergencyContainmentManager {
         </body>
         </html>
         <?php
+    }
+
+    /**
+     * Render the containment stylesheet safely even when invoked before `init`.
+     */
+    private static function render_containment_stylesheet(): void {
+        $src = WEBCAREPROSCAN_URL . 'assets/emergency-containment.css';
+        if (function_exists('did_action') && did_action('init') && function_exists('wp_enqueue_style') && function_exists('wp_print_styles')) {
+            wp_enqueue_style('webcareproscan-emergency-containment', $src, [], WEBCAREPROSCAN_VERSION);
+            wp_print_styles(['webcareproscan-emergency-containment']);
+            return;
+        }
+
+        if (class_exists('\WP_Styles')) {
+            $styles = new class extends \WP_Styles {
+                public function __construct() {
+                    $this->default_version = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
+                    $this->text_direction  = (function_exists('is_rtl') && is_rtl()) ? 'rtl' : 'ltr';
+                    $this->base_url        = function_exists('site_url') ? (string) site_url() : '';
+                    $this->content_url     = defined('WP_CONTENT_URL') ? (string) WP_CONTENT_URL : '';
+                }
+            };
+            $styles->add('webcareproscan-emergency-containment', $src, [], WEBCAREPROSCAN_VERSION);
+            $styles->do_items(['webcareproscan-emergency-containment']);
+            return;
+        }
+
+        if (function_exists('wp_enqueue_style') && function_exists('wp_print_styles')) {
+            wp_enqueue_style('webcareproscan-emergency-containment', $src, [], WEBCAREPROSCAN_VERSION);
+            wp_print_styles(['webcareproscan-emergency-containment']);
+        }
     }
 
     /**

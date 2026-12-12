@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-11T19:04:02.432Z",
+  "generated_at": "2026-12-12T18:01:46.235Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -601,8 +601,8 @@
       "size": 31597
     },
     "includes/Firewall/BotReconDefense.php": {
-      "sha256": "bea778a8089548a7be422fa2d6952c9569ce49e1ec96ff5fe4e34ba37d97f5f2",
-      "size": 89731
+      "sha256": "be047e6d1b454febc8ad80e23e1a866da3ce4327228942874ed055124a74a156",
+      "size": 93134
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
       "sha256": "7463a70fbbfcb6802dfc152bef16f013fd98e42297aab1134b92e8802651429d",
@@ -713,8 +713,8 @@
       "size": 8792
     },
     "includes/Firewall/Core/RequestPipeline.php": {
-      "sha256": "19a9b71f0c4c33cb6e8af32fc68d63e4bb7e0af00666ab18f5123021985dba72",
-      "size": 42466
+      "sha256": "5f3f0b58221cf6094ee6df2822ad9e613272fa877b33e27dae163c3d3dc65940",
+      "size": 42797
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
       "sha256": "2fb9fd37db99edb4bdb5a79287d04e14093866bba41e69401980aebf32ab3cee",
@@ -917,8 +917,8 @@
       "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
-      "sha256": "243bd0c00d64d957bb253e53d7e9f4abd3f192757d13224b0eba01a5cc4fabf1",
-      "size": 77607
+      "sha256": "c568dce12beac12ea7635fcbd480623aeb60c5488a6efe1057c57320398dde24",
+      "size": 77740
     },
     "includes/Forensics/AttackChainEngine.php": {
       "sha256": "2e239a655d43a037344f95044923a7c6aa8ef02531b334c10f278922fbe8804e",
@@ -1249,12 +1249,12 @@
       "size": 12417
     },
     "includes/Security/EmergencyContainmentManager.php": {
-      "sha256": "493db12a8224135f041da0292a828fdc6ad2b1ef1530eb91c547c0212728419d",
-      "size": 17817
+      "sha256": "d0ee9df4b4364d17b6083f0b34b4235935ff76d9ea68461e17d23d6359358f2a",
+      "size": 19314
     },
     "includes/Security/EvidenceRedactor.php": {
-      "sha256": "bc78d2a9a047c8cf2067ff18092e5447f6b8ab82420ca9db97334ec1ea1271b2",
-      "size": 1366
+      "sha256": "3be6da2ebb303456877aef7e176222af06bb3d7023c64641556b2ed441ef2b0c",
+      "size": 1512
     },
     "includes/Security/PluginSelfDefense.php": {
       "sha256": "e8d61fc2e53120b4ae40b39eb670dead85e782d6d28710f8c96c70f1a8e936f8",
