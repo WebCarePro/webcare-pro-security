@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-13T21:40:11.195Z",
+  "generated_at": "2026-12-13T22:04:02.517Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
