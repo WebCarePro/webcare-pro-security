@@ -1154,7 +1154,7 @@ class SettingsManager {
 
             // 4. Scanner Engine Performance & Throttle
             'scan_batch_size'                => 50, // 25, 50, 100, 200
-            'scan_memory_safety_envelope'    => 'balanced', // strict (60%), balanced (70%), performance (80%)
+            'scan_memory_safety_envelope'    => 'balanced', // Pacing profile. Higher throughput never raises the shared memory limit.
             'scan_adaptive_throttling'       => true, // Dynamically throttle batch size and pace micro-sleeps for visitors
             'scan_batch_delay_ms'            => 0, // 0, 50, 100, 200, 500ms delay between REST batches
             'scan_execution_strategy'        => 'ajax_client', // 'ajax_client' | 'wp_cli_cron' | 'background_worker'

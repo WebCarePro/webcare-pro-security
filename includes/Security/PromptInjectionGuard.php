@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Security;
 
 use WebCareProScanner\System\AuditLogger;
@@ -1036,8 +1038,8 @@ class PromptInjectionGuard {
             }
         }
         if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
-            $recent = \WebCareProScanner\Firewall\WafFileLogger::query_logs(['ip' => $ip], 5, 1);
-            if (!empty($recent['logs']) || (!empty($recent['entries']) && is_array($recent['entries']))) {
+            $recent = \WebCareProScanner\Firewall\WafFileLogger::recent_for_ip($ip, 2);
+            if (count($recent) >= 2) {
                 return true;
             }
         }

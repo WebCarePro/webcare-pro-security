@@ -4833,16 +4833,16 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
               <div>
                 <label style={{ display: 'block', fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)', marginBottom: '6px' }}>
-                  Dynamic Memory Safety Envelope (Visitor Uptime Protection)
+                  Scan pacing
                 </label>
                 <select
                   value={settings.scan_memory_safety_envelope || 'balanced'}
                   onChange={(e) => setSettings({ ...settings, scan_memory_safety_envelope: e.target.value })}
                   style={{ width: '100%', padding: '9px 12px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)', fontSize: '14px', background: 'var(--webcare-bg-panel, #fff)', color: 'var(--webcare-text-primary, #0f172a)' }}
                 >
-                  <option value="strict">Strict Safety (60% Max Memory - Best for busy WooCommerce stores & shared hosting)</option>
-                  <option value="balanced">Balanced Protection (70% Max Memory - Recommended, dynamically scales batch size)</option>
-                  <option value="performance">High Performance (80% Max Memory - Dedicated servers & high RAM environments)</option>
+                  <option value="strict">Strict safety (up to 25 files per batch)</option>
+                  <option value="balanced">Balanced (up to 50 files per batch)</option>
+                  <option value="performance">High throughput (up to 150 files per batch)</option>
                 </select>
                 <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
                   Smaller batches can reduce load on shared hosting. If a scan slows your site, pause it and resume during a quieter period.

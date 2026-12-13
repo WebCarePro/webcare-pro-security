@@ -560,7 +560,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
               type="button"
               className={`webcare-scan-options-preset-chip ${activePreset === 'recommended' ? 'is-active' : ''}`}
               onClick={() => applyPreset('recommended')}
-              title="Balanced 70% memory envelope, 50 files/batch, 0ms delay. Ideal for 90% of sites."
+              title="Request up to 50 files per batch with no added delay."
             >
               <Rocket size={13} />
               <span>Recommended (Balanced)</span>
@@ -571,7 +571,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
               type="button"
               className={`webcare-scan-options-preset-chip ${activePreset === 'shared_woocommerce' ? 'is-active' : ''}`}
               onClick={() => applyPreset('shared_woocommerce')}
-              title="Strict 60% memory, 25 files/batch, 150ms micro-pause. Preserves 40% RAM for active shoppers, zero 500 errors."
+              title="Request up to 25 files per batch with a 150 ms pause."
             >
               <ShoppingBag size={13} />
               <span>Shared Host / WooCommerce</span>
@@ -582,7 +582,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
               type="button"
               className={`webcare-scan-options-preset-chip ${activePreset === 'turbo_vps' ? 'is-active' : ''}`}
               onClick={() => applyPreset('turbo_vps')}
-              title="Turbo scan 100 files/batch, 80% RAM budget, 0ms delay. High-speed audit for Dedicated & Cloud VPS."
+              title="Request up to 100 files per batch with no added delay. The same memory limit applies."
             >
               <Zap size={13} />
               <span>Turbo VPS / Dedicated</span>
@@ -688,8 +688,8 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
 
                     <div className="webcare-scan-options-field">
                       <label className="webcare-scan-options-label">
-                        <span>Dynamic Memory Safety Envelope</span>
-                        <span className="webcare-scan-options-hint">Permanently reserves RAM for visitors</span>
+                        <span>Scan pacing</span>
+                        <span className="webcare-scan-options-hint">All modes pause early when memory is low.</span>
                       </label>
                       <select
                         className="webcare-scan-options-select"
@@ -699,9 +699,9 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                           setActivePreset('custom');
                         }}
                       >
-                        <option value="strict">Strict Safety (60% Max Memory - Best for busy WooCommerce stores &amp; shared hosting)</option>
-                        <option value="balanced">Balanced Protection (70% Max Memory - Recommended, dynamically scales batch size)</option>
-                        <option value="performance">High Performance (80% Max Memory - Dedicated servers &amp; high RAM environments)</option>
+                        <option value="strict">Strict safety (up to 25 files per batch)</option>
+                        <option value="balanced">Balanced (up to 50 files per batch)</option>
+                        <option value="performance">High throughput (up to 150 files per batch)</option>
                       </select>
                     </div>
                   </div>
@@ -1150,7 +1150,7 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                       <div className="webcare-scan-options-telemetry-item">
                         <span className="webcare-telemetry-k">Configured Safety Envelope:</span>
                         <strong className="webcare-telemetry-v" style={{ textTransform: 'capitalize' }}>
-                          {settings.scan_memory_safety_envelope} (Max {settings.scan_memory_safety_envelope === 'strict' ? '60%' : settings.scan_memory_safety_envelope === 'balanced' ? '70%' : '80%'} RAM)
+                          {settings.scan_memory_safety_envelope} (adaptive batches)
                         </strong>
                       </div>
                       <div className="webcare-scan-options-telemetry-item">

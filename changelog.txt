@@ -1,4 +1,7 @@
 v:0.0.1 - 2026-12-14
+- Keep firewall log counts and sorting consistent across pages. Distinguish the latest hit from older events and show when a log read is incomplete.
+- Stream log exports in batches, check the final record count and allow cancellation.
+- Apply a shared memory budget to scan modes. Resume post, comment and WordPress checks in smaller steps and shorten detached worker sessions.
 - Update the CSS selector parser used to build admin assets to address three security advisories.
 - Keep setup available when the privacy report is incomplete. Allow a retry and show medium-risk connections correctly.
 - Load admin screens, firewall panels and setup steps on demand. Check all admin code with strict TypeScript and show a reload option if a page cannot load.

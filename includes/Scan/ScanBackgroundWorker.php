@@ -48,7 +48,7 @@ final class ScanBackgroundWorker {
      * Maximum cumulative execution window (in seconds) when running detached inline fallback slices
      * inside an already-flushed PHP worker (e.g. Strict Local Mode or loopback-blocked hosts).
      */
-    public const MAX_DETACHED_INLINE_SECONDS = 1800.0;
+    public const MAX_DETACHED_INLINE_SECONDS = 12.0;
 
     /**
      * Cooldown window (in seconds) between self-healing continuation dispatches during status polls.
@@ -865,22 +865,13 @@ final class ScanBackgroundWorker {
             // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
             @ignore_user_abort(true);
         }
-        if (function_exists('set_time_limit')) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-            @set_time_limit(60);
-        }
-
         $start_time = microtime(true);
         $php_max_exec = (int) ini_get('max_execution_time');
-        $slice_budget = self::MAX_CRON_SLICE_SECONDS;
+        $slice_budget = $allow_inline_loop ? self::MAX_DETACHED_INLINE_SECONDS : self::MAX_CRON_SLICE_SECONDS;
         if ($php_max_exec > 0) {
-            $slice_budget = min($slice_budget, max(8.0, (float) ($php_max_exec - 12)));
+            $slice_budget = min($slice_budget, max(1.0, (float) ($php_max_exec - 5)));
         }
-        $max_slices = 25;
-        if ($allow_inline_loop && !$is_testing) {
-            $slice_budget = self::MAX_DETACHED_INLINE_SECONDS;
-            $max_slices   = 2500;
-        }
+        $max_slices = $allow_inline_loop ? 5 : 10;
 
         $total_processed_in_tick = 0;
         $configured_batch = (int) \WebCareProScanner\System\SettingsManager::get('scan_batch_size', 50);
@@ -904,10 +895,6 @@ final class ScanBackgroundWorker {
 
         try {
             while ($slices < $max_slices && (microtime(true) - $start_time) < $slice_budget) {
-                if ($allow_inline_loop && !$is_testing && function_exists('set_time_limit')) {
-                    // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-                    @set_time_limit(60);
-                }
                 if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {
                     \WebCareProScanner\Core\MemoryGuard::gc_sweep();
                     if (\WebCareProScanner\Core\MemoryGuard::is_over_budget(\WebCareProScanner\Core\MemoryGuard::DEFAULT_CEILING_RATIO)) {

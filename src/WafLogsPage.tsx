@@ -1,3 +1,4 @@
+import { readWafExport } from './utils/wafLogExport';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { generateStandardLogFilename } from './exportUtils';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
@@ -139,6 +140,8 @@ export interface WafIncident {
   ip_last_seen?: number;
   ip_distinct_vectors?: string[];
   ip_distinct_targets?: string[];
+  ip_distinct_targets_count?: number;
+  ip_distinct_vectors_count?: number;
 }
 
 /**
@@ -321,18 +324,15 @@ export interface WafLogFile {
 
 export interface WafLogStats {
   total_intercepted: number;
-  blocked_24h: number;
-  detected_learning: number;
+  blocked: number;
+  other: number;
   unique_attack_ips: number;
   top_categories: Array<{ rule_category: string; count: number }>;
   top_ips: Array<{ ip_address: string; count: number; last_seen: string; primary_reason: string }>;
-  top_targets: Array<{ request_uri: string; count: number }>;
-  methods_breakdown: Array<{ request_method: string; count: number }>;
-  hourly_trend: Array<{ hour_slot: string; count: number }>;
 }
 
 interface WafLogsPageProps {
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+  apiRequest: (options: { path: string; method?: string; data?: any; signal?: AbortSignal; parse?: boolean }) => Promise<any>;
   onNavigateToFirewallRules?: () => void;
   onNavigateToDashboard?: () => void;
   onNavigateToFirewall?: (subTab?: string) => void;
@@ -784,41 +784,20 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [exportMenuOpen]);
 
-  // Load stats based on selected time range
-  const fetchStats = async () => {
-    try {
-      const res = await apiRequest({
-        path: `/firewall/logs/stats?range=${timeRange}`,
-        method: 'GET'
-      });
-      if (res && res.stats) {
-        setStats(res.stats);
-      }
-      if (res && res.retention_days) {
-        setRetentionDays(res.retention_days);
-      }
-    } catch (err) {
-      console.warn('WebCare: Failed to fetch WAF log stats', err);
-    }
-  };
-
-  // Fetch available files list
-  const fetchFiles = async () => {
-    try {
-      const res = await apiRequest({ path: '/firewall/logs/files', method: 'GET' });
-      if (res && res.files) {
-        setAvailableFiles(res.files);
-        if (res.retention_days) {
-          setRetentionDays(res.retention_days);
-        }
-      }
-    } catch (err) {
-      console.warn('WebCare: Failed to fetch WAF log files', err);
-    }
-  };
+  const logRequest = useRef<AbortController | null>(null);
+  const exportRequest = useRef<AbortController | null>(null);
+  const snapshot = useRef<{ query: string; token: string } | null>(null);
+  const [queryError, setQueryError] = useState('');
+  useEffect(() => () => {
+    logRequest.current?.abort();
+    exportRequest.current?.abort();
+  }, []);
 
   // Load paginated logs
-  const fetchLogs = async (silent: boolean = false) => {
+  const fetchLogs = async (silent = false, navigating = false) => {
+    logRequest.current?.abort();
+    const controller = new AbortController();
+    logRequest.current = controller;
     if (!silent) {
       setLoading(true);
     } else {
@@ -829,7 +808,6 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
       const offset = (page - 1) * pageSize;
       const params = new URLSearchParams();
       params.append('limit', String(pageSize));
-      params.append('offset', String(offset));
       params.append('range', timeRange);
       if (timeRange === 'daily' && selectedDayFile) {
         params.append('date', selectedDayFile);
@@ -844,29 +822,51 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
       if (selectedStatusCode && selectedStatusCode !== 'all') params.append('status_code', selectedStatusCode);
       if (filterIp) params.append('ip', filterIp);
 
+      const query = params.toString();
+      if (navigating && snapshot.current?.query === query) params.set('snapshot', snapshot.current.token);
+      params.set('offset', String(offset));
       const path = `/firewall/logs?${params.toString()}`;
-      const res = await apiRequest({ path, method: 'GET' });
-
-      if (res && res.logs) {
-        setLogs(res.logs);
-        setTotalCount(res.total || 0);
-        if (res.available_files) {
-          setAvailableFiles(res.available_files);
-        }
-        if (res.retention_days) {
-          setRetentionDays(res.retention_days);
-        }
-        if (res.current_client_ip) {
-          setCurrentClientIp(res.current_client_ip);
-        }
+      const res = await apiRequest({ path, method: 'GET', signal: controller.signal });
+      if (controller.signal.aborted) return;
+      if (res?.complete === false) {
+        const message = res.reason === 'snapshot_changed'
+          ? 'The log files changed. Refresh to start again from the newest page.'
+          : res.reason === 'query_budget'
+            ? 'This range is too large for one request. Select a shorter date range or a smaller page.'
+            : 'A log file could not be read completely. Check local storage or select another day.';
+        throw new Error(message);
+      }
+      if (!Array.isArray(res?.logs) || !Number.isSafeInteger(res.total)) throw new Error('Log totals are unavailable. Try again.');
+      snapshot.current = res.snapshot ? { query, token: res.snapshot } : null;
+      if (offset && offset >= res.total) {
+        setPage(Math.max(1, Math.ceil(res.total / pageSize)));
+        return;
+      }
+      setQueryError('');
+      setSelectedLogIds([]);
+      setLogs(res.logs);
+      setStats(res.overview ?? null);
+      setTotalCount(res.total);
+      if (res.available_files) {
+        setAvailableFiles(res.available_files);
+      }
+      if (res.retention_days) {
+        setRetentionDays(res.retention_days);
+      }
+      if (res.current_client_ip) {
+        setCurrentClientIp(res.current_client_ip);
       }
     } catch (err: any) {
-      console.error('WebCare: Failed to fetch WAF incident logs', err);
-      setActionMessage({
-        type: 'error',
-        text: err?.message || 'Failed to load firewall logs from server.',
-      });
+      if (controller.signal.aborted) return;
+      snapshot.current = null;
+      setLogs([]);
+      setSelectedLogIds([]);
+      setTotalCount(0);
+      setStats(null);
+      setQueryError(err?.message || 'Unable to load firewall logs.');
     } finally {
+      if (controller.signal.aborted) return;
+      logRequest.current = null;
       setLoading(false);
       setRefreshing(false);
     }
@@ -930,9 +930,9 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
               type: 'success',
               text: res.message || 'Expired WAF log files pruned successfully.'
             });
-            fetchFiles();
+
             fetchLogs();
-            fetchStats();
+
           } else {
             setActionMessage({
               type: 'error',
@@ -982,25 +982,19 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
   // Refresh on filter/page/range/sort change
   useEffect(() => {
-    fetchLogs();
+    fetchLogs(false, true);
   }, [page, pageSize, timeRange, selectedDayFile, sortBy, sortOrder, debouncedSearch, selectedCategory, selectedAction, selectedMethod, selectedStatusCode, filterIp]);
-
-  // Initial stats and files fetch
-  useEffect(() => {
-    fetchStats();
-    fetchFiles();
-  }, [timeRange]);
 
   // Live Auto-Refresh poller
   useEffect(() => {
-    if (!isLiveAutoRefresh) return;
+    if (!isLiveAutoRefresh || page !== 1 || activeLogTab !== 'local') return;
     const timer = setInterval(() => {
-      if (typeof document !== 'undefined' && document.hidden) return;
+      if (document.hidden || logRequest.current) return;
       fetchLogs(true);
-      fetchStats();
+
     }, autoRefreshInterval * 1000);
     return () => clearInterval(timer);
-  }, [isLiveAutoRefresh, autoRefreshInterval, page, pageSize, debouncedSearch, selectedCategory, selectedAction, selectedMethod, selectedStatusCode, filterIp]);
+  }, [isLiveAutoRefresh, autoRefreshInterval, activeLogTab, page, pageSize, timeRange, selectedDayFile, sortBy, sortOrder, debouncedSearch, selectedCategory, selectedAction, selectedMethod, selectedStatusCode, filterIp]);
 
   // Action: Clear all logs
   const handleClearAllLogs = async () => {
@@ -1015,21 +1009,24 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           const res = await apiRequest({ path: '/firewall/clear-logs', method: 'POST' });
           if (res && res.success) {
             setActionMessage({ type: 'success', text: 'All WAF incident records successfully purged.' });
+            logRequest.current?.abort();
+            logRequest.current = null;
+            snapshot.current = null;
             setLogs([]);
+            setPage(1);
             setTotalCount(0);
             setSelectedLogIds([]);
+            setAvailableFiles([]);
+            setQueryError('');
             setStats({
               total_intercepted: 0,
-              blocked_24h: 0,
-              detected_learning: 0,
+              blocked: 0,
+              other: 0,
               unique_attack_ips: 0,
               top_categories: [],
               top_ips: [],
-              top_targets: [],
-              methods_breakdown: [],
-              hourly_trend: [],
             });
-            await fetchStats();
+
           }
         } catch (err: any) {
           setActionMessage({ type: 'error', text: err?.message || 'Failed to clear logs.' });
@@ -1051,13 +1048,12 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         data: { id }
       });
       if (res && res.success) {
-        setLogs(prev => prev.filter(item => item.id !== id));
-        setTotalCount(prev => Math.max(0, prev - 1));
+        fetchLogs(true);
         if (expandedLogId === id) setExpandedLogId(null);
         if (inspectedLog?.id === id) setInspectedLog(null);
         setSelectedLogIds(prev => prev.filter(x => x !== id));
         setActionMessage({ type: 'success', text: `Log record #${id} removed.` });
-        fetchStats();
+
       }
     } catch (err: any) {
       setActionMessage({ type: 'error', text: err?.message || 'Failed to delete log entry.' });
@@ -1369,48 +1365,45 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
   // Execute full modal export
   const executeWafExport = async () => {
+    if (exportRequest.current) return;
+    const controller = new AbortController();
+    exportRequest.current = controller;
     setIsExporting(true);
     try {
       const filename = generateStandardLogFilename('waf-logs', exportFormat, exportScope === 'date' ? exportDate : undefined);
 
-      let targetRecords: any[] = [];
-
-      if (exportScope === 'filtered') {
-        // Export current table view
-        targetRecords = logs;
-      } else {
-        // Query backend for full records
-        const params = new URLSearchParams();
-        params.append('limit', '10000');
-        params.append('offset', '0');
-        params.append('is_export', '1');
-
-        if (exportScope === 'all') {
-          params.append('range', 'all');
-        } else if (exportScope === 'date') {
-          params.append('range', 'daily');
-          params.append('date', exportDate);
-        }
-
-        if (includeSystemInfo) {
-          params.append('include_system_info', '1');
-        }
-
-        const res = await apiRequest({
-          path: `/firewall/logs?${params.toString()}`,
-          method: 'GET'
-        });
-
-        if (res && res.logs) {
-          targetRecords = res.logs;
+      const chunks: BlobPart[] = [];
+      const append = (rows: WafIncident[]) => {
+        if (!rows.length) return;
+        if (exportFormat === 'json') {
+          chunks.push(new Blob([(chunks.length ? ',' : '') + JSON.stringify(rows).slice(1, -1)]));
         } else {
-          throw new Error(res?.message || 'Failed to retrieve WAF logs for export.');
+          const csv = formatWafRecordsAsCsv(rows);
+          chunks.push(new Blob([csv.slice(csv.indexOf('\r\n'))]));
         }
+      };
+      let count = 0;
+      if (exportScope === 'filtered') {
+        append(logs);
+        count = logs.length;
+      } else {
+        const params = new URLSearchParams({
+          range: exportScope === 'date' ? 'daily' : 'all',
+          is_export: '1',
+          stream: '1',
+        });
+        if (exportScope === 'date') params.set('date', exportDate);
+        const response = await apiRequest({
+          path: `/firewall/logs?${params}`,
+          method: 'GET',
+          parse: false,
+          signal: controller.signal,
+        });
+        count = await readWafExport<WafIncident>(response, controller.signal, append);
       }
 
-      if (targetRecords.length === 0) {
+      if (count === 0) {
         toast.warning('No incident logs found matching the selected export scope.');
-        setIsExporting(false);
         return;
       }
 
@@ -1420,6 +1413,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         try {
           const snapRes = await apiRequest({
             path: '/telemetry/snapshot',
+            signal: controller.signal,
             method: 'GET'
           });
           if (snapRes && snapRes.snapshot) {
@@ -1430,6 +1424,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         }
       }
 
+      controller.signal.throwIfAborted();
       if (exportFormat === 'json') {
         const payload: any = {
           report_generator: 'WebCare Pro Security & Firewall - Web Application Firewall',
@@ -1439,8 +1434,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           exported_at: new Date().toISOString(),
           scope: exportScope,
           date_filter: exportScope === 'date' ? exportDate : null,
-          total_records: targetRecords.length,
-          records: targetRecords
+          total_records: count
         };
 
         if (includeSystemInfo && envSnapshot) {
@@ -1448,26 +1442,27 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           payload.edge_telemetry = envSnapshot.edge_network || null;
         }
 
-        const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
+        const blob = new Blob([JSON.stringify(payload).slice(0, -1), ',"records":[', ...chunks, ']}'], { type: 'application/json;charset=utf-8;' });
         triggerLogDownload(blob, filename);
       } else {
         const csv = (includeSystemInfo && envSnapshot)
-          ? formatWafCsvWithTelemetry(targetRecords, envSnapshot)
-          : formatWafRecordsAsCsv(targetRecords);
-        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+          ? formatWafCsvWithTelemetry([], envSnapshot)
+          : formatWafRecordsAsCsv([]);
+        const blob = new Blob([csv, ...chunks], { type: 'text/csv;charset=utf-8;' });
         triggerLogDownload(blob, filename);
       }
 
       setActionMessage({
         type: 'success',
-        text: `Successfully exported ${targetRecords.length} WAF log incidents as ${filename}.`
+        text: `Successfully exported ${count} WAF log incidents as ${filename}.`
       });
-      toast.success(`Successfully exported ${targetRecords.length} WAF log incidents as ${filename}.`);
+      toast.success(`Successfully exported ${count} WAF log incidents as ${filename}.`);
       setIsExportModalOpen(false);
     } catch (err: any) {
-      console.error('WebCare: WAF log export error', err);
+      if (controller.signal.aborted) return;
       toast.error(err?.message || 'Error occurred during WAF log export.');
     } finally {
+      exportRequest.current = null;
       setIsExporting(false);
     }
   };
@@ -1511,7 +1506,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           setActionMessage({ type: 'success', text: `Successfully deleted ${selectedLogIds.length} incident records.` });
           setSelectedLogIds([]);
           fetchLogs();
-          fetchStats();
+
         } catch (err: any) {
           setActionMessage({ type: 'error', text: err?.message || 'Failed to delete selected logs.' });
         } finally {
@@ -1692,7 +1687,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                     loadStoredCfEvents();
                   } else {
                     fetchLogs(true);
-                    fetchStats();
+
                   }
                 }}
                 disabled={activeLogTab === 'cloudflare' ? cfLoading : (refreshing || loading)}
@@ -2135,7 +2130,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
             onClick={() => { setIsMoreMenuOpen(false); switchLogTab('local'); }}
             title="Dedicated Full-Page Server WAF Incident Logs"
           >
-            <FileText size={16} /> Server WAF Logs ({totalCount.toLocaleString()})
+            <FileText size={16} /> Server WAF Logs ({queryError ? 'unavailable' : totalCount.toLocaleString()})
           </button>
 
           <button
@@ -2241,11 +2236,11 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         <div className="webcare-waf-kpi-card">
           <div className="webcare-waf-kpi-card-inner">
             <div>
-              <div className="webcare-waf-kpi-label">Total Incursions Blocked</div>
+              <div className="webcare-waf-kpi-label">Recorded events</div>
               <div className="webcare-waf-kpi-value" style={{ color: '#dc2626' }}>
-                {stats?.total_intercepted !== undefined ? stats.total_intercepted.toLocaleString() : (loading ? '...' : totalCount.toLocaleString())}
+                {stats?.total_intercepted !== undefined ? stats.total_intercepted.toLocaleString() : (loading ? '...' : '—')}
               </div>
-              <div className="webcare-waf-kpi-caption">Interceptions since installation</div>
+              <div className="webcare-waf-kpi-caption">All events in the selected period</div>
             </div>
             <div className="webcare-waf-kpi-icon-wrap webcare-kpi-icon-danger">
               <ShieldAlert size={22} />
@@ -2253,15 +2248,15 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           </div>
         </div>
 
-        {/* KPI 2: Past 24 Hours */}
+        {/* Blocks in this snapshot */}
         <div className="webcare-waf-kpi-card">
           <div className="webcare-waf-kpi-card-inner">
             <div>
-              <div className="webcare-waf-kpi-label">Active Threat Surge (24h)</div>
+              <div className="webcare-waf-kpi-label">Blocked requests</div>
               <div className="webcare-waf-kpi-value" style={{ color: '#ea580c' }}>
-                {stats?.blocked_24h !== undefined ? stats.blocked_24h.toLocaleString() : (loading ? '...' : '0')}
+                {stats?.blocked !== undefined ? stats.blocked.toLocaleString() : (loading ? '...' : '—')}
               </div>
-              <div className="webcare-waf-kpi-caption">Blocked in past 24 hours</div>
+              <div className="webcare-waf-kpi-caption">Blocks in the selected period</div>
             </div>
             <div className="webcare-waf-kpi-icon-wrap webcare-kpi-icon-orange">
               <Zap size={22} />
@@ -2273,11 +2268,11 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         <div className="webcare-waf-kpi-card">
           <div className="webcare-waf-kpi-card-inner">
             <div>
-              <div className="webcare-waf-kpi-label">Distinct Attack IPs</div>
+              <div className="webcare-waf-kpi-label">Distinct IP addresses</div>
               <div className="webcare-waf-kpi-value" style={{ color: '#4f46e5' }}>
-                {stats?.unique_attack_ips !== undefined ? stats.unique_attack_ips.toLocaleString() : (loading ? '...' : '0')}
+                {stats?.unique_attack_ips !== undefined ? stats.unique_attack_ips.toLocaleString() : (loading ? '...' : '—')}
               </div>
-              <div className="webcare-waf-kpi-caption">Hostile source IPs indexed</div>
+              <div className="webcare-waf-kpi-caption">Addresses in the selected period</div>
             </div>
             <div className="webcare-waf-kpi-icon-wrap webcare-kpi-icon-indigo">
               <Globe size={22} />
@@ -2289,11 +2284,11 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
         <div className="webcare-waf-kpi-card">
           <div className="webcare-waf-kpi-card-inner">
             <div>
-              <div className="webcare-waf-kpi-label">Simulation / Learning Mode</div>
+              <div className="webcare-waf-kpi-label">Other events</div>
               <div className="webcare-waf-kpi-value" style={{ color: '#0284c7' }}>
-                {stats?.detected_learning !== undefined ? stats.detected_learning.toLocaleString() : '0'}
+                {stats?.other !== undefined ? stats.other.toLocaleString() : '—'}
               </div>
-              <div className="webcare-waf-kpi-caption">Probes monitored without drop</div>
+              <div className="webcare-waf-kpi-caption">Events without a blocked action</div>
             </div>
             <div className="webcare-waf-kpi-icon-wrap webcare-kpi-icon-cyan">
               <Activity size={22} />
@@ -2417,7 +2412,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           </span>
           {[
             { id: 'all', label: 'All Incidents', count: stats?.total_intercepted, icon: <Shield size={12} /> },
-            { id: 'blocked', label: 'Blocked', count: stats?.blocked_24h, icon: <ShieldAlert size={12} /> },
+            { id: 'blocked', label: 'Blocked', count: stats?.blocked, icon: <ShieldAlert size={12} /> },
             { id: 'warned', label: 'Warned', count: undefined, icon: <AlertTriangle size={12} /> },
             { id: 'challenged', label: 'Challenged', count: undefined, icon: <Zap size={12} /> },
             { id: 'detected', label: 'Observed / Safe-Passed', count: undefined, icon: <ShieldCheck size={12} /> },
@@ -2753,6 +2748,19 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
             <div style={{ fontSize: '14px', fontWeight: 600 }}>Querying WAF incident forensic database...</div>
             <div style={{ fontSize: '12px', marginTop: '4px' }}>Aggregating payload signatures and client telemetry</div>
           </div>
+        ) : queryError ? (
+          <div role="alert">
+            <EmptyStateCard
+              icon={AlertTriangle}
+              title="Log results unavailable"
+              description={queryError}
+              badge="Incomplete"
+              badgeType="warning"
+              actionLabel="Refresh logs"
+              onAction={() => page === 1 ? fetchLogs() : setPage(1)}
+              actionIcon={RefreshCw}
+            />
+          </div>
         ) : logs.length === 0 ? (
           <EmptyStateCard
             icon={ShieldCheck}
@@ -2761,9 +2769,9 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
               : 'All quiet — no blocked requests match your filters.'}
             description={selectedAction !== 'all' || searchQuery || selectedCategory !== 'all' || filterIp || selectedMethod !== 'all' || selectedStatusCode !== 'all'
               ? 'No events match your active search keyword or filter pills. Try resetting your filters to view historic entries.'
-              : 'Zero malicious probes intercepted. Your server application perimeter is clean and actively monitoring web traffic.'}
-            badge="Perimeter Clean"
-            badgeType="clean"
+              : 'No incidents were recorded in the selected period. Choose a different period to see older activity.'}
+            badge="No matches"
+            badgeType="info"
             actionLabel={(selectedAction !== 'all' || searchQuery || selectedCategory !== 'all' || filterIp || selectedMethod !== 'all' || selectedStatusCode !== 'all') ? 'Reset All Filters' : undefined}
             onAction={() => {
               setSelectedAction('all');
@@ -4020,7 +4028,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                   <div style={{ background: 'var(--webcare-bg-surface, #ffffff)', padding: '8px 10px', borderRadius: '6px', border: '1px solid var(--webcare-border-standard, #e2e8f0)' }}>
                                     <div style={{ fontSize: '10.5px', color: 'var(--webcare-text-muted, #64748b)', fontWeight: 700, textTransform: 'uppercase' }}>Attacker Scope</div>
                                     <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-primary, #0f172a)', marginTop: '3px' }}>
-                                      {log.ip_distinct_targets?.length || 1} URI{(log.ip_distinct_targets?.length || 1) !== 1 ? 's' : ''} &bull; {log.ip_distinct_vectors?.length || 1} Vector{(log.ip_distinct_vectors?.length || 1) !== 1 ? 's' : ''}
+                                      {log.ip_distinct_targets_count ?? log.ip_distinct_targets?.length ?? 0} URI{(log.ip_distinct_targets_count ?? log.ip_distinct_targets?.length ?? 0) !== 1 ? 's' : ''} &bull; {log.ip_distinct_vectors_count ?? log.ip_distinct_vectors?.length ?? 0} Vector{(log.ip_distinct_vectors_count ?? log.ip_distinct_vectors?.length ?? 0) !== 1 ? 's' : ''}
                                     </div>
                                   </div>
                                 </div>
@@ -4036,8 +4044,8 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                             {tgt}
                                           </code>
                                         ))}
-                                        {log.ip_distinct_targets.length > 5 && (
-                                          <span style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px' }}>+{log.ip_distinct_targets.length - 5} more</span>
+                                        {(log.ip_distinct_targets_count ?? log.ip_distinct_targets.length) > 5 && (
+                                          <span style={{ color: 'var(--webcare-text-muted, #64748b)', fontSize: '10px' }}>+{(log.ip_distinct_targets_count ?? log.ip_distinct_targets.length) - 5} more</span>
                                         )}
                                       </div>
                                     )}
@@ -5060,7 +5068,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                         All Historical WAF Logs
                       </div>
                       <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                        Export complete multi-day perimeter attack logs across all daily archives
+                        Export all retained records up to 64 MiB. For larger logs, choose a day.
                       </div>
                     </div>
                   </label>
@@ -5118,7 +5126,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                         Current Filtered Table View ({logs.length} incidents)
                       </div>
                       <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                        Export only currently active filtered rows from this view
+                        Export only the rows on this page
                       </div>
                     </div>
                   </label>
@@ -5301,8 +5309,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
             >
               <button
                 type="button"
-                onClick={() => setIsExportModalOpen(false)}
-                disabled={isExporting}
+                onClick={() => { exportRequest.current?.abort(); setIsExportModalOpen(false); }}
                 className="webcare-btn webcare-btn-secondary"
                 style={{ padding: '8px 16px', fontSize: '13px', fontWeight: 600 }}
               >

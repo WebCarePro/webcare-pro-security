@@ -582,8 +582,8 @@ final class BlocklistRepository {
                 $log_last_seen = null;
 
                 if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
-                    $log_query = WafFileLogger::query_logs(['ip' => $ip], 3);
-                    if (!empty($log_query['logs'])) {
+                    $log_query = WafFileLogger::recent_for_ip($ip, 3);
+                    if (!empty($log_query)) {
                         $recent_logs = array_map(function($l) {
                             return [
                                 'incident_id' => $l['incident_id'] ?? null,
@@ -596,9 +596,9 @@ final class BlocklistRepository {
                                 'user_agent'  => $l['user_agent'] ?? null,
                                 'payload'     => $l['payload_sample'] ?? null,
                             ];
-                        }, $log_query['logs']);
+                        }, $log_query);
 
-                        $top_log = $log_query['logs'][0];
+                        $top_log = $log_query[0];
                         if (empty($last_incident_id)) {
                             $last_incident_id = $top_log['incident_id'] ?? null;
                         }
@@ -674,8 +674,8 @@ final class BlocklistRepository {
                 $recent_logs = [];
                 $last_incident_id = null;
                 if (class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')) {
-                    $log_query = WafFileLogger::query_logs(['ip' => $ip], 3);
-                    if (!empty($log_query['logs'])) {
+                    $log_query = WafFileLogger::recent_for_ip($ip, 3);
+                    if (!empty($log_query)) {
                         $recent_logs = array_map(function($l) {
                             return [
                                 'incident_id' => $l['incident_id'] ?? null,
@@ -688,8 +688,8 @@ final class BlocklistRepository {
                                 'user_agent'  => $l['user_agent'] ?? null,
                                 'payload'     => $l['payload_sample'] ?? null,
                             ];
-                        }, $log_query['logs']);
-                        $last_incident_id = $log_query['logs'][0]['incident_id'] ?? null;
+                        }, $log_query);
+                        $last_incident_id = $log_query[0]['incident_id'] ?? null;
                     }
                 }
 

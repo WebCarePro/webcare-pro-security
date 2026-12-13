@@ -20,8 +20,6 @@ class WafFileLogger {
     const RETENTION_OPTION = 'webcareproscan_waf_log_retention_days';
     const DEFAULT_RETENTION_DAYS = 60;
     const CRON_HOOK = 'webcareproscan_waf_log_retention_prune';
-    private const MAX_IP_DISTINCT_VECTORS = 20;
-    private const MAX_IP_DISTINCT_TARGETS = 20;
 
     /**
      * Bootstrap WAF File Logger hooks and daily cron maintenance
@@ -463,17 +461,20 @@ class WafFileLogger {
             }
 
             $filepath = $dir . '/' . $file;
-            if (!is_file($filepath)) {
+            if (!is_file($filepath) || is_link($filepath)) {
                 continue;
             }
 
             $date_str = self::parse_date_from_filename($file);
+            if ($date_str === null) {
+                continue;
+            }
             $size     = filesize($filepath) ?: 0;
             $mtime    = filemtime($filepath) ?: time();
 
             $results[] = [
                 'filename'    => $file,
-                'date'        => $date_str ?? gmdate('Y-m-d', $mtime),
+                'date'        => $date_str,
                 'size_bytes'  => $size,
                 'size_human'  => size_format($size),
                 'modified_at' => gmdate('Y-m-d H:i:s', $mtime),
@@ -482,7 +483,7 @@ class WafFileLogger {
 
         // Sort descending by date (newest days first)
         usort($results, function ($a, $b) {
-            return strcmp($b['date'], $a['date']);
+            return strcmp($b['date'], $a['date']) ?: strnatcmp($a['filename'], $b['filename']);
         });
 
         return $results;
@@ -508,6 +509,13 @@ class WafFileLogger {
      * @return array
      */
     public static function query_logs(array $filters = [], int $limit = 50, int $offset = 0): array {
+        return self::query_pages($filters, $limit, $offset)->current();
+    }
+
+    /** Stream successive pages from one index, releasing each batch after use. */
+    public static function query_pages(array $filters, int $limit, int $offset = 0): \Generator {
+        $limit = max(1, min(500, $limit));
+        $offset = max(0, min(PHP_INT_MAX - 500, $offset));
         // Resolve Customer Support Reference Code / Incident transient aliases so searches like WEBCARE-ABTS
         // also match linked incident_id records and remain discoverable even if a transient-only block occurred.
         $lockout_transient = null;
@@ -535,231 +543,87 @@ class WafFileLogger {
             }
         }
 
-        $files_to_read = self::resolve_target_files($filters);
-        if (empty($files_to_read) && empty($lockout_transient)) {
-            return [
-                'logs'            => [],
-                'total'           => 0,
-                'page'            => 1,
-                'total_pages'     => 1,
-                'limit'           => $limit,
-                'offset'          => $offset,
-                'available_files' => self::get_available_files(),
-            ];
-        }
-
-        $all_matched = [];
-        $is_export   = !empty($filters['is_export']);
-        $max_needed  = $is_export ? 25000 : ($offset + $limit + 100);
-        $total_found = 0;
-        $sort_by     = sanitize_key($filters['sort_by'] ?? 'created_at');
-        $sort_order  = strtolower(sanitize_key($filters['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
-        $is_desc_time = ($sort_order === 'desc' && in_array($sort_by, ['created_at', 'timestamp'], true));
-
-        foreach ($files_to_read as $filepath) {
-            if (!file_exists($filepath) || !is_readable($filepath)) {
-                continue;
+        $files = array_reverse(self::resolve_target_files($filters));
+        $query = new WafLogQuery($filters);
+        $matches = static fn(array $record): bool => self::record_matches_filters($record, $filters);
+        $snapshot = (string) ($filters['snapshot'] ?? '');
+        try {
+            $directory = self::get_storage_dir();
+            if ($directory === '' || (is_dir($directory) && !is_readable($directory))) {
+                throw new \RuntimeException('read_failed');
             }
-
-            if ($is_desc_time) {
-                // Reverse-line streaming from EOF backwards for default newest-first display
-                self::stream_file_reverse(
-                    $filepath,
-                    function (array $record) use (&$all_matched, &$total_found, $filters, $max_needed): bool {
-                        if (!self::record_matches_filters($record, $filters)) {
-                            return true;
-                        }
-
-                        $total_found++;
-                        if (count($all_matched) < $max_needed) {
-                            $all_matched[] = $record;
-                        }
-
-                        return count($all_matched) < $max_needed;
-                    }
-                );
-            } else {
-                // Forward streaming for ASC or non-timestamp custom sorting
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Low-memory progressive streaming of partitioned JSONL log files
-                $handle = @fopen($filepath, 'r');
-                if (!$handle) {
-                    continue;
-                }
-
-                while (($line = fgets($handle)) !== false) {
-                    $line = trim($line);
-                    if ($line === '' || $line[0] !== '{') {
-                        continue;
-                    }
-
-                    $record = json_decode($line, true);
-                    if (!is_array($record)) {
-                        continue;
-                    }
-
-                    // Apply in-memory stream filtering
-                    if (!self::record_matches_filters($record, $filters)) {
-                        continue;
-                    }
-
-                    $total_found++;
-                    if (count($all_matched) < $max_needed) {
-                        $all_matched[] = $record;
+            $pages = $query->pages($files, $matches, $snapshot, $offset, $limit);
+            $decorate = null;
+            foreach ($pages as $page) {
+                if ($page['total'] === 0 && is_array($lockout_transient)) {
+                    $synthetic = self::support_record($lockout_transient);
+                    if ($matches($synthetic)) {
+                        $page['logs'] = $offset === 0 ? [$synthetic] : [];
+                        $page['total'] = 1;
                     }
                 }
-
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Stream resource cleanup
-                fclose($handle);
-            }
-        }
-
-        // Fallback: if a Support Code transient exists (e.g. from a burst-deduped block page) and no disk log matched it,
-        // surface the transient telemetry record cleanly so searching WEBCARE-XXXX never returns "nothing found".
-        if (empty($all_matched) && is_array($lockout_transient)) {
-            $ts = (int) ($lockout_transient['timestamp'] ?? time());
-            $synthetic = [
-                'id'               => 'webcare_t_' . substr(md5(($lockout_transient['incident_id'] ?? '') . ($lockout_transient['ref_code'] ?? '')), 0, 10),
-                'incident_id'      => (string) ($lockout_transient['incident_id'] ?? 'WEBCARE-BLOCK'),
-                'ref_code'         => (string) ($lockout_transient['ref_code'] ?? ''),
-                'timestamp'        => $ts,
-                'created_at'       => gmdate('Y-m-d H:i:s', $ts),
-                'created_at_gmt'   => gmdate('Y-m-d H:i:s', $ts),
-                'ip_address'       => (string) ($lockout_transient['client_ip'] ?? ''),
-                'request_uri'      => (string) ($lockout_transient['request_uri'] ?? '/'),
-                'request_method'   => 'get',
-                'http_status_code' => 403,
-                'http_referer'     => null,
-                'rule_id'          => (string) ($lockout_transient['rule_id'] ?? 'WAF-BLOCK'),
-                'rule_name'        => (string) ($lockout_transient['rule_name'] ?? 'Security Shield'),
-                'rule_category'    => sanitize_key((string) ($lockout_transient['rule_category'] ?? 'general_defense')),
-                'rule_description' => (string) ($lockout_transient['description'] ?? 'Automated defense rule triggered.'),
-                'payload_sample'   => sprintf('Support Code: %s | Client IP: %s | URI: %s', (string) ($lockout_transient['ref_code'] ?? ''), (string) ($lockout_transient['client_ip'] ?? ''), (string) ($lockout_transient['request_uri'] ?? '/')),
-                'user_agent'       => '',
-                'action_taken'     => 'blocked',
-                'ban_reason'       => null,
-                'ban_source'       => null,
-                'matching_entry'   => null,
-                'user_id'          => 0,
-                'username'         => '',
-                'user_role'        => '',
-                'is_authenticated' => false,
-                'hostname'         => '',
-            ];
-            $all_matched[] = $synthetic;
-            $total_found++;
-        }
-
-        $total = max($total_found, count($all_matched));
-
-        // Preserve stream arrival sequence for deterministic tie-breaking on identical timestamps
-        foreach ($all_matched as $idx => &$entry) {
-            $entry['_stream_idx'] = $idx;
-        }
-        unset($entry);
-
-        // Aggregate per-IP attacker activity and lifetime attribution across all matched records
-        $ip_stats = [];
-        foreach ($all_matched as $idx => $entry) {
-            $entry_ip = (string) ($entry['ip_address'] ?? '');
-            if ($entry_ip === '') {
-                continue;
-            }
-            $entry_ts = isset($entry['timestamp']) ? (int) $entry['timestamp'] : (int) strtotime((string) ($entry['created_at'] ?? 'now'));
-            $entry_id = (string) ($entry['id'] ?? (string) $idx);
-
-            if (!isset($ip_stats[$entry_ip])) {
-                $ip_stats[$entry_ip] = [
-                    'total_hits'       => 0,
-                    'first_seen'       => $entry_ts,
-                    'last_seen'        => $entry_ts,
-                    'latest_log_id'    => $entry_id,
-                    'latest_timestamp' => $entry_ts,
-                    'latest_stream_idx'=> $idx,
-                    'categories'       => [],
-                    'endpoints'        => [],
+                if ($page['logs']) {
+                    $decorate ??= self::log_decorator();
+                    $page['logs'] = $decorate($page['logs']);
+                }
+                yield $page + [
+                    'complete' => true,
+                    'page' => intdiv($page['offset'], $limit) + 1,
+                    'limit' => $limit,
+                    'total_pages' => max(1, (int) ceil($page['total'] / $limit)),
+                    'available_files' => empty($filters['is_export']) ? self::get_available_files() : [],
                 ];
             }
-
-            $ip_stats[$entry_ip]['total_hits']++;
-
-            if ($entry_ts < $ip_stats[$entry_ip]['first_seen']) {
-                $ip_stats[$entry_ip]['first_seen'] = $entry_ts;
-            }
-
-            if ($entry_ts > $ip_stats[$entry_ip]['latest_timestamp'] ||
-               ($entry_ts === $ip_stats[$entry_ip]['latest_timestamp'] && $idx >= $ip_stats[$entry_ip]['latest_stream_idx'])) {
-                $ip_stats[$entry_ip]['latest_timestamp']  = $entry_ts;
-                $ip_stats[$entry_ip]['latest_stream_idx'] = $idx;
-                $ip_stats[$entry_ip]['latest_log_id']     = $entry_id;
-                $ip_stats[$entry_ip]['last_seen']         = $entry_ts;
-            }
-
-            if (!empty($entry['rule_category'])) {
-                $ip_stats[$entry_ip]['categories'][$entry['rule_category']] = true;
-            }
-            if (!empty($entry['request_uri'])) {
-                $clean_path = (string) wp_parse_url($entry['request_uri'], PHP_URL_PATH);
-                $ip_stats[$entry_ip]['endpoints'][$clean_path !== '' ? $clean_path : $entry['request_uri']] = true;
-            }
+        } catch (\RuntimeException $error) {
+            yield [
+                'complete' => false,
+                'reason' => in_array($error->getMessage(), ['query_budget', 'snapshot_changed'], true) ? $error->getMessage() : 'read_failed',
+                'logs' => [],
+                'total' => null,
+                'total_pages' => null,
+                'has_more' => false,
+                'offset' => $offset,
+                'limit' => $limit,
+            ];
         }
+    }
 
-        // Sorting
-        $sort_by    = sanitize_key($filters['sort_by'] ?? 'created_at');
-        $sort_order = strtolower(sanitize_key($filters['sort_order'] ?? 'desc')) === 'asc' ? 'asc' : 'desc';
+    /** Synthetic support records are never evidence of a final chronological hit. */
+    private static function support_record(array $lockout_transient): array {
+        $ts = (int) ($lockout_transient['timestamp'] ?? time());
+        return [
+            'is_last_hit_for_ip' => false,
+            'id'               => 'webcare_t_' . substr(md5(($lockout_transient['incident_id'] ?? '') . ($lockout_transient['ref_code'] ?? '')), 0, 10),
+            'incident_id'      => (string) ($lockout_transient['incident_id'] ?? 'WEBCARE-BLOCK'),
+            'ref_code'         => (string) ($lockout_transient['ref_code'] ?? ''),
+            'timestamp'        => $ts,
+            'created_at'       => gmdate('Y-m-d H:i:s', $ts),
+            'created_at_gmt'   => gmdate('Y-m-d H:i:s', $ts),
+            'ip_address'       => (string) ($lockout_transient['client_ip'] ?? ''),
+            'request_uri'      => (string) ($lockout_transient['request_uri'] ?? '/'),
+            'request_method'   => 'get',
+            'http_status_code' => 403,
+            'http_referer'     => null,
+            'rule_id'          => (string) ($lockout_transient['rule_id'] ?? 'WAF-BLOCK'),
+            'rule_name'        => (string) ($lockout_transient['rule_name'] ?? 'Security Shield'),
+            'rule_category'    => sanitize_key((string) ($lockout_transient['rule_category'] ?? 'general_defense')),
+            'rule_description' => (string) ($lockout_transient['description'] ?? 'Automated defense rule triggered.'),
+            'payload_sample'   => sprintf('Support Code: %s | Client IP: %s | URI: %s', (string) ($lockout_transient['ref_code'] ?? ''), (string) ($lockout_transient['client_ip'] ?? ''), (string) ($lockout_transient['request_uri'] ?? '/')),
+            'user_agent'       => '',
+            'action_taken'     => 'blocked',
+            'ban_reason'       => null,
+            'ban_source'       => null,
+            'matching_entry'   => null,
+            'user_id'          => 0,
+            'username'         => '',
+            'user_role'        => '',
+            'is_authenticated' => false,
+            'hostname'         => '',
+        ];
+    }
 
-        usort($all_matched, function ($a, $b) use ($sort_by, $sort_order) {
-            $val_a = $a[$sort_by] ?? '';
-            $val_b = $b[$sort_by] ?? '';
-
-            if ($sort_by === 'created_at' || $sort_by === 'timestamp') {
-                $ts_a = isset($a['timestamp']) ? (int) $a['timestamp'] : strtotime((string) $val_a);
-                $ts_b = isset($b['timestamp']) ? (int) $b['timestamp'] : strtotime((string) $val_b);
-                $cmp  = ($ts_a <=> $ts_b);
-                if ($cmp === 0) {
-                    $idx_a = (int) ($a['_stream_idx'] ?? 0);
-                    $idx_b = (int) ($b['_stream_idx'] ?? 0);
-                    $cmp   = ($idx_a <=> $idx_b);
-                }
-            } elseif ($sort_by === 'http_status_code') {
-                $cmp = ((int) $val_a <=> (int) $val_b);
-            } elseif ($sort_by === 'ip_address') {
-                // Natural/IP sorting
-                $cmp = ip2long($val_a) && ip2long($val_b)
-                    ? (ip2long($val_a) <=> ip2long($val_b))
-                    : strnatcasecmp((string) $val_a, (string) $val_b);
-            } else {
-                $cmp = strcasecmp((string) $val_a, (string) $val_b);
-            }
-
-            return $sort_order === 'asc' ? $cmp : -$cmp;
-        });
-
-        // Determine terminal (latest) hit ID per IP based on the final display sort order
-        $terminal_hit_ids = [];
-        if ($sort_order === 'desc') {
-            foreach ($all_matched as $entry) {
-                $entry_ip = (string) ($entry['ip_address'] ?? '');
-                if ($entry_ip !== '' && !isset($terminal_hit_ids[$entry_ip])) {
-                    $terminal_hit_ids[$entry_ip] = (string) ($entry['id'] ?? '');
-                }
-            }
-        } else {
-            foreach ($all_matched as $entry) {
-                $entry_ip = (string) ($entry['ip_address'] ?? '');
-                if ($entry_ip !== '') {
-                    $terminal_hit_ids[$entry_ip] = (string) ($entry['id'] ?? '');
-                }
-            }
-        }
-
-        // Pagination
-        $max_limit   = !empty($filters['is_export']) ? 25000 : 500;
-        $limit       = max(1, min($max_limit, $limit));
-        $offset      = max(0, $offset);
-        $sliced_logs = array_slice($all_matched, $offset, $limit);
-        $total_pages = max(1, (int) ceil($total / $limit));
-        $page        = (int) floor($offset / $limit) + 1;
-
+    /** Resolve the local and edge ledgers once per query, including multi-batch exports. */
+    private static function log_decorator(): \Closure {
         // Correlate active blocklist and Cloudflare Edge sync state using canonical option keys
         $all_block_meta  = class_exists(FirewallEngine::class) ? FirewallEngine::get_all_block_meta() : [];
         $cf_settings     = class_exists('\WebCareProScanner\System\SettingsManager')
@@ -793,110 +657,98 @@ class WafFileLogger {
         $cf_auto_sync_enabled = !empty($cf_settings['cloudflare_enabled']) && !empty($cf_settings['cloudflare_auto_sync_bans']);
         $cf_connected         = !empty($cf_settings['cloudflare_enabled']) && (!empty($cf_settings['has_cloudflare_key']) || !empty($cf_settings['cloudflare_api_token']));
 
-        foreach ($sliced_logs as &$log) {
-            $log['request_uri'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['request_uri'] ?? ''));
-            $log['http_referer'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['http_referer'] ?? '')) ?: null;
-            $log['matched_value'] = null;
-            $log['payload_sample'] = \WebCareProScanner\Security\EvidenceRedactor::text((string) ($log['payload_sample'] ?? ''));
-            $ip        = (string) ($log['ip_address'] ?? '');
-            $is_banned = false;
-            $cf_synced = false;
-            $cf_queued = false;
-            $cf_sync_status = '';
-            $cf_sync_error  = '';
-            $ban_scope = 'none';
-            $ban_meta  = null;
+        return static function (array $sliced_logs) use (
+            $blocked_ip_set, $all_block_meta, $active_edge_bans, $pending_cf_queue, $cf_auto_sync_enabled, $cf_connected
+        ): array {
+            foreach ($sliced_logs as &$log) {
+                $log = self::redact_row($log);
+                $ip        = (string) ($log['ip_address'] ?? '');
+                $is_banned = false;
+                $cf_synced = false;
+                $cf_queued = false;
+                $cf_sync_status = '';
+                $cf_sync_error  = '';
+                $ban_scope = 'none';
+                $ban_meta  = null;
 
-            if ($ip !== '') {
-                if (isset($blocked_ip_set[$ip]) || isset($all_block_meta[$ip])) {
-                    $is_banned = true;
-                    $ban_meta  = $all_block_meta[$ip] ?? null;
-                }
-                if (isset($active_edge_bans[$ip])) {
-                    $edge_state = (string) ($active_edge_bans[$ip]['state'] ?? 'active');
-                    if ($edge_state === 'pending_create') {
-                        $cf_queued = true;
-                    } else {
-                        $cf_synced = true;
+                if ($ip !== '') {
+                    if (isset($blocked_ip_set[$ip]) || isset($all_block_meta[$ip])) {
+                        $is_banned = true;
+                        $ban_meta  = $all_block_meta[$ip] ?? null;
                     }
-                } else {
-                    if (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
-                        $octets = explode('.', $ip);
-                        if (count($octets) === 4) {
-                            $cidr24 = "{$octets[0]}.{$octets[1]}.{$octets[2]}.0/24";
-                            if (isset($active_edge_bans[$cidr24]) && (($active_edge_bans[$cidr24]['state'] ?? 'active') !== 'pending_create')) {
-                                $cf_synced = true;
-                            }
-                        }
-                    } elseif (filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
-                        $packed = @inet_pton($ip);
-                        if ($packed !== false) {
-                            $cidr64 = implode(':', str_split(bin2hex(substr($packed, 0, 8)), 4)) . '::/64';
-                            if (isset($active_edge_bans[$cidr64]) && (($active_edge_bans[$cidr64]['state'] ?? 'active') !== 'pending_create')) {
-                                $cf_synced = true;
-                            }
-                        }
+                    $cf_synced = self::confirmed_ban($active_edge_bans[$ip] ?? null);
+                    $cf_queued = ($active_edge_bans[$ip]['state'] ?? '') === 'pending_create';
+                    if (!$cf_synced && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                        $subnet = substr($ip, 0, strrpos($ip, '.') + 1) . '0/24';
+                        $cf_synced = self::confirmed_ban($active_edge_bans[$subnet] ?? null);
+                    } elseif (!$cf_synced && filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV6)) {
+                        $prefix = substr(inet_pton($ip), 0, 8);
+                        $expanded = implode(':', str_split(bin2hex($prefix), 4)) . '::/64';
+                        $compact = inet_ntop($prefix . str_repeat("\0", 8)) . '/64';
+                        $cf_synced = self::confirmed_ban($active_edge_bans[$expanded] ?? null)
+                            || self::confirmed_ban($active_edge_bans[$compact] ?? null);
                     }
-                }
-
-                $pending_entry  = isset($pending_cf_queue[$ip]) && is_array($pending_cf_queue[$ip]) ? $pending_cf_queue[$ip] : null;
-                $cf_sync_status = is_array($pending_entry) ? (string) ($pending_entry['status'] ?? 'pending') : '';
-                $cf_sync_error  = is_array($pending_entry) ? (string) ($pending_entry['last_error'] ?? '') : '';
-                if (!$cf_synced) {
-                    if ($cf_sync_status === 'dead_letter') {
+                    if ($cf_synced) {
                         $cf_queued = false;
-                    } elseif ($pending_entry !== null || (($log['cf_sync_state'] ?? '') === 'queued')) {
-                        $cf_queued = true;
+                    }
+
+                    $pending_entry  = isset($pending_cf_queue[$ip]) && is_array($pending_cf_queue[$ip]) ? $pending_cf_queue[$ip] : null;
+                    $cf_sync_status = is_array($pending_entry) ? (string) ($pending_entry['status'] ?? 'pending') : '';
+                    $cf_sync_error  = is_array($pending_entry) ? (string) ($pending_entry['last_error'] ?? '') : '';
+                    if (!$cf_synced) {
+                        if ($cf_sync_status === 'dead_letter') {
+                            $cf_queued = false;
+                        } elseif ($pending_entry !== null || (($log['cf_sync_state'] ?? '') === 'queued')) {
+                            $cf_queued = true;
+                        }
+                    }
+
+                    if ($cf_synced) {
+                        $is_banned = true;
+                        $ban_scope = 'edge_synced';
+                    } elseif ($is_banned && $cf_queued) {
+                        $ban_scope = 'edge_queued';
+                    } elseif ($is_banned) {
+                        $ban_scope = 'local';
                     }
                 }
 
-                if ($cf_synced) {
-                    $is_banned = true;
-                    $ban_scope = 'edge_synced';
-                } elseif ($is_banned && $cf_queued) {
-                    $ban_scope = 'edge_queued';
-                } elseif ($is_banned) {
-                    $ban_scope = 'local';
+                $log['is_banned']       = $is_banned;
+                $log['cf_synced']       = $cf_synced;
+                $log['cf_queued']       = $cf_queued;
+                $log['cf_sync_failed']  = ($cf_sync_status === 'dead_letter');
+                $log['cf_sync_error']   = $cf_sync_error;
+                $log['ban_scope']       = $ban_scope;
+                $log['cf_sync_enabled'] = $cf_auto_sync_enabled;
+                $log['cf_connected']    = $cf_connected;
+                if ($ban_meta) {
+                    $log['ban_meta'] = $ban_meta;
                 }
-            }
 
-            $log['is_banned']       = $is_banned;
-            $log['cf_synced']       = $cf_synced;
-            $log['cf_queued']       = $cf_queued;
-            $log['cf_sync_failed']  = ($cf_sync_status === 'dead_letter');
-            $log['cf_sync_error']   = $cf_sync_error;
-            $log['ban_scope']       = $ban_scope;
-            $log['cf_sync_enabled'] = $cf_auto_sync_enabled;
-            $log['cf_connected']    = $cf_connected;
-            if ($ban_meta) {
-                $log['ban_meta'] = $ban_meta;
             }
+            unset($log);
+            return $sliced_logs;
+        };
+    }
 
-            // Attacker activity timeline & terminal hit correlation
-            $log_id                     = (string) ($log['id'] ?? '');
-            $is_last_hit                = ($ip !== '' && ($terminal_hit_ids[$ip] ?? '') === $log_id);
-            $log['is_last_hit_for_ip']  = $is_last_hit;
-            $log['ip_total_hits']       = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['total_hits'] : 1;
-            $log['ip_first_seen']       = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['first_seen'] : (isset($log['timestamp']) ? (int) $log['timestamp'] : time());
-            $log['ip_last_seen']        = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['last_seen'] : (isset($log['timestamp']) ? (int) $log['timestamp'] : time());
-            $all_vectors = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['categories'])) : [];
-            $all_targets = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['endpoints'])) : [];
-            $log['ip_distinct_vectors']       = array_slice($all_vectors, 0, self::MAX_IP_DISTINCT_VECTORS);
-            $log['ip_distinct_targets']       = array_slice($all_targets, 0, self::MAX_IP_DISTINCT_TARGETS);
-            $log['ip_distinct_targets_count'] = count($all_targets);
-            unset($log['_stream_idx']);
+    private static function redact_row(array $log): array {
+        $log['request_uri'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['request_uri'] ?? ''));
+        $log['http_referer'] = \WebCareProScanner\Security\EvidenceRedactor::request_path((string) ($log['http_referer'] ?? '')) ?: null;
+        $log['matched_value'] = null;
+        $log['payload_sample'] = \WebCareProScanner\Security\EvidenceRedactor::text((string) ($log['payload_sample'] ?? ''));
+        return $log;
+    }
+
+    private static function confirmed_ban(mixed $entry): bool {
+        if (!is_array($entry) || empty($entry['item_id'])) {
+            return false;
         }
-        unset($log);
-
-        return [
-            'logs'            => $sliced_logs,
-            'total'           => $total,
-            'page'            => $page,
-            'total_pages'     => $total_pages,
-            'limit'           => $limit,
-            'offset'          => $offset,
-            'available_files' => self::get_available_files(),
-        ];
+        $expires = (int) ($entry['expires_at'] ?? 0);
+        // Account list readback records an item ID and sync time without a state.
+        return ($expires === 0 || $expires > time()) && (
+            ($entry['state'] ?? '') === 'active' ||
+            (!isset($entry['state']) && ($entry['mode'] ?? '') === 'account' && !empty($entry['synced_at']))
+        );
     }
 
     /**
@@ -998,6 +850,30 @@ class WafFileLogger {
         return true;
     }
 
+    /** Recent evidence lookups do not need report totals, ledger joins or a sorted index. */
+    public static function recent_for_ip(string $ip, int $limit): array {
+        $limit = max(1, min(10, $limit));
+        $logs = [];
+        if ($ip === '') {
+            return $logs;
+        }
+        foreach (self::resolve_target_files(['range' => 'today']) as $path) {
+            if (is_link($path)) {
+                continue;
+            }
+            self::stream_file_reverse($path, static function (array $row) use ($ip, $limit, &$logs): bool {
+                if (strcasecmp((string) ($row['ip_address'] ?? ''), $ip) === 0) {
+                    $logs[] = self::redact_row($row);
+                }
+                return count($logs) < $limit;
+            });
+            if (count($logs) >= $limit) {
+                break;
+            }
+        }
+        return $logs;
+    }
+
     /**
      * Stream a JSONL file in reverse line-by-line order from EOF backwards.
      * Uses bounded 64 KB sliding window chunks to guarantee zero memory bloat while
@@ -1032,6 +908,9 @@ class WafFileLogger {
                 break;
             }
 
+            if (strlen($remainder) > 65536) {
+                break;
+            }
             $content = $chunk . $remainder;
             $lines   = explode("\n", $content);
 
@@ -1087,37 +966,30 @@ class WafFileLogger {
         }
         $range = $filters['range'] ?? 'today';
 
-        if ($range === 'today' || $range === 'recent') {
-            $today_file = $dir . '/' . self::get_daily_filename();
-            if (file_exists($today_file)) {
-                return [$today_file];
+        if (in_array($range, ['today', 'recent', 'daily'], true)) {
+            $date = $range === 'daily' ? trim($filters['date'] ?? '') : '';
+            if ($date === '' || $date === gmdate('Y-m-d')) {
+                $name = self::get_daily_filename();
+            } elseif (self::parse_date_from_filename($date) !== null) {
+                // A filename selects that exact segment. ISO dates include all rotations.
+                return is_file($dir . '/' . $date) ? [$dir . '/' . $date] : [];
+            } elseif (preg_match('/^\d{4}-\d{2}-\d{2}$/D', $date) && gmdate('Y-m-d', (int) strtotime($date . ' UTC')) === $date) {
+                $name = self::get_daily_filename((int) strtotime($date . ' UTC'));
+            } else {
+                return [];
             }
-            // Seamless fallback: If no attacks have arrived today yet, display the most recent partition file
-            $available = self::get_available_files();
-            if (!empty($available)) {
-                $latest = $dir . '/' . $available[0]['filename'];
-                return file_exists($latest) ? [$latest] : [];
-            }
-            return [];
-        }
-
-        if ($range === 'daily') {
-            $date_input = trim($filters['date'] ?? '');
-            if (!empty($date_input)) {
-                // Check if user passed full filename or ISO date
-                if (preg_match('/-waf-logs\.json$/', $date_input)) {
-                    $target = $dir . '/' . basename($date_input);
-                    return file_exists($target) ? [$target] : [];
-                }
-                $ts = strtotime($date_input);
-                if ($ts !== false) {
-                    $target = $dir . '/' . self::get_daily_filename($ts);
-                    return file_exists($target) ? [$target] : [];
+            $paths = [];
+            foreach (['', '.1', '.2', '.3'] as $suffix) {
+                $path = $dir . '/' . $name . $suffix;
+                if (is_file($path)) {
+                    $paths[] = $path;
                 }
             }
-            // Fallback to today if no date provided
-            $today_file = $dir . '/' . self::get_daily_filename();
-            return file_exists($today_file) ? [$today_file] : [];
+            if (!$paths && $range === 'recent') {
+                $latest = self::get_available_files()[0]['date'] ?? '';
+                return $latest ? self::resolve_target_files(['range' => 'daily', 'date' => $latest]) : [];
+            }
+            return $paths;
         }
 
         // Multi-day ranges
@@ -1132,11 +1004,12 @@ class WafFileLogger {
 
         $available = self::get_available_files();
         $matched   = [];
-        $cutoff_ts = $days_cutoff > 0 ? (time() - ($days_cutoff * 86400)) : 0;
+        $today = (int) strtotime(gmdate('Y-m-d') . ' UTC');
+        $cutoff_ts = $days_cutoff > 0 ? $today - (($days_cutoff - 1) * 86400) : 0;
 
         foreach ($available as $finfo) {
-            $file_ts = strtotime($finfo['date']);
-            if ($days_cutoff === 0 || ($file_ts !== false && $file_ts >= $cutoff_ts)) {
+            $file_ts = strtotime($finfo['date'] . ' UTC');
+            if ($days_cutoff === 0 || ($file_ts !== false && $file_ts >= $cutoff_ts && $file_ts <= $today)) {
                 $matched[] = $dir . '/' . $finfo['filename'];
             }
         }

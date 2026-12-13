@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Api\Controllers;
 
+use WebCareProScanner\Core\MemoryGuard;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -538,7 +540,7 @@ final class ScanController extends AbstractApiController {
 
         $configured_batch = (int) \WebCareProScanner\System\SettingsManager::get('scan_batch_size', 50);
         $param_batch = (int) $request->get_param('batch_size');
-        $batch_size = $param_batch > 0 ? max($param_batch, $configured_batch) : $configured_batch;
+        $batch_size = $param_batch > 0 ? min($param_batch, $configured_batch) : $configured_batch;
         $batch_start = microtime(true);
         $batch_ru_start = function_exists('getrusage') ? @getrusage() : null;
         $is_from_browser = !empty($request->get_param('from_browser'));
@@ -683,10 +685,9 @@ final class ScanController extends AbstractApiController {
             // Initialize Dynamic Resource Governor with host timeout/RAM-safe ceilings
             $max_exec_time = (int) ini_get('max_execution_time');
             $batch_time_budget = ($max_exec_time > 0 && $max_exec_time < 30) ? max(8, $max_exec_time - 6) : 14;
-            $governor = new \WebCareProScanner\Resource\ResourceMonitor(70, $batch_time_budget, 'balanced');
+            $governor = new \WebCareProScanner\Resource\ResourceMonitor(65, $batch_time_budget, 'balanced');
             $effective_batch_size = $governor->get_adaptive_batch_size($batch_size);
-            $mem_limit_raw = (string) (ini_get('memory_limit') ?: '256M');
-            if ($mem_limit_raw !== '-1' && preg_match('/^(\d+)M$/i', trim($mem_limit_raw), $mm) && (int) $mm[1] <= 128) {
+            if (MemoryGuard::get_memory_limit_bytes() <= 128 * 1048576) {
                 $effective_batch_size = min(35, $effective_batch_size);
             }
 
@@ -797,8 +798,14 @@ final class ScanController extends AbstractApiController {
             };
 
             foreach ($files_to_process as $idx => $filepath) {
-                // Adaptive breathing and resource headroom check before each file (always advance at least 1 file)
-                if ($processed_count > 0 && $governor->throttle_and_check()) {
+                // Even the first file must leave space for processing and a checkpoint.
+                $size = @filesize($filepath);
+                $reserve = 1048576 + min((int) $size, MemoryGuard::MAX_TOKENIZE_BYTES) * MemoryGuard::TOKEN_EXPANSION_FACTOR;
+                if ($governor->is_nearing_limits($reserve) || ($processed_count > 0 && $governor->throttle_and_check())) {
+                    if ($processed_count === 0) {
+                        $batch_finished_cleanly = true;
+                        return new \WP_Error('scan_resource_pause', __('Scan paused before processing the next file. The queue is unchanged. Retry when more resources are available.', 'webcare-pro-security'), ['status' => 503]);
+                    }
                     break;
                 }
 
@@ -1289,11 +1296,21 @@ final class ScanController extends AbstractApiController {
                 $stages[] = 'uploads_audit';
             }
 
+            if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_posts_content'])) {
+                $stages[] = 'posts_content';
+            }
+            if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_comments_content'])) {
+                $stages[] = 'comments_content';
+            }
+            if ($has_full_audit) {
+                $stages[] = 'wp_security';
+            }
+
             if (!(bool) $request->get_param('background_mode')) {
                 set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
             }
             set_transient("webcareproscan_scan_last_activity_{$scan_id}", time(), 12 * HOUR_IN_SECONDS);
-            if ($stages !== [] && !self::run_deep_audit_slice($scan_id, $checkpoint, $stages, $engine_diagnostics, $assert_lease_active)) {
+            if ($stages !== [] && !self::run_deep_audit_slice($scan_id, $checkpoint, $stages, $engine_diagnostics, $assert_lease_active, $lease_token)) {
                 \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(10);
                 return rest_ensure_response(['success' => true, 'status' => 'running']);
             }
@@ -1310,9 +1327,7 @@ final class ScanController extends AbstractApiController {
                     return in_array($arr['type'], ['unknown_core_file', 'unknown_plugin_file'], true);
                 });
             } elseif ($target === 'spam_content') {
-                // Scan for spam posts/pages only
-                $content_scanner = new ContentScanner();
-                $all_deep_findings = array_merge($all_deep_findings, $content_scanner->scan((string) $scan_id, 300));
+                // Posts and comments were saved by their respective checkpointed stages.
             } elseif ($target === 'user_security') {
                 // Password strength, privilege escalation, and Trojan capability injection audit across all accounts
                 $user_scanner = new UserScanner();
@@ -1421,18 +1436,6 @@ final class ScanController extends AbstractApiController {
                 self::run_isolated_audit_engine($scan_id, 'theme_integrity', 'Theme Integrity', static function () use ($scan_id) {
                     set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Theme Integrity: Verifying active and installed themes against repository checksums...', 120);
                     return (new ThemeIntegrity())->verify((string) $scan_id);
-                }, $all_deep_findings, $engine_diagnostics);
-
-                $assert_lease_active();
-                self::run_isolated_audit_engine($scan_id, 'content', 'Content & Post Scanner', static function () use ($scan_id) {
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Content & Post Scanner: Inspecting published posts and comments for hidden SEO spam and XSS...', 120);
-                    return (new ContentScanner())->scan((string) $scan_id, 100);
-                }, $all_deep_findings, $engine_diagnostics);
-
-                $assert_lease_active();
-                self::run_isolated_audit_engine($scan_id, 'wp_security', 'User & Auth Sentinel', static function () use ($scan_id, $lease_token) {
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'User & Auth Sentinel: Auditing user accounts, administrator privileges, and password strength...', 120);
-                    return (new WordPressSecurityScanner())->scan((string) $scan_id, $lease_token);
                 }, $all_deep_findings, $engine_diagnostics);
 
                 $assert_lease_active();
@@ -5262,14 +5265,7 @@ final class ScanController extends AbstractApiController {
 
         // Memory Limit
         $memory_limit_raw = ini_get('memory_limit') ?: '256M';
-        $limit_bytes = 256 * 1024 * 1024;
-        if (preg_match('/^(\d+)(.)$/i', $memory_limit_raw, $m)) {
-            $val = (int) $m[1];
-            $unit = strtoupper($m[2]);
-            if ($unit === 'G') $limit_bytes = $val * 1024 * 1024 * 1024;
-            elseif ($unit === 'M') $limit_bytes = $val * 1024 * 1024;
-            elseif ($unit === 'K') $limit_bytes = $val * 1024;
-        }
+        $limit_bytes = MemoryGuard::get_memory_limit_bytes();
         $memory_pct = $limit_bytes > 0 ? round(($peak_bytes / $limit_bytes) * 100, 1) : 0;
 
         // Accurate Duration & Throughput
@@ -5416,20 +5412,10 @@ final class ScanController extends AbstractApiController {
         $mem_peak_mb = round($mem_peak_bytes / (1024 * 1024), 1);
 
         $memory_limit_raw = ini_get('memory_limit') ?: '256M';
-        $limit_bytes = 256 * 1024 * 1024;
-        if ($memory_limit_raw === '-1') {
-            $limit_bytes = 0; // unlimited
-        } elseif (preg_match('/^(\d+)(.)$/i', $memory_limit_raw, $m)) {
-            $val = (int) $m[1];
-            $unit = strtoupper($m[2]);
-            if ($unit === 'G') $limit_bytes = $val * 1024 * 1024 * 1024;
-            elseif ($unit === 'M') $limit_bytes = $val * 1024 * 1024;
-            elseif ($unit === 'K') $limit_bytes = $val * 1024;
-        }
-
+        $limit_bytes = MemoryGuard::get_memory_limit_bytes();
         $mem_percent = $limit_bytes > 0 ? round(($mem_bytes / $limit_bytes) * 100, 1) : 0.0;
         $mem_peak_percent = $limit_bytes > 0 ? round(($mem_peak_bytes / $limit_bytes) * 100, 1) : 0.0;
-        $mem_free_mb = $limit_bytes > 0 ? max(0, round(($limit_bytes - $mem_bytes) / (1024 * 1024), 1)) : 9999.0;
+        $mem_free_mb = max(0, round(($limit_bytes - $mem_bytes) / (1024 * 1024), 1));
 
         // 2. CPU / Load Metrics
         $cpu_percent = null;
@@ -5484,7 +5470,7 @@ final class ScanController extends AbstractApiController {
         if ($governor instanceof \WebCareProScanner\Resource\ResourceMonitor) {
             $governor_info = $governor->get_telemetry_payload();
         } else {
-            $temp_gov = new \WebCareProScanner\Resource\ResourceMonitor(70, 18, 'balanced');
+            $temp_gov = new \WebCareProScanner\Resource\ResourceMonitor(65, 18, 'balanced');
             $governor_info = $temp_gov->get_telemetry_payload();
         }
 
@@ -5773,38 +5759,36 @@ final class ScanController extends AbstractApiController {
         }
 
         // 8. Scan posts & custom DB tables (including postmeta / Elementor) for dangerous URLs & content
-        if (!empty($custom_options['scan_posts_content'])) {
+        if (!$covered_by_slices && !empty($custom_options['scan_posts_content'])) {
             $heartbeat();
             self::run_isolated_audit_engine($scan_id, 'posts_content', 'Posts & FSE Content Scanner', static fn() => (new ContentScanner())->scan_posts_only((string) $scan_id, 100), $findings, $engine_diagnostics);
-            if (!$covered_by_slices) {
-                $table_errors = [];
-                $table_incomplete = false;
-                self::run_isolated_audit_engine(
-                    $scan_id,
-                    'database_tables',
-                    'Custom Database Tables Scanner',
-                    static function () use ($scan_id, &$table_errors, &$table_incomplete) {
-                        $table_scanner = new \WebCareProScanner\Database\TableScanner();
-                        $monitor = class_exists('\\WebCareProScanner\\Resource\\ResourceMonitor')
-                            ? new \WebCareProScanner\Resource\ResourceMonitor(70, 20, 'balanced')
-                            : null;
-                        $res = $table_scanner->scan_all_custom_tables((string) $scan_id, 250, $monitor);
-                        $table_errors = is_array($res['errors'] ?? null) ? $res['errors'] : [];
-                        $table_incomplete = !empty($res['incomplete']);
-                        return is_array($res['findings'] ?? null) ? $res['findings'] : [];
-                    },
-                    $findings,
-                    $engine_diagnostics,
-                    static function () use (&$table_errors, &$table_incomplete): ?string {
-                        return self::audit_error_message($table_errors)
-                            ?? ($table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null);
-                    }
-                );
-            }
+            $table_errors = [];
+            $table_incomplete = false;
+            self::run_isolated_audit_engine(
+                $scan_id,
+                'database_tables',
+                'Custom Database Tables Scanner',
+                static function () use ($scan_id, &$table_errors, &$table_incomplete) {
+                    $table_scanner = new \WebCareProScanner\Database\TableScanner();
+                    $monitor = class_exists('\\WebCareProScanner\\Resource\\ResourceMonitor')
+                        ? new \WebCareProScanner\Resource\ResourceMonitor(65, 20, 'balanced')
+                        : null;
+                    $res = $table_scanner->scan_all_custom_tables((string) $scan_id, 250, $monitor);
+                    $table_errors = is_array($res['errors'] ?? null) ? $res['errors'] : [];
+                    $table_incomplete = !empty($res['incomplete']);
+                    return is_array($res['findings'] ?? null) ? $res['findings'] : [];
+                },
+                $findings,
+                $engine_diagnostics,
+                static function () use (&$table_errors, &$table_incomplete): ?string {
+                    return self::audit_error_message($table_errors)
+                        ?? ($table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null);
+                }
+            );
         }
 
         // 9. Scan comments for known dangerous URLs and suspicious content
-        if (!empty($custom_options['scan_comments_content'])) {
+        if (!$covered_by_slices && !empty($custom_options['scan_comments_content'])) {
             self::run_isolated_audit_engine($scan_id, 'comments_content', 'Comments Content Scanner', static fn() => (new ContentScanner())->scan_comments_only((string) $scan_id, 100), $findings, $engine_diagnostics);
         }
 
@@ -5970,7 +5954,8 @@ final class ScanController extends AbstractApiController {
         \WebCareProScanner\Scan\DeepAuditCheckpoint $checkpoint,
         array $stages,
         array &$diagnostics,
-        callable $assert_active
+        callable $assert_active,
+        string $lease_token
     ): bool {
         $state = $checkpoint->read();
         $index = $state['index'] ?? 0;
@@ -5986,18 +5971,37 @@ final class ScanController extends AbstractApiController {
         $label = match ($stage) {
             'database' => 'Database & Persistence Scanner',
             'database_tables' => 'Custom Database Tables Scanner',
+            'posts_content' => 'Posts and pages',
+            'comments_content' => 'Comments',
+            'wp_security' => 'WordPress security checks',
             default => 'Media & Uploads Audit',
         };
         try {
             if ($stage === 'database' || $stage === 'database_tables') {
                 $engine = new DatabaseScanner();
                 $findings = $engine->scan((string) $scan_id, 100, $cursor, custom_tables_only: $stage === 'database_tables');
+                $reason = $engine->get_last_scan_error();
+            } elseif ($stage === 'posts_content' || $stage === 'comments_content') {
+                $cursor ??= [];
+                $content = new ContentScanner();
+                $findings = $stage === 'posts_content'
+                    ? $content->scan_posts_only((string) $scan_id, 50, $cursor)
+                    : $content->scan_comments_only((string) $scan_id, 50, $cursor);
+                $reason = !empty($cursor['omitted'])
+                    ? (int) $cursor['omitted'] . ' content items exceeded the 1 MiB inspection limit.'
+                    : null;
+            } elseif ($stage === 'wp_security') {
+                $cursor ??= [];
+                $findings = (new WordPressSecurityScanner())->scan((string) $scan_id, $lease_token, $cursor);
+                $reason = null;
             } else {
                 set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Media & Uploads Audit', 120);
                 $engine = new UploadsScanner();
                 $findings = $engine->scan((string) $scan_id, $cursor);
+                $reason = $engine->get_last_scan_error();
             }
-            $reason = $engine->get_last_scan_error();
+        } catch (\WebCareProScanner\Scan\ScanLeaseLostException $error) {
+            throw $error;
         } catch (\Throwable $error) {
             $cursor = ['complete' => true];
             $reason = self::sanitize_diagnostic_reason($error->getMessage());

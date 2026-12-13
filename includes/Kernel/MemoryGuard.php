@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace WebCareProScanner\Kernel;
 
+use WebCareProScanner\Core\MemoryGuard as Budget;
+
 if (!defined('ABSPATH')) {
     exit;
 }
@@ -23,22 +25,8 @@ final class MemoryGuard {
     public const int DEFAULT_OVERLAP_BYTES  = 4096;
     public const int DEFAULT_HEADROOM_BYTES = 20971520; // 20 MB
 
-    /**
-     * Parse PHP `memory_limit` into bytes (returns 0 when unlimited / -1).
-     */
     public static function getMemoryLimitBytes(): int {
-        $raw = trim((string) ini_get('memory_limit'));
-        if ($raw === '' || $raw === '-1') {
-            return 0;
-        }
-        $unit = strtolower(substr($raw, -1));
-        $val  = (int) $raw;
-        return match ($unit) {
-            'g'     => $val * 1073741824,
-            'm'     => $val * 1048576,
-            'k'     => $val * 1024,
-            default => max(0, $val),
-        };
+        return Budget::get_memory_limit_bytes();
     }
 
     public static function getUsageBytes(bool $realUsage = false): int {
@@ -49,15 +37,9 @@ final class MemoryGuard {
         return memory_get_peak_usage($realUsage);
     }
 
-    /**
-     * Return remaining available PHP memory in bytes (or PHP_INT_MAX if unlimited).
-     */
+    /** Allocated memory counts against the shared soft limit, even in CLI. */
     public static function getAvailableBytes(): int {
-        $limit = self::getMemoryLimitBytes();
-        if ($limit <= 0) {
-            return PHP_INT_MAX;
-        }
-        return max(0, $limit - self::getUsageBytes(false));
+        return Budget::get_remaining_budget_bytes(Budget::DEFAULT_CEILING_RATIO);
     }
 
     public static function hasHeadroom(int $requiredBytes = self::DEFAULT_HEADROOM_BYTES): bool {

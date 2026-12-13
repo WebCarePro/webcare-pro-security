@@ -72,7 +72,7 @@ final readonly class MemoryGuard {
      * Return remaining memory headroom in bytes before hitting $ceiling_ratio of memory_limit.
      */
     public static function get_remaining_budget_bytes(float $ceiling_ratio = self::HARD_CEILING_RATIO): int {
-        $ratio  = max(0.10, min(0.95, $ceiling_ratio));
+        $ratio  = max(0.0, min(self::HARD_CEILING_RATIO, $ceiling_ratio));
         $budget = (int) floor(self::get_memory_limit_bytes() * $ratio);
         $used   = self::get_current_usage_bytes();
 
@@ -83,7 +83,7 @@ final readonly class MemoryGuard {
      * Return true if current PHP memory usage meets or exceeds $ceiling_ratio of memory_limit.
      */
     public static function is_over_budget(float $ceiling_ratio = self::DEFAULT_CEILING_RATIO): bool {
-        $ratio  = max(0.10, min(0.95, $ceiling_ratio));
+        $ratio  = max(0.0, min(self::HARD_CEILING_RATIO, $ceiling_ratio));
         $budget = (int) floor(self::get_memory_limit_bytes() * $ratio);
 
         return self::get_current_usage_bytes() >= $budget;
@@ -135,9 +135,10 @@ final readonly class MemoryGuard {
 
         $max_bytes = max(1, $max_bytes);
         $remaining = self::get_remaining_budget_bytes(self::HARD_CEILING_RATIO);
-        if ($remaining < $max_bytes * 2) {
-            $max_bytes = max(4096, (int) floor($remaining / 2));
+        if ($remaining <= 8192) {
+            return null;
         }
+        $max_bytes = min($max_bytes, intdiv($remaining - 1, 2));
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
         $fh = @fopen($path, 'rb');

@@ -413,6 +413,48 @@ final class FirewallController extends AbstractApiController {
         return rest_ensure_response(\WebCareProScanner\Firewall\FirewallEngine::get_status());
     }
 
+    /**
+     * Register only after the existing log route's permission check. Match the
+     * actual request object so subrequests cannot redirect a different response.
+     */
+    private static function export_logs(\WP_REST_Request $request, array $filters): \WP_REST_Response {
+        $filters['is_export'] = true;
+        add_filter('rest_pre_serve_request', static function ($served, $result, $current) use ($request, $filters) {
+            if ($served || $request !== $current || $result->get_status() !== 200) {
+                return $served;
+            }
+            $sent = 0;
+            foreach (\WebCareProScanner\Firewall\WafFileLogger::query_pages($filters, 100) as $page) {
+                if (connection_aborted()) {
+                    return true;
+                }
+                if (!$page['complete'] || $page['offset'] !== $sent) {
+                    break;
+                }
+                $batch = wp_json_encode(['offset' => $sent, 'logs' => $page['logs']], JSON_UNESCAPED_SLASHES);
+                if ($batch === false) {
+                    break;
+                }
+                // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- Encoded JSON on an application/x-ndjson download.
+                echo $batch . "\n";
+                $sent += count($page['logs']);
+                if (!$page['has_more'] && $sent === $page['total']) {
+                    // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON completion marker with integer count only.
+                    echo wp_json_encode(['complete' => true, 'total' => $sent]) . "\n";
+                    return true;
+                }
+            }
+            echo '{"complete":false}' . "\n";
+            return true;
+        }, 10, 3);
+
+        return new \WP_REST_Response(null, 200, [
+            'Content-Type' => 'application/x-ndjson; charset=UTF-8',
+            'Content-Disposition' => 'attachment; filename="webcare-logs.ndjson"',
+            'Cache-Control' => 'private, no-store',
+        ]);
+    }
+
     public static function get_firewall_logs(\WP_REST_Request $request): \WP_REST_Response {
         $limit       = (int) ($request->get_param('limit') ?: 50);
         $offset      = (int) ($request->get_param('offset') ?: 0);
@@ -440,9 +482,14 @@ final class FirewallController extends AbstractApiController {
             'status_code' => $status_code,
             'sort_by'     => $sort_by,
             'sort_order'  => $sort_order,
+            'overview'    => !$is_export,
             'is_export'   => $is_export,
+            'snapshot'    => sanitize_text_field((string) ($request->get_param('snapshot') ?? '')),
         ]);
 
+        if ($is_export && $request->get_param('stream') === '1') {
+            return self::export_logs($request, $filters);
+        }
         $res = \WebCareProScanner\Firewall\FirewallEngine::get_logs($limit, $offset, $filters);
         $res['current_client_ip'] = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
         $res['retention_days']    = \WebCareProScanner\Firewall\WafFileLogger::get_retention_days();

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-13T22:04:02.517Z",
+  "generated_at": "2026-12-13T22:48:27.263Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "c13d33d712be90715a5a4479a06fb87a31ceedf43e3eaa2d14f62588c23a3267",
+      "sha256": "5f555a1a94fc605c642a4501de38771b2623d8a8a8272a66ab629543c91f4d3c",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "db9d4e108977e19383ad825d9fa1003e7870b6b6cba5b6f0150030a2c31df9b9",
+      "sha256": "cd9b698dc9217feb3a1dde73e0647f17bd5b3ca77098f83a36a6007a2b88b954",
       "size": 8375
     },
     "build/base-rtl.css": {
@@ -140,9 +140,9 @@
       "sha256": "1c088e21fde7ed72066972e21e0b9d6b2aa7e86a564bdec759a75a0a7f1737fe",
       "size": 116661
     },
-    "build/part-1246.89628a4b0a.js": {
-      "sha256": "351c1f88520ef17d364596292bc72fc26ae9e5c1fccbaf22197827cbb9f67ee5",
-      "size": 212112
+    "build/part-1246.8bbf512eb8.js": {
+      "sha256": "1034134119b65e9fa3ba613958718d60367a5f2269052c3f7c44e7a1736beb91",
+      "size": 211943
     },
     "build/part-1435.0a0d6d5e64.js": {
       "sha256": "19960b6be4bb56fb5c645953230979748835a68f14af53a55c8711cdafc10f1a",
@@ -188,9 +188,9 @@
       "sha256": "b307f8100e12c0555fb6f728f1fa0c8591abfca049de74af7f025b12d152f7df",
       "size": 7606
     },
-    "build/part-2656.f5fbcaf69a.js": {
-      "sha256": "0fa21a9e3b8ef6495ffb71777f17abc87b7b6132a7e2ed8643a274dc81d2d853",
-      "size": 150123
+    "build/part-2656.45d5e80024.js": {
+      "sha256": "cbd2005c2441276629de5892a14af44bb5896240037d646118d077d134677f59",
+      "size": 151035
     },
     "build/part-2780.af0c717897.js": {
       "sha256": "01e6390c75422d2bad70fa77f4ebe7d3efd5cc07d354a168df464af5f3477dac",
@@ -272,10 +272,6 @@
       "sha256": "09a520cc57f5bd3065acde133ddb040274df0006580ad9cad265e2969f58eac1",
       "size": 65731
     },
-    "build/part-4623.b3fb597acc.js": {
-      "sha256": "fb98d9fe539f631538e261ab66cdda0e97b8f48b6aaf574b8c2a3ce6409fe6f2",
-      "size": 44928
-    },
     "build/part-4679.f6f8dfa3dc.js": {
       "sha256": "cba74a785ac906c16ddf2ec34ef8c92a52f08142d9684bb6536c2f65d6a89c09",
       "size": 41207
@@ -332,9 +328,9 @@
       "sha256": "533628992478b0b85a5f055ac26af1953aeae5018d761a3017eee26b8f4e17ab",
       "size": 1574
     },
-    "build/part-5857.ec1ea3f0db.js": {
-      "sha256": "f8ef224c5c6532e2842eff8cd6f573aeae2ad3fdc0029dce71ba70c60662bbbb",
-      "size": 35488
+    "build/part-5857.8c31a84fa1.js": {
+      "sha256": "4fd7e753442e4b2b60614a3c5b109235ac871bbd585499c967532fd63e409c1c",
+      "size": 35158
     },
     "build/part-6029.fd8538ba60.js": {
       "sha256": "b56cc777bec6fd0afdf4c5aab1d02b8d528edfea833e067ed2869c8fc0f83b89",
@@ -364,8 +360,8 @@
       "sha256": "534270cd71243eecc60d699ca02d28ce36f95e89367fe8e026185b33292f85ab",
       "size": 13666
     },
-    "build/part-6887.3aca3de8c0.js": {
-      "sha256": "2cbfdb1ce073f097b25895767cd0ec801e9da85aa6de3a7fe80ed23f74d80a1c",
+    "build/part-6887.0448b23364.js": {
+      "sha256": "2385ce8b10107a41197f45d51b0719aee7b009e06139d40c03d5c3fe3bfa8bfe",
       "size": 228637
     },
     "build/part-7072.eca28d0226.js": {
@@ -384,8 +380,8 @@
       "sha256": "1fd6128228fc40b79a7ded57dabb639a2bd7c9f0a043b94bfb3d3f2ca319a182",
       "size": 77741
     },
-    "build/part-7353.78e3b723f4.js": {
-      "sha256": "1b2b444ca000c9908cc7291f7e310d93894d977e23757e18597ad3a814720c17",
+    "build/part-7353.674806a480.js": {
+      "sha256": "92bced1a5dbf9a2ad2f2e8d7d7a74303984926027a5f8b6d0977f709a698215c",
       "size": 7641
     },
     "build/part-7470.dc2b2122d4.js": {
@@ -471,6 +467,10 @@
     "build/part-9674.f9c4668417.js": {
       "sha256": "41f11c489e1e4c744d031a844dcce4a54f595e886406592b638486611f5842af",
       "size": 52610
+    },
+    "build/part-9718.9742679289.js": {
+      "sha256": "18619309f827b6c6fe23c837c67d4b667299881b24484a033855b8fdc0335124",
+      "size": 45984
     },
     "build/part-9727.20de7648b7.js": {
       "sha256": "6a2ca30548566446e0e965e4375dd35186bce4ddd9de617013c428582afacea2",
@@ -577,8 +577,8 @@
       "size": 9865
     },
     "includes/Api/Controllers/FirewallController.php": {
-      "sha256": "6d3722e71536721b5c595e45022d9a7babede4a437ecd4eeab456b31a052f254",
-      "size": 119764
+      "sha256": "971e19238e780d56a87fd9ce7aee51252164392b94983a204b1382db0f5c8392",
+      "size": 122082
     },
     "includes/Api/Controllers/IntegrityController.php": {
       "sha256": "7441555b24d6582913aab23be41aa3fbc4c3ebd3b5646d174df2a13e2bca7502",
@@ -597,8 +597,8 @@
       "size": 45339
     },
     "includes/Api/Controllers/ScanController.php": {
-      "sha256": "0ff9ec5e4f2f29f4d2e92c09659d6fbe8d1c98046af822273c688ef5e12165b5",
-      "size": 373157
+      "sha256": "eabac735e2e888437d5d4c25c0940fa5ab748ebb352714047fea8b491b4e1607",
+      "size": 373165
     },
     "includes/Api/Controllers/SystemController.php": {
       "sha256": "1edaba40291cbd26daad47d78a452667127b7d363bd4942e0b46588a57f87c95",
@@ -701,12 +701,16 @@
       "size": 30333
     },
     "includes/Content/CommentScanner.php": {
-      "sha256": "65a40006fddda71656713bf24fe2368817b2d819916de9f1b60ddbfd7280d193",
-      "size": 7551
+      "sha256": "1aad2975c1ebd709fb61f611f128e9d0a3ce67e6c11af13dfefea4db4f11e204",
+      "size": 6525
+    },
+    "includes/Content/ContentPage.php": {
+      "sha256": "ccef18abd82943ef3785c82e3f45cad2983f77e668cd431ecb9e44727ba3a749",
+      "size": 4659
     },
     "includes/Content/ContentScanner.php": {
-      "sha256": "3d27dc30528e6873ccc3720995d182db95379e412835d8014313c954ea6a2ca3",
-      "size": 6446
+      "sha256": "2a11d580de49c61f114d21df94160f3972d7453ebffb34c361db46ff938c3e19",
+      "size": 3771
     },
     "includes/Content/GeoShieldService.php": {
       "sha256": "55bca1ec6dcc56c787916b28f958b19720592ccaeb6de5ef7690514f6c9b5880",
@@ -773,8 +777,8 @@
       "size": 45545
     },
     "includes/Core/MemoryGuard.php": {
-      "sha256": "8d27e8dffc66d0b05d2783199106f9513bbcbafa5361d489cdefcd8bcf713209",
-      "size": 9624
+      "sha256": "a12f1e25ba56d721f852380962562d48c6ae29bd3a0df0b2d4aeb4e0159c4534",
+      "size": 9678
     },
     "includes/Core/ModuleRegistry.php": {
       "sha256": "351d25377675a2184a45545a74126aadd59e6c1a42118b51770b2c88f52f4d23",
@@ -993,8 +997,8 @@
       "size": 31913
     },
     "includes/Firewall/Core/BlocklistRepository.php": {
-      "sha256": "d51cbda78f48eeb21e5140618551b4e0f4bcfb1f3f629313713d7b95695a389f",
-      "size": 37859
+      "sha256": "760623b2679c4c0d82ea1f6c3daae75ac7c16f06676e78256eef7dbae76bb044",
+      "size": 37797
     },
     "includes/Firewall/Core/ClientIpResolver.php": {
       "sha256": "ef404738f1d7bf16d77774e7152aac287a230a444a365bad43bfb69bc06caf66",
@@ -1241,8 +1245,12 @@
       "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
-      "sha256": "f9b278d96b7dcc1f1faca7c4c38960fb56a20234c0ebed92479022cb7cbd51cf",
-      "size": 78751
+      "sha256": "3d8237b04c5de0acb1fd0d041d4235c5c2275280795399615d5e3bd4300e4a8c",
+      "size": 72791
+    },
+    "includes/Firewall/WafLogQuery.php": {
+      "sha256": "fd7213741f16b37246e9b4bd498fece40d4bf6df71f10f8cb779efcdfba449b1",
+      "size": 12351
     },
     "includes/Forensics/AttackChainEngine.php": {
       "sha256": "2e239a655d43a037344f95044923a7c6aa8ef02531b334c10f278922fbe8804e",
@@ -1349,8 +1357,8 @@
       "size": 4531
     },
     "includes/Kernel/MemoryGuard.php": {
-      "sha256": "3e60102c3a4cdd300be03a9adb2b7ae6d4b51e257f854ece2d1e90a02776b277",
-      "size": 3995
+      "sha256": "000f58c7bf31593558b775bc154870f365aa45a6c7bf1759f9385c2c942f6dc6",
+      "size": 3487
     },
     "includes/Kernel/PluginKernel.php": {
       "sha256": "de180c730f864072ba6b67a2b5d6ef3d5b9be2563c5650dfc63c705dc85769fa",
@@ -1461,16 +1469,16 @@
       "size": 9696
     },
     "includes/Resource/ResourceMonitor.php": {
-      "sha256": "6816ad729aedeb553fbab839c4cab31de4603be14af7a93e58f1b70a029910ba",
-      "size": 11696
+      "sha256": "a9a1b42ec7095dcc36a5ad9ef5f8d5afb3e1e72170ff158d717af96b4bf421b0",
+      "size": 9612
     },
     "includes/Scan/DeepAuditCheckpoint.php": {
       "sha256": "d7ac517a937f9c3e3756e0230c6eab4edbbabec7fa966606632b2b413e2983ca",
       "size": 2607
     },
     "includes/Scan/ScanBackgroundWorker.php": {
-      "sha256": "7de35b272f826ef1f0bfce98399e2eb386f89da7fdd63465baeaf347aa4277b6",
-      "size": 58796
+      "sha256": "0408eec99fe8eb9941b33a608cf14b0838a6467132ced4f69d9788a4a984bdf7",
+      "size": 58321
     },
     "includes/Scan/ScanExecutionTrace.php": {
       "sha256": "ff275867106bd55d8f6ca5873de18be51e4567434256e1d964ab3d4b1ccf1cb8",
@@ -1585,8 +1593,8 @@
       "size": 20921
     },
     "includes/Security/PromptInjectionGuard.php": {
-      "sha256": "652b959da03bc3e8469c814dddd3de1960dbe9841fcec271ed84c5653e1b9345",
-      "size": 46431
+      "sha256": "73cf0146527333dcc0cf62e0f57185709bcc5189e5b1a188bd9ae73d61aab4cd",
+      "size": 46379
     },
     "includes/Security/ReleaseManifest.php": {
       "sha256": "dc4c04b9c517431e85277cbe1eb7693d52ede289b6b6d5c9f7bc0bb995f7ec14",
@@ -1701,8 +1709,8 @@
       "size": 24916
     },
     "includes/System/SettingsManager.php": {
-      "sha256": "1f8edf294fa3b9debcae156e1a05c2e911e002a35ccc265f4ba1efc3f803e84a",
-      "size": 226988
+      "sha256": "c4f8cb0fff14e1b0fe0e3db9030e6618744d7b83d0d9782390681cb9cac9316c",
+      "size": 227012
     },
     "includes/System/SystemDoctor.php": {
       "sha256": "63cf35e6da06a2f73af4f5cb0a5bb76e7b6e14b29c1875bd5df91986cb62bb9a",
@@ -1781,8 +1789,8 @@
       "size": 39304
     },
     "includes/WordPress/WordPressSecurityScanner.php": {
-      "sha256": "42f6b1d5487208ee8ccc84e84f54a6a8c525d3921a714b67aaecc5d33b1e85d5",
-      "size": 2570
+      "sha256": "01025f0134d51247fa5526565dc367cab991dec489b3b0691eee991efe4721f2",
+      "size": 2337
     },
     "intelligence/advisories-seed.json": {
       "sha256": "f98a7e864479cf7c2022f93421a600af766c033b8dd8074d4d50d5531a418682",

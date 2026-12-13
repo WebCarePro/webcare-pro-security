@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\WordPress;
 
 use WebCareProScanner\Findings\Finding;
@@ -31,44 +33,37 @@ class WordPressSecurityScanner {
      * @param string $lease_token Mandatory cryptographic lease token when run within an active scan.
      * @return Finding[]
      */
-    public function scan(string $scan_id, string $lease_token = ''): array {
+    public function scan(string $scan_id, string $lease_token = '', ?array &$cursor = null): array {
         if (!empty($scan_id) && empty($lease_token)) {
             throw new \InvalidArgumentException(esc_html__('Valid scan lease token is required for security scanner execution.', 'webcare-pro-security'));
         }
 
         $findings = [];
-        $monitor = new ResourceMonitor(80, 20);
-
-        // 1. Audit Users & Capabilities
-        if (!$monitor->is_nearing_limits()) {
-            $user_findings = $this->user_scanner->scan($scan_id, false, $lease_token);
-            $findings = array_merge($findings, $user_findings);
+        $monitor = new ResourceMonitor(65, 20);
+        $step = (int) ($cursor['step'] ?? 0);
+        while ($step < 5) {
+            if ($monitor->is_nearing_limits(4194304)) {
+                if ($cursor === null) {
+                    throw new \RuntimeException('WordPress checks paused before the resource limit.');
+                }
+                break;
+            }
+            $result = match ($step) {
+                0 => $this->user_scanner->scan($scan_id, false, $lease_token),
+                1 => $this->persistence_scanner->scan($scan_id),
+                2 => $this->config_scanner->scan($scan_id),
+                3 => $this->cron_scanner->scan($scan_id),
+                4 => $this->hook_sentinel->scan($scan_id),
+            };
+            $findings = array_merge($findings, $result);
+            ++$step;
+            if ($cursor !== null) {
+                break;
+            }
         }
-
-        // 2. Audit Persistence (mu-plugins, drop-ins, loose files)
-        if (!$monitor->is_nearing_limits()) {
-            $persist_findings = $this->persistence_scanner->scan($scan_id);
-            $findings = array_merge($findings, $persist_findings);
+        if ($cursor !== null) {
+            $cursor = ['step' => $step, 'complete' => $step >= 5];
         }
-
-        // 3. Audit Configuration (wp-config, .htaccess, ini)
-        if (!$monitor->is_nearing_limits()) {
-            $config_findings = $this->config_scanner->scan($scan_id);
-            $findings = array_merge($findings, $config_findings);
-        }
-
-        // 4. Audit Scheduled Cron Jobs
-        if (!$monitor->is_nearing_limits()) {
-            $cron_findings = $this->cron_scanner->scan($scan_id);
-            $findings = array_merge($findings, $cron_findings);
-        }
-
-        // 5. Audit Living-off-the-Land Hook Infiltration Sentinel
-        if (!$monitor->is_nearing_limits()) {
-            $hook_findings = $this->hook_sentinel->scan($scan_id);
-            $findings = array_merge($findings, $hook_findings);
-        }
-
         return $findings;
     }
 }
