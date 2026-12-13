@@ -54,7 +54,7 @@ The WordPress dashboard brings together malware findings, file integrity, firewa
 | **Encryption Keys & Salting** | ❌ Static hardcoded strings or unencrypted options | ✅ **Derived from WP Salts (`AUTH_KEY`, `AUTH_SALT`, `SECURE_AUTH_KEY`) or dedicated `WEBCARE_VAULT_KEY`** |
 | **Key Isolation (DevOps)** | ❌ Tied solely to database or webroot | ✅ **Supports isolated `WEBCARE_VAULT_KEY` in server environment outside webroot** |
 | **Initialization Vectors (IV)** | ❌ Static or reused IV vectors | ✅ **Cryptographically random 12-byte IV generated per record** |
-| **Decryption Lifecycle** | ❌ Persisted in plain text on memory or disk | ✅ **Transient in-memory decryption ONLY during active API/webhook calls** |
+| **Decryption Lifecycle** | Depends on implementation | The settings API decrypts supported credentials for internal use. The webhook queue stores only a destination fingerprint and event metadata. |
 | **Admin UI Visibility** | ❌ Plaintext input fields or visible strings | ✅ **Auto-masked bullet placeholders (`••••••••`) with 1-click eye toggle** |
 
 ---
@@ -97,6 +97,7 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 - **Input-aware signatures.** Storefront prose, order notes, and localized raster filenames receive narrower checks. Browser headers and reputation alone do not establish a confirmed attack.
 
 ### 6. Optional Cloudflare Edge Protection
+- **Combined Free deployment.** Use `wp webcare edge preview` offline. Configure consent, the zone, the origin secret and storage outside the web root before `wp webcare edge preflight`. Review the zone-wide login limit and planned changes before running `wp webcare edge deploy`. Use `wp webcare edge rollback` to undo the last recorded deployment. If a rule has changed independently, review it before retrying. Keep local protection enabled.
 - **Managed rule consolidation.** The integration groups edge checks to fit within available plan and zone capacity. Review the proposed rules alongside your existing configuration before deployment.
 - **Automattic Jetpack Smart Pass:** Intelligently routes `/xmlrpc.php` to origin so verified Automattic Jetpack sync works seamlessly while dropping malicious brute-force attempts.
 - **Asynchronous ban synchronization.** Eligible bans queue for Cloudflare when enabled. WAF Logs distinguish local enforcement, queued changes, and confirmed edge synchronization.
@@ -112,6 +113,8 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 ### 8. File review and recovery
 - Compare a finding with a trusted reference, save a backup and open the relevant WordPress screen to reinstall core, a plugin or a theme. Scan again to confirm the outcome.
 - Direct repairs and rollbacks are restricted to eligible data files. Debugging settings remain under the control of the site owner and host.
+
+For automatic webhook alerts, set `WEBCARE_WAF_STORAGE_DIR` to a private writable location outside the web root. Enable the webhook privacy channel, destination and event. Revoking consent or changing the destination cancels pending delivery on the next worker run.
 
 ### 9. 🔐 Enterprise Cryptographic Secret Vault (AES-256-GCM AEAD)
 - **Zero Plaintext Credentials in Database:** All API tokens (Cloudflare, AI keys, webhooks, 2FA secrets) are encrypted at rest with military-grade AES-256-GCM AEAD encryption.

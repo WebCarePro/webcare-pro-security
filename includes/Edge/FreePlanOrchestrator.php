@@ -9,6 +9,7 @@ use WebCareProScanner\Core\CompiledStackManifest;
 use WebCareProScanner\Scanner\AdvisoryMatcher;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\Vault\FastStateStore;
+use WebCareProScanner\Vault\PrivateJobState;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -20,7 +21,7 @@ if (!defined('ABSPATH')) {
  * Maximizes Cloudflare Free Plan "Zero-Origin-CPU" offloading without exceeding any quota:
  *   1. `http_request_firewall_custom`: Smart `4 + 1` slot packing (`<= 4,000` bytes/rule,
  *      leaving Slot #5 100% untouched for the site owner via `OwnedRulesetWriter`).
- *   2. `http_ratelimit`: 1 Free Rate-Limiting rule (10 POST / 10s on `wp-login.php` & `xmlrpc.php`).
+ *   2. `http_ratelimit`: 1 Free Rate-Limiting rule (10 requests / 10s on the zone-wide login path).
  *   3. `http_request_late_transform`: 1 Free Origin-Secret Header Transform rule injecting `X-WebCare-Origin-Secret`.
  *   4. Origin Double-Inspection Sleep state so `FirewallPipeline` & `ExploitSignatureEngine`
  *      keeps local perimeter inspection active alongside the edge rules.
@@ -220,9 +221,11 @@ final class FreePlanOrchestrator {
      * @return array<string, mixed>
      */
     public static function compilePlanPreview(array $context = []): array {
+        // The combined plan never provisions or assumes ownership of an account IP list.
+        unset($context['has_account_blocklist']);
         $customRules = self::compileCustomWafRules($context, $omitted);
         $rateLimit   = self::compileFreeRateLimitRule();
-        $transform   = self::compileOriginSecretTransformRule((string) ($context['origin_secret'] ?? ''));
+        $transform   = self::compileOriginSecretTransformRule();
 
         $ruleSummaries = [];
         foreach ($customRules as $slot => $rule) {
@@ -230,6 +233,7 @@ final class FreePlanOrchestrator {
             $ruleSummaries[] = [
                 'slot'               => (int) $slot,
                 'action'             => $rule['action'],
+                'enabled'            => $rule['enabled'],
                 'description'        => $rule['description'],
                 'expression'         => $rule['expression'],
                 'expression_bytes'   => $len,
@@ -249,144 +253,117 @@ final class FreePlanOrchestrator {
             'rate_limit_rule'         => $rateLimit,
             'origin_secret_transform' => $transform,
             'origin_sleep_eligible'   => false,
+            'rate_limit_scope'        => 'entire_zone',
+            'provisions_ip_list'      => false,
         ];
     }
 
-    /**
-     * Preflight and deploy Cloudflare Free rules through OwnedRulesetWriter and CloudflareClient:
-     *   - 4 Custom WAF rules (preserving owner Slot #5)
-     *   - 1 Free Rate-Limiting rule (`http_ratelimit`)
-     *   - 1 Free Origin-Secret Header Transform Rule (`http_request_late_transform`)
-     *   - Optional Free Account Custom IP List (`$webcare_blocklist`, up to 10,000 IPs)
-     *
-     * @param string               $zoneId
-     * @param array<string, mixed> $context
-     * @return array<string, mixed>
-     */
-    public static function deployFullFreeOffload(string $zoneId = '', array $context = []): array {
-        $cleanZone = trim($zoneId);
-        if ($cleanZone === '') {
-            $settings  = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
-            $cleanZone = trim((string) ($settings['cloudflare_zone_id'] ?? ''));
-        }
-        if ($cleanZone === '') {
-            return [
-                'success' => false,
-                'message' => __('Cloudflare Zone ID is required before deploying Free Plan offload.', 'webcare-pro-security'),
-            ];
-        }
+    public const string CRON_HOOK = 'webcareproscan_apply_free_offload';
 
-        $siteHost = wp_parse_url(home_url('/'), PHP_URL_HOST);
-        $zoneInfo = CloudflareClient::verifyZone($cleanZone);
-        $zoneHost = $zoneInfo['zone_name'] ?? '';
-        if (!is_string($siteHost) || $siteHost === '' || !is_string($zoneHost)
-            || strcasecmp(rtrim($siteHost, '.'), rtrim($zoneHost, '.')) !== 0) {
-            return [
-                'success' => false,
-                'reason' => 'zone_wide_rate_limit_scope',
-                'message' => __('Automatic Free Plan deployment is unavailable for this hostname. Cloudflare Free applies the login rate limit across the zone.', 'webcare-pro-security'),
-            ];
+    /** Queue an explicit admin operation. Cron receives no credentials, rules or site data. */
+    public static function queue(string $zone, string $action): array {
+        $settings = SettingsManager::get_settings();
+        $zone = trim($zone) ?: (string) ($settings['cloudflare_zone_id'] ?? '');
+        $user = get_current_user_id();
+        if (!$user || !current_user_can('manage_options') || !FreePlanDeployment::allowed($zone)
+            || !in_array($action, ['apply', 'rollback'], true)) {
+            return ['success' => false, 'reason' => 'check_zone_and_consent'];
         }
-
-        $rateLimit = ['free_rl_1' => self::compileFreeRateLimitRule()];
-        $customPreview = self::compileCustomWafRules($context);
-        $preflight = self::preflight($cleanZone, $customPreview, $rateLimit);
-        if (!$preflight['success']) {
-            return $preflight;
+        $digest = self::requestDigest($action);
+        if ($digest === null) {
+            return ['success' => false, 'reason' => 'check_storage_and_origin_secret'];
         }
-
-        // 1. Ensure 256-bit Origin Secret exists for Origin Lock Transform Rule
-        $settings     = class_exists(SettingsManager::class) ? SettingsManager::get_settings() : [];
-        $originSecret = trim((string) ($settings['waf_cloudflare_origin_secret'] ?? ''));
-        if ($originSecret === '') {
-            $originSecret = bin2hex(random_bytes(32));
-            if (class_exists(SettingsManager::class)) {
-                SettingsManager::save_settings(['waf_cloudflare_origin_secret' => $originSecret]);
+        return PrivateJobState::locked(PrivateJobState::EDGE_REQUEST, static function (PrivateJobState $file, array $pending) use ($user, $action, $digest): array {
+            if (($pending['expires'] ?? 0) > time()) {
+                return ['success' => false, 'reason' => 'operation_pending'];
             }
-        }
-
-        // 2. Optionally provision Free Account Custom IP List (if account ID is discoverable)
-        $accountId    = CloudflareClient::resolveAccountId($cleanZone);
-        $listProvision = ['success' => false, 'list_id' => '', 'name' => 'webcare_blocklist'];
-        if ($accountId !== '' && !empty($settings['cloudflare_auto_sync_bans'])) {
-            $listProvision = CloudflareClient::ensureAccountIpList($accountId, 'webcare_blocklist');
-        }
-
-        // 3. Deploy 4+1 Custom WAF Rules (Slot #5 remains 100% untouched for the site owner)
-        $compileCtx = array_merge($context, [
-            'has_account_blocklist' => !empty($listProvision['success']) && $listProvision['list_id'] !== '',
-            'blocklist_name'        => $listProvision['name'] ?? 'webcare_blocklist',
-        ]);
-        $customRules = self::compileCustomWafRules($compileCtx, $omitted);
-        $rlSync = OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::RATE_LIMIT, $rateLimit);
-        $wafSync = !empty($rlSync['success'])
-            ? OwnedRulesetWriter::sync($cleanZone, OwnedRulesetWriter::CUSTOM, $customRules)
-            : ['success' => false, 'skipped' => 'rate_limit_failed'];
-
-        // 5. Deploy 1 Free Origin-Secret Request Header Transform Rule
-        $transformSync = !empty($wafSync['success'])
-            ? CloudflareClient::syncOriginSecretTransformRule($cleanZone, $originSecret)
-            : ['success' => false, 'skipped' => 'custom_rules_failed'];
-
-        $allOk = !empty($wafSync['success']) && !empty($rlSync['success']) && !empty($transformSync['success']);
-
-        $state = [
-            'deployed'            => $allOk,
-            'zone_id'             => $cleanZone,
-            'account_id'          => $accountId,
-            'blocklist_id'        => (string) ($listProvision['list_id'] ?? ''),
-            'blocklist_name'      => (string) ($listProvision['name'] ?? 'webcare_blocklist'),
-            'custom_rules_ok'     => !empty($wafSync['success']),
-            'rate_limit_ok'       => !empty($rlSync['success']),
-            'origin_transform_ok' => !empty($transformSync['success']),
-            'omitted_clause_count' => array_sum($omitted),
-            'deployed_at'         => time(),
-        ];
-        FastStateStore::set(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, $state, 30 * DAY_IN_SECONDS);
-
-        return [
-            'success'               => $allOk,
-            'state'                 => $state,
-            'custom_waf_sync'       => $wafSync,
-            'rate_limit_sync'       => $rlSync,
-            'origin_transform_sync' => $transformSync,
-            'account_ip_list'       => $listProvision,
-        ];
+            $job = ['user' => $user, 'digest' => $digest, 'action' => $action, 'expires' => time() + 600];
+            if (!$file->save($job)) {
+                return ['success' => false, 'reason' => 'checkpoint_failed'];
+            }
+            if (!wp_next_scheduled(self::CRON_HOOK) && wp_schedule_single_event(time() + 1, self::CRON_HOOK) !== true) {
+                $file->save([]);
+                return ['success' => false, 'reason' => 'cron_unavailable'];
+            }
+            return ['success' => true, 'status' => 'queued', 'expires' => $job['expires']];
+        }) ?? ['success' => false, 'reason' => 'private_storage_or_lock_unavailable'];
     }
 
-    private static function preflight(string $zone, array $custom, array $rateLimit): array {
-        $prefix = OwnedRulesetWriter::reference_prefix($zone);
-        $phases = [
-            OwnedRulesetWriter::CUSTOM => [$custom, self::MAX_MANAGED_CUSTOM_SLOTS],
-            OwnedRulesetWriter::RATE_LIMIT => [$rateLimit, 1],
-            CloudflareClient::TRANSFORM_PHASE => [[], null],
-        ];
-        foreach ($phases as $phase => [$desired, $max]) {
-            $response = CloudflareClient::request('zones/' . rawurlencode($zone) . '/rulesets/phases/' . $phase . '/entrypoint');
-            if ((int) ($response['http_code'] ?? 0) === 404 && (int) ($response['errors'][0]['code'] ?? 0) === 10003) {
-                continue;
-            }
-            $rules = $response['result']['rules'] ?? null;
-            if (empty($response['success']) || !is_array($rules)) {
-                return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_read_failed'];
-            }
-            if ($max !== null) {
-                $newRules = $desired;
-                foreach ($rules as $rule) {
-                    if (!is_array($rule)) {
-                        return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_invalid_rule'];
-                    }
-                    $suffix = OwnedRulesetWriter::owned_suffix($rule, $prefix, $phase);
-                    if ($suffix !== null) {
-                        unset($newRules[$suffix]);
-                    }
-                }
-                if ($newRules !== [] && count($rules) + count($newRules) > $max) {
-                    return ['success' => false, 'phase' => $phase, 'reason' => 'preflight_slots_unavailable'];
-                }
-            }
+    private static function requestDigest(string $action): ?string {
+        $settings = SettingsManager::get_settings();
+        $secret = (string) ($settings['waf_cloudflare_origin_secret'] ?? '');
+        if ($action === 'apply' && trim($secret) === '') {
+            return null;
         }
-        return ['success' => true];
+        $generation = PrivateJobState::locked(PrivateJobState::EDGE, static fn(PrivateJobState $file, array $journal): string =>
+            hash('sha256', (string) wp_json_encode($journal)));
+        if ($generation === null) {
+            return null;
+        }
+        $encoded = wp_json_encode([$action, $generation, $settings['cloudflare_api_token'] ?? '',
+            $settings['cloudflare_zone_id'] ?? '', $secret, home_url('/'), $action === 'apply' ? self::compileCustomWafRules() : []]);
+        return is_string($encoded) ? hash_hmac('sha256', $encoded, wp_salt('auth')) : null;
+    }
+
+    public static function processQueued(): void {
+        PrivateJobState::locked(PrivateJobState::EDGE_REQUEST, static function (PrivateJobState $file, array $job): void {
+            if (!$job || !$file->save([])) {
+                return;
+            }
+            $action = $job['action'];
+            if ($job['expires'] <= time() || !user_can($job['user'], 'manage_options')
+                || !FreePlanDeployment::allowed((string) (SettingsManager::get_settings()['cloudflare_zone_id'] ?? ''))
+                || !hash_equals($job['digest'], self::requestDigest($action) ?? '')) {
+                FastStateStore::set(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, [
+                    'deployed' => false, 'success' => false, 'reason' => 'request_expired_or_changed', 'checked_at' => time(),
+                ], DAY_IN_SECONDS);
+                return;
+            }
+            self::deployFullFreeOffload('', [], $action);
+        });
+    }
+
+    public static function status(): array {
+        return PrivateJobState::locked(PrivateJobState::EDGE_REQUEST, static function (PrivateJobState $file, array $job): array {
+            if ($job) {
+                return ['status' => $job['expires'] > time() ? 'queued' : 'expired', 'expires' => $job['expires']];
+            }
+            $pending = PrivateJobState::locked(PrivateJobState::EDGE, static fn(PrivateJobState $store, array $journal): bool =>
+                ($journal['status'] ?? '') === 'pending');
+            if ($pending !== false) {
+                return ['status' => $pending ? 'rollback_pending' : 'unknown'];
+            }
+            return FastStateStore::get(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, ['status' => 'unknown']);
+        }) ?? ['status' => 'unknown'];
+    }
+
+    public static function deployFullFreeOffload(string $zoneId = '', array $context = [], string $action = 'apply'): array {
+        $definitions = [];
+        $omitted = [];
+        if ($action !== 'rollback') {
+            $secret = trim((string) (SettingsManager::get_settings()['waf_cloudflare_origin_secret'] ?? ''));
+            if ($secret === '') {
+                return ['success' => false, 'reason' => 'configure_origin_secret_first'];
+            }
+            unset($context['has_account_blocklist']);
+            $definitions = [
+                OwnedRulesetWriter::RATE_LIMIT => ['free_rl_1' => self::compileFreeRateLimitRule()],
+                OwnedRulesetWriter::CUSTOM => self::compileCustomWafRules($context, $omitted),
+                OwnedRulesetWriter::TRANSFORM => ['origin_secret_header' => self::compileOriginSecretTransformRule($secret)['ruleset_rule']],
+            ];
+        }
+        $result = FreePlanDeployment::run($zoneId, $definitions, $action);
+        if ($action !== 'check') {
+            $state = [
+                'deployed' => $action === 'apply' && $result['success'],
+                'operation' => $action, 'success' => $result['success'],
+                'reason' => $result['reason'] ?? '', 'rollback' => $result['rollback'] ?? '',
+                'omitted_clause_count' => array_sum($omitted), 'checked_at' => time(),
+            ];
+            FastStateStore::set(self::STATE_NAMESPACE, self::STATE_KEY_OFFLOAD, $state, 30 * DAY_IN_SECONDS);
+            $result['state'] = $state;
+        }
+        return $result;
     }
 
     /**

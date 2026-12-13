@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner;
 
 use WebCareProScanner\Admin\AdminMenu;
@@ -224,6 +226,7 @@ class Plugin {
         }
 
         if ($is_admin || $is_cron || $is_cli) {
+            add_action('webcareproscan_apply_free_offload', [\WebCareProScanner\Edge\FreePlanOrchestrator::class, 'processQueued']);
             if (class_exists(\WebCareProScanner\Firewall\WafFileLogger::class)) {
                 \WebCareProScanner\Firewall\WafFileLogger::init();
             }

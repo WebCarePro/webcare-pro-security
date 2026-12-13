@@ -68,6 +68,9 @@ class CloudflareService {
             ],
         ];
 
+        if (str_contains($endpoint, '/rulesets')) {
+            $args['limit_response_size'] = 524288;
+        }
         if ($body !== null && in_array(strtoupper($method), ['POST', 'PUT', 'PATCH'], true)) {
             $args['body'] = wp_json_encode($body);
         }
@@ -2130,7 +2133,7 @@ class CloudflareService {
             ],
             'dashboard_steps' => [
                 __('Open Cloudflare Dashboard -> Rules -> Transform Rules -> Modify Request Header -> Create rule.', 'webcare-pro-security'),
-                __('Match all incoming requests (expression: true).', 'webcare-pro-security'),
+                __('Use the exact site hostname expression in this preview. Do not apply the header to other hosts.', 'webcare-pro-security'),
                 __('Choose Set static header: Header name = X-WebCare-Origin-Secret, Value = your WebCare Pro Origin Secret.', 'webcare-pro-security'),
                 __('Save the same secret in WebCare Pro Firewall -> Cloudflare Origin Secret (waf_cloudflare_origin_secret) and recompile the Preload Micro-WAF.', 'webcare-pro-security'),
             ],

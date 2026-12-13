@@ -4,7 +4,6 @@ declare(strict_types=1);
 namespace WebCareProScanner\Edge;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
-use WebCareProScanner\Cloudflare\OwnedRulesetWriter;
 use WebCareProScanner\Kernel\PrivacyGateway;
 use WebCareProScanner\System\SettingsManager;
 
@@ -24,8 +23,6 @@ if (!defined('ABSPATH')) {
 final class CloudflareClient {
 
     public const string API_BASE                 = 'https://api.cloudflare.com/client/v4';
-    public const string TRANSFORM_PHASE          = 'http_request_late_transform';
-    public const string WEBCARE_TRANSFORM_PREFIX = '[WebCare Pro Security] Origin Secret';
 
     /**
      * Send an authenticated request to Cloudflare v4 API through PrivacyGateway.
@@ -284,15 +281,7 @@ final class CloudflareClient {
         );
     }
 
-    /**
-     * Deploy or update the 1 Free Request Header Transform Rule injecting `X-WebCare-Origin-Secret`
-     * while preserving all non-WebCare customer transform rules in the zone.
-     *
-     * @param string      $zoneId
-     * @param string      $originSecret
-     * @param string|null $token
-     * @return array<string, mixed>
-     */
+    /** Restrict custom and transform rules to the current site's canonical hostname. */
     public static function siteHostExpression(): string {
         $host = wp_parse_url(home_url('/'), PHP_URL_HOST);
         if (!is_string($host)) {
@@ -303,122 +292,5 @@ final class CloudflareClient {
             return 'false';
         }
         return 'http.host eq "' . $host . '"';
-    }
-
-    public static function syncOriginSecretTransformRule(
-        string $zoneId,
-        string $originSecret,
-        ?string $token = null
-    ): array {
-        $hostExpression = self::siteHostExpression();
-        if ($zoneId === '' || trim($originSecret) === '' || $hostExpression === 'false') {
-            return ['success' => false, 'message' => __('Zone ID and Origin Secret are required.', 'webcare-pro-security')];
-        }
-
-        $base       = 'zones/' . rawurlencode($zoneId) . '/rulesets';
-        $entrypoint = $base . '/phases/' . self::TRANSFORM_PHASE . '/entrypoint';
-        $prefix = OwnedRulesetWriter::reference_prefix($zoneId, true);
-        if ($prefix === null) {
-            return ['success' => false, 'phase' => self::TRANSFORM_PHASE];
-        }
-        $desired    = [
-            'ref'               => $prefix . 'origin_secret_header',
-            'action'            => 'rewrite',
-            'description'       => self::WEBCARE_TRANSFORM_PREFIX . ' Header Lock',
-            'enabled'           => true,
-            'expression'        => $hostExpression,
-            'action_parameters' => [
-                'headers' => [
-                    'X-WebCare-Origin-Secret' => [
-                        'operation' => 'set',
-                        'value'     => trim($originSecret),
-                    ],
-                    'X-Origin-Secret' => [
-                        'operation' => 'set',
-                        'value'     => trim($originSecret),
-                    ],
-                ],
-            ],
-        ];
-
-        $initial = self::request($entrypoint, 'GET', null, $token);
-        if (!empty($initial['privacy_blocked'])) {
-            return $initial;
-        }
-
-        if (empty($initial['success'])) {
-            $httpCode = (int) ($initial['http_code'] ?? 0);
-            $errCode  = (int) ($initial['errors'][0]['code'] ?? 0);
-            if ($httpCode === 404 && $errCode === 10003) {
-                $created = self::request(
-                    $base,
-                    'POST',
-                    [
-                        'name'  => 'WebCare Pro Origin Secret Transform Ruleset',
-                        'kind'  => 'zone',
-                        'phase' => self::TRANSFORM_PHASE,
-                        'rules' => [$desired],
-                    ],
-                    $token
-                );
-                return [
-                    'success' => !empty($created['success']) && self::verifyTransformRule($entrypoint, $desired, $token),
-                    'phase'   => self::TRANSFORM_PHASE,
-                    'action'  => 'created',
-                    'errors'  => $created['errors'] ?? [],
-                ];
-            }
-            return [
-                'success' => false,
-                'phase'   => self::TRANSFORM_PHASE,
-                'errors'  => $initial['errors'] ?? [],
-                'message' => (string) ($initial['errors'][0]['message'] ?? __('Unable to read Cloudflare Transform Ruleset.', 'webcare-pro-security')),
-            ];
-        }
-
-        $ruleset   = is_array($initial['result'] ?? null) ? $initial['result'] : [];
-        $rulesetId = (string) ($ruleset['id'] ?? '');
-        $rules     = is_array($ruleset['rules'] ?? null) ? $ruleset['rules'] : [];
-        if ($rulesetId === '') {
-            return ['success' => false, 'message' => __('Invalid Cloudflare Transform Ruleset response.', 'webcare-pro-security')];
-        }
-
-        $existingId = '';
-        foreach ($rules as $rule) {
-            if (!is_array($rule)) {
-                continue;
-            }
-            $ref  = (string) ($rule['ref'] ?? '');
-            if ($ref === $desired['ref']) {
-                $existingId = (string) ($rule['id'] ?? '');
-                break;
-            }
-        }
-
-        $rulesEndpoint = $base . '/' . rawurlencode($rulesetId) . '/rules';
-        if ($existingId !== '') {
-            $res = self::request($rulesEndpoint . '/' . rawurlencode($existingId), 'PATCH', $desired, $token);
-            $op  = 'updated';
-        } else {
-            $res = self::request($rulesEndpoint, 'POST', $desired, $token);
-            $op  = 'added';
-        }
-
-        return [
-            'success' => !empty($res['success']) && self::verifyTransformRule($entrypoint, $desired, $token),
-            'phase'   => self::TRANSFORM_PHASE,
-            'action'  => $op,
-            'errors'  => $res['errors'] ?? [],
-        ];
-    }
-
-    private static function verifyTransformRule(string $entrypoint, array $expected, ?string $token): bool {
-        $response = self::request($entrypoint, 'GET', null, $token);
-        $rules = $response['result']['rules'] ?? null;
-        if (empty($response['success']) || !is_array($rules)) {
-            return false;
-        }
-        $matching = array_values(array_filter($rules, static fn(mixed $rule): bool => is_array($rule) && ($rule['ref'] ?? null) === $expected['ref']));
-        return count($matching) === 1 && array_intersect_key($matching[0], $expected) == $expected;
     }
 }

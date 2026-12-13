@@ -325,6 +325,8 @@ Repeated missing-path requests can trigger a temporary 404 lockout. Review the i
 
 ## 13. Optional Cloudflare Edge Defense
 
+The combined Free deployment needs a private vault outside the served tree, explicit Cloudflare consent and a configured origin secret. The login rate limit covers the entire zone. Automatic deployment stops on a parent zone, unknown entitlement, missing phase access, insufficient capacity or a conflicting header. The REST operation runs through WP-Cron and expires after ten minutes if it has not started. The CLI supports offline preview, connected preflight, deployment and rollback. Rollback checks current rule IDs, ownership and contents. Review any conflicts manually. Previously accepted provider changes can remain while recovery is pending.
+
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
 When configured, Cloudflare can enforce supported checks at the edge before traffic reaches WordPress. Available rule, list, and rate-limit capacity depends on the connected plan and zone.
 
@@ -412,8 +414,8 @@ When something important happens—like malware is detected, a new administrator
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Configurable delivery.** The Notifications page exposes supported email and webhook events for scans, account security, firewall activity, backup and integrity workflows, and digests.
-- **Multi-Channel Dispatch Engine (`WebhookService.php`):** Native SSRF-validated support for transactional HTML + Schema.org JSON-LD Email (`wp_mail`), Slack Block Kit webhooks, Discord Embeds, ClickUp tasks, Asana tasks, and Generic JSON Webhooks (Zapier, Make, n8n).
-- **Asynchronous Non-Blocking Delivery & Setup Studio Parity:** Queues live event webhooks via WordPress cron (`webcareproscan_dispatch_webhook_queue`) with AES-256-GCM secret vaulting and Response DLP redaction so live visitor/checkout flows are never delayed.
+- **Webhook delivery.** WebCare Pro sends a short event summary to enabled HTTPS destinations. The encrypted outbox stores a destination fingerprint, event code, timestamp and retry state. It excludes raw evidence, site names and URLs. A worker checks the current destination and consent before every attempt.
+- **Recovery.** WP-Cron processes up to four deliveries per run. Each delivery has a separate lease. An interrupted attempt can be retried after 60 seconds. Up to 50 deliveries can wait. The notification settings response includes queue availability, pending jobs and delivery counters. Visit the Plugins screen to restore a missing schedule.
 
 ---
 
@@ -1285,7 +1287,7 @@ The firewall can block a confirmed exploit on its first request. An automatic ba
 ## 85. Egress & SSRF Firewall Legitimate Webhook Whitelisting & Caller Attribution
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-Your security plugin sends instant alerts to your communication channels (like Slack, Discord, ClickUp, or Asana) whenever security events happen. However, strict outbound firewalls can sometimes mistake these legitimate outgoing alerts for data exfiltration, resulting in false alarms against your own server. Our Outbound Egress Firewall automatically recognizes your configured alert webhooks, exempting them from exfiltration blocks while keeping full protection against real SSRF attacks that target private server metadata or cloud credentials.
+WebCare Pro queues selected security alerts for the HTTPS destinations you enable. Delivery depends on WP-Cron and the recipient. The outbound privacy channel and your event preferences must still allow delivery when the worker runs.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
 - **Authorized Notification Webhook Exemption (`OutboundEgressFirewall.php`):** Implemented `is_authorized_notification_webhook()` in `OutboundEgressFirewall` to automatically exempt configured administrator DevSecOps notification webhooks (`discord_webhook_url`, `slack_webhook_url`, `clickup_webhook_url`, `asana_webhook_url`, `generic_webhook_url`) from the malicious exfiltration drop-point check (`MALICIOUS_SINK_PATTERNS`). Eliminates false-positive WAF incident logging against administrator sessions and legitimate IP addresses when dispatching security notifications.

@@ -195,35 +195,7 @@ final class VaultLocator {
             ];
         }
 
-        $normTarget = rtrim(str_replace('\\', '/', $target), '/');
-        $baseName   = basename($normTarget);
-        $htaccess   = $normTarget . '/.htaccess';
-        $hasDeny    = is_file($htaccess) && str_contains((string) @file_get_contents($htaccess), 'Require all denied');
-        $hasIndex   = is_file($normTarget . '/index.html');
-
-        if (preg_match('/^webcare-vault-[a-f0-9]{32}$/', $baseName) === 1 && $hasDeny && $hasIndex) {
-            $software = '';
-            if (!empty($_SERVER['SERVER_SOFTWARE']) && is_string($_SERVER['SERVER_SOFTWARE'])) {
-                // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.MissingUnslash, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Lowercased web server banner check only.
-                $software = strtolower($_SERVER['SERVER_SOFTWARE']);
-            }
-            if (str_contains($software, 'nginx') || str_contains($software, 'caddy')) {
-                return [
-                    'protected'       => false,
-                    'outside_docroot' => false,
-                    'http_status'     => null,
-                    'reason'          => 'uploads_vault_csprng_nginx_unverified',
-                ];
-            }
-
-            return [
-                'protected'       => true,
-                'outside_docroot' => false,
-                'http_status'     => null,
-                'reason'          => 'uploads_vault_htaccess_csprng',
-            ];
-        }
-
+        // This readiness check is offline. Guard files cannot prove the web server enforces them.
         return [
             'protected'       => false,
             'outside_docroot' => false,

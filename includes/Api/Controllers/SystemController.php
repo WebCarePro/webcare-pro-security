@@ -2389,6 +2389,7 @@ final class SystemController extends AbstractApiController {
             'notification_events'         => $settings['notification_events'] ?? \WebCareProScanner\System\SettingsManager::get_default_notification_events(),
             'catalog'                     => $catalog,
             'alert_emails'                => $settings['alert_emails'] ?? get_option('admin_email'),
+            'webhook_queue'               => \WebCareProScanner\Notifications\WebhookOutbox::status(),
             'webhooks_configured'         => [
                 'slack'   => !empty($settings['slack_enabled']) && !empty($settings['slack_webhook_url']),
                 'discord' => !empty($settings['discord_enabled']) && !empty($settings['discord_webhook_url']),
@@ -2450,7 +2451,6 @@ final class SystemController extends AbstractApiController {
             /* translators: %s: event title */
             'message' => sprintf(__('This is an instant verification alert triggered from WebCare Pro Security for "%s".', 'webcare-pro-security'), $catalog[$event_key]['title']),
             'force_email'   => true,
-            'force_webhook' => true,
             'details' => [
                 'triggered_by' => wp_get_current_user()->user_login ?: 'admin',
                 'event_code'   => $event_key,
@@ -2458,44 +2458,20 @@ final class SystemController extends AbstractApiController {
             ],
         ];
 
-        // If email or webhooks are explicitly provided in request, save/apply them temporarily
-        $temp_settings_revert = null;
-        if (!empty($params['email']) || !empty($params['slack_webhook']) || !empty($params['discord_webhook']) || !empty($params['custom_webhook'])) {
-            $current_settings = \WebCareProScanner\System\SettingsManager::get_settings();
-            $temp_settings_revert = $current_settings;
-            $updated = $current_settings;
-            $updated['notification_master_enabled'] = true;
-
-            if (!empty($params['email'])) {
-                $updated['alert_emails'] = sanitize_text_field($params['email']);
-            }
-            if (!empty($params['slack_webhook'])) {
-                $updated['slack_enabled'] = true;
-                $updated['slack_webhook_url'] = esc_url_raw($params['slack_webhook']);
-            }
-            if (!empty($params['discord_webhook'])) {
-                $updated['discord_enabled'] = true;
-                $updated['discord_webhook_url'] = esc_url_raw($params['discord_webhook']);
-            }
-            if (!empty($params['custom_webhook'])) {
-                $updated['generic_webhook_enabled'] = true;
-                $updated['generic_webhook_url'] = esc_url_raw($params['custom_webhook']);
-            }
-            \WebCareProScanner\System\SettingsManager::save_settings($updated);
-        }
-
-        try {
-            $result = \WebCareProScanner\Notifications\NotificationDispatcher::trigger($event_key, $payload);
-        } finally {
-            if ($temp_settings_revert !== null) {
-                \WebCareProScanner\System\SettingsManager::save_settings($temp_settings_revert);
+        // Test overrides stay request-local. Concurrent workers must never see test URLs.
+        $destinations = ['hooks' => [], 'email' => is_string($params['email'] ?? null) ? sanitize_text_field($params['email']) : ''];
+        foreach (['slack_webhook' => 'slack', 'discord_webhook' => 'discord', 'custom_webhook' => 'generic'] as $field => $platform) {
+            if (is_string($params[$field] ?? null) && trim($params[$field]) !== '') {
+                $destinations['hooks'][$platform] = esc_url_raw($params[$field]);
             }
         }
-
+        $result = \WebCareProScanner\Notifications\NotificationDispatcher::test_event($event_key, $payload, $destinations);
+        $ok = !empty($result['email']) || !empty($result['webhook']);
         return rest_ensure_response([
-            'success' => true,
-            /* translators: %s: event title */
-            'message' => sprintf(__('Test notification dispatched successfully for: %s', 'webcare-pro-security'), $catalog[$event_key]['title']),
+            'success' => $ok,
+            'message' => $ok
+                ? __('Test sent. Check the result for each channel.', 'webcare-pro-security')
+                : __('No notification was sent. Check destinations and outbound permissions.', 'webcare-pro-security'),
             'result'  => $result,
         ]);
     }

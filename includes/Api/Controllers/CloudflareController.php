@@ -5,6 +5,7 @@ namespace WebCareProScanner\Api\Controllers;
 
 use WebCareProScanner\Firewall\ThreatIntelNetwork;
 use WebCareProScanner\Api\ScannerRoutes;
+use WebCareProScanner\Edge\FreePlanOrchestrator;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -921,7 +922,8 @@ final class CloudflareController extends AbstractApiController {
             'edge_state'             => self::build_edge_connection_state(),
             'rules'                  => $preview_rules,
             'rate_limit_preview'     => $rate_limit_preview,
-            'free_plan_orchestrator' => \WebCareProScanner\Edge\FreePlanOrchestrator::compilePlanPreview(),
+            'free_plan_orchestrator' => FreePlanOrchestrator::compilePlanPreview(),
+            'free_plan_status'       => FreePlanOrchestrator::status(),
         ]);
     }
 
@@ -930,11 +932,16 @@ final class CloudflareController extends AbstractApiController {
      */
     public static function deploy_free_offload(\WP_REST_Request $request): \WP_REST_Response {
         $params = $request->get_json_params();
-        $zoneId = is_array($params) && isset($params['zone_id']) && is_string($params['zone_id'])
-            ? sanitize_text_field($params['zone_id'])
-            : '';
-        $res = \WebCareProScanner\Edge\FreePlanOrchestrator::deployFullFreeOffload($zoneId);
-        return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
+        if (!is_array($params) || !is_string($params['operation'] ?? null)
+            || !in_array($params['operation'], ['apply', 'rollback', 'check'], true)
+            || (isset($params['zone_id']) && !is_string($params['zone_id']))) {
+            return new \WP_REST_Response(['success' => false, 'reason' => 'explicit_operation_required'], 400);
+        }
+        $zoneId = sanitize_text_field($params['zone_id'] ?? '');
+        $check = $params['operation'] === 'check';
+        $res = $check ? FreePlanOrchestrator::deployFullFreeOffload($zoneId, [], 'check')
+            : FreePlanOrchestrator::queue($zoneId, $params['operation']);
+        return new \WP_REST_Response($res, $res['success'] ? ($check ? 200 : 202) : 400);
     }
 
     /**

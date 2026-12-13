@@ -46,14 +46,15 @@ final class CliCommands {
             \WP_CLI::line(wp_json_encode($preview, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
         });
 
-        \WP_CLI::add_command('webcare edge deploy', static function (): void {
-            $res = FreePlanOrchestrator::deployFullFreeOffload();
-            if (!empty($res['success'])) {
-                \WP_CLI::success('Cloudflare Free 4+1 edge offload deployed cleanly.');
-            } else {
-                \WP_CLI::error((string) ($res['error'] ?? 'Cloudflare Free offload deployment failed.'));
-            }
-        });
+        foreach (['preflight' => 'check', 'deploy' => 'apply', 'rollback' => 'rollback'] as $command => $action) {
+            \WP_CLI::add_command('webcare edge ' . $command, static function () use ($action): void {
+                $result = FreePlanOrchestrator::deployFullFreeOffload('', [], $action);
+                \WP_CLI::line(wp_json_encode($result, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+                if (!$result['success']) {
+                    \WP_CLI::error('Cloudflare operation incomplete. Review the reported reason and rollback status.');
+                }
+            });
+        }
 
         \WP_CLI::add_command('webcare edge flush-bans', static function (): void {
             $res = ['synced_ips' => (new CloudflareIpListSynchronizer())->process_sync_queue()];

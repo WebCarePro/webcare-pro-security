@@ -20,7 +20,7 @@ Key features
 * **Firewall.** Inspect requests by route and site profile. Automatic IP bans require repeated confirmed incidents and exclude sensitive shopping flows.
 * **Diagnostics.** Review suggested rules, privacy settings, System Doctor and Plugin Conflict Checker.
 * **Alerts.** Configure event notifications and optional HTTPS webhooks.
-* **Storage.** Scan queues and quarantine require private storage. Advanced controls include WP-CLI.
+* **Storage.** Ask your host to set WEBCARE_WAF_STORAGE_DIR to a writable directory outside the web root, unique to this installation. The webhook queue and combined Cloudflare deployment require this isolation. Sensitive scan and quarantine work pauses when private storage cannot be verified. Strict Local Mode blocks HTTP isolation checks.
 * **Account security.** Configure TOTP or passkeys. Strict Local Mode is on by default.
 
 Optional server integration
@@ -52,7 +52,7 @@ The scanner processes work in batches and can hand work to a background worker. 
 The vault encrypts supported plugin secrets at rest. Protect the server-side key and your backups as well as the database.
 
 = Can I use Cloudflare Free Plan with this plugin? =
-Cloudflare integration is optional. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them.
+Cloudflare integration is optional. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them. The combined Free deployment requires a configured origin secret and an active Free zone matching the site hostname. The login limit applies across the zone. Run wp webcare edge preview offline, then wp webcare edge preflight with Cloudflare access enabled. Use wp webcare edge rollback to restore the last recorded changes while the rules still match.
 
 = Does this plugin phone home or collect telemetry? =
 Learning Mode lasts 24 hours, including when a route is manually put into learning. The Firewall settings show the remaining time and let administrators start a new window. Confirmed exploit checks continue during learning.
@@ -145,43 +145,45 @@ Strict Local Mode blocks optional outbound connections by default. To use a serv
 * OpenRouter Terms of Service: https://openrouter.ai/terms
 * OpenRouter Privacy Policy: https://openrouter.ai/privacy
 
+For services 8 through 12, disable the webhook channel, destination or event to stop queued delivery. The plugin checks consent again before sending. Tests send a sample notification. A recipient can retain previously delivered messages. Up to 50 deliveries can wait locally. Temporary failures retry up to three total attempts. An interruption after remote acceptance may cause a duplicate.
+
 8. Slack Webhook API (Optional)
 * Service: Slack Technologies (https://slack.com).
 * Purpose: Sends optional security incident notifications to the administrator's designated Slack channel.
-* Data Sent: Alert notification message, site name, threat severity, and incident timestamp.
-* When: Selected events after enabling delivery in Scanner Settings.
+* Notification fields include alert title and severity.
+* When: Selected events via WP-Cron after enabling the outbound channel, destination and event, or an explicit test.
 * Terms of Service: https://slack.com/main-services-agreement
 * Privacy Policy: https://slack.com/trust/privacy/privacy-policy
 
 9. Discord Webhook API (Optional)
 * Service: Discord Inc. (https://discord.com).
 * Purpose: Sends optional security incident notifications to the administrator's designated Discord channel.
-* Data Sent: Alert notification embed card, site name, threat severity, and incident timestamp.
-* When: Selected events after enabling delivery in Scanner Settings.
+* Notification fields include alert title and severity.
+* When: Selected events via WP-Cron after enabling the outbound channel, destination and event, or an explicit test.
 * Terms of Service: https://discord.com/terms
 * Privacy Policy: https://discord.com/privacy
 
 10. ClickUp Automation API (Optional)
 * Service: ClickUp (https://clickup.com).
 * Purpose: Creates automated DevSecOps tasks on critical security threats.
-* Data Sent: Task name, description with site name, risk score, findings count, and incident timestamp.
-* When: Selected events after enabling delivery in Scanner Settings.
+* Notification fields include task title, severity and event code.
+* When: Selected events via WP-Cron after enabling the outbound channel, destination and event, or an explicit test.
 * Terms of Service: https://clickup.com/terms
 * Privacy Policy: https://clickup.com/terms/privacy
 
 11. Asana API & Automations (Optional)
 * Service: Asana Inc. (https://asana.com).
 * Purpose: Creates automated project management tasks on security findings.
-* Data Sent: Task name, forensic notes, site name, risk score, and incident timestamp.
-* When: Selected events after enabling delivery in Scanner Settings.
+* Notification fields include task title, severity and event code.
+* When: Selected events via WP-Cron after enabling the outbound channel, destination and event, or an explicit test.
 * Terms of Service: https://asana.com/terms/api-terms
 * Privacy Policy: https://asana.com/terms/privacy-statement
 
 12. Generic Automation Webhooks (Zapier, Make.com, n8n) (Optional)
 * Service: User-specified automation endpoints.
 * Purpose: Dispatches structured JSON event payloads to trigger custom enterprise DevSecOps automation workflows.
-* Data Sent: JSON event payload with event type, site name, site URL, risk score, issue count, and timestamp.
-* When: Selected events after enabling delivery in Scanner Settings.
+* Notification fields include event code, title, severity and timestamp.
+* When: Selected events via WP-Cron after enabling the outbound channel, destination and event, or an explicit test.
 
 * Zapier Terms and Privacy: https://zapier.com/legal/terms-of-service and https://zapier.com/privacy
 * Make Terms and Privacy: https://www.make.com/terms-and-conditions and https://www.make.com/privacy-notice
@@ -190,7 +192,7 @@ Strict Local Mode blocks optional outbound connections by default. To use a serv
 13. Cloudflare API v4 (Optional)
 * Service: Cloudflare Inc. (https://www.cloudflare.com).
 * Purpose: Deploys edge WAF rules, wp-login rate limiting, and IP access block rules to Cloudflare CDN, and purges edge cache.
-* Data Sent: Configured account or zone information and authentication, managed rules, and eligible IP entries if synchronization is enabled.
+* Data Sent: Configured account or zone information and authentication, managed rules, the configured origin header secret for the requested transform and eligible IP entries if separate address synchronization is enabled. The combined Free deployment does not create account lists. Review and undo managed rules before disconnecting. Disabling the channel stops new requests and leaves existing rules at Cloudflare.
 * When: After the Cloudflare channel and integration are enabled, during requested configuration and enabled synchronization or proxy-list refreshes.
 * Terms of Service: https://www.cloudflare.com/terms/
 * Privacy Policy: https://www.cloudflare.com/privacypolicy/

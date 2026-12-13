@@ -12,6 +12,7 @@
  * Text Domain:       webcare-pro-security
  * Domain Path:       /languages
  */
+declare(strict_types=1);
 
 if (!defined('ABSPATH')) {
     exit; // Exit if accessed directly.
@@ -67,6 +68,8 @@ register_deactivation_hook(__FILE__, static function (): void {
         wp_clear_scheduled_hook('webcare_cloudflare_ip_sync_cron');
         wp_clear_scheduled_hook('webcare_cf_auto_sync_edge_cron');
         wp_clear_scheduled_hook('webcareproscan_scan_vault_temp_prune');
+        wp_clear_scheduled_hook('webcareproscan_dispatch_webhook_queue');
+        wp_clear_scheduled_hook('webcareproscan_apply_free_offload');
     }
 
     // Clean up Micro-WAF preloads and server security rules on deactivation to prevent site breakage

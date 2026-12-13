@@ -1,6 +1,9 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Notifications;
 
+use WebCareProScanner\Core\PrivacyGate;
 use WebCareProScanner\System\SettingsManager;
 
 if (!defined('ABSPATH')) {
@@ -31,16 +34,9 @@ class WebhookService {
      */
     public static function init(): void {
         add_action(self::CRON_HOOK_DISPATCH_QUEUE, [__CLASS__, 'process_queued_webhooks']);
+        add_action('load-plugins.php', [WebhookOutbox::class, 'recover']);
     }
 
-    /**
-     * Enqueue a webhook alert for asynchronous delivery to protect live request paths.
-     *
-     * @param string $url
-     * @param array  $payload
-     * @param string $platform_name
-     * @return void
-     */
     /**
      * Validate a webhook destination URL against SSRF & insecure schemes.
      *
@@ -130,207 +126,126 @@ class WebhookService {
         return $payload;
     }
 
-    /**
-     * Enqueue a webhook request asynchronously so live WAF/auth responses are never blocked by remote timeouts.
-     */
-    public static function enqueue_webhook(string $url, array $payload, string $platform_name): void {
-        $target_check = self::validate_webhook_target($url);
-        if (empty($target_check['valid'])) {
-            return;
+    private const array PLATFORMS = [
+        'slack' => 'Slack', 'discord' => 'Discord', 'clickup' => 'ClickUp',
+        'asana' => 'Asana', 'generic' => 'Automation Webhook',
+    ];
+
+    /** Resolve current destinations locally. No DNS, raw evidence or HTTP on enqueue. */
+    private static function targets(array $settings): array {
+        $targets = [];
+        if (!PrivacyGate::is_channel_allowed(PrivacyGate::CHANNEL_USER_WEBHOOKS, $settings)) {
+            return [];
         }
-        $payload = self::sanitize_webhook_payload($payload);
-
-        $queue = get_option('webcareproscan_async_webhook_queue', []);
-        if (!is_array($queue)) {
-            $queue = [];
-        }
-
-        // Bounded queue ceiling to prevent option bloat under DDoS
-        if (count($queue) >= 50) {
-            array_shift($queue);
-        }
-
-        $queue[] = [
-            'url'           => $url,
-            'payload'       => $payload,
-            'platform_name' => $platform_name,
-            'enqueued_at'   => time(),
-        ];
-
-        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_async_webhook_queue', $queue, false);
-
-        if (!wp_next_scheduled(self::CRON_HOOK_DISPATCH_QUEUE)) {
-            wp_schedule_single_event(time() + 5, self::CRON_HOOK_DISPATCH_QUEUE);
-        }
-    }
-
-    /**
-     * Process asynchronous queue items via scheduled task.
-     */
-    public static function process_queued_webhooks(): void {
-        if (function_exists('ignore_user_abort') && !(defined('WP_CLI') && WP_CLI)) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-            @ignore_user_abort(true);
-        }
-        $queue = get_option('webcareproscan_async_webhook_queue', []);
-        if (!is_array($queue) || empty($queue)) {
-            return;
-        }
-
-        \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option('webcareproscan_async_webhook_queue', [], false);
-
-        foreach ($queue as $item) {
-            if (empty($item['url']) || !is_array($item['payload'])) {
-                continue;
+        foreach (self::PLATFORMS as $platform => $label) {
+            $enabled = $platform === 'generic' ? 'generic_webhook_enabled' : $platform . '_enabled';
+            $url = trim((string) ($settings[$platform . '_webhook_url'] ?? ''));
+            if (!empty($settings[$enabled]) && self::eligible($url)) {
+                $targets[$platform] = $url;
             }
-            self::post_webhook($item['url'], $item['payload'], $item['platform_name'] ?? 'Webhook', false);
+        }
+        return $targets;
+    }
+
+    private static function eligible(string $url): bool {
+        $parsed = wp_parse_url($url);
+        return is_array($parsed) && ($parsed['scheme'] ?? '') === 'https'
+            && !isset($parsed['user']) && !isset($parsed['pass']) && !isset($parsed['fragment'])
+            && self::validate_webhook_target($url)['valid']
+            && PrivacyGate::is_host_allowed($url, PrivacyGate::CHANNEL_USER_WEBHOOKS);
+    }
+
+    private static function reference(string $url): string {
+        return hash_hmac('sha256', 'webcare-webhook|' . $url, wp_salt('auth'));
+    }
+
+    public static function enqueue_event(string $event): bool {
+        if (!isset(NotificationDispatcher::get_event_catalog()[$event])
+            || !NotificationDispatcher::is_event_enabled($event, 'webhook')) {
+            return false;
+        }
+        $targets = self::targets(SettingsManager::get_settings());
+        return WebhookOutbox::enqueue($event, array_map(self::reference(...), $targets));
+    }
+
+    public static function process_queued_webhooks(): void {
+        $status = WebhookOutbox::status();
+        if (empty($status['pending'])) {
+            return;
+        }
+        // Schedule recovery before claiming. A fatal error must not orphan leased jobs.
+        if (!WebhookOutbox::schedule(65)) {
+            return;
+        }
+        $deadline = microtime(true) + 4;
+        for ($i = 0; $i < 4 && microtime(true) < $deadline; ++$i) {
+            $job = WebhookOutbox::claim();
+            if ($job === null) {
+                return;
+            }
+            try {
+                $outcome = self::deliver($job);
+            } catch (\Throwable) {
+                $outcome = 'retry';
+            }
+            if (!WebhookOutbox::finish($job, $outcome)) {
+                return;
+            }
         }
     }
 
-    /**
-     * Dispatch a test alert to verify webhook integration
-     */
+    private static function deliver(array $job): string {
+        $event = $job['event'];
+        $platform = $job['platform'];
+        $meta = NotificationDispatcher::get_event_catalog()[$event] ?? null;
+        $url = self::targets(SettingsManager::get_settings())[$platform] ?? '';
+        if (!$meta || $url === '' || !NotificationDispatcher::is_event_enabled($event, 'webhook')
+            || !hash_equals($job['destination'], self::reference($url))) {
+            return 'revoked';
+        }
+        $payload = self::message($platform, $event, $meta['title'], $meta['severity'], $job['created']);
+        $result = self::post_webhook($url, $payload, self::PLATFORMS[$platform]);
+        if ($result['success']) {
+            return 'sent';
+        }
+        $code = $result['code'];
+        if ($code === 0) {
+            return 'revoked';
+        }
+        return $code >= 500 || in_array($code, [408, 429], true) ? 'retry' : 'failed';
+    }
+
+    private static function message(string $platform, string $event, string $title, string $severity, int $timestamp): array {
+        $text = 'WebCare Pro [' . strtoupper($severity) . '] ' . $title;
+        $summary = ['event' => $event, 'title' => $title, 'severity' => $severity, 'timestamp' => $timestamp];
+        return match ($platform) {
+            'slack' => ['text' => $text],
+            'discord' => ['content' => $text, 'allowed_mentions' => ['parse' => []]],
+            'clickup' => ['name' => $text, 'description' => $event],
+            'asana' => ['data' => ['name' => $text, 'notes' => $event]],
+            default => $summary,
+        };
+    }
+
+    /** Explicit admin tests use synthetic content only. */
     public static function send_test(string $platform, ?string $custom_url = null): array {
         $settings = SettingsManager::get_settings();
-        $site_name = wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES) ?: 'WordPress';
-        $site_url  = get_site_url();
-        $dashboard_url = \WebCareProScanner\Admin\RouteRegistry::url('webcare-pro-security');
-        $plugin_version = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
-        $raw_custom = (!empty($custom_url) && !str_contains($custom_url, '••')) ? trim($custom_url) : '';
-
-        if ($platform === 'slack') {
-            $url = $raw_custom !== '' ? $raw_custom : ($settings['slack_webhook_url'] ?? '');
-            if (empty($url)) {
-                return ['success' => false, 'code' => 400, 'message' => __('No Slack Webhook URL provided.', 'webcare-pro-security')];
-            }
-
-            $payload = [
-                'text' => "🧪 [TEST] WebCare Pro Security alert for {$site_name}",
-                'attachments' => [
-                    [
-                        'color' => self::COLOR_SUCCESS,
-                        'blocks' => [
-                            [
-                                'type' => 'header',
-                                'text' => ['type' => 'plain_text', 'text' => '🧪 WebCare Pro Security Webhook Test', 'emoji' => true]
-                            ],
-                            [
-                                'type' => 'section',
-                                'text' => [
-                                    'type' => 'mrkdwn',
-                                    'text' => "*Site:* <{$site_url}|{$site_name}>\n*Status:* Webhook delivery test successful!\n*Security Engine:* WebCare Pro Security & Firewall v{$plugin_version}"
-                                ]
-                            ],
-                            [
-                                'type' => 'actions',
-                                'elements' => [
-                                    [
-                                        'type' => 'button',
-                                        'text' => ['type' => 'plain_text', 'text' => 'Open Security Dashboard'],
-                                        'url' => $dashboard_url,
-                                        'style' => 'primary'
-                                    ]
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            ];
-
-            return self::post_webhook($url, $payload, 'Slack', true);
-
-        } elseif ($platform === 'discord') {
-            $url = $raw_custom !== '' ? $raw_custom : ($settings['discord_webhook_url'] ?? '');
-            if (empty($url)) {
-                return ['success' => false, 'code' => 400, 'message' => __('No Discord Webhook URL provided.', 'webcare-pro-security')];
-            }
-
-            $payload = [
-                'username' => 'WebCare Pro Security Bot',
-                'embeds' => [
-                    [
-                        'title' => '🧪 WebCare Pro Security Webhook Test',
-                        'description' => "Real-time security alert integration with **{$site_name}** is operational.",
-                        'url' => $dashboard_url,
-                        'color' => 1096065, // Emerald green
-                        'fields' => [
-                            ['name' => 'Site URL', 'value' => $site_url, 'inline' => true],
-                            ['name' => 'Engine Version', 'value' => 'v' . $plugin_version, 'inline' => true],
-                            ['name' => 'Status', 'value' => 'Connected & Ready', 'inline' => true],
-                        ],
-                        'footer' => ['text' => 'WebCare Pro DevSecOps Security Hub'],
-                        'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
-                    ]
-                ]
-            ];
-
-            return self::post_webhook($url, $payload, 'Discord', true);
-
-        } elseif ($platform === 'clickup') {
-            $url = $raw_custom !== '' ? $raw_custom : ($settings['clickup_webhook_url'] ?? '');
-            if (empty($url)) {
-                return ['success' => false, 'code' => 400, 'message' => __('No ClickUp Webhook URL provided.', 'webcare-pro-security')];
-            }
-
-            $payload = [
-                'name'         => "🧪 [TEST] WebCare Pro Security Test Task - {$site_name}",
-                'content'      => "Verification task generated by WebCare Pro Security v{$plugin_version}.\n\n- **Site:** {$site_name} ({$site_url})\n- **Dashboard:** {$dashboard_url}\n- **Timestamp:** " . current_time('mysql'),
-                'description'  => "Verification task generated by WebCare Pro Security v{$plugin_version} for {$site_name}.",
-                'text'         => "🧪 [TEST] WebCare Pro Security Test Task created for {$site_name}",
-                'event'        => 'test_alert',
-                'site_name'    => $site_name,
-                'site_url'     => $site_url,
-                'priority'     => 3, // Normal
-                'status'       => 'to do',
-                'tags'         => ['security', 'webcare-pro-security', 'test'],
-            ];
-
-            return self::post_webhook($url, $payload, 'ClickUp', true);
-
-        } elseif ($platform === 'asana') {
-            $url = $raw_custom !== '' ? $raw_custom : ($settings['asana_webhook_url'] ?? '');
-            if (empty($url)) {
-                return ['success' => false, 'code' => 400, 'message' => __('No Asana Webhook URL provided.', 'webcare-pro-security')];
-            }
-
-            $payload = [
-                'name'      => "🧪 [TEST] WebCare Pro Security Task - {$site_name}",
-                'notes'     => "Automated security test task dispatched from WebCare Pro Security v{$plugin_version}.\n\nSite: {$site_name} ({$site_url})\nSecurity Dashboard: {$dashboard_url}\nDelivered at: " . current_time('mysql'),
-                'text'      => "🧪 [TEST] WebCare Pro Security Task - {$site_name}",
-                'event'     => 'test_alert',
-                'site_name' => $site_name,
-                'site_url'  => $site_url,
-                'data'      => [
-                    'name'  => "🧪 [TEST] WebCare Pro Security Task - {$site_name}",
-                    'notes' => "Automated security test task dispatched from WebCare Pro Security v{$plugin_version}.\n\nSite: {$site_name} ({$site_url})\nDashboard: {$dashboard_url}",
-                ],
-            ];
-
-            return self::post_webhook($url, $payload, 'Asana', true);
-
-        } elseif ($platform === 'generic') {
-            $url = $raw_custom !== '' ? $raw_custom : ($settings['generic_webhook_url'] ?? '');
-            if (empty($url)) {
-                return ['success' => false, 'code' => 400, 'message' => __('No Automation Webhook URL provided.', 'webcare-pro-security')];
-            }
-
-            $payload = [
-                'event'         => 'test_alert',
-                'site_name'     => $site_name,
-                'site_url'      => $site_url,
-                'dashboard_url' => $dashboard_url,
-                'version'       => $plugin_version,
-                'severity'      => 'info',
-                'title'         => "🧪 WebCare Pro Security Webhook Test",
-                'message'       => "Automation webhook delivery test from {$site_name} was successful.",
-                'timestamp'     => time(),
-                'datetime'      => gmdate('c'),
-            ];
-
-            return self::post_webhook($url, $payload, 'Automation Webhook', true);
+        $url = trim((string) ($custom_url ?? $settings[$platform . '_webhook_url'] ?? ''));
+        if (!isset(self::PLATFORMS[$platform]) || !PrivacyGate::is_channel_allowed(PrivacyGate::CHANNEL_USER_WEBHOOKS, $settings)
+            || !self::eligible($url)) {
+            return ['success' => false, 'code' => 400, 'message' => __('Check the webhook URL and outbound permissions.', 'webcare-pro-security')];
         }
+        $payload = self::message($platform, 'test_alert', __('Webhook test', 'webcare-pro-security'), 'info', time());
+        return self::post_webhook($url, $payload, self::PLATFORMS[$platform], true);
+    }
 
-        return ['success' => false, 'code' => 400, 'message' => __('Unsupported platform.', 'webcare-pro-security')];
+    public static function test_configured(array $overrides): bool {
+        $targets = $overrides ?: self::targets(SettingsManager::get_settings());
+        $ok = !empty($targets);
+        foreach ($targets as $platform => $url) {
+            $ok = !empty(self::send_test($platform, $url)['success']) && $ok;
+        }
+        return $ok;
     }
 
     /**
@@ -357,6 +272,8 @@ class WebhookService {
             [
                 'method'      => 'POST',
                 'timeout'     => $timeout,
+                'limit_response_size' => 4096,
+                'user-agent'  => 'WebCare-Pro-Security',
                 'blocking'    => true,
                 'headers'     => ['Content-Type' => 'application/json'],
                 'body'        => wp_json_encode($payload),
@@ -371,8 +288,8 @@ class WebhookService {
             return [
                 'success' => false,
                 'code'    => 500,
-                /* translators: 1: platform name, 2: error message */
-                'message' => sprintf(__('%1$s delivery error: %2$s', 'webcare-pro-security'), $platform_name, $response->get_error_message()),
+                /* translators: %s: webhook platform name. */
+                'message' => sprintf(__('%s delivery failed. Check the destination and try again.', 'webcare-pro-security'), $platform_name),
             ];
         }
 
@@ -386,12 +303,11 @@ class WebhookService {
             ];
         }
 
-        $body = wp_remote_retrieve_body($response);
         return [
             'success' => false,
             'code'    => $code,
-            /* translators: 1: platform name, 2: HTTP status code, 3: response body snippet */
-            'message' => sprintf(__('%1$s returned HTTP %2$d: %3$s', 'webcare-pro-security'), $platform_name, $code, substr($body, 0, 120)),
+            /* translators: 1: platform name, 2: HTTP status code */
+            'message' => sprintf(__('%1$s returned HTTP %2$d.', 'webcare-pro-security'), $platform_name, $code),
         ];
     }
 }

@@ -601,10 +601,18 @@ class NotificationDispatcher {
      * @return array Results per channel ['email' => bool|null, 'webhook' => bool|null]
      */
     public static function trigger(string $event_key, array $payload = []): array {
+        return self::notify($event_key, $payload, null);
+    }
+
+    public static function test_event(string $event_key, array $payload, array $destinations): array {
+        return self::notify($event_key, $payload, $destinations);
+    }
+
+    private static function notify(string $event_key, array $payload, ?array $test): array {
         $settings = SettingsManager::get_settings();
 
         // 1. Check global master switch
-        if (empty($settings['notification_master_enabled'])) {
+        if ($test === null && empty($settings['notification_master_enabled'])) {
             return ['skipped' => 'master_disabled', 'email' => null, 'webhook' => null];
         }
 
@@ -623,6 +631,16 @@ class NotificationDispatcher {
             'description' => '',
             'severity'    => 'info',
         ];
+
+        $webhook = null;
+        if ($test !== null) {
+            $webhook = WebhookService::test_configured($test['hooks']);
+        } elseif (!empty($event_cfg['webhook'])) {
+            $webhook = WebhookService::enqueue_event($event_key);
+        }
+        if ($test === null && empty($event_cfg['email']) && empty($payload['force_email'])) {
+            return ['email' => null, 'webhook' => $webhook];
+        }
 
         // Contextual user & execution intelligence
         $is_cli = (php_sapi_name() === 'cli') || defined('WP_CLI');
@@ -702,30 +720,18 @@ class NotificationDispatcher {
 
         $full_payload['details'] = $enhanced_details;
 
-        $results = [
-            'email'   => null,
-            'webhook' => null,
+        return [
+            'email' => self::dispatch_email($full_payload, $test['email'] ?? ''),
+            'webhook' => $webhook,
         ];
-
-        // 2. Dispatch Email Channel
-        if (!empty($event_cfg['email']) || !empty($payload['force_email'])) {
-            $results['email'] = self::dispatch_email($full_payload);
-        }
-
-        // 3. Dispatch Webhook Channel
-        if (!empty($event_cfg['webhook']) || !empty($payload['force_webhook'])) {
-            $results['webhook'] = self::dispatch_webhooks($full_payload);
-        }
-
-        return $results;
     }
 
-    /**
-     * Dispatch structured HTML email alert
-     */
-    private static function dispatch_email(array $payload): bool {
+    private static function dispatch_email(array $payload, string $override = ''): bool {
         $settings = SettingsManager::get_settings();
-        $recipients = SettingsManager::parse_alert_emails((string) ($settings['alert_emails'] ?? ''));
+        $recipients = SettingsManager::parse_alert_emails($override !== '' ? $override : (string) ($settings['alert_emails'] ?? ''));
+        if ($override !== '' && !$recipients) {
+            return false;
+        }
         if (empty($recipients)) {
             $recipients = SettingsManager::parse_alert_emails((string) get_option('admin_email', ''));
         }
@@ -952,183 +958,5 @@ class NotificationDispatcher {
             error_log('WebCare Pro: wp_mail failed due to mailer engine error: ' . $e->getMessage());
             return false;
         }
-    }
-
-    /**
-     * Dispatch structured payload across configured DevSecOps webhooks
-     */
-    private static function dispatch_webhooks(array $payload): bool {
-        $settings = SettingsManager::get_settings();
-        $has_slack   = !empty($settings['slack_enabled']) && !empty($settings['slack_webhook_url']);
-        $has_discord = !empty($settings['discord_enabled']) && !empty($settings['discord_webhook_url']);
-        $has_clickup = !empty($settings['clickup_enabled']) && !empty($settings['clickup_webhook_url']);
-        $has_asana   = !empty($settings['asana_enabled']) && !empty($settings['asana_webhook_url']);
-        $has_generic = !empty($settings['generic_webhook_enabled']) && !empty($settings['generic_webhook_url']);
-
-        if (!$has_slack && !$has_discord && !$has_clickup && !$has_asana && !$has_generic) {
-            return false;
-        }
-
-        $severity  = strtolower($payload['severity']);
-        $site_name = $payload['site_name'];
-        $site_url  = $payload['site_url'];
-        $title     = $payload['title'];
-        $message   = $payload['message'];
-        $dash_url  = $payload['dashboard_url'];
-
-        $is_danger = ($severity === 'critical' || $severity === 'high');
-        $color_hex = $is_danger ? WebhookService::COLOR_CRITICAL : WebhookService::COLOR_INFO;
-        $color_int = $is_danger ? 14428198 : 164999;
-        $status_emoji = $severity === 'critical' ? '🚨' : ($severity === 'high' ? '⚠️' : '🛡️');
-
-        $is_forced = !empty($payload['force_webhook']);
-
-        // Helper closure to send immediately only on explicit admin test trigger, otherwise enqueue non-blocking
-        $emit_webhook = static function (string $url, array $hook_payload, string $platform) use ($is_forced): void {
-            if ($is_forced) {
-                self::post_webhook_direct($url, $hook_payload);
-            } else {
-                WebhookService::enqueue_webhook($url, $hook_payload, $platform);
-            }
-        };
-
-        // 1. Slack
-        if ($has_slack) {
-            $slack_payload = [
-                'text' => "{$status_emoji} [{$payload['severity']}] {$title} on {$site_name}",
-                'attachments' => [
-                    [
-                        'color' => $color_hex,
-                        'blocks' => [
-                            [
-                                'type' => 'header',
-                                'text' => ['type' => 'plain_text', 'text' => "{$status_emoji} {$title}", 'emoji' => true]
-                            ],
-                            [
-                                'type' => 'section',
-                                'text' => [
-                                    'type' => 'mrkdwn',
-                                    'text' => "*Site:* <{$site_url}|{$site_name}>\n*Severity:* `{$payload['severity']}`\n*Details:* {$message}"
-                                ]
-                            ],
-                            [
-                                'type' => 'actions',
-                                'elements' => [
-                                    [
-                                        'type' => 'button',
-                                        'text' => ['type' => 'plain_text', 'text' => 'Review Incident in Dashboard'],
-                                        'url' => $dash_url,
-                                        'style' => $is_danger ? 'danger' : 'primary'
-                                    ]
-                                ]
-                            ]
-                        ]
-                    ]
-                ]
-            ];
-            $emit_webhook($settings['slack_webhook_url'], $slack_payload, 'Slack');
-        }
-
-        // 2. Discord
-        if ($has_discord) {
-            $discord_payload = [
-                'username' => 'WebCare Pro Security Sentinel',
-                'embeds' => [
-                    [
-                        'title' => "{$status_emoji} {$title}",
-                        'description' => $message,
-                        'url' => $dash_url,
-                        'color' => $color_int,
-                        'fields' => [
-                            ['name' => 'Site', 'value' => $site_name, 'inline' => true],
-                            ['name' => 'Severity', 'value' => strtoupper($payload['severity']), 'inline' => true],
-                            ['name' => 'Engine Version', 'value' => 'v' . (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1'), 'inline' => true],
-                            ['name' => 'Event Key', 'value' => $payload['event_key'], 'inline' => true],
-                        ],
-                        'footer' => ['text' => 'WebCare Pro Security Notifications'],
-                        'timestamp' => gmdate('Y-m-d\TH:i:s\Z'),
-                    ]
-                ]
-            ];
-            $emit_webhook($settings['discord_webhook_url'], $discord_payload, 'Discord');
-        }
-
-        // 3. ClickUp
-        if ($has_clickup) {
-            $clickup_payload = [
-                'name'        => "{$status_emoji} [{$payload['severity']}] {$title} - {$site_name}",
-                'content'     => "{$message}\n\n- Site: {$site_name} ({$site_url})\n- Security Dashboard: {$dash_url}",
-                'priority'    => $is_danger ? 1 : 3,
-                'tags'        => ['security', 'webcare-pro-security', $payload['event_key']],
-                'event'       => $payload['event_key'],
-                'site_name'   => $site_name,
-            ];
-            $emit_webhook($settings['clickup_webhook_url'], $clickup_payload, 'ClickUp');
-        }
-
-        // 4. Asana
-        if ($has_asana) {
-            $asana_payload = [
-                'name'  => "{$status_emoji} [{$payload['severity']}] {$title} - {$site_name}",
-                'notes' => "{$message}\n\nSite: {$site_name} ({$site_url})\nDashboard: {$dash_url}",
-                'data'  => [
-                    'name'  => "{$status_emoji} [{$payload['severity']}] {$title} - {$site_name}",
-                    'notes' => "{$message}\n\nSite: {$site_name} ({$site_url})\nDashboard: {$dash_url}",
-                ],
-            ];
-            $emit_webhook($settings['asana_webhook_url'], $asana_payload, 'Asana');
-        }
-
-        // 5. Generic Automation Webhook
-        if ($has_generic) {
-            $generic_payload = [
-                'event'         => $payload['event_key'],
-                'title'         => $title,
-                'message'       => $message,
-                'severity'      => $payload['severity'],
-                'site_name'     => $site_name,
-                'site_url'      => $site_url,
-                'dashboard_url' => $dash_url,
-                'timestamp'     => $payload['timestamp'],
-                'datetime'      => $payload['datetime'],
-                'details'       => $payload['details'] ?? [],
-            ];
-            $emit_webhook($settings['generic_webhook_url'], $generic_payload, 'Automation Webhook');
-        }
-
-        return true;
-    }
-
-    /**
-     * Send HTTP POST to a webhook endpoint
-     */
-    private static function post_webhook_direct(string $url, array $payload): bool {
-        if (empty($url)) {
-            return false;
-        }
-
-        $target_check = WebhookService::validate_webhook_target($url);
-        if (empty($target_check['valid'])) {
-            return false;
-        }
-
-        $payload = WebhookService::sanitize_webhook_payload($payload);
-
-        $resp = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
-            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WEBHOOK_NOTIFICATIONS,
-            $url,
-            [
-                'method'      => 'POST',
-                'timeout'     => 8,
-                'blocking'    => false, // Non-blocking async dispatch for maximum performance
-                'headers'     => ['Content-Type' => 'application/json'],
-                'body'        => wp_json_encode($payload),
-                'data_format' => 'body',
-            ]
-        );
-        if (is_wp_error($resp)) {
-            return false;
-        }
-        return true;
     }
 }
