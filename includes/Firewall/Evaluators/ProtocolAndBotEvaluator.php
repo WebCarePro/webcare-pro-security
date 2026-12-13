@@ -803,8 +803,25 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         return true;
     }
 
+    /**
+     * Check whether a URI path targets a clean static asset extension (never containing `.php`).
+     */
+    public static function is_static_asset_path(string $uri): bool {
+        $path = strtolower((string) (wp_parse_url($uri, PHP_URL_PATH) ?: $uri));
+        if ($path === '' || str_contains($path, '.php')) {
+            return false;
+        }
+        return (bool) preg_match(
+            '/\.(?:ico|png|jpe?g|gif|webp|avif|svg|css|m?js|map|woff2?|ttf|otf|eot|mp4|webm|mp3|wav|ogg|pdf)$/i',
+            $path
+        );
+    }
+
     public static function is_interactive_challenge_excluded(RequestContext $ctx): bool {
         if (!in_array(strtoupper($ctx->method), ['GET', 'HEAD'], true)) {
+            return true;
+        }
+        if (self::is_static_asset_path($ctx->uri)) {
             return true;
         }
         $route = RouteClassifier::classify(['REQUEST_URI' => $ctx->uri, 'REQUEST_METHOD' => $ctx->method]);
@@ -1149,6 +1166,10 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         if (str_starts_with($path, '/apple-touch-icon')) {
+            return true;
+        }
+
+        if (!str_contains($path, '.php') && preg_match('#/(?:favicon(?:\.ico)?(?:-[0-9]+x[0-9]+)?\.(?:ico|png|svg)|apple-touch-icon[^/]*\.png)$#i', $path) === 1) {
             return true;
         }
 

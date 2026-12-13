@@ -493,9 +493,10 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                 );
             }
 
-            // Favicon requests can target an icon in a subdirectory.
+            // Favicon and browser icon discovery requests can target an icon in a subdirectory.
             if ($ctx->method === 'GET' && $ctx->effectiveMethod === 'GET' && $ctx->restRoute === ''
-                && (str_ends_with($req_path, '/favicon.ico') || str_ends_with($req_path, '/favicon.png'))
+                && !str_contains($req_path, '.php')
+                && preg_match('#/(?:favicon(?:\.ico)?(?:-[0-9]+x[0-9]+)?\.(?:ico|png|svg)|apple-touch-icon[^/]*\.png)$#i', $req_path) === 1
             ) {
                 return null;
             }
@@ -511,7 +512,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
                     'category'    => 'AI Threat Defense',
                     'risk_score'  => $risk_score,
                     'signals'     => $signals,
-                    'status_code' => 403,
+                    'status_code' => 429,
                 ]
             );
         }

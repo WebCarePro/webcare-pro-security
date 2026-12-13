@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-12",
+  "released_at": "2026-12-13",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-12\n- Fix early-boot WebCrypto PoW challenge `WAF-PIPELINE-EXCEPTION` (`Undefined constant \"AUTOSAVE_INTERVAL\"` in `wp-includes/script-loader.php`) inside `BotReconDefense::build_webcrypto_challenge_html()` (and mirror isolated stylesheet rendering in `EmergencyContainmentManager::render_containment_screen()`): render `assets/firewall-challenge.js` via `wp_print_script_tag()` (or isolated `\\WP_Scripts`) and stylesheets via isolated `\\WP_Styles` whenever invoked before `init` / `wp_functionality_constants()`, preventing premature `wp_print_scripts()` -> `wp_default_scripts()` execution without losing Plugin Check compliance.\n- Fix WAF telemetry accuracy surfaced in production exports: log actual fail-closed HTTP status (`503` vs `200` rescue) on `WAF-PIPELINE-EXCEPTION` in `RequestPipeline`, preserve caller `user_id` and record `'completed'` `enforcement_outcome` for `'allowed'`/`'detected'`/`'bypassed'`/`'monitored'` events in `WafFileLogger`, and normalize scheme-relative double-slash probe URIs (e.g., `//xmlrpc.php`) in `EvidenceRedactor::request_path()`."
+    "changelog": "v:0.0.1 - 2026-12-13\n- Cap per-row `ip_distinct_targets` and `ip_distinct_vectors` at `20` entries in `WafFileLogger::query_logs()` (and expose `ip_distinct_targets_count` for full unique counts), eliminating multi-megabyte log export and REST payload bloat on high-volume scrapers; also record `enforcement_outcome: 'completed'` for `'throttled'` and `'failed'` actions by default while preserving explicit overrides.\n- Align `WafVerdict::challenge()` default `statusCode` (`WafAction::Challenge`) and `WAF-AI-AGENT-STEPUP` in `AiAgentBehaviorEvaluator` to HTTP `429` so challenge incident logs match actual `BotReconDefense::render_webcrypto_challenge()` responses.\n- Exclude clean static asset paths (including browser icon discovery variants such as `/favicon.ico.png` and `/images/favicon-196x196.png`, while keeping `.php`-disguised paths protected) from interactive HTML Proof-of-Work challenges in `ProtocolAndBotEvaluator` and `AiAgentBehaviorEvaluator`."
   },
   "previous_versions": []
 }

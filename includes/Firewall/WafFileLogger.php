@@ -20,6 +20,8 @@ class WafFileLogger {
     const RETENTION_OPTION = 'webcareproscan_waf_log_retention_days';
     const DEFAULT_RETENTION_DAYS = 60;
     const CRON_HOOK = 'webcareproscan_waf_log_retention_prune';
+    private const MAX_IP_DISTINCT_VECTORS = 20;
+    private const MAX_IP_DISTINCT_TARGETS = 20;
 
     /**
      * Bootstrap WAF File Logger hooks and daily cron maintenance
@@ -341,7 +343,7 @@ class WafFileLogger {
             'cf_sync_enabled'  => class_exists('\\WebCareProScanner\\System\\SettingsManager') ? (!empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_enabled']) && !empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_auto_sync_bans'])) : false,
             'cf_connected'     => class_exists('\\WebCareProScanner\\System\\SettingsManager') ? (!empty(\WebCareProScanner\System\SettingsManager::get_settings()['cloudflare_enabled']) && !empty(\WebCareProScanner\System\SettingsManager::get_settings()['has_cloudflare_key'])) : false,
             'decision'             => !empty($rule['decision']) ? sanitize_key($rule['decision']) : (in_array($action, ['blocked', 'block'], true) ? 'block' : ($action === 'warned' ? 'warn' : ($action === 'challenged' ? 'challenge' : ($action === 'detected' ? 'allow' : sanitize_key($action))))),
-            'enforcement_outcome'  => !empty($rule['enforcement_outcome']) ? sanitize_key($rule['enforcement_outcome']) : (in_array($action, ['blocked', 'warned', 'challenged', 'allowed', 'bypassed', 'detected', 'monitored'], true) ? 'completed' : 'degraded'),
+            'enforcement_outcome'  => !empty($rule['enforcement_outcome']) ? sanitize_key($rule['enforcement_outcome']) : (in_array($action, ['blocked', 'warned', 'challenged', 'throttled', 'failed', 'allowed', 'bypassed', 'detected', 'monitored'], true) ? 'completed' : 'degraded'),
             'cf_operation_id'      => !empty($rule['cf_operation_id']) ? sanitize_text_field($rule['cf_operation_id']) : null,
             'cf_sync_state'        => !empty($rule['cf_sync_state'])
                 ? sanitize_key($rule['cf_sync_state'])
@@ -864,8 +866,11 @@ class WafFileLogger {
             $log['ip_total_hits']       = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['total_hits'] : 1;
             $log['ip_first_seen']       = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['first_seen'] : (isset($log['timestamp']) ? (int) $log['timestamp'] : time());
             $log['ip_last_seen']        = isset($ip_stats[$ip]) ? (int) $ip_stats[$ip]['last_seen'] : (isset($log['timestamp']) ? (int) $log['timestamp'] : time());
-            $log['ip_distinct_vectors'] = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['categories'])) : [];
-            $log['ip_distinct_targets'] = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['endpoints'])) : [];
+            $all_vectors = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['categories'])) : [];
+            $all_targets = isset($ip_stats[$ip]) ? array_values(array_keys($ip_stats[$ip]['endpoints'])) : [];
+            $log['ip_distinct_vectors']       = array_slice($all_vectors, 0, self::MAX_IP_DISTINCT_VECTORS);
+            $log['ip_distinct_targets']       = array_slice($all_targets, 0, self::MAX_IP_DISTINCT_TARGETS);
+            $log['ip_distinct_targets_count'] = count($all_targets);
             unset($log['_stream_idx']);
         }
         unset($log);

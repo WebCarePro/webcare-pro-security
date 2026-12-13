@@ -53,7 +53,7 @@ final readonly class WafVerdict {
             'reason' => $this->message,
             'category' => (string) ($this->context['category'] ?? 'Next-Gen Threat Defense'),
             'severity' => (string) ($this->context['severity'] ?? 'high'),
-            'statusCode' => (int) ($this->context['status_code'] ?? ($this->getActionEnum() === WafAction::RateLimit ? 429 : 403)),
+            'statusCode' => (int) ($this->context['status_code'] ?? (in_array($this->getActionEnum(), [WafAction::RateLimit, WafAction::Challenge], true) ? 429 : 403)),
             'banTtl' => (int) ($this->context['ban_ttl'] ?? 86400),
             'syncCloudflare' => !empty($this->context['sync_cloudflare']),
             'exemptRules' => isset($this->context['exempt_rules']) && is_array($this->context['exempt_rules']) ? $this->context['exempt_rules'] : [],

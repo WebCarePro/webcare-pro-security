@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-12T18:01:46.235Z",
+  "generated_at": "2026-12-13T14:41:22.011Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -441,8 +441,8 @@
       "size": 1897
     },
     "includes/Contracts/WafVerdict.php": {
-      "sha256": "2ef98a55f9640cb1a47045c374a639f8f9b172384764241714fb3ff31d416632",
-      "size": 6650
+      "sha256": "754e633a22ff08f1c0f888dd01985e14068c837adb94e3bc1da1398f94d9a20e",
+      "size": 6687
     },
     "includes/Core/CanonicalRouteParser.php": {
       "sha256": "20142bae4c10fd66f5b047d7f943184dfe2a1f30deb30ae47820748cc48f27e9",
@@ -777,8 +777,8 @@
       "size": 2377
     },
     "includes/Firewall/Evaluators/AiAgentBehaviorEvaluator.php": {
-      "sha256": "f67d12f2705cab7de180ebdf135511892db08e5d44569019c7323defab434773",
-      "size": 34564
+      "sha256": "be76ecaaf1a6822086f91d58d977c877b7fc438f388ec538e304d89094e345a2",
+      "size": 34677
     },
     "includes/Firewall/Evaluators/AuthAndAjaxSurfaceEvaluator.php": {
       "sha256": "4a823ef158fca423431b7bffda2c045bf903f23497f2a242dd007bc73abc5c3e",
@@ -789,8 +789,8 @@
       "size": 9193
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "dc86d79101f0f164994fedd4510057ee977bc59254285e22921e0a84b467e705",
-      "size": 61192
+      "sha256": "e648ee989fa052f5d7a1820a5311cd378cd642e6c510c7b6ba5e2da6c24f0953",
+      "size": 62023
     },
     "includes/Firewall/Evaluators/WordPress72SurfaceEvaluator.php": {
       "sha256": "90b839cdebe49c9a8c8d4874973011566bc5c1fe8317000fa9e0f09e15dece87",
@@ -917,8 +917,8 @@
       "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
-      "sha256": "c568dce12beac12ea7635fcbd480623aeb60c5488a6efe1057c57320398dde24",
-      "size": 77740
+      "sha256": "8723d1c124164aa7f68fedca38717c114be7c0d21681f4dc7dd93140915b3cc0",
+      "size": 78116
     },
     "includes/Forensics/AttackChainEngine.php": {
       "sha256": "2e239a655d43a037344f95044923a7c6aa8ef02531b334c10f278922fbe8804e",
