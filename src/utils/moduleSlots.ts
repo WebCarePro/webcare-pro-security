@@ -1,4 +1,5 @@
-import React, { createElement, useEffect, useState } from '@wordpress/element';
+import type * as React from 'react';
+import { createElement, useEffect, useState } from '@wordpress/element';
 
 export type SlotComponentType = React.ComponentType<Record<string, any>>;
 

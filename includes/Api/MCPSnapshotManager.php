@@ -231,7 +231,7 @@ class MCPSnapshotManager {
 
         // Recompile standalone Preload Micro-WAF so undo immediately synchronizes micro-waf-compiled.php on disk
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+            \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
         }
 
         if (class_exists(WebCareActivityLogger::class)) {

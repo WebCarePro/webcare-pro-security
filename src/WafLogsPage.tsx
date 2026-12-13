@@ -105,7 +105,7 @@ export interface WafIncident {
   rule_description: string;
   payload_sample?: string;
   user_agent?: string;
-  action_taken: 'blocked' | 'detected' | 'allowed';
+  action_taken: 'blocked' | 'detected' | 'allowed' | 'warned' | 'challenged' | 'bypassed';
   matched_param?: string | null;
   matched_param_key?: string | null;
   matched_value?: string | null;
@@ -353,7 +353,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   const [currentClientIp, setCurrentClientIp] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(true);
   const [refreshing, setRefreshing] = useState<boolean>(false);
-  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [actionMessage, setActionMessage] = useState<{ type: 'success' | 'error' | 'info' | 'warning'; text: string } | null>(null);
 
   // Firewall Navigation Dropdown & Cloudflare Status State
   const [isMoreMenuOpen, setIsMoreMenuOpen] = useState<boolean>(false);
@@ -1042,7 +1042,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   };
 
   // Action: Delete single log
-  const handleDeleteSingleLog = async (id: number, e?: React.MouseEvent) => {
+  const handleDeleteSingleLog = async (id: WafIncident['id'], e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     try {
       const res = await apiRequest({
@@ -1110,7 +1110,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
       if (res && res.success) {
         setActionMessage({
           type: 'success',
-          text: res.message || `Customer action trusted! Scoped exemption created for ${rawUri}${paramKey ? ` (param: ${paramKey})` : ''}. All SQLi/RCE rules remain 100% active.`
+          text: res.message || `Scoped exemption created for ${rawUri}${paramKey ? ` (param: ${paramKey})` : ''}. Test the affected request again.`
         });
       } else {
         setActionMessage({ type: 'error', text: res?.message || 'Failed to apply scoped exemption.' });
@@ -1489,7 +1489,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
     }
   };
 
-  const handleToggleSelectLog = (id: number) => {
+  const handleToggleSelectLog = (id: WafIncident['id']) => {
     setSelectedLogIds(prev => prev.includes(id) ? prev.filter(x => x !== id) : [...prev, id]);
   };
 
@@ -2208,7 +2208,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
           gap: '8px'
         }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, overflow: 'hidden' }}>
-            {actionMessage.type === 'error' ? <AlertTriangle size={16} style={{ flexShrink: 0 }} /> : <Check size={16} style={{ flexShrink: 0 }} />}
+            {actionMessage.type === 'error' || actionMessage.type === 'warning' ? <AlertTriangle size={16} style={{ flexShrink: 0 }} /> : <Check size={16} style={{ flexShrink: 0 }} />}
             <span style={{ wordBreak: 'break-word' }}>{formatActionMessage(actionMessage.text)}</span>
           </div>
           <button
@@ -2416,8 +2416,8 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
             Quick Filter:
           </span>
           {[
-            { id: 'all', label: 'All Incidents', count: stats?.total_incidents, icon: <Shield size={12} /> },
-            { id: 'blocked', label: 'Blocked', count: stats?.blocked_today, icon: <ShieldAlert size={12} /> },
+            { id: 'all', label: 'All Incidents', count: stats?.total_intercepted, icon: <Shield size={12} /> },
+            { id: 'blocked', label: 'Blocked', count: stats?.blocked_24h, icon: <ShieldAlert size={12} /> },
             { id: 'warned', label: 'Warned', count: undefined, icon: <AlertTriangle size={12} /> },
             { id: 'challenged', label: 'Challenged', count: undefined, icon: <Zap size={12} /> },
             { id: 'detected', label: 'Observed / Safe-Passed', count: undefined, icon: <ShieldCheck size={12} /> },
@@ -3470,8 +3470,8 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                   const conds: any[] = [
                                     { field: 'http.request.uri.path', op: 'eq', value: rawUri },
                                   ];
-                                  if (log.method) {
-                                    conds.push({ field: 'http.request.method', op: 'eq', value: log.method });
+                                  if (log.request_method) {
+                                    conds.push({ field: 'http.request.method', op: 'eq', value: log.request_method });
                                   }
                                   if (log.user_agent) {
                                     conds.push({ field: 'http.user_agent', op: 'contains', value: log.user_agent.slice(0, 60) });
@@ -3696,7 +3696,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                           </span>
                                         ) : (
                                           <span>
-                                            🛡️ Scoped exemption creates a safe route-and-param rule. Core SQLi/RCE zero-tolerance protection remains 100% active.
+                                            Limit this exemption to the affected route and parameter. Check other actions on the same route after saving.
                                           </span>
                                         )}
                                       </div>
@@ -3877,12 +3877,12 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                                           const res = await apiRequest({
                                             path: '/cloudflare/sync-ip',
                                             method: 'POST',
-                                            body: { ip: log.ip_address, reason: `WAF Incident: ${log.rule_name || log.rule_category}` }
+                                            data: { ip: log.ip_address, reason: `WAF Incident: ${log.rule_name || log.rule_category}` }
                                           });
                                           if (res && res.success) {
                                             setActionMessage({ type: 'success', text: `IP ${log.ip_address} successfully pushed to Cloudflare Edge!` });
                                             toast.success(`IP ${log.ip_address} successfully pushed to Cloudflare Edge!`);
-                                            loadLogs();
+                                            fetchLogs(true);
                                           } else {
                                             toast.error(res?.message || 'Failed to sync IP to Cloudflare Edge.');
                                           }
@@ -4611,7 +4611,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flex: 1, minWidth: '280px' }}>
                 <Info size={16} color="#ea580c" style={{ flexShrink: 0 }} />
                 <span>
-                  <strong>Note:</strong> Only the <strong>1,000 most recent</strong> Cloudflare edge logs are stored and displayed here in zero-overhead local JSON vault. To inspect all historical events, security analytics, and raw payload telemetry, visit your Cloudflare Security Events Console.
+                  This view shows recent local Cloudflare records. Review Security Events in Cloudflare for additional context.
                 </span>
               </div>
               <a
@@ -5456,7 +5456,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                           <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px', padding: '1px 6px' }}>Safest</span>
                         </div>
                         <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px', lineHeight: 1.4 }}>
-                          Allows <code>{allowlistModal.ip}</code> to bypass <strong>{allowlistModal.ruleId}</strong>. All other firewall checks (SQLi, XSS, PHP Armor) remain 100% active.
+                          This exception applies to <code>{allowlistModal.ip}</code> and <strong>{allowlistModal.ruleId}</strong>. Review its scope before saving.
                         </div>
                       </div>
                     </label>

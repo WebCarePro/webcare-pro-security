@@ -19,11 +19,7 @@ class CoreRepairManager {
         
         return [
             'success'      => false,
-            'message'      => sprintf(
-                /* translators: %s: URL to WordPress Updates screen */
-                __('Direct modification of WordPress core files by plugins is restricted for security. To safely restore pristine WordPress core files, navigate to Dashboard &rarr; Updates (%s) and click "Re-install version", or execute "wp core download --force" via WP-CLI.', 'webcare-pro-security'),
-                esc_url($update_url)
-            ),
+            'message'      => __('Back up the site, then open Updates in the WordPress dashboard to reinstall the current WordPress version. Run a new scan to check the result.', 'webcare-pro-security'),
             'redirect_url' => esc_url($update_url)
         ];
     }

@@ -400,7 +400,7 @@ class BehavioralBaselineEngine {
         }
 
         // Also inspect Must-Use plugins directory
-        $mu_dir = defined('WPMU_PLUGIN_DIR') ? wp_normalize_path(WPMU_PLUGIN_DIR) : $content_dir . '/mu-plugins';
+        $mu_dir = defined('WPMU_PLUGIN_DIR') ? wp_normalize_path(WPMU_PLUGIN_DIR) : '';
         if (is_dir($mu_dir)) {
             $mu_files = @scandir($mu_dir) ?: [];
             foreach ($mu_files as $f) {
@@ -432,7 +432,7 @@ class BehavioralBaselineEngine {
         $targets = [
             ABSPATH,
             WP_CONTENT_DIR,
-            defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : (WP_CONTENT_DIR . '/mu-plugins'),
+            defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : '',
         ];
 
         foreach ($targets as $dir) {

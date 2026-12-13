@@ -479,7 +479,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
               />
             </div>
             <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)' }}>
-              Verified crawlers bypass JS PoW challenges only on read-only <code>GET</code>/<code>HEAD</code> public pages. Exploit rules remain 100% active.
+              Verified crawlers bypass JS PoW challenges only on read-only <code>GET</code>/<code>HEAD</code> public pages. Exploit rules still apply.
             </div>
           </div>
 
@@ -563,7 +563,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
                             )}
                             {entry.feed_url && (
                               <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11px' }}>
-                                Feed {entry.feed_synced_at ? `synced ${formatRelativeTime(entry.feed_synced_at)}` : 'pending'}
+                                Feed {entry.feed_synced_at ? `synced ${formatRelativeTime(new Date(entry.feed_synced_at * 1000))}` : 'pending'}
                               </span>
                             )}
                           </div>
@@ -673,7 +673,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
             </div>
             <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)' }}>
               {lastSyncAt > 0
-                ? `Official JSON IP feeds last synced ${formatRelativeTime(lastSyncAt)}`
+                ? `Official JSON IP feeds last synced ${formatRelativeTime(new Date(lastSyncAt * 1000))}`
                 : 'Using verified built-in CIDR snapshots (daily auto-sync via WP-Cron)'}
             </div>
           </div>
@@ -1064,7 +1064,7 @@ export const SearchEngineRegistryCard: React.FC<SearchEngineRegistryCardProps> =
         confirmLabel="Remove"
         variant="danger"
         onConfirm={handleConfirmDelete}
-        onCancel={() => setDeleteTarget(null)}
+        onClose={() => setDeleteTarget(null)}
       />
     </div>
   );

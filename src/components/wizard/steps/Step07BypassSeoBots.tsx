@@ -122,7 +122,7 @@ export const Step07BypassSeoBots: React.FC<Step07Props> = ({
       const q = presetSearch.toLowerCase();
       return (
         p.name.toLowerCase().includes(q) ||
-        (p.description && p.description.toLowerCase().includes(q)) ||
+        (p.rule.description && p.rule.description.toLowerCase().includes(q)) ||
         (p.badge && p.badge.toLowerCase().includes(q))
       );
     }

@@ -129,7 +129,7 @@ export const RemediationTransactionsCard: React.FC<RemediationTransactionsCardPr
       title: 'Restore Administrator Account',
       message: `Restore administrator account '${backup.user_login}' (ID #${backup.user_id})?\n\nThis will immediately restore the account with its original password, email (${backup.user_email}), and full administrative capabilities.`,
       confirmLabel: 'Restore Account',
-      variant: 'info',
+      variant: 'primary',
     });
     if (!confirmed) {
       return;

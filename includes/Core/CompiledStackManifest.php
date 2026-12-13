@@ -75,7 +75,7 @@ final class CompiledStackManifest {
     public static function get_manifest_path(): string {
         $storage_dir = PrivacyGate::resolve_storage_root(false);
         if ($storage_dir === '') {
-            $storage_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/uploads/webcare-pro-security/vault' : ABSPATH . 'wp-content/uploads/webcare-pro-security/vault';
+            return '';
         }
 
         return wp_normalize_path(trailingslashit($storage_dir) . self::MANIFEST_FILENAME);
@@ -151,7 +151,7 @@ final class CompiledStackManifest {
         self::$contracts_cache = null;
         $storage_dir = PrivacyGate::resolve_storage_root(true);
         if ($storage_dir === '') {
-            $storage_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/uploads/webcare-pro-security/vault' : ABSPATH . 'wp-content/uploads/webcare-pro-security/vault';
+            return ['success' => false, 'message' => __('Private storage is unavailable. Check the WordPress uploads directory.', 'webcare-pro-security')];
         }
 
         if (method_exists(PrivacyGate::class, 'ensure_protected_dir')) {

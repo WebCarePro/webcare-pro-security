@@ -1,4 +1,5 @@
-import React, { Fragment, useState, useEffect, useMemo } from '@wordpress/element';
+import type * as React from 'react';
+import { Fragment, useState, useEffect, useMemo } from '@wordpress/element';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   Trash2,
@@ -284,8 +285,20 @@ export const VisualRuleBuilderPanel: React.FC<{
     samples: Array<{ timestamp: string; ip: string; method: string; uri: string; action: string }>;
   } | null>(null);
 
+  type RuleFieldsResponse = {
+    fields: typeof fields;
+    installed_components: typeof installedComponents;
+    roles: typeof wpRoles;
+    current_ip: string;
+    discovered_endpoints: typeof discoveredEndpoints;
+    existing_custom_rules: typeof existingCustomRules;
+    cloudflare_status?: typeof cloudflareStatus;
+    ai_status?: typeof aiStatus;
+    mcp_status?: typeof mcpStatus;
+  };
+
   useEffect(() => {
-    apiRequest({ path: '/custom-rules/fields' })
+    apiRequest<RuleFieldsResponse>({ path: '/custom-rules/fields' })
       .then((res) => {
         if (res?.success) {
           if (Array.isArray(res.fields) && res.fields.length) setFields(res.fields);
@@ -580,7 +593,7 @@ export const VisualRuleBuilderPanel: React.FC<{
       const validGroups = groups
         .map((g) => ({ ...g, rules: g.rules.filter((r) => r.field && r.op) }))
         .filter((g) => g.rules.length > 0);
-      const res = await apiRequest({
+      const res = await apiRequest<NonNullable<typeof simResult>>({
         path: '/custom-rules/rule/simulate',
         method: 'POST',
         data: {
@@ -651,7 +664,7 @@ export const VisualRuleBuilderPanel: React.FC<{
         setDescription('');
         setActionType('');
         setGroups([{ logic: 'AND', rules: [{ field: '', op: '', value: '' }] }]);
-        apiRequest({ path: '/custom-rules/fields' })
+        apiRequest<RuleFieldsResponse>({ path: '/custom-rules/fields' })
           .then((fRes) => {
             if (fRes?.success && Array.isArray(fRes.existing_custom_rules)) {
               setExistingCustomRules(fRes.existing_custom_rules);

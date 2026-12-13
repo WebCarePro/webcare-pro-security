@@ -1,5 +1,11 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System;
+
+use WebCareProScanner\Firewall\Core\WafVaultManager;
+use WebCareProScanner\Security\EvidenceRedactor;
+use WebCareProScanner\Security\SecretVault;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -21,40 +27,51 @@ class AuditLogger {
      */
     public static $operational_log_hook = null;
 
-    private $log_dir;
-    private $log_file;
+    private const int MAX_BYTES = 1048576;
 
-    public function __construct() {
-        if (self::$custom_log_dir !== null && self::$custom_log_dir !== '') {
-            $this->log_dir = untrailingslashit(self::$custom_log_dir);
-        } else {
-            $upload_dir = wp_upload_dir();
-            // Dot-prefixed protected directory blocked by Nginx /\.(?!well-known).* rules
-            $this->log_dir = untrailingslashit($upload_dir['basedir']) . '/webcare-pro-security/.logs';
-        }
-        $this->log_file = $this->log_dir . '/audit.log.php';
-    }
-
-    public function init() {
-        $this->ensure_log_directory();
+    public function init(): void {
         $this->register_hooks();
     }
 
-    private function ensure_log_directory() {
-        if (!is_dir($this->log_dir)) {
-            wp_mkdir_p($this->log_dir);
+    /** Keep two bounded, encrypted segments. Never fall back to a public path or plaintext. */
+    private static function append_record(string $record): bool {
+        $dir = self::$custom_log_dir ?? WafVaultManager::require_private_subdir('audit');
+        if (!$dir || is_link($dir) || (!is_dir($dir) && !wp_mkdir_p($dir))) {
+            return false;
         }
-
-        // Secure the logs directory for Apache / LiteSpeed
-        $htaccess = $this->log_dir . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            $rules = "# Block all public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<FilesMatch \".*\">\n    <IfModule mod_authz_core.c>\n        Require all denied\n    </IfModule>\n</FilesMatch>\n";
-            @file_put_contents($htaccess, $rules);
+        $cipher = SecretVault::encrypt_secret($record);
+        if (!$cipher || !SecretVault::is_encrypted($cipher)) {
+            return false;
         }
-
-        $index = $this->log_dir . '/index.php';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+        $line = $cipher . "\n";
+        $file = untrailingslashit($dir) . '/audit.log';
+        $lock = $file . '.lock';
+        if (is_link($lock) || is_link($file) || is_link($file . '.1')) {
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Stable lock across rotation.
+        $fp = @fopen($lock, 'c');
+        if (!$fp) {
+            return false;
+        }
+        try {
+            if (!flock($fp, LOCK_EX | LOCK_NB)) {
+                return false;
+            }
+            clearstatcache(true, $file);
+            if (is_file($file) && filesize($file) + strlen($line) > self::MAX_BYTES) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic replacement on the same volume.
+                if (!@rename($file, $file . '.1')) {
+                    return false;
+                }
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Encrypted local append under the rotation lock.
+            $written = @file_put_contents($file, $line, FILE_APPEND);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Limit the log to its owner.
+            return $written === strlen($line) && @chmod($file, 0600);
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Releases the lock on every exit.
+            fclose($fp);
         }
     }
 
@@ -74,34 +91,18 @@ class AuditLogger {
     }
 
     private function write_log($event_type, $message, bool $skip_activity_bridge = false): bool {
-        $timestamp = gmdate('Y-m-d H:i:s');
-        $raw_ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
-            : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '');
-        $ip_address = filter_var($raw_ip, FILTER_VALIDATE_IP) ? $raw_ip : 'UNKNOWN';
-        
-        $current_user = function_exists('wp_get_current_user') ? wp_get_current_user() : null;
-        $username = ($current_user && $current_user->exists() && function_exists('sanitize_user')) ? sanitize_user($current_user->user_login) : 'System/Guest';
-
-        $clean_event = sanitize_key($event_type);
-        $clean_message = is_array($message) ? wp_json_encode($message) : str_replace(["\r", "\n"], ' ', sanitize_text_field((string) $message));
-
-        // Format: [TIMESTAMP] [IP] [USER] [EVENT] Message
-        $log_entry = sprintf("[%s] [IP: %s] [User: %s] [%s] %s" . PHP_EOL, $timestamp, $ip_address, $username, $clean_event, $clean_message);
-
-        // Prepend PHP exit guard on file creation so direct web requests immediately terminate
-        if (!file_exists($this->log_file)) {
-            @file_put_contents($this->log_file, "<?php http_response_code(403); exit('WebCare Pro Security: Direct access forbidden.'); ?>\n", LOCK_EX);
-        }
-
-        $res = @file_put_contents($this->log_file, $log_entry, FILE_APPEND | LOCK_EX);
-
-        // Enterprise Activity Log Bridge: Forward into cryptographic hash-chained activity log ledger (unless explicitly skipped)
+        $raw = is_array($message) ? (string) wp_json_encode($message, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE) : (string) $message;
+        $clean = EvidenceRedactor::text(substr($raw, 0, 8192));
+        $record = wp_json_encode([
+            'at' => gmdate('c'),
+            'event' => sanitize_key((string) $event_type),
+            'message' => $clean,
+        ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+        $written = is_string($record) && self::append_record($record);
         if (!$skip_activity_bridge) {
-            self::bridge_to_webcare_activity_logger($event_type, $message);
+            self::bridge_to_webcare_activity_logger($event_type, $clean);
         }
-
-        return ($res !== false);
+        return $written;
     }
 
     /**
@@ -233,21 +234,7 @@ class AuditLogger {
     }
 
     public function log_failed_login($username) {
-        // Failed logins are security/firewall traffic events handled by WAF & Identity Sentinel
-        // Write only to raw emergency audit.log if needed, but DO NOT bridge to WebCareActivityLogger
-        $timestamp = gmdate('Y-m-d H:i:s');
-        $raw_ip = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')
-            ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip()
-            : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '');
-        $ip_address = filter_var($raw_ip, FILTER_VALIDATE_IP) ? $raw_ip : 'UNKNOWN';
-
-        $clean_username = sanitize_user($username);
-        $log_entry = sprintf("[%s] [IP: %s] [User: %s] [AUTH_FAILED] Failed login attempt for username: '%s'." . PHP_EOL, $timestamp, $ip_address, $clean_username ?: 'Guest', $clean_username);
-
-        if (!file_exists($this->log_file)) {
-            @file_put_contents($this->log_file, "<?php http_response_code(403); exit('WebCare Pro Security: Direct access forbidden.'); ?>\n", LOCK_EX);
-        }
-        @file_put_contents($this->log_file, $log_entry, FILE_APPEND | LOCK_EX);
+        $this->write_log('AUTH_FAILED', 'Failed login attempt.', true);
     }
 
     public function log_plugin_activation($plugin, $network_wide) {
@@ -321,12 +308,11 @@ class AuditLogger {
         }
 
         $instance = new self();
-        $instance->ensure_log_directory();
         return $instance->write_log($event_type, $message);
     }
 
     /**
-     * Log an operational-only diagnostic event that writes exclusively to audit.log.php
+     * Log an operational-only diagnostic event that writes exclusively to the encrypted audit log
      * and NEVER bridges to the administrative activity ledger (WebCareActivityLogger).
      *
      * @param string       $event_type
@@ -339,7 +325,6 @@ class AuditLogger {
         }
 
         $instance = new self();
-        $instance->ensure_log_directory();
         return $instance->write_log($event_type, $details, true);
     }
 

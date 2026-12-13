@@ -996,7 +996,7 @@ final class ScanController extends AbstractApiController {
                     }
                     $delta_count = $processed_count - $checkpointed_count;
                     $delta_bytes = $bytes_consumed - $checkpointed_bytes;
-                    if (!empty($batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
+                    if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
                         if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
                             $batch_finished_cleanly = true;
                             return new \WP_Error('scan_coverage_write_failed', __('Could not save file coverage. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
@@ -1176,7 +1176,7 @@ final class ScanController extends AbstractApiController {
                 'scanned_files'  => $scanned_so_far,
                 'total_files'    => $scan_total,
                 'issues_found'   => $current_issues_total,
-                'last_file'      => !empty($files_to_process) ? basename(end($files_to_process)) : '',
+                'last_file'      => basename(end($files_to_process)),
                 'telemetry'      => $telemetry,
             ]);
         } finally {
@@ -1473,7 +1473,9 @@ final class ScanController extends AbstractApiController {
                         },
                         $all_deep_findings,
                         $engine_diagnostics,
-                        static fn(): ?string => !empty($silo_errors) ? implode('; ', $silo_errors) : null
+                        static function () use (&$silo_errors): ?string {
+                            return self::audit_error_message($silo_errors);
+                        }
                     );
                 }
                 if (class_exists('\\WebCareProScanner\\Firewall\\NistCveVaultSync') && \WebCareProScanner\Firewall\NistCveVaultSync::is_audit_enabled()) {
@@ -1734,11 +1736,7 @@ final class ScanController extends AbstractApiController {
                 'status'      => 'completed'
             ]);
         } catch (\Throwable $e) {
-            if (!empty($lease_token)) {
-                ScanLock::release($scan_id, $lease_token);
-            } else {
-                ScanLock::force_release($scan_id);
-            }
+            ScanLock::release($scan_id, $lease_token);
 
             if ($e instanceof \WebCareProScanner\Scan\ScanLeaseLostException) {
                 return new \WP_Error(
@@ -2904,7 +2902,7 @@ final class ScanController extends AbstractApiController {
 
         if (empty($target_dir) && !empty($slug)) {
             if ($type === 'theme') {
-                $theme_root = function_exists('get_theme_root') ? get_theme_root() : (WP_CONTENT_DIR . '/themes');
+                $theme_root = get_theme_root();
                 $candidate = wp_normalize_path($theme_root . '/' . $slug);
                 if (file_exists($candidate) && is_dir($candidate)) {
                     $target_dir = $candidate;
@@ -3697,8 +3695,25 @@ final class ScanController extends AbstractApiController {
                 }
             }
 
-            // 0b. Check if finding is Theme Checksums Unavailable (Custom / Child / Premium Theme)
-            if ($type === 'theme_checksums_unavailable' || ($engine === 'integrity-theme' && (strpos($filePath, '/themes/') !== false || strpos($filePath, '\\themes\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
+            // Missing comparison data says nothing about package origin. Keep this path local and
+            // avoid a per-extension metadata lookup for hundreds of unavailable checksums.
+            if (in_array($type, ['core_checksums_unavailable', 'theme_checksums_unavailable', 'plugin_checksums_unavailable'], true)) {
+                $kind = explode('_', $type, 2)[0];
+                $data = is_string($item['evidence'] ?? null) ? json_decode($item['evidence'], true) : [];
+                $item['component_type'] = $kind;
+                $item['component_name'] = (string) ($data[$kind . '_name'] ?? ($kind === 'core' ? 'WordPress' : basename($filePath)));
+                $item['installed_version'] = (string) ($data['version'] ?? '');
+                $item['is_dir'] = !empty($data['is_dir']);
+                $item['is_file'] = false;
+                $item['can_view'] = false;
+                $item['coverage'] = 'unverified';
+                $item['display_title'] = $item['component_meta']['classification'] ?? match ($kind) {
+                    'plugin' => __('Plugin integrity unverified', 'webcare-pro-security'),
+                    'theme' => __('Theme integrity unverified', 'webcare-pro-security'),
+                    default => __('WordPress core integrity unverified', 'webcare-pro-security'),
+                };
+            }
+            elseif (($engine === 'integrity-theme' && (strpos($filePath, '/themes/') !== false || strpos($filePath, '\\themes\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
                 $item['is_dir'] = true;
                 $item['is_file'] = false;
                 $item['can_view'] = false;
@@ -3733,8 +3748,7 @@ final class ScanController extends AbstractApiController {
                 $item['last_updated'] = $meta['last_modified'];
                 $item['has_changelog'] = $meta['has_changelog'];
             }
-            // 0c. Check if finding is Plugin Checksums Unavailable (Custom or Premium Plugin)
-            elseif ($type === 'plugin_checksums_unavailable' || ($engine === 'integrity-plugin' && $type !== 'missing_plugin_executable_files' && (strpos($filePath, '/plugins/') !== false || strpos($filePath, '\\plugins\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
+            elseif (($engine === 'integrity-plugin' && $type !== 'missing_plugin_executable_files' && (strpos($filePath, '/plugins/') !== false || strpos($filePath, '\\plugins\\') !== false) && !preg_match('/\.[a-zA-Z0-9]{2,5}$/', $filePath))) {
                 $item['is_dir'] = true;
                 $item['is_file'] = false;
                 $item['can_view'] = false;
@@ -4090,8 +4104,7 @@ final class ScanController extends AbstractApiController {
                     $is_local_env = in_array($env_type, ['local', 'development'], true);
                     $site_url = get_site_url();
                     $host = wp_parse_url($site_url, PHP_URL_HOST) ?: '';
-                    $is_local_host = in_array($host, ['localhost', '127.0.0.1', '::1'], true)
-                        || (bool) preg_match('/\.(local|test|site|internal|lan|docker|localwp|ddev)$/i', $host);
+                    $is_local_host = self::is_local_scan_host($host);
                     $is_docker = file_exists('/.dockerenv')
                         || (file_exists('/proc/1/cgroup') && strpos(@file_get_contents('/proc/1/cgroup'), 'docker') !== false);
 
@@ -4272,7 +4285,7 @@ final class ScanController extends AbstractApiController {
             if (empty($item['component_meta']) && !empty($filePath)) {
                 if (strpos($filePath, '/themes/') !== false || strpos($filePath, '\\themes\\') !== false) {
                     if (preg_match('#(?:wp-content[\\\\/])?themes[\\\\/]([^\\\\/]+)#i', $filePath, $tm)) {
-                        $theme_root = function_exists('get_theme_root') ? get_theme_root() : (WP_CONTENT_DIR . '/themes');
+                        $theme_root = get_theme_root();
                         $theme_dir = wp_normalize_path($theme_root . '/' . $tm[1]);
                         if (is_dir($theme_dir)) {
                             $item['component_meta'] = self::get_theme_forensics_meta($theme_dir, ['theme_slug' => $tm[1]]);
@@ -4362,6 +4375,12 @@ final class ScanController extends AbstractApiController {
                     'orphaned_post_author'           => __('Orphaned Post Author', 'webcare-pro-security'),
                     'webshell_pattern'               => __('Webshell Signature Pattern', 'webcare-pro-security'),
                     'polymorphic_taint_webshell'     => __('Polymorphic Taint Webshell / Code Injection', 'webcare-pro-security'),
+                    'extension_dispatch_context' => __('Extension handler with a lookup or check', 'webcare-pro-security'),
+                    'extension_template_review' => __('Review extension template selection', 'webcare-pro-security'),
+                    'risky_dynamic_method_dispatch' => __('Review extension handler selection', 'webcare-pro-security'),
+                    'inactive_plugin_artifact' => __('Configuration left by an inactive plugin', 'webcare-pro-security'),
+                    'exposed_sensitive_file' => __('Check access to a sensitive file', 'webcare-pro-security'),
+                    'reverse_proxy_misconfigured' => __('Check visitor IP settings', 'webcare-pro-security'),
                     'obfuscated_malware_payload'     => __('Obfuscated Malware Payload', 'webcare-pro-security'),
                     'known_malware_hash'             => __('Known Malware Cryptographic Hash Match', 'webcare-pro-security'),
                     'client_side_malware'            => __('Client-Side JavaScript Malware / C2 Loader', 'webcare-pro-security'),
@@ -4642,7 +4661,7 @@ final class ScanController extends AbstractApiController {
             $latest_version = $theme_update['new_version'] ?? null;
             $has_update = !empty($latest_version) && (!empty($version) ? version_compare($latest_version, $version, '>') : true);
             $update_package = $theme_update['package'] ?? '';
-            $package_url = (isset($update_package) && is_string($update_package)) ? $update_package : '';
+            $package_url = is_string($update_package) ? $update_package : '';
             $theme_url = (isset($theme_update['url']) && is_string($theme_update['url'])) ? $theme_update['url'] : '';
             if (($package_url !== '' && str_contains($package_url, 'wordpress.org')) || ($theme_url !== '' && str_contains($theme_url, 'wordpress.org'))) {
                 $is_wporg = true;
@@ -5717,7 +5736,9 @@ final class ScanController extends AbstractApiController {
                 },
                 $findings,
                 $engine_diagnostics,
-                static fn(): ?string => !empty($cred_errors) ? implode('; ', $cred_errors) : null
+                static function () use (&$cred_errors): ?string {
+                    return self::audit_error_message($cred_errors);
+                }
             );
         }
 
@@ -5735,7 +5756,9 @@ final class ScanController extends AbstractApiController {
                 },
                 $findings,
                 $engine_diagnostics,
-                static fn(): ?string => !empty($drift_errors) ? implode('; ', $drift_errors) : null
+                static function () use (&$drift_errors): ?string {
+                    return self::audit_error_message($drift_errors);
+                }
             );
         }
 
@@ -5773,10 +5796,8 @@ final class ScanController extends AbstractApiController {
                     $findings,
                     $engine_diagnostics,
                     static function () use (&$table_errors, &$table_incomplete): ?string {
-                        if (!empty($table_errors)) {
-                            return implode('; ', $table_errors);
-                        }
-                        return $table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null;
+                        return self::audit_error_message($table_errors)
+                            ?? ($table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null);
                     }
                 );
             }
@@ -6051,6 +6072,11 @@ final class ScanController extends AbstractApiController {
         }
     }
 
+    /** Read the audit's final diagnostics after the collector has run. */
+    private static function audit_error_message(array $errors): ?string {
+        return $errors === [] ? null : implode('; ', $errors);
+    }
+
     /**
      * Execute a single deep-audit engine with fault isolation, sanitized operational logging,
      * and degraded/incomplete diagnostic emission so failed checks never masquerade as clean passes.
@@ -6319,7 +6345,7 @@ final class ScanController extends AbstractApiController {
                     'severity'    => $meta['severity'],
                     'confidence'  => 100,
                     'file_path'   => $rel,
-                    'description' => "Publicly accessible sensitive file found: {$rel}. {$meta['desc']}",
+                    'description' => "A sensitive file exists under the web root ({$rel}). Public access has not been verified. Check server access rules or move the file outside the web root.",
                     'evidence'    => "File size: {$size} bytes. Permissions: " . substr(sprintf('%o', fileperms($abs)), -4),
                 ]);
             }
@@ -6367,6 +6393,16 @@ final class ScanController extends AbstractApiController {
         return $findings;
     }
 
+    private static function is_local_scan_host(string $host): bool {
+        $host = strtolower(trim($host, '[]'));
+        if ($host === 'localhost' || $host === '::1' || preg_match('/\.(local|test|internal|lan|docker|localwp|ddev)$/D', $host)) {
+            return true;
+        }
+        return filter_var($host, FILTER_VALIDATE_IP) !== false && (
+            str_starts_with($host, '127.') || filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE) === false
+        );
+    }
+
     /**
      * Audit visitor IP detection headers & reverse proxy trust with high-level architecture intelligence.
      *
@@ -6390,8 +6426,7 @@ final class ScanController extends AbstractApiController {
 
         $site_url = get_site_url();
         $host = wp_parse_url($site_url, PHP_URL_HOST) ?: '';
-        $is_local_host = in_array($host, ['localhost', '127.0.0.1', '::1'], true)
-            || (bool) preg_match('/\.(local|test|site|internal|lan|docker|localwp|ddev)$/i', $host);
+        $is_local_host = self::is_local_scan_host($host);
 
         $is_docker = file_exists('/.dockerenv')
             || (file_exists('/proc/1/cgroup') && strpos(@file_get_contents('/proc/1/cgroup'), 'docker') !== false);
@@ -6447,18 +6482,14 @@ final class ScanController extends AbstractApiController {
             }
         }
 
-        // 6. Genuine Live Production Misconfiguration Alert:
-        // A live production website on a public domain is receiving external traffic through a private upstream IP
-        // with ZERO forwarding headers, collapsing all visitor IPs into a single internal proxy address.
+        // A private address alone cannot establish network topology.
         $evidence_payload = [
-            'remote_addr'      => $remote_addr,
             'environment'      => $env_type,
             'is_server_config' => true,
             'is_network'       => true,
             'remediation'      => [
                 'type'        => 'reverse_proxy_config',
-                'description' => 'Configure your reverse proxy (Nginx, Apache, or Cloudflare) to pass standard visitor IP headers (X-Forwarded-For or CF-Connecting-IP), or define reverse proxy headers in wp-config.php.',
-                'wp_config_snippet' => "if (isset(\$_SERVER['HTTP_X_FORWARDED_FOR'])) {\n    \$ips = explode(',', \$_SERVER['HTTP_X_FORWARDED_FOR']);\n    \$_SERVER['REMOTE_ADDR'] = trim(\$ips[0]);\n}",
+                'description' => 'Confirm whether the site uses a reverse proxy. Only trust forwarding headers from configured proxy addresses.',
             ],
         ];
 
@@ -6466,9 +6497,9 @@ final class ScanController extends AbstractApiController {
             'engine'      => 'ip-detection',
             'type'        => 'reverse_proxy_misconfigured',
             'severity'    => 'medium',
-            'confidence'  => 85,
+            'confidence'  => 55,
             'file_path'   => 'server:REMOTE_ADDR',
-            'description' => "Server REMOTE_ADDR is an internal or loopback IP ({$remote_addr}) while no reverse proxy forwarding header was received. Rate limiting and IP bans may affect all visitors uniformly.",
+            'description' => "This request used a private client address without forwarding information. On a proxied site, check that visitor addresses are distinct.",
             'evidence'    => wp_json_encode($evidence_payload)
         ]);
 

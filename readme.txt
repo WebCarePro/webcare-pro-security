@@ -12,16 +12,20 @@ WordPress firewall, malware scanning, file integrity, and login protection for s
 
 == Description ==
 
-WebCare Pro Security & Firewall helps you review malware findings, WordPress file integrity, firewall events, and account security in one dashboard. It is developed by Mir Alamin (WebCare Pro) for single-site WordPress 7.0+ with PHP 8.3+ on 64-bit Linux servers (OpenSSL 3.0+ and libsodium).
+WebCare Pro Security & Firewall by Mir Alamin helps you investigate suspicious files, firewall events and account activity. Requires single-site WordPress 7.0+, PHP 8.3+, 64-bit Linux, OpenSSL 3.0+ and libsodium.
 
-Key highlights:
-* **Malware scanning and integrity checks.** Scan PHP files, uploads, and database content using signatures and code analysis. Large executable files are read in overlapping chunks. Database and uploads audits can resume from checkpoints, and scan diagnostics report incomplete coverage.
-* **File review and recovery.** Compare supported core, plugin, and theme files with official checksums when available. Review diffs, quarantine eligible files, and restore supported files from known sources.
-* **Context-aware firewall.** Inspect requests by route and site profile. Confirmed exploits can be blocked immediately. Automatic IP bans require repeated confirmed incidents on eligible sites. Commerce and membership flows use scoped enforcement.
-* **Setup and diagnostics.** Choose an onboarding mode, review proposed rules and privacy settings, and use System Doctor and Plugin Conflict Checker for troubleshooting.
-* **Security notifications.** Configure alert delivery by supported event. Optional HTTPS webhooks support services such as Slack, Discord, ClickUp, Asana, and custom automation endpoints.
-* **Private scan storage.** Scan queues, manifests, and quarantine require verified private storage. Large audits yield under resource limits. Developer controls include WP-CLI and the policy file.
-* **Account security and privacy.** Configure TOTP or passkeys. Privileged 2FA policy uses effective capabilities. Strict Local Mode is the default, and WAF evidence is redacted before logging and export.
+Key features
+* **Malware scanning.** Check PHP files, uploads and database content. Large scans can resume. Review incomplete coverage in diagnostics.
+* **Recovery.** Compare files with available checksums, review diffs and quarantine eligible files. Reinstall packages through WordPress or your host, then rescan.
+* **Firewall.** Inspect requests by route and site profile. Automatic IP bans require repeated confirmed incidents and exclude sensitive shopping flows.
+* **Diagnostics.** Review suggested rules, privacy settings, System Doctor and Plugin Conflict Checker.
+* **Alerts.** Configure event notifications and optional HTTPS webhooks.
+* **Storage.** Scan queues and quarantine require private storage. Advanced controls include WP-CLI.
+* **Account security.** Configure TOTP or passkeys. Strict Local Mode is on by default.
+
+Optional server integration
+
+Installing the Preload Micro-WAF creates a PHP launcher outside uploads and can change the server's auto_prepend_file setting. It runs before WordPress. Check with your host, back up the server configuration and keep independent access before enabling it. Disconnect it before deleting files. A temporary pass-through launcher can remain while PHP refreshes its cached configuration. Ordinary activation does not install the launcher.
 
 == Screenshots ==
 
@@ -79,62 +83,62 @@ In your database tool, browse the wp_options table and delete the option named w
 
 == External Services ==
 
-Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN DNS, and external email transports unless explicitly enabled. Security forensic logs (client IP, User-Agent, redacted URI/referrer, rule ID, and audit user ID/login) remain stored locally on your own server under your retention and purge settings. For an external feature, enable the matching Privacy channel and configure the feature. The following entries describe each service, its purpose, timing, and data. Network requests also expose ordinary connection metadata, such as the server’s source address, to their destination.
+Strict Local Mode blocks optional outbound connections by default. To use a service, turn off Strict Local Mode, allow its Privacy channel and configure the feature. Reverse these steps to stop future requests. Hosts receive ordinary network metadata including the server address. Each provider controls its own retention. Local logs follow your retention settings.
 
 1. WordPress.org Checksum API
 * Service: WordPress Foundation (https://api.wordpress.org/core/checksums/1.0/).
-* Purpose: Compares installed WordPress Core files against official release checksums to detect modified or malicious core files.
-* Data Sent: WordPress version and locale are included in the checksum request. Standard WordPress HTTP metadata can include the site URL.
-* When: Triggered when running Core Integrity checks or starting a Full Deep Audit.
+* Purpose: Check WordPress core integrity.
+* Data sent: WordPress version, locale and potentially site URL in WordPress HTTP metadata.
+* When: Enabled integrity checks or full scans.
 * WordPress licensing: https://wordpress.org/about/license/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
 2. WordPress.org Subversion Repository Mirrors
 * Service: WordPress Foundation (https://plugins.svn.wordpress.org and https://themes.svn.wordpress.org).
-* Purpose: Fetches clean, authentic source code copies of official plugins and themes for side-by-side visual diffing (FIM).
+* Purpose: Fetch original source files for comparison.
 * Data Sent: Plugin/theme slug, file path, and version number.
-* When: When an administrator requests a file comparison or a supported integrity or repair workflow needs an official file or package.
+* When: Administrator-requested comparisons and enabled integrity checks.
 * WordPress licensing: https://wordpress.org/about/license/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
 3. Blocklist.de & Tor Project Exit List Threat Feeds
 * Service: Blocklist.de (https://www.blocklist.de) and The Tor Project (https://check.torproject.org).
-* Purpose: Synchronizes known SSH/brute-force probe lists and Tor exit nodes to populate the local threat intelligence database when enabled.
-* Data Sent: Requests for public feed files. No site content is included in the feed request.
-* When: On-demand or scheduled refresh when the public threat intelligence feed is enabled.
+* Purpose: Update local abuse and Tor exit lists.
+* Data sent: Public feed requests.
+* When: Enabled manual or scheduled refreshes.
 * Blocklist.de Terms and Privacy Policy: https://www.blocklist.de/en/terms.html
 * Tor exit-list documentation: https://metrics.torproject.org/collector.html
-* Tor Project published privacy policy (Tor Browser and Tor VPN): https://www.torproject.org/about/privacy_policy/
+* Tor privacy notice (browser and VPN): https://www.torproject.org/about/privacy_policy/ It does not specify exit-list request retention.
 
 4. OpenAI API (Optional)
 * Service: OpenAI, LLC (https://openai.com).
 * Purpose: AI code analysis of suspicious code snippets.
-* Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
-* When: Only on-demand when the administrator inputs their own OpenAI API key and clicks "Analyze with AI".
+* Data sent: Redacted evidence, requested context, credentials and chosen model.
+* When: The administrator selects this provider and requests AI analysis.
 * Terms of Service: https://openai.com/policies/services-agreement/
 * Privacy Policy: https://openai.com/policies/privacy-policy/
 
 5. Google Gemini API (Optional)
 * Service: Google LLC (https://ai.google.dev).
 * Purpose: AI code analysis of suspicious code snippets.
-* Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
-* When: Only on-demand when the administrator inputs their own Gemini API key and clicks "Analyze with AI".
+* Data sent: Redacted evidence, requested context, credentials and chosen model.
+* When: The administrator selects this provider and requests AI analysis.
 * Terms of Service: https://aistudio.google.com/docs/terms
 * Privacy Policy: https://policies.google.com/privacy
 
 6. Anthropic Claude API (Optional)
 * Service: Anthropic, PBC (https://www.anthropic.com).
 * Purpose: AI code analysis of suspicious code snippets.
-* Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
-* When: Only on-demand when the administrator inputs their own Anthropic API key and clicks "Analyze with AI".
+* Data sent: Redacted evidence, requested context, credentials and chosen model.
+* When: The administrator selects this provider and requests AI analysis.
 * Terms of Service: https://www.anthropic.com/legal/commercial-terms
 * Privacy Policy: https://www.anthropic.com/legal/privacy
 
 7. DeepSeek & OpenRouter APIs (Optional)
 * Service: DeepSeek (https://platform.deepseek.com) and OpenRouter (https://openrouter.ai).
 * Purpose: Alternative AI code analysis providers for suspicious code snippets and threat explanations.
-* Data Sent: Redacted diagnostic evidence and the requested analysis context, plus provider credentials and model selection as needed.
-* When: Only on-demand when configured by the administrator as their active AI provider and triggered via "Analyze with AI".
+* Data sent: Redacted evidence, requested context, credentials and chosen model.
+* When: The administrator selects this provider and requests AI analysis.
 * DeepSeek API Terms: https://cdn.deepseek.com/policies/en-US/deepseek-open-platform-terms-of-service.html
 * DeepSeek Terms of Use: https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html
 * DeepSeek Privacy Policy: https://cdn.deepseek.com/policies/en-US/deepseek-privacy-policy.html
@@ -145,7 +149,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: Slack Technologies (https://slack.com).
 * Purpose: Sends optional security incident notifications to the administrator's designated Slack channel.
 * Data Sent: Alert notification message, site name, threat severity, and incident timestamp.
-* When: Triggered only if configured and enabled by the administrator in Scanner Settings.
+* When: Selected events after enabling delivery in Scanner Settings.
 * Terms of Service: https://slack.com/main-services-agreement
 * Privacy Policy: https://slack.com/trust/privacy/privacy-policy
 
@@ -153,7 +157,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: Discord Inc. (https://discord.com).
 * Purpose: Sends optional security incident notifications to the administrator's designated Discord channel.
 * Data Sent: Alert notification embed card, site name, threat severity, and incident timestamp.
-* When: Triggered only if configured and enabled by the administrator in Scanner Settings.
+* When: Selected events after enabling delivery in Scanner Settings.
 * Terms of Service: https://discord.com/terms
 * Privacy Policy: https://discord.com/privacy
 
@@ -161,7 +165,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: ClickUp (https://clickup.com).
 * Purpose: Creates automated DevSecOps tasks on critical security threats.
 * Data Sent: Task name, description with site name, risk score, findings count, and incident timestamp.
-* When: Only if configured and enabled by the administrator in Scanner Settings.
+* When: Selected events after enabling delivery in Scanner Settings.
 * Terms of Service: https://clickup.com/terms
 * Privacy Policy: https://clickup.com/terms/privacy
 
@@ -169,7 +173,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: Asana Inc. (https://asana.com).
 * Purpose: Creates automated project management tasks on security findings.
 * Data Sent: Task name, forensic notes, site name, risk score, and incident timestamp.
-* When: Only if configured and enabled by the administrator in Scanner Settings.
+* When: Selected events after enabling delivery in Scanner Settings.
 * Terms of Service: https://asana.com/terms/api-terms
 * Privacy Policy: https://asana.com/terms/privacy-statement
 
@@ -177,7 +181,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Service: User-specified automation endpoints.
 * Purpose: Dispatches structured JSON event payloads to trigger custom enterprise DevSecOps automation workflows.
 * Data Sent: JSON event payload with event type, site name, site URL, risk score, issue count, and timestamp.
-* When: Only if configured and enabled by the administrator in Scanner Settings.
+* When: Selected events after enabling delivery in Scanner Settings.
 
 * Zapier Terms and Privacy: https://zapier.com/legal/terms-of-service and https://zapier.com/privacy
 * Make Terms and Privacy: https://www.make.com/terms-and-conditions and https://www.make.com/privacy-notice
@@ -194,7 +198,7 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 14. Have I Been Pwned API (HIBP)
 * Service: Troy Hunt / Have I Been Pwned (https://haveibeenpwned.com).
 * Purpose: Verifies whether user-submitted passwords or administrator accounts have been compromised in known global data breaches using k-Anonymity mathematical privacy model.
-* Data Sent: Only the first 5 characters of the SHA-1 hash of the password (k-Anonymity prefix). The full password or hash is never transmitted over the network.
+* Data sent: Only the first five hexadecimal characters of the SHA-1 password hash.
 * When: Triggered during password audits or administrator login checks when HIBP Breach Shield is enabled.
 * Terms of Use: https://haveibeenpwned.com/TermsOfUse
 * API documentation: https://haveibeenpwned.com/API/v3
@@ -225,35 +229,38 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Privacy Notice: https://www.spamhaus.com/privacy-notice/
 
 18. Domain Reputation & DNSBL Threat Providers (Spamhaus, SURBL, SpamCop, Barracuda) (Optional)
-* Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.com, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net).
+* Service: Public Domain Name System Blacklist providers (Spamhaus https://www.spamhaus.com, SURBL https://www.surbl.org, SpamCop https://www.spamcop.net and Barracuda Central https://www.barracudacentral.org).
 * Purpose: Queries domain and host IP reputation against public DNSBL zones to alert administrators if the site domain or server IP has been blacklisted for malware or spam distribution.
 * Data Sent: DNS queries can disclose the site domain name or resolved IP address to the configured DNS resolver and DNSBL provider.
 * When: Disabled by default (`privacy_allow_site_diagnostics = false`). Runs only when the administrator explicitly enables Site DNS and TLS Diagnostics and Strict Local Mode is off.
 * Spamhaus Terms of Use: https://www.spamhaus.com/terms-and-conditions/ (DNSBL Usage: https://www.spamhaus.org/blocklists/dnsbl-fair-use-policy/)
 * Spamhaus Privacy Notice: https://www.spamhaus.com/privacy-notice/
-* SURBL Terms: https://www.surbl.org/tld/lookup/usage-policy
+* SURBL publishes its free query limits at https://www.surbl.org/usage-policy. A separate privacy policy for these DNS queries could not be verified. The resolver and SURBL may process the queried domain and resolver address. Leave diagnostics off if those terms are unsuitable.
 * SpamCop Policies and Disclaimers: https://www.spamcop.net/fom-serve/cache/400.html
 * SpamCop Privacy FAQ: https://mailsc.spamcop.net/fom-serve/cache/168.html
-* Barracuda Privacy Notice: https://trust.barracuda.com/privacy
+* Barracuda website terms: https://trust.barracuda.com/legal/website-terms. Confirm resolver eligibility with Barracuda Central before enabling diagnostics.
+* Barracuda privacy notice: https://trust.barracuda.com/privacy
 
 19. WPVulnerability API (WordPress CVE Feed)
 * Service: WPVulnerability (https://www.wpvulnerability.net).
 * Purpose: Queries publicly documented CVE advisories and affected version ranges for installed WordPress plugins and themes.
 * Data Sent: The component type and public slug for eligible plugin, theme, or core lookups.
 * When: Disabled by default. Runs only during vulnerability lookups when both the WPVulnerability feature and its Privacy channel are explicitly enabled.
-* Legal / Terms: https://www.robotstxt.es/legal/
+* Publisher terms: https://www.robotstxt.es/legal/
+* API data license: https://www.wpvulnerability.com/license/
 * Privacy Policy: https://www.wpvulnerability.com/privacy/
 
 20. CISA Known Exploited Vulnerabilities Catalog
 * Service: Cybersecurity and Infrastructure Security Agency (https://www.cisa.gov/known-exploited-vulnerabilities-catalog).
 * Purpose: Supplies a public catalog for local vulnerability matching.
 * Data Sent: Requests for the public catalog.
-* When: When the feed is enabled and refreshed.
+* When: During an enabled catalog refresh with Strict Local Mode off and permission for public CVE feeds.
+* Catalog license: https://www.cisa.gov/sites/default/files/licenses/kev/license.txt
 * Privacy Policy: https://www.cisa.gov/privacy-policy
 
 21. Official Crawler IP Feeds (Google, Bing, Apple, DuckDuckGo, OpenAI, Perplexity, Mojeek) (Optional)
-* Service: Public verified crawler IP JSON feeds published by Google (`googlebot.json`), Microsoft Bing (`bingbot.json`), Apple (`applebot.json`), DuckDuckGo (`duckduckbot.json`, `duckassistbot.json`), OpenAI (`searchbot.json` / `chatgpt-user.json` / `gptbot.json`), Perplexity (`perplexitybot.json`), and Mojeek (`mojeekbot.json`).
-* Purpose: Refreshes official IP ranges used to verify legitimate search and AI crawlers locally in the firewall without trusting spoofed User-Agent headers.
+* Service: Public verified crawler IP JSON feeds published by Google (`googlebot.json`, `special-crawlers.json`), Microsoft Bing (`bingbot.json`), Apple (`applebot.json`), DuckDuckGo (`duckduckbot.json`, `duckassistbot.json`), OpenAI (`searchbot.json` / `gptbot.json`), Perplexity (`perplexitybot.json`), and Mojeek (`mojeekbot.json`).
+* Purpose: Verify search and AI crawler addresses locally.
 * Data Sent: Standard outbound HTTPS GET requests to fetch public JSON IP range files. No site visitor data or user credentials are sent.
 * When: Disabled by default. Runs only when Strict Local Mode is off and the Verified Search & AI Crawler IP Feeds channel is explicitly enabled.
 * Google Terms & Privacy: https://policies.google.com/terms and https://policies.google.com/privacy (Crawler docs: https://developers.google.com/crawling/docs/crawlers-fetchers/verify-google-requests)
@@ -261,17 +268,25 @@ Strict Local Mode is enabled by default and suppresses external HTTP, DNSBL, ASN
 * Apple Terms & Privacy: https://www.apple.com/legal/internet-services/terms/site.html and https://www.apple.com/legal/privacy/
 * DuckDuckGo Terms & Privacy: https://duckduckgo.com/terms and https://duckduckgo.com/privacy
 * OpenAI Terms & Privacy: https://openai.com/policies/terms-of-use/ and https://openai.com/policies/privacy-policy/
-* Perplexity Terms & Privacy: https://www.perplexity.ai/hub/legal/terms-of-service and https://www.perplexity.ai/hub/legal/privacy-notice
+* Perplexity Terms & Privacy: https://www.perplexity.ai/en-GB/hub/legal/terms-of-service and https://www.perplexity.ai/en-GB/hub/legal/privacy-notice
 * Mojeek Terms & Privacy: https://www.mojeek.com/about/terms.html and https://www.mojeek.com/about/privacy/
 
 22. WebCare Pro Selective Intelligence CDN (Optional)
 * Service: WebCare Pro Static Intelligence CDN hosted on GitHub Pages (https://webcare-intelligence.webcarepro.dev/v1/meta.json).
-* Purpose: Downloads Ed25519-signed, inventory-selected stack hash shards (`WCPSHRD1` / `WCPPKG1`) and CVE advisory snapshots to verify installed plugin and theme files locally against modified files, downgrade swaps, and rogue dropped webshells.
+* Purpose: Check local plugin and theme files against signed inventory-selected hash shards.
 * Privacy: The feed host can correlate bucket requests with an installation’s component inventory. The request uses a fixed product User-Agent. Strict Local Mode uses bundled data and signed local imports.
 * Data Sent: HTTPS GET requests for public `meta.json` and 3-character hex prefix shard files (`000.dat` through `fff.dat`). Exact plugin or theme slugs and installed version numbers are never transmitted in request URLs.
 * When: Disabled by default under Strict Local Mode. Runs only when the administrator explicitly enables the Selective Stack Hash Intelligence channel in Privacy settings (on manual sync, weekly refresh, or background refresh after plugin or theme updates).
 * GitHub Pages Terms of Service: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
 * GitHub Privacy Statement: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
+
+23. WebCare Pro signed CVE advisory snapshot (optional)
+* Service: GitHub hosts the public snapshot at https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/refs/heads/advisory-feed/advisory-snapshot.json.
+* Purpose: Download one signed advisory file for local matching. This request is independent of the selective hash service.
+* Data sent: The same public file path for every installation, a product user agent and, when available, cache validators from prior responses. GitHub receives the server network address. No installed component names, versions, visitor data or site URL are included in the request payload.
+* When: A manual refresh in the admin or WP-CLI requires Strict Local Mode off, the public CVE bulk feed permission and a trusted signing key. No GitHub account is needed. Turn off the bulk feed permission or enable Strict Local Mode to stop future downloads. Previously imported data remains local. GitHub controls retention of its request logs.
+* Terms: https://docs.github.com/en/site-policy/github-terms/github-terms-of-service
+* Privacy: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 
 == Source Code & Build ==
 

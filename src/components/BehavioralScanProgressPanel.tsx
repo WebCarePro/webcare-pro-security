@@ -1,4 +1,5 @@
-import React, { useEffect, useId, useRef, useState } from '@wordpress/element';
+import type * as React from 'react';
+import { useEffect, useId, useRef, useState } from '@wordpress/element';
 import {
   Activity,
   AlertTriangle,
@@ -22,6 +23,7 @@ import {
 import {
   BehavioralScanProgress,
   PHASE_STEPS,
+  hasCompletedScan,
   formatDuration,
   formatEta
 } from '../utils/scanTelemetry';
@@ -31,8 +33,6 @@ interface BehavioralScanProgressPanelProps {
   isPaused?: boolean;
   scanProgress: BehavioralScanProgress | null;
   liveElapsedSeconds: number;
-  rulesCount?: number;
-  vaultSummary?: any;
   scanError?: string | null;
   mode?: 'studio' | 'wizard';
   onDismiss?: () => void;
@@ -46,8 +46,6 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
   isPaused = false,
   scanProgress,
   liveElapsedSeconds,
-  rulesCount = 0,
-  vaultSummary = null,
   scanError = null,
   mode = 'studio',
   onDismiss,
@@ -57,48 +55,25 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
 }) => {
   const progressId = useId();
   const labelId = useId();
-  const counters = scanProgress?.counters || vaultSummary?.counters || {};
+  const counters = scanProgress?.counters || {};
 
-  const totalFiles = Number(scanProgress?.total_files ?? vaultSummary?.total_files ?? 0);
+  const totalFiles = Number(scanProgress?.total_files ?? 0);
   const effectivePaused = Boolean(
     !scanning &&
       (isPaused || scanProgress?.status === 'paused' || scanProgress?.is_stale)
   );
-  const isCompleted =
-    !scanning &&
-    !effectivePaused &&
-    Boolean(
-      scanProgress?.is_completed ||
-        scanProgress?.status === 'completed' ||
-        scanProgress?.status === 'idle_with_results' ||
-        vaultSummary?.last_scan
-    );
-  const processedFiles = isCompleted
-    ? totalFiles || Number(counters.files_tokenized ?? 0)
-    : Number(scanProgress?.processed_files ?? counters.files_tokenized ?? 0);
-  const remainingFiles = isCompleted
-    ? 0
-    : Math.max(0, Number(scanProgress?.remaining_files ?? Math.max(0, totalFiles - processedFiles)));
-
-  const pctRaw =
-    totalFiles > 0
-      ? Math.min(100, Math.round((processedFiles / totalFiles) * 1000) / 10)
-      : isCompleted
-      ? 100
-      : Number(scanProgress?.progress_pct ?? 0);
+  const isCompleted = !scanning && !effectivePaused && !scanError && hasCompletedScan(scanProgress);
+  const processedFiles = Number(scanProgress?.processed_files ?? 0);
+  const tokenized = Number(counters.files_tokenized ?? 0);
+  const skipped = Math.max(0, processedFiles - tokenized);
+  const remainingFiles = Math.max(0, totalFiles - processedFiles);
+  const pctRaw = isCompleted ? 100 : totalFiles > 0
+    ? Math.min(99.9, Math.round((processedFiles / totalFiles) * 1000) / 10)
+    : 0;
 
   const isIndeterminate = scanning && totalFiles === 0;
-  const elapsedToShow = scanning
-    ? liveElapsedSeconds
-    : effectivePaused
-    ? Number(scanProgress?.elapsed_seconds ?? 0)
-    : Number(scanProgress?.elapsed_seconds ?? vaultSummary?.last_duration_seconds ?? 0);
-
-  const serverSpeed = Number(
-    scanProgress?.files_per_sec ??
-      (isCompleted ? vaultSummary?.last_files_per_sec : 0) ??
-      0
-  );
+  const elapsedToShow = scanning ? liveElapsedSeconds : Number(scanProgress?.elapsed_seconds ?? 0);
+  const serverSpeed = Number(scanProgress?.files_per_sec ?? 0);
   const derivedSpeed =
     serverSpeed > 0
       ? serverSpeed
@@ -117,18 +92,16 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
     etaSeconds = 0;
   }
 
-  const currentPhase = Math.max(1, Math.min(6, Number(scanProgress?.current_phase ?? (isCompleted ? 6 : 1))));
+  const currentPhase = isCompleted ? 6 : !totalFiles ? 1 : Math.max(1, Math.min(6, Number(scanProgress?.current_phase ?? 1)));
   const phaseLabel =
     scanProgress?.phase_label ||
     PHASE_STEPS.find((s) => s.id === currentPhase)?.label ||
     'AST Tokenization';
 
   const totalComponents = Number(
-    scanProgress?.total_components ?? vaultSummary?.total_components ?? 0
+    scanProgress?.total_components ?? 0
   );
-  const componentsScanned = isCompleted
-    ? totalComponents
-    : Number(scanProgress?.components_scanned ?? 0);
+  const componentsScanned = Number(scanProgress?.components_scanned ?? 0);
 
   const endpointsMapped =
     Number(counters.ajax_hooks_found || 0) + Number(counters.rest_routes_found || 0);
@@ -138,7 +111,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
   const tamperedFiles = Number(counters.tampered_files_found ?? 0);
   const cveCount = Number(counters.cve_vulnerabilities ?? 0);
   const outdatedCount = Number(counters.outdated_components ?? 0);
-  const synthesizedRules = rulesCount || Number(counters.rules_synthesized ?? 0);
+  const synthesizedRules = Number(counters.rules_synthesized ?? 0);
 
   // Polite announcement string updated ONLY on major lifecycle boundaries (start, phase change, error, finish)
   const [announcement, setAnnouncement] = useState('');
@@ -168,11 +141,11 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
     }
     if (!scanning && wasScanningRef.current) {
       wasScanningRef.current = false;
-      setAnnouncement(
-        `Behavioral AST scan complete. Scanned ${processedFiles} files and synthesized ${synthesizedRules} rules.`
-      );
+      setAnnouncement(isCompleted
+        ? `Scan complete. Inspected ${tokenized} files, skipped ${skipped}, and suggested ${synthesizedRules} rules.`
+        : effectivePaused ? 'Scan paused.' : 'Scan stopped.');
     }
-  }, [scanning, currentPhase, phaseLabel, totalFiles, processedFiles, synthesizedRules, scanError]);
+  }, [scanning, currentPhase, phaseLabel, totalFiles, tokenized, skipped, synthesizedRules, scanError, isCompleted, effectivePaused]);
 
   const statusTone = (scanError && !isCompleted)
     ? 'is-error'
@@ -209,7 +182,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
                   ? `Paused Scan Session Ready to Resume • Phase ${currentPhase}/6`
                   : `Behavioral AST Scan Paused • Phase ${currentPhase}/6: ${phaseLabel}`
                 : isCompleted
-                ? 'Behavioral AST Scan Complete • Vault Sealed'
+                ? 'Behavioral scan finished'
                 : 'Awaiting Initial Behavioral AST Scan'}
             </label>
             <div className="webcare-ast-telemetry-subtitle">
@@ -220,14 +193,14 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
                 : effectivePaused
                 ? `${processedFiles.toLocaleString()} of ${totalFiles.toLocaleString()} files scanned (${remainingFiles.toLocaleString()} remaining) • Click Resume Scan to continue from saved checkpoint`
                 : isCompleted
-                ? `Inspected ${processedFiles.toLocaleString()} PHP files across ${totalComponents} extensions in ${formatDuration(elapsedToShow)}`
-                : 'Click "Run Full Behavioral Scan" to tokenize PHP extensions, map routes, and verify checksums.'}
+                ? `Inspected ${tokenized.toLocaleString()} PHP files across ${componentsScanned} components in ${formatDuration(elapsedToShow)}. Skipped ${skipped.toLocaleString()}.`
+                : 'Run a scan to inspect eligible PHP files and review suggested rules.'}
             </div>
           </div>
         </div>
 
         <div className="webcare-ast-telemetry-badges">
-          {scanning && onPause && (
+          {scanning && scanProgress?.session_id && onPause && (
             <button
               type="button"
               onClick={onPause}
@@ -249,7 +222,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
               <span>Resume Scan</span>
             </button>
           )}
-          {(scanning || effectivePaused) && onCancel && (
+          {(scanning || effectivePaused) && scanProgress?.session_id && onCancel && (
             <button
               type="button"
               onClick={onCancel}
@@ -299,7 +272,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
       <div className="webcare-ast-kpi-grid">
         <div className="webcare-ast-kpi-card">
           <div className="webcare-ast-kpi-label">
-            <FileCode size={13} aria-hidden="true" /> Files Checked / Total
+            <FileCode size={13} aria-hidden="true" /> Files processed / Total
           </div>
           <div className="webcare-ast-kpi-value webcare-tabular-nums">
             {processedFiles.toLocaleString()} <span className="webcare-ast-kpi-denom">/ {totalFiles.toLocaleString()}</span>
@@ -350,7 +323,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
           </div>
           <div className="webcare-ast-kpi-sub">
             {isCompleted
-              ? 'All queued files scanned'
+              ? 'Queue processed'
               : scanning && etaSeconds !== null
               ? `At ${derivedSpeed.toFixed(1)} files/sec pace`
               : scanning
@@ -453,7 +426,7 @@ export const BehavioralScanProgressPanel: React.FC<BehavioralScanProgressPanelPr
           <div className="webcare-ast-counter-sub">
             {isCompleted ? (
               <span className="webcare-ast-inline-clean">
-                <CheckCircle2 size={11} aria-hidden="true" /> HMAC Vault Sealed
+                <CheckCircle2 size={11} aria-hidden="true" /> Results saved
               </span>
             ) : (
               'Tailored firewall rules'

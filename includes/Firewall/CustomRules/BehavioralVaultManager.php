@@ -1,12 +1,13 @@
 <?php
+declare(strict_types=1);
 /**
  * Behavioral Intelligence Vault Manager
  *
- * Manages an isolated, encrypted, and HMAC-SHA256 sealed on-premise vault
+ * Manages an private, HMAC-SHA256 authenticated on-premise vault
  * storing website behavioral intelligence, AST analysis findings, endpoint maps,
  * and synthesized modular firewall rules.
  *
- * Storage Location: wp-content/uploads/webcare-pro-security/intel-vault/
+ * The vault is randomized under the configured uploads directory.
  * Shard Format: [64-char Hex HMAC-SHA256] + "\n" + [gzencode(json)]
  *
  * Author: Mir Alamin (WebCare Pro)
@@ -49,10 +50,15 @@ class BehavioralVaultManager {
         }
         if ($create && function_exists('update_option')) {
             $folder = '.behavioral-' . bin2hex(random_bytes(8));
-            update_option('webcareproscan_behavioral_vault_folder', $folder, false);
+            if (!add_option('webcareproscan_behavioral_vault_folder', $folder, '', false)) {
+                $folder = (string) get_option('webcareproscan_behavioral_vault_folder', '');
+                if (!preg_match('/^\.?behavioral-[a-f0-9]{16}$/D', $folder)) {
+                    throw new \RuntimeException('The behavioral vault folder could not be saved.');
+                }
+            }
             return $folder;
         }
-        return self::VAULT_FOLDER;
+        return '';
     }
 
     private static function resolve_vault_dir(): ?string {
@@ -61,7 +67,8 @@ class BehavioralVaultManager {
             return null;
         }
 
-        return wp_normalize_path(rtrim((string) $upload_dir['basedir'], '/\\') . '/' . dirname(self::VAULT_FOLDER) . '/' . self::get_unguessable_folder_name(false));
+        $folder = self::get_unguessable_folder_name(false);
+        return $folder === '' ? null : wp_normalize_path(rtrim((string) $upload_dir['basedir'], '/\\') . '/' . dirname(self::VAULT_FOLDER) . '/' . $folder);
     }
 
     /**
@@ -79,6 +86,9 @@ class BehavioralVaultManager {
         $base = $upload_dir['basedir'];
         $vault_dir = wp_normalize_path(rtrim($base, '/\\') . '/' . dirname(self::VAULT_FOLDER) . '/' . self::get_unguessable_folder_name(true));
 
+        if (is_link($vault_dir)) {
+            throw new \RuntimeException('The behavioral vault directory is unsafe.');
+        }
         if (!is_dir($vault_dir)) {
             if (!wp_mkdir_p($vault_dir)) {
                 throw new \RuntimeException(esc_html("Failed to initialize Behavioral Intelligence Vault directory at: {$vault_dir}"));
@@ -172,7 +182,8 @@ class BehavioralVaultManager {
             $tmp_path = $path . '.' . wp_generate_password(8, false) . '.tmp';
 
             $written = @file_put_contents($tmp_path, $final_content);
-            if ($written === false) {
+            if ($written !== strlen($final_content)) {
+                wp_delete_file($tmp_path);
                 return false;
             }
 
@@ -339,7 +350,13 @@ class BehavioralVaultManager {
             $dir = self::get_vault_dir();
             $path = rtrim($dir, '/\\') . '/' . self::META_FILE;
             $json = wp_json_encode($meta, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            return @file_put_contents($path, $json, LOCK_EX) !== false;
+            $temp = $path . '.' . bin2hex(random_bytes(8)) . '.tmp';
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.rename_rename -- Check the full local write before publishing metadata atomically to concurrent readers.
+            if (!is_string($json) || @file_put_contents($temp, $json, LOCK_EX) !== strlen($json) || !@rename($temp, $path)) {
+                wp_delete_file($temp);
+                return false;
+            }
+            return true;
         } catch (\Throwable $e) {
             return false;
         }
@@ -398,7 +415,7 @@ class BehavioralVaultManager {
                 $size = $exists ? filesize($path) : 0;
                 $is_valid = $exists ? self::verify_shard_integrity($key) : false;
 
-                if ($exists && !$is_valid) {
+                if (!$is_valid) {
                     $all_intact = false;
                 }
 
@@ -420,6 +437,15 @@ class BehavioralVaultManager {
                 'all_shards_intact'  => $all_intact,
                 'total_bytes'        => $total_bytes,
                 'total_shards_count' => count(array_filter($shard_details, fn($s) => $s['exists'])),
+                'scan_session'       => (string) ($meta['scan_session'] ?? ''),
+                'scan_status'        => (string) ($meta['scan_status'] ?? ''),
+                'total_components'   => (int) ($meta['total_components'] ?? 0),
+                'components_scanned' => (int) ($meta['components_scanned'] ?? 0),
+                'total_files'        => (int) ($meta['total_files'] ?? 0),
+                'processed_files'    => (int) ($meta['processed_files'] ?? 0),
+                'counters'           => (array) ($meta['counters'] ?? []),
+                'last_duration_seconds' => (float) ($meta['last_duration_seconds'] ?? 0),
+                'last_files_per_sec' => (float) ($meta['last_files_per_sec'] ?? 0),
                 'last_scan'          => $meta['last_scan'] ?? 0,
                 'last_updated'       => $meta['last_updated'] ?? 0,
             ];
@@ -456,6 +482,7 @@ class BehavioralVaultManager {
             }
 
             delete_option(self::OPTION_STATE);
+            BehavioralScanStore::clean();
             return true;
         } catch (\Throwable $e) {
             return false;

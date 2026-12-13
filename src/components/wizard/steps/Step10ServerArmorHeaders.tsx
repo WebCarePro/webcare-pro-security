@@ -80,7 +80,13 @@ export const Step10ServerArmorHeaders: React.FC<Step10Props> = ({
     setDeployingArmor(true);
     setDeployResult(null);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<{
+        file_path: string;
+        include_code: string;
+        nginx_http_path?: string;
+        nginx_http_include_code?: string;
+        content: string;
+      }>({
         path: '/firewall/server-security/save',
         method: 'POST',
         data: {
@@ -537,7 +543,7 @@ autoindex off;`;
                   Strict-Transport-Security (HSTS)
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                  Forces 100% HTTPS traffic for 1 year (only enable if SSL is active).
+                  Ask browsers to use HTTPS for one year. Confirm HTTPS works on all covered hosts first.
                 </div>
               </div>
             </label>

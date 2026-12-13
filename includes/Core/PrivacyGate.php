@@ -200,7 +200,7 @@ final readonly class PrivacyGate {
                 'fallback_setting_keys'   => [],
                 'hosts'                   => [],
                 'allow_custom_https_host' => false,
-                'disclosure'              => __('Verifies plugin files offline against the bundled signed manifest without making external network requests.', 'webcare-pro-security'),
+                'disclosure'              => __('Verifies plugin files offline against the bundled checksum manifest without making external network requests.', 'webcare-pro-security'),
                 'risk_level'              => 'low',
             ],
             self::CHANNEL_CLOUDFLARE_EDGE => [
@@ -310,7 +310,8 @@ final readonly class PrivacyGate {
         }
 
         if (function_exists('apply_filters')) {
-            $allowed = (bool) apply_filters('webcareproscan_privacy_channel_allowed', $allowed, $channel, $resolved);
+            // Filters can narrow consent. Only the site owner can enable a channel.
+            $allowed = $allowed && (bool) apply_filters('webcareproscan_privacy_channel_allowed', $allowed, $channel, $resolved);
         }
 
         // wp-config.php air-gap lock cannot be overridden by filters.
@@ -688,11 +689,7 @@ final readonly class PrivacyGate {
         if (is_array($upload_dir) && empty($upload_dir['error']) && !empty($upload_dir['basedir'])) {
             $base = (string) $upload_dir['basedir'];
         } else {
-            $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (defined('ABSPATH') ? ABSPATH . 'wp-content' : '');
-            if ($content_dir === '') {
-                return '';
-            }
-            $base = rtrim(str_replace('\\', '/', $content_dir), '/') . '/uploads';
+            return '';
         }
 
         $token = function_exists('get_option') ? (string) get_option('webcareproscan_storage_vault_token', '') : '';

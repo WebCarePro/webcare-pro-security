@@ -259,15 +259,17 @@ class ThreatIntelService {
             // Cache downloaded CIDRs in hardened vault with 0600 permissions
             if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
                 $vault_dir = \WebCareProScanner\Firewall\Core\WafVaultManager::get_vault_dir();
-                $cidr_file = $vault_dir . '/public-threat-cidrs.json';
-                // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                $fp = @fopen($cidr_file, 'wb');
-                if ($fp) {
-                    @fwrite($fp, (string) wp_json_encode($blacklisted_ips));
-                    @fclose($fp);
-                    @chmod($cidr_file, 0600);
+                if ($vault_dir !== '') {
+                    $cidr_file = $vault_dir . '/public-threat-cidrs.json';
+                    // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                    $fp = @fopen($cidr_file, 'wb');
+                    if ($fp) {
+                        @fwrite($fp, (string) wp_json_encode($blacklisted_ips));
+                        @fclose($fp);
+                        @chmod($cidr_file, 0600);
+                    }
+                    // phpcs:enable
                 }
-                // phpcs:enable
             }
         }
 

@@ -136,8 +136,8 @@ class QuarantineManager {
         $file_perms = substr(sprintf('%o', fileperms($real_path)), -4);
         $sha256 = hash_file('sha256', $real_path) ?: '';
 
-        // Generate quarantined file destination with .quarantine.php extension
-        $safe_filename = bin2hex(random_bytes(16)) . '_' . time() . '.quarantine.php';
+        // Generate quarantined file destination with .quarantine extension
+        $safe_filename = bin2hex(random_bytes(16)) . '_' . time() . '.quarantine';
         $dest_path = $this->quarantine_dir . '/' . $safe_filename;
 
         // Unified 1 MB Chunked Streaming AEAD Encryption (Q-02, Q-03):
@@ -243,9 +243,7 @@ class QuarantineManager {
         if ($issue_id) {
             \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'quarantined']);
         }
-        if (!empty($real_path)) {
-            \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['file_path' => $real_path], ['status' => 'quarantined']);
-        }
+        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['file_path' => $real_path], ['status' => 'quarantined']);
 
         // Trigger 72-Hour Reinfection Watchdog post-remediation surveillance
         do_action('webcareproscan_file_quarantined', $real_path, $sha256);
@@ -298,6 +296,9 @@ class QuarantineManager {
 
         // Bound lockfile count and keep the lock inode stable across concurrent requests.
         $destination = (string) $record['original_path'];
+        if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($destination)) {
+            return ['success' => false, 'message' => __('Restore managed or executable files through WordPress or your host. The quarantine copy has been preserved.', 'webcare-pro-security')];
+        }
         if (!\WebCareProScanner\Filesystem\PathValidator::is_safe_write_target($destination, ABSPATH)) {
             return ['success' => false, 'message' => 'Security violation: Restore destination resides outside ABSPATH.'];
         }
@@ -350,20 +351,6 @@ class QuarantineManager {
 
     private function restore_locked_record(array $record, int $quarantine_id, bool $overwrite, bool $allow_legacy_unverified, string $journal_path): array {
         $source_path = $this->quarantine_dir . '/' . $record['quarantine_filename'];
-        if (!file_exists($source_path)) {
-            if (substr($record['quarantine_filename'], -4) === '.php') {
-                $alt_name = substr($record['quarantine_filename'], 0, -4);
-                if (file_exists($this->quarantine_dir . '/' . $alt_name)) {
-                    $source_path = $this->quarantine_dir . '/' . $alt_name;
-                }
-            } else {
-                $alt_name = $record['quarantine_filename'] . '.php';
-                if (file_exists($this->quarantine_dir . '/' . $alt_name)) {
-                    $source_path = $this->quarantine_dir . '/' . $alt_name;
-                }
-            }
-        }
-
         if (!file_exists($source_path)) {
             return ['success' => false, 'message' => 'Quarantined backup file is missing from archive storage.'];
         }
@@ -808,13 +795,7 @@ class QuarantineManager {
 
         $candidates = [
             $this->quarantine_dir . '/' . $record['quarantine_filename'],
-            $this->quarantine_dir . '/' . $record['quarantine_filename'] . '.php',
         ];
-        if (substr($record['quarantine_filename'], -4) === '.php') {
-            $stripped = substr($record['quarantine_filename'], 0, -4);
-            $candidates[] = $this->quarantine_dir . '/' . $stripped;
-        }
-
         foreach ($candidates as $cand) {
             if (file_exists($cand)) {
                 wp_delete_file($cand);

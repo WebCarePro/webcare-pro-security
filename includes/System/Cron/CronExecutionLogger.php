@@ -89,10 +89,10 @@ class CronExecutionLogger {
             @chmod($htaccess, 0600);
         }
 
-        $index = $dir . '/index.php';
+        $index = $dir . '/index.html';
         if (!is_file($index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n", LOCK_EX);
+            @file_put_contents($index, "<!-- Directory listing disabled. -->", LOCK_EX);
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($index, 0600);
         }

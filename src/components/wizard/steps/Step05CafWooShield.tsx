@@ -339,10 +339,10 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
               />
               <div>
                 <div style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                  Zero Checkout False-Positive Guarantee
+                  Checkout compatibility
                 </div>
                 <div style={{ fontSize: '11px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                  Auto-exempts Stripe/PayPal webhooks and active cart tokens from strict WAF payload filters.
+                  Test checkout, active carts and payment callbacks. Request inspection can still flag suspicious input.
                 </div>
               </div>
             </label>

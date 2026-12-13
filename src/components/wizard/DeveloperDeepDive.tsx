@@ -10,7 +10,7 @@ interface DeveloperDeepDiveProps {
 
 export const DeveloperDeepDive: React.FC<DeveloperDeepDiveProps> = ({
   title = 'Developer Deep-Dive Parameters',
-  badge = '100% SettingsManager Coverage',
+  badge = 'Settings reference',
   defaultOpen = false,
   children,
 }) => {

@@ -25,7 +25,7 @@ final class WafVaultManager {
      * @return string
      */
     public static function get_safe_mode_marker_path(): string {
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $base = WP_CONTENT_DIR;
         return wp_normalize_path(rtrim($base, '/\\') . '/webcare-waf/.rescue_pause_until');
     }
 
@@ -35,7 +35,7 @@ final class WafVaultManager {
      * @return string
      */
     public static function get_preload_allow_path(): string {
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $base = WP_CONTENT_DIR;
         return wp_normalize_path(rtrim($base, '/\\') . '/webcare-waf/.rescue_allow.json');
     }
 
@@ -59,6 +59,9 @@ final class WafVaultManager {
      */
     public static function get_vault_dir_readonly(): string {
         $root = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(false);
+        if ($root === '') {
+            return '';
+        }
         return wp_normalize_path(rtrim($root, '/\\') . '/vault');
     }
 
@@ -69,6 +72,9 @@ final class WafVaultManager {
      */
     public static function get_vault_dir(): string {
         $root = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(true);
+        if ($root === '') {
+            return '';
+        }
         $dir  = wp_normalize_path(rtrim($root, '/\\') . '/vault');
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod
@@ -147,6 +153,9 @@ final class WafVaultManager {
             'today_blocked'    => 0,
             'updated_at'       => time(),
         ];
+        if ($dir === '') {
+            return $data;
+        }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Atomic file lock for high-concurrency WAF counter
         $fp = @fopen($file, 'c+');
@@ -214,6 +223,9 @@ final class WafVaultManager {
             'today_blocked'    => 0,
             'updated_at'       => time(),
         ];
+        if ($dir === '') {
+            return $data;
+        }
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
         $fp = @fopen($file, 'c+');
@@ -262,7 +274,11 @@ final class WafVaultManager {
      * @param array<string, mixed> $record
      */
     public static function update_daily_index(array $record): void {
-        $dir = self::get_vault_dir() . '/logs';
+        $dir = self::get_vault_dir();
+        if ($dir === '') {
+            return;
+        }
+        $dir .= '/logs';
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
         }
@@ -345,7 +361,11 @@ final class WafVaultManager {
      * @return array<string, mixed>
      */
     public static function get_daily_index(): array {
-        $file = self::get_vault_dir() . '/logs/daily-index.json';
+        $dir = self::get_vault_dir();
+        if ($dir === '') {
+            return [];
+        }
+        $file = $dir . '/logs/daily-index.json';
         if (!file_exists($file)) {
             return [];
         }
@@ -373,6 +393,9 @@ final class WafVaultManager {
             'today_blocked'    => 0,
             'updated_at'       => time(),
         ];
+        if ($dir === '') {
+            return $default;
+        }
 
         if (!file_exists($file)) {
             return $default;
@@ -410,6 +433,9 @@ final class WafVaultManager {
      */
     public static function record_ghost_catch(array $event): bool {
         $dir  = self::get_vault_dir();
+        if ($dir === '') {
+            return false;
+        }
         $file = $dir . '/ghost-catches.jsonl';
 
         // Rotate at 2 MB to prevent unbounded disk growth
@@ -441,6 +467,9 @@ final class WafVaultManager {
      */
     public static function get_ghost_catches(int $limit = 100): array {
         $dir  = self::get_vault_dir();
+        if ($dir === '') {
+            return [];
+        }
         $file = $dir . '/ghost-catches.jsonl';
 
         if (!file_exists($file)) {
@@ -514,6 +543,9 @@ final class WafVaultManager {
      */
     public static function harden_all_vault_permissions(): array {
         $dir      = self::get_vault_dir();
+        if ($dir === '') {
+            return [];
+        }
         $logs_dir = $dir . '/logs';
         if (!is_dir($logs_dir)) {
             wp_mkdir_p($logs_dir);
@@ -535,8 +567,8 @@ final class WafVaultManager {
         } else {
             $preload_targets = [
                 $waf_base_dir . '/micro-waf-compiled.php',
-                $waf_base_dir . '/webcare-caf-compiled-rules.php',
-                $waf_base_dir . '/webcare-caf-compiled-rules.sig.php',
+                $waf_base_dir . '/webcare-caf-compiled-rules.json',
+                $waf_base_dir . '/webcare-caf-compiled-rules.sig',
             ];
         }
         foreach (array_unique($preload_targets) as $preload_file) {
@@ -605,13 +637,7 @@ final class WafVaultManager {
             $base_dir = \WebCareProScanner\Core\PrivacyGate::resolve_storage_root(true);
         }
         if ($base_dir === '') {
-            $upload = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-            if (is_array($upload) && empty($upload['error']) && !empty($upload['basedir'])) {
-                $base_dir = rtrim(wp_normalize_path((string) $upload['basedir']), '/') . '/webcare-pro-security';
-            } else {
-                $content_dir = defined('WP_CONTENT_DIR') ? (string) WP_CONTENT_DIR : (rtrim((string) ABSPATH, '/\\') . '/wp-content');
-                $base_dir = rtrim(wp_normalize_path($content_dir), '/') . '/uploads/webcare-pro-security';
-            }
+            return ['dir' => '', 'outside_docroot' => false, 'source' => 'unavailable'];
         }
 
         $dir = wp_normalize_path(rtrim(str_replace('\\', '/', $base_dir), '/') . $site_suffix . '/' . $clean_sub);
@@ -694,7 +720,7 @@ final class WafVaultManager {
      *
      * Used by `require_private_subdir()` so zero-config Nginx installs can store
      * non-PHP ephemeral scan queues, HMAC-tokenized vault manifests, empty lock files,
-     * and AES-256-GCM encrypted `.quarantine.php` payloads without an explicit Nginx deny
+     * and AES-256-GCM encrypted `.quarantine` payloads without an explicit Nginx deny
      * location block, while leaving plaintext `DatabaseBackup` strict via
      * `verify_directory_web_isolation()`.
      */
@@ -751,11 +777,11 @@ final class WafVaultManager {
         if (isset($verified[$dir]) && is_dir($dir) && !is_link($dir)) {
             return $dir;
         }
-        if (is_link($dir) || !self::ensure_subdir_secured($dir)) {
+        if ($dir === '' || is_link($dir) || !self::ensure_subdir_secured($dir)) {
             return null;
         }
         if (!self::is_path_outside_docroot($dir) && !self::is_inside_csprng_uploads_vault($dir)) {
-            foreach (['txt', 'json', 'php'] as $extension) {
+            foreach (['txt', 'json', 'log'] as $extension) {
                 $isolation = self::verify_directory_web_isolation($dir, $extension);
                 if (!in_array($isolation['http_status'], [401, 403, 404], true)) {
                     return null;
@@ -812,7 +838,11 @@ final class WafVaultManager {
             $probe_name = 'wcp-isolation-probe-' . bin2hex(random_bytes(6)) . '.' . sanitize_key($extension);
             $probe_file = rtrim($real_dir, '/') . '/' . $probe_name;
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($probe_file, "-- WebCare Isolation Check\n");
+            $probe_data = "-- WebCare Pro Isolation Check\n";
+            if (@file_put_contents($probe_file, $probe_data, LOCK_EX) !== strlen($probe_data)) {
+                wp_delete_file($probe_file);
+                return ['protected' => false, 'outside_docroot' => false, 'http_status' => null, 'reason' => 'probe_write_failed'];
+            }
             try {
                 $probe_url = rtrim((string) home_url('/'), '/') . '/' . $rel_path . '/' . $probe_name;
                 $res = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(

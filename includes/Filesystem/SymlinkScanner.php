@@ -39,7 +39,7 @@ class SymlinkScanner {
 
         // 1. Legitimate WordPress Drop-in symlink:
         // If file is in WP_CONTENT_DIR root and points inside WP_PLUGIN_DIR or active plugins, it is a legitimate drop-in
-        $wp_content_root = wp_normalize_path(defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (ABSPATH . 'wp-content'));
+        $wp_content_root = wp_normalize_path(WP_CONTENT_DIR);
         $wp_plugin_root = wp_normalize_path(defined('WP_PLUGIN_DIR') ? WP_PLUGIN_DIR : ($wp_content_root . '/plugins'));
 
         if (dirname($norm_file) === $wp_content_root && in_array($basename, self::KNOWN_SAFE_DROPINS, true)) {

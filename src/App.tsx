@@ -1,4 +1,9 @@
-import { Fragment, useState, useEffect, useRef, useMemo, Component, ReactNode } from '@wordpress/element';
+import { buildAdminUrl } from './utils/routeRegistry';
+import { apiRequest, type RescueStatus } from './utils/api';
+import { isReviewOnly } from './utils/scanRisk';
+import { reinstallGuidance } from './utils/reinstallGuidance';
+import { Fragment, useState, useEffect, useRef, useMemo, Component } from '@wordpress/element';
+import type { ReactNode } from 'react';
 import apiFetch from '@wordpress/api-fetch';
 import { __ } from '@wordpress/i18n';
 import { copyToClipboard } from './utils/clipboard';
@@ -103,7 +108,6 @@ import { AttackChainCard } from './components/AttackChainCard';
 import DatabaseBackupVault from './components/DatabaseBackupVault';
 import WebCareBrandLogo from './components/WebCareBrandLogo';
 import { WhitelistModal } from './components/WhitelistModal';
-import { DisableWpDebugModal } from './components/DisableWpDebugModal';
 import { WhitelistManagerTab } from './components/WhitelistManagerTab';
 import { BehavioralBaselineCard } from './components/BehavioralBaselineCard';
 import { RemediationTransactionsCard } from './components/RemediationTransactionsCard';
@@ -112,7 +116,7 @@ import AiForensicReportView from './components/AiForensicReportView';
 import WelcomeModal from './components/WelcomeModal';
 import { CustomScanModal, CUSTOM_SCAN_OPTIONS_CATALOG } from './components/CustomScanModal';
 import { ScanLogsPage } from './ScanLogsPage';
-import { ForensicsPage } from './ForensicsPage';
+import { ForensicsPage, normalizeForensicsSection, type ForensicsSubTab } from './ForensicsPage';
 import { ActivityLogsPage } from './ActivityLogs/ActivityLogsPage';
 import { SecurityScannerPage } from './SecurityScannerPage';
 import { DashboardOverview } from './components/DashboardOverview';
@@ -214,6 +218,17 @@ export interface IssueData {
   type: string;
   severity: 'critical' | 'high' | 'medium' | 'low' | 'info';
   confidence: number;
+  confidence_score?: number;
+  whitelist_rule?: Record<string, unknown> | null;
+  is_hook?: boolean;
+  is_db?: boolean;
+  is_cron?: boolean;
+  cron_hook?: string;
+  cron_schedule?: string;
+  is_custom?: boolean;
+  is_premium?: boolean;
+  is_wporg?: boolean;
+  is_whitelisted?: boolean;
   file_path: string;
   line_number?: number;
   code_snippet?: string;
@@ -309,12 +324,13 @@ export interface IssueData {
   }>;
   display_title?: string;
   has_update?: boolean;
-  author_name?: string;
-  author_url?: string;
   component_status?: string;
   last_updated?: string;
   has_changelog?: boolean;
   component_meta?: {
+    is_wporg?: boolean;
+    is_custom?: boolean;
+    is_premium?: boolean;
     type?: string;
     slug?: string;
     plugin_file?: string;
@@ -367,7 +383,7 @@ export const isDiffRestrictedSensitiveFile = (filePath: string | null | undefine
 };
 
 export const canDeleteIssueFile = (issue: IssueData | null | undefined): boolean => {
-  if (!issue || issue.status !== 'open') return false;
+  if (!issue || issue.status !== 'open' || isReviewOnly(issue)) return false;
   if (isUnconfirmedExtraExtensionFile(issue)) return false;
   const t = String(issue.type || '');
   const e = String(issue.engine || '');
@@ -618,51 +634,6 @@ const PAGE_TO_TAB: Record<string, NavTab> = {
 };
 
 
-
-// Resilient REST API client resolving against localized rest_url with automatic nonce attachment
-const apiRequest = async (options: { path: string; method?: string; data?: any }) => {
-  const root = (window as any).webcareScannerSettings?.root;
-  const nonce = (window as any).webcareScannerSettings?.nonce;
-
-  if (root) {
-    const cleanRoot = root.replace(/\/$/, '');
-    const rawSubPath = (options.path || '').replace(/^\/?webcare-pro-security\/v1/, '');
-    const normalizedSubPath = rawSubPath.startsWith('/') ? rawSubPath : `/${rawSubPath}`;
-    
-    // Correctly split path from query string so plain permalinks (with ?rest_route=) use & instead of duplicate ?
-    const [pathPart, queryPart] = normalizedSubPath.split('?');
-    
-    let url: string;
-    if (cleanRoot.includes('?')) {
-      url = `${cleanRoot}${pathPart}`;
-      if (queryPart) {
-        url += (url.includes('?') ? '&' : '?') + queryPart;
-      }
-    } else {
-      url = `${cleanRoot}${pathPart}`;
-      if (queryPart) {
-        url += `?${queryPart}`;
-      }
-    }
-
-    return apiFetch({
-      url,
-      method: options.method || 'GET',
-      data: options.data,
-      headers: nonce ? { 'X-WP-Nonce': nonce } : undefined,
-    });
-  }
-
-  const rawPath = options.path || '';
-  const namespacedPath = rawPath.startsWith('/webcare-pro-security/v1')
-    ? rawPath
-    : `/webcare-pro-security/v1${rawPath.startsWith('/') ? rawPath : `/${rawPath}`}`;
-  return apiFetch({
-    ...options,
-    path: namespacedPath,
-    headers: nonce ? { 'X-WP-Nonce': nonce, ...(options as any).headers } : (options as any).headers,
-  });
-};
 
 // Metadata for target profiles
 const TARGET_META: Record<string, { title: string; steps: string[] }> = {
@@ -980,25 +951,8 @@ export const getFindingDisplayTitle = (issue: any): string => {
   if (issue.engine === 'wordpress-updates' || issue.is_software_update) {
     return 'Software Update Available';
   }
-  if (issue.type === 'theme_checksums_unavailable') {
-    const path = (issue.file_path || '').toLowerCase();
-    const desc = (issue.description || '').toLowerCase();
-    if (path.includes('-child') || desc.includes('child')) {
-      return 'Custom Child Theme';
-    }
-    if (path.match(/\b(premium|pro|themeforest|envato)\b/) || desc.includes('premium')) {
-      return 'Premium Theme';
-    }
-    return 'Custom or Premium Theme';
-  }
-  if (issue.type === 'plugin_checksums_unavailable') {
-    const path = (issue.file_path || '').toLowerCase();
-    const desc = (issue.description || '').toLowerCase();
-    if (path.match(/(?:^|[-_])(premium|pro|addon|addons|unlimited|commercial)(?:[-_]|$)/) || path.match(/\b(yith|woocommerce)\b/) || desc.includes('premium')) {
-      return 'Premium Plugin';
-    }
-    return 'Custom or Premium Plugin';
-  }
+  if (issue.type === 'theme_checksums_unavailable') return 'Theme integrity unverified';
+  if (issue.type === 'plugin_checksums_unavailable') return 'Plugin integrity unverified';
 
   if (issue.type === 'weak_admin_password') {
     return 'Weak Administrator Password';
@@ -1140,7 +1094,7 @@ export const ComponentForensicsCard = ({
   const isUnmanaged = issue.type === 'plugin_checksums_unavailable' || issue.type === 'theme_checksums_unavailable';
   const isWpOrg = !isUnmanaged && Boolean((meta.is_wporg ?? issue.is_wporg) || issue.engine === 'wordpress-updates' || issue.type === 'outdated_plugin' || issue.type === 'outdated_theme' || issue.type === 'vulnerable_plugin' || issue.type === 'vulnerable_theme');
   const classification = isUnmanaged
-    ? (issue.display_title || (meta.classification && !meta.classification.includes('Official') ? meta.classification : (isTheme ? (isChild ? 'Custom Child Theme' : 'Custom or Premium Theme') : 'Premium Plugin')))
+    ? 'Integrity unverified'
     : (meta.classification || (isWpOrg ? (isTheme ? 'Official WordPress Theme' : 'Official WordPress Plugin') : (issue.display_title || (isTheme ? (isChild ? 'Custom Child Theme' : 'Custom or Premium Theme') : 'Custom or Premium Plugin'))));
   const isPremium = !isWpOrg && (classification.toLowerCase().includes('premium') || classification.toLowerCase().includes('pro'));
 
@@ -1339,7 +1293,7 @@ export const ComponentForensicsCard = ({
       {/* Forensic Security & Integrity Advisory (Only for custom/unmanaged components) */}
       {!isWpOrg && (issue.type === 'theme_checksums_unavailable' || issue.type === 'plugin_checksums_unavailable' || issue.engine?.includes('integrity')) && (
         <div className="webcare-component-desc-box" style={{ borderLeftColor: '#94a3b8' }}>
-          <strong>Directory Integrity Advisory:</strong> This {typeLabel.toLowerCase()} is not hosted on public WordPress.org repositories and relies on proprietary vendor or custom source trees. File integrity verification cannot automatically download official WordPress.org checksums. Ensure all future updates and patches are procured exclusively through your authorized vendor account.
+          Reference checksums were unavailable for this version. Compare it with an independently trusted copy before making changes.
         </div>
       )}
 
@@ -1621,7 +1575,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
 
   useEffect(() => {
     let active = true;
-    apiRequest({ path: '/webcare-pro-security/v1/rescue/status', method: 'GET' })
+    apiRequest<RescueStatus>({ path: '/webcare-pro-security/v1/rescue/status', method: 'GET' })
       .then((res) => {
         if (!active || !res?.success) return;
         setDailyStory(res.daily_story || null);
@@ -1667,15 +1621,9 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     } catch (e) {}
     return undefined;
   });
-  const [initialForensicsSubTab, setInitialForensicsSubTab] = useState<'persistence' | 'watchdog' | 'baseline' | 'files' | 'attack_chain' | 'correlation' | 'whitelist' | 'transactions' | 'self_defense' | undefined>(() => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sub = urlParams.get('tab') || urlParams.get('subtab');
-      if (sub && ['persistence', 'watchdog', 'baseline', 'files', 'attack_chain', 'correlation', 'whitelist', 'transactions', 'self_defense'].includes(sub)) {
-        return sub as any;
-      }
-    } catch (e) {}
-    return undefined;
+  const [initialForensicsSubTab, setInitialForensicsSubTab] = useState<ForensicsSubTab>(() => {
+    const params = new URLSearchParams(window.location.search);
+    return normalizeForensicsSection(params.get('section') || params.get('subtab') || params.get('tab')) || 'persistence';
   });
   const [initialFirewallSubTab, setInitialFirewallSubTab] = useState<'stream' | 'rules' | 'caf' | 'drill' | 'supply_chain' | 'behavioral' | 'server_sec' | 'intel' | 'cloudflare' | 'vpatch' | 'ai_defense' | undefined>(() => {
     try {
@@ -1733,17 +1681,6 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
       const urlParams = new URLSearchParams(window.location.search);
       const sub = urlParams.get('subtab');
       if (sub && ['ghost', 'egress', 'prompt', 'credentials', 'surface'].includes(sub)) {
-        return sub as any;
-      }
-    } catch (e) {}
-    return undefined;
-  });
-
-  const [initialWatchdogSubTab, setInitialWatchdogSubTab] = useState<'watchdog' | 'snapshots' | 'preloaders' | 'reputation' | undefined>(() => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sub = urlParams.get('subtab');
-      if (sub && ['watchdog', 'snapshots', 'preloaders', 'reputation'].includes(sub)) {
         return sub as any;
       }
     } catch (e) {}
@@ -1977,10 +1914,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
           setInitialIdentitySubTab(subtabParam as any);
         }
       } else if (matched === 'forensics') {
-        if (tabParam) setInitialForensicsSubTab(tabParam as any);
-        if (subtabParam && ['watchdog', 'snapshots', 'preloaders', 'reputation'].includes(subtabParam)) {
-          setInitialWatchdogSubTab(subtabParam as any);
-        }
+        setInitialForensicsSubTab(normalizeForensicsSection(urlParams.get('section') || subtabParam || tabParam) || 'persistence');
       } else if (matched === 'settings' && tabParam) {
         setInitialSettingsSubTab(tabParam as any);
       }
@@ -2005,7 +1939,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
     let isMounted = true;
     const checkContainment = async () => {
       try {
-        const res = await apiRequest({ path: '/webcare-pro-security/v1/containment/status', method: 'GET' });
+        const res = await apiRequest<{ status: { active: boolean } }>({ path: '/webcare-pro-security/v1/containment/status', method: 'GET' });
         if (isMounted && res?.success && res.status) {
           setContainmentActive(!!res.status.active);
         }
@@ -2992,9 +2926,9 @@ Source Code,${escapeCsv(code)}
       if (!isSilent) setIsLiveRefreshing(true);
       const [fwStatus, fwLogs, vReport, sInfo] = await Promise.all([
         apiRequest({ path: '/webcare-pro-security/v1/firewall/status' }).catch(() => null),
-        apiRequest({ path: '/webcare-pro-security/v1/firewall/logs?limit=10' }).catch(() => null),
-        apiRequest({ path: '/webcare-pro-security/v1/vulnerabilities/report' }).catch(() => null),
-        (!serverInfo ? apiRequest({ path: '/webcare-pro-security/v1/server-info' }).catch(() => null) : Promise.resolve(null)),
+        apiRequest<{ logs: unknown[] }>({ path: '/webcare-pro-security/v1/firewall/logs?limit=10' }).catch(() => null),
+        apiRequest<{ report: Record<string, unknown> }>({ path: '/webcare-pro-security/v1/vulnerabilities/report' }).catch(() => null),
+        (!serverInfo ? apiRequest<{ info: ServerInfoData }>({ path: '/webcare-pro-security/v1/server-info' }).catch(() => null) : Promise.resolve(null)),
       ]);
       if (fwStatus) setFirewallStatus(fwStatus);
       if (fwLogs?.logs) setFirewallLogs(fwLogs.logs);
@@ -3364,7 +3298,7 @@ Source Code,${escapeCsv(code)}
         while (!deepAuditSuccess && deepAuditAttempts < 12) {
           deepAuditAttempts++;
           try {
-            const auditResponse = await apiRequest({
+            const auditResponse = await apiRequest<{ status: string }>({
               path: '/webcare-pro-security/v1/scan/deep-audit',
               method: 'POST',
               data: { 
@@ -3616,7 +3550,7 @@ Source Code,${escapeCsv(code)}
         let targetedDeepDone = false;
         for (let attempt = 0; attempt < 10 && !targetedDeepDone; attempt++) {
           try {
-            const auditResponse = await apiRequest({
+            const auditResponse = await apiRequest<{ status: string }>({
               path: '/webcare-pro-security/v1/scan/deep-audit',
               method: 'POST',
               data: { 
@@ -4092,7 +4026,7 @@ Source Code,${escapeCsv(code)}
    * can and should be quarantined.
    */
   const canQuarantineIssue = (issue: IssueData | null | undefined): boolean => {
-    if (!issue || issue.status !== 'open') return false;
+    if (!issue || issue.status !== 'open' || isReviewOnly(issue)) return false;
 
     // Reject non-physical file entities
     if (
@@ -4241,7 +4175,7 @@ Source Code,${escapeCsv(code)}
       title: 'Restore Quarantined File',
       message: 'Are you sure you want to restore this file back to its original location on your server? The file will become active immediately.',
       confirmLabel: 'Restore File',
-      variant: 'primary',
+      variant: 'info',
       onConfirm: async () => {
         try {
           const res: any = await apiRequest({
@@ -4300,90 +4234,15 @@ Source Code,${escapeCsv(code)}
   };
 
   const handleAutoCurePlugin = async (issue: IssueData) => {
-    requestConfirmation({
-      title: 'Auto-Cure Plugin File',
-      message: 'Are you sure you want to Auto-Cure and restore this plugin file to its official bit-for-bit WordPress.org release? An automated safety snapshot backup is retained in WebCare Vault for 14 days, allowing 1-click rollback at any time.',
-      targetItem: issue.file_path,
-      confirmLabel: 'Auto-Cure & Restore',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          const res: any = await apiRequest({
-            path: '/remediation/restore-plugin',
-            method: 'POST',
-            data: { file_path: issue.file_path, issue_id: issue.id },
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'File restored to official release!');
-            handleUpdateIssue(issue.id, 'repaired');
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          console.error(err);
-          showGlobalToast('error', err?.message || 'Failed to auto-cure plugin file.');
-        }
-      },
-    });
+    requestConfirmation(reinstallGuidance('plugin', issue.file_path || ''));
   };
 
   const handleAutoCureCore = async (issue: IssueData) => {
-    requestConfirmation({
-      title: 'Auto-Cure WordPress Core File',
-      message: 'Are you sure you want to Auto-Cure and restore this WordPress core file to its pristine official bit-for-bit release? An automated safety snapshot backup is retained in WebCare Vault for 14 days, allowing 1-click rollback at any time.',
-      targetItem: issue.file_path,
-      confirmLabel: 'Restore Core File',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          const res: any = await apiRequest({
-            path: '/remediation/restore-core',
-            method: 'POST',
-            data: { file_path: issue.file_path, issue_id: issue.id },
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'Core file restored to official release!');
-            handleUpdateIssue(issue.id, 'repaired');
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          console.error(err);
-          showGlobalToast('error', err?.message || 'Failed to auto-cure core file.');
-        }
-      },
-    });
+    requestConfirmation(reinstallGuidance('core', issue.file_path || ''));
   };
 
   const handleAutoCureTheme = async (issue: IssueData) => {
-    requestConfirmation({
-      title: 'Auto-Cure Theme File',
-      message: 'Are you sure you want to Auto-Cure and restore this theme file to its pristine official release? An automated safety snapshot backup is retained in WebCare Vault for 14 days, allowing 1-click rollback at any time.',
-      targetItem: issue.file_path,
-      confirmLabel: 'Restore Theme File',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          const res: any = await apiRequest({
-            path: '/remediation/restore-theme',
-            method: 'POST',
-            data: { file_path: issue.file_path, issue_id: issue.id },
-          });
-          if (res?.success) {
-            showGlobalToast('success', res.message || 'Theme file restored to official release!');
-            handleUpdateIssue(issue.id, 'repaired');
-            loadLatestScan();
-          } else {
-            showGlobalToast('error', res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          console.error(err);
-          showGlobalToast('error', err?.message || 'Failed to auto-cure theme file.');
-        }
-      },
-    });
+    requestConfirmation(reinstallGuidance('theme', issue.file_path || ''));
   };
 
   const handleAutoCureStrip = async (issue: IssueData) => {
@@ -4446,7 +4305,7 @@ Source Code,${escapeCsv(code)}
       (issue.severity === 'info' && Boolean(issue.description?.toLowerCase().includes('checksums unavailable')))
     );
     if (isChecksumsUnavailable) {
-      showGlobalToast('warning', 'Official WordPress.org clean copy is not available for this custom or unmanaged component.');
+      showGlobalToast('info', 'Official WordPress.org clean copy is not available for this custom or unmanaged component.');
       return;
     }
 
@@ -4464,34 +4323,15 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  const [disablingWpDebug, setDisablingWpDebug] = useState<boolean>(false);
-  const [wpDebugModal, setWpDebugModal] = useState<{ isOpen: boolean; issue: IssueData | null }>({ isOpen: false, issue: null });
-
   const handleDisableWpDebug = async (issue: IssueData) => {
-    setWpDebugModal({ isOpen: true, issue });
-  };
-
-  const executeDisableWpDebug = async (issue: IssueData) => {
-    setDisablingWpDebug(true);
-    try {
-      const res: any = await apiRequest({
-        path: '/remediation/disable-wp-debug',
-        method: 'POST',
-        data: { file_path: issue.file_path, issue_id: issue.id },
-      });
-      if (res?.success) {
-        setWpDebugModal({ isOpen: false, issue: null });
-        handleUpdateIssue(issue.id, 'repaired');
-        loadLatestScan();
-      } else {
-        toast.error(res?.message || 'Failed to disable WordPress debugging.');
-      }
-    } catch (err: any) {
-      console.error(err);
-      toast.error(err?.message || 'Failed to disable WordPress debugging.');
-    } finally {
-      setDisablingWpDebug(false);
-    }
+    requestConfirmation({
+      title: 'Review WordPress debugging',
+      targetItem: issue.file_path || 'wp-config.php',
+      message: 'Debug output can expose private details. Ask your host to turn off debug display on live sites, then run a new scan. WebCare Pro leaves your configuration unchanged.',
+      confirmLabel: 'Got it',
+      variant: 'info',
+      onConfirm: async () => {},
+    });
   };
 
   const handleFixPermissions = async (issue: IssueData, targetPerm = '0644') => {
@@ -4503,7 +4343,7 @@ Source Code,${escapeCsv(code)}
       message: `Are you sure you want to harden file permissions to ${recommended}? This will restrict unauthorized write and execution privileges while ensuring WordPress functions normally.`,
       targetItem: issue.file_path,
       confirmLabel: `Enforce ${recommended}`,
-      variant: 'primary',
+      variant: 'info',
       onConfirm: async () => {
         try {
           const res: any = await apiRequest({
@@ -5773,7 +5613,7 @@ Source Code,${escapeCsv(code)}
                 <span>View Targeted Scan</span>
               </button>
             )}
-            {!targetedScanning && navTab !== 'scan' && (
+            {!targetedScanning && (
               <button
                 type="button"
                 className="webcare-btn"
@@ -5811,7 +5651,7 @@ Source Code,${escapeCsv(code)}
             quarantinedFiles={quarantinedFiles}
             backups={backups}
             isScanning={scanning}
-            onStartScan={() => handleStartScan('quick')}
+            onStartScan={() => handleStartScan('plugins_themes')}
             onOpenRescueModal={() => setRescueModalOpen(true)}
             isRescuePaused={rescuePaused}
             onNavigate={(targetTab, subTab, nestedSubTab) =>
@@ -6873,9 +6713,9 @@ Source Code,${escapeCsv(code)}
                                         className="webcare-btn"
                                         style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '11px', padding: '4px 9px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                         onClick={() => handleAutoCurePlugin(iss)}
-                                        title="Restore bit-for-bit clean copy from official WordPress.org release"
+                                        title="Review reinstall options in WordPress"
                                       >
-                                        <RotateCcw size={12} /> Repair Plugin
+                                        <RotateCcw size={12} /> Review Plugin
                                       </button>
                                     )}
 
@@ -6886,9 +6726,9 @@ Source Code,${escapeCsv(code)}
                                         className="webcare-btn"
                                         style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '11px', padding: '4px 9px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                         onClick={() => handleAutoCureCore(iss)}
-                                        title="Restore bit-for-bit clean copy from official WordPress.org core release"
+                                        title="Review reinstall options in WordPress"
                                       >
-                                        <RotateCcw size={12} /> Repair Core
+                                        <RotateCcw size={12} /> Review Core
                                       </button>
                                     )}
 
@@ -6899,9 +6739,9 @@ Source Code,${escapeCsv(code)}
                                         className="webcare-btn"
                                         style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '11px', padding: '4px 9px', fontWeight: 600, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
                                         onClick={() => handleAutoCureTheme(iss)}
-                                        title="Restore bit-for-bit clean copy from official WordPress.org release"
+                                        title="Review reinstall options in WordPress"
                                       >
-                                        <RotateCcw size={12} /> Repair Theme
+                                        <RotateCcw size={12} /> Review Theme
                                       </button>
                                     )}
 
@@ -6924,11 +6764,10 @@ Source Code,${escapeCsv(code)}
                                         type="button"
                                         className="webcare-btn"
                                         style={{ background: '#ecfdf5', color: '#047857', border: '1px solid #6ee7b7', fontSize: '11px', padding: '4px 9px', fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-                                        disabled={disablingWpDebug}
                                         onClick={() => handleDisableWpDebug(iss)}
-                                        title="1-Click Fix: Intelligently comment out debugging and disable WP_DEBUG in wp-config.php"
+                                        title="Review debugging settings with your host"
                                       >
-                                        <ShieldCheck size={12} color="#059669" /> {disablingWpDebug ? 'Disabling...' : '1-Click Fix: Disable Debugging'}
+                                        <ShieldCheck size={12} /> Review debugging
                                       </button>
                                     )}
 
@@ -7172,9 +7011,9 @@ Source Code,${escapeCsv(code)}
                                                 className="webcare-btn"
                                                 style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '12px', padding: '5px 12px' }}
                                                 onClick={() => handleAutoCurePlugin(iss)}
-                                                title="Restore bit-for-bit clean copy from official WordPress.org release"
+                                                title="Review reinstall options in WordPress"
                                               >
-                                                <RotateCcw size={13} /> Auto-Cure: Restore WP.org File
+                                                <RotateCcw size={13} /> Review reinstall
                                               </button>
                                             )}
                                             {isCore && (
@@ -7183,9 +7022,9 @@ Source Code,${escapeCsv(code)}
                                                 className="webcare-btn"
                                                 style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '12px', padding: '5px 12px' }}
                                                 onClick={() => handleAutoCureCore(iss)}
-                                                title="Restore bit-for-bit clean copy from official WordPress.org core release"
+                                                title="Review reinstall options in WordPress"
                                               >
-                                                <RotateCcw size={13} /> Auto-Cure: Restore WP.org Core File
+                                                <RotateCcw size={13} /> Review reinstall
                                               </button>
                                             )}
                                             {isTheme && (
@@ -7194,9 +7033,9 @@ Source Code,${escapeCsv(code)}
                                                 className="webcare-btn"
                                                 style={{ background: '#f0fdf4', color: '#16a34a', border: '1px solid #86efac', fontSize: '12px', padding: '5px 12px' }}
                                                 onClick={() => handleAutoCureTheme(iss)}
-                                                title="Restore bit-for-bit clean copy from official WordPress.org release"
+                                                title="Review reinstall options in WordPress"
                                               >
-                                                <RotateCcw size={13} /> Auto-Cure: Restore WP.org Theme File
+                                                <RotateCcw size={13} /> Review reinstall
                                               </button>
                                             )}
                                             {isInjectedWrapper && (
@@ -7332,30 +7171,8 @@ Source Code,${escapeCsv(code)}
           onNavigateToDashboard={() => handleNavTabChange('dashboard')}
           onNavigateToSupport={() => handleNavTabChange('about')}
           scannedFiles={scannedFiles}
-          initialSubTab={(() => {
-            const valid = ['persistence', 'watchdog', 'baseline', 'files', 'attack_chain', 'attack-chains', 'correlation', 'whitelist', 'allowlist', 'transactions', 'self_defense', 'self-defense', 'preloaders', 'snapshots'];
-            if (initialForensicsSubTab && valid.includes(initialForensicsSubTab as any)) return initialForensicsSubTab;
-            const urlParams = new URLSearchParams(window.location.search);
-            const section = urlParams.get('section');
-            if (section && valid.includes(section as any)) return section as any;
-            const tab = urlParams.get('tab');
-            const subtab = urlParams.get('subtab');
-            if (tab && valid.includes(tab as any)) return tab as any;
-            if (subtab && valid.includes(subtab as any)) return subtab as any;
-            return 'persistence';
-          })()}
-          initialNestedSubTab={initialWatchdogSubTab || ((new URLSearchParams(window.location.search).get('section') as any) || (new URLSearchParams(window.location.search).get('subtab') as any) || 'watchdog')}
-          onSubTabChange={(sub, nested) => {
-            setInitialForensicsSubTab(sub);
-            if (nested) setInitialWatchdogSubTab(nested);
-            try {
-              const url = new URL(window.location.href);
-              url.searchParams.set('tab', 'diagnostics');
-              url.searchParams.set('section', sub);
-              url.searchParams.delete('subtab');
-              window.history.pushState({ tab: 'diagnostics', section: sub }, '', url.toString());
-            } catch (e) {}
-          }}
+          initialSubTab={initialForensicsSubTab}
+          onSubTabChange={setInitialForensicsSubTab}
           onOpenFileViewer={handleOpenFileViewer}
           onRefreshScanData={loadLatestScan}
         />
@@ -7947,7 +7764,7 @@ Source Code,${escapeCsv(code)}
                   )}
                 </div>
 
-                {/* Auto-Cure: Restore Official WP.org for Modified Files */}
+                {/* Review reinstall for Modified Files */}
                 {fileViewer.issue && fileViewer.issue.status === 'open' && (() => {
                   const issue = fileViewer.issue;
                   const filePath = issue.file_path || fileViewer.filePath || '';
@@ -7988,10 +7805,10 @@ Source Code,${escapeCsv(code)}
                         await handleAutoCureIssue(issue);
                         setFileViewer((prev) => ({ ...prev, isOpen: false }));
                       }}
-                      title="Restore bit-for-bit clean copy from official WordPress.org release"
+                      title="Review reinstall options in WordPress"
                     >
                       <RotateCcw size={14} />
-                      <span>Auto-Cure: Restore Official WP.org</span>
+                      <span>Review reinstall</span>
                     </button>
                   );
                 })()}
@@ -8032,10 +7849,10 @@ Source Code,${escapeCsv(code)}
                       handleDisableWpDebug(targetIssue);
                       setFileViewer((prev) => ({ ...prev, isOpen: false }));
                     }}
-                    title="1-Click turn off WP_DEBUG, WP_DEBUG_LOG, and WP_DEBUG_DISPLAY in wp-config.php"
+                    title="Review debugging settings with your host"
                   >
                     <ShieldCheck size={14} color="#ffffff" />
-                    <span>Disable Debug</span>
+                    <span>Review debugging</span>
                   </button>
                 )}
 
@@ -8781,7 +8598,7 @@ Source Code,${escapeCsv(code)}
                     <div style={{ background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: '8px', padding: '14px 18px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
                       <ShieldCheck size={20} color="#16a34a" style={{ flexShrink: 0, marginTop: '2px' }} />
                       <div style={{ fontSize: '13px', color: '#166534', lineHeight: '1.5' }}>
-                        <strong>Auto-Backup Security Guarantee:</strong> Any deletion or cleansing action creates an encrypted, isolated JSON snapshot in <code>.backups/remediation/</code> prior to modification, ensuring full rollback capability if needed.
+                        <strong>Before changing a row</strong> keep a current database backup. A local snapshot can help recover an individual change.
                       </div>
                     </div>
                   )}
@@ -8852,7 +8669,7 @@ Source Code,${escapeCsv(code)}
             {/* Modal Footer */}
             <div style={{ background: 'var(--webcare-bg-surface, #f8fafc)', padding: '14px 24px', borderTop: '1px solid #e2e8f0', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <div style={{ fontSize: '12px', color: '#64748b' }}>
-                🛡️ <strong>Safety Guarantee:</strong> Deleting or cleansing takes an automatic pre-action JSON snapshot in <code>.backups/remediation/</code> before executing MySQL modifications.
+                <strong>Before you continue</strong> review the selected rows and make a database backup. Check the result after each change.
               </div>
               <button
                 type="button"
@@ -9313,14 +9130,6 @@ Source Code,${escapeCsv(code)}
         onAiAnalyze={handleAiAnalyzeCode}
       />
 
-      {/* Whitelist & False-Positive Cryptographic Hash-Locking Modal */}
-      <DisableWpDebugModal
-        isOpen={wpDebugModal.isOpen}
-        issue={wpDebugModal.issue}
-        onClose={() => setWpDebugModal({ isOpen: false, issue: null })}
-        onConfirm={executeDisableWpDebug}
-        isLoading={disablingWpDebug}
-      />
 
       <WhitelistModal
         isOpen={whitelistModal.isOpen}
@@ -9475,7 +9284,9 @@ Source Code,${escapeCsv(code)}
       <MegaMenuModal
         isOpen={megaMenuOpen}
         onClose={() => setMegaMenuOpen(false)}
-        onNavigate={handleNavTabChange}
+        onNavigate={(slug, tab, section, subtab) => {
+          window.location.href = buildAdminUrl(slug, tab, section, subtab ? { subtab } : {});
+        }}
         currentTab={navTab}
       />
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useMemo } from '@wordpress/element';
+import { Fragment, useState, useEffect, useRef, useMemo } from '@wordpress/element';
 import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
 import {
   Archive,
@@ -208,6 +208,7 @@ interface FirewallStatus {
     is_manually_enabled?: boolean;
   };
   forms_telemetry?: {
+    stats?: { total_blocked?: number };
     is_active: boolean;
     detected_names?: string[];
   };
@@ -499,7 +500,9 @@ export const FirewallPage = ({
     waf_block_ai_prompt_injection: boolean;
     waf_guest_ajax_policy: 'monitor' | 'block' | 'off';
     waf_guest_ajax_custom_allowlist: string;
-    waf_guest_rest_policy: 'block';
+    waf_guest_rest_policy: 'block' | 'monitor' | 'off';
+    waf_ai_allow_search_citations: boolean;
+    waf_ai_challenge_stealth_agents: boolean;
     waf_guest_rest_custom_allowlist: string;
     waf_runtime_rasp_privilege_guard: boolean;
     waf_upload_deep_mime_sanitizer: boolean;
@@ -616,6 +619,8 @@ export const FirewallPage = ({
     waf_guest_ajax_policy: 'monitor',
     waf_guest_ajax_custom_allowlist: '',
     waf_guest_rest_policy: 'block',
+    waf_ai_allow_search_citations: true,
+    waf_ai_challenge_stealth_agents: true,
     waf_guest_rest_custom_allowlist: '',
     waf_runtime_rasp_privilege_guard: true,
     waf_upload_deep_mime_sanitizer: true,
@@ -922,7 +927,7 @@ export const FirewallPage = ({
       });
       if (res?.success) {
         showFirewallNotice('success', res.message || `Security preset "${profileId}" applied successfully.`);
-        fetchFirewallData();
+        loadFirewallData(true);
       } else {
         showFirewallNotice('error', res?.message || 'Failed to apply security preset.');
       }
@@ -2111,6 +2116,13 @@ export const FirewallPage = ({
           waf_affiliate_anti_injection: s.waf_affiliate_anti_injection !== false,
           waf_affiliate_reg_spam_protection: s.waf_affiliate_reg_spam_protection !== false,
           waf_affiliate_direct_link_armor: s.waf_affiliate_direct_link_armor !== false,
+          waf_affiliate_cookie_stuffing_armor: s.waf_affiliate_cookie_stuffing_armor !== false,
+          waf_affiliate_enum_protection: s.waf_affiliate_enum_protection !== false,
+          waf_affiliate_enum_max_ids_min: Number(s.waf_affiliate_enum_max_ids_min) || 8,
+          waf_affiliate_self_referral_guard: s.waf_affiliate_self_referral_guard !== false,
+          waf_affiliate_payout_abuse_guard: s.waf_affiliate_payout_abuse_guard !== false,
+          waf_ai_allow_search_citations: s.waf_ai_allow_search_citations !== false,
+          waf_ai_challenge_stealth_agents: s.waf_ai_challenge_stealth_agents !== false,
           waf_affiliate_allow_dynamic_conversion_amount: !!s.waf_affiliate_allow_dynamic_conversion_amount,
           waf_forms_safe_mode: s.waf_forms_safe_mode !== false,
           form_spam_protection_enabled: s.form_spam_protection_enabled !== false,
@@ -2362,7 +2374,7 @@ export const FirewallPage = ({
             setCfVerifyResult(null);
             setCfDeployMessage(null);
             loadCloudflareData();
-            loadStatus(true);
+            loadFirewallData(true);
             showFirewallNotice('success', 'Cloudflare integration successfully disconnected.');
           } else {
             showFirewallNotice('error', res?.message || 'Failed to disconnect Cloudflare.');
@@ -3962,7 +3974,7 @@ export const FirewallPage = ({
                 <tbody>
                   {logs.map((log) => (
                     <tr key={log.id}>
-                      <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }} title={formatTelemetryDateFull(log.created_at_gmt ? (log.created_at_gmt.endsWith('Z') ? log.created_at_gmt : `${log.created_at_gmt}Z`) : (log.timestamp ? new Date(log.timestamp * 1000) : log.created_at)) || log.created_at}>
+                      <td style={{ padding: '10px 12px', whiteSpace: 'nowrap' }} title={formatTelemetryDateFull(log.created_at_gmt ? (log.created_at_gmt.endsWith('Z') ? log.created_at_gmt : `${log.created_at_gmt}Z`) : (log.timestamp ? new Date(log.timestamp * 1000).toISOString() : log.created_at)) || log.created_at}>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
                             {formatRelativeTime(log.created_at_gmt ? (log.created_at_gmt.endsWith('Z') ? log.created_at_gmt : `${log.created_at_gmt}Z`) : (log.timestamp ? new Date(log.timestamp * 1000) : log.created_at))}
@@ -4966,7 +4978,7 @@ export const FirewallPage = ({
                         <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
                           <Sparkles size={13} style={{ color: '#059669', flexShrink: 0 }} />
                           <span>
-                            <strong>Recommended:</strong> {status?.forms_telemetry?.detected_names?.join(', ') || 'Active form plugin'} detected. Enable this shield to ensure customer inquiries, contact submissions, and AJAX forms are never blocked.
+                            {status?.forms_telemetry?.detected_names?.join(', ') || 'Active form plugin'} detected. Test a form submission after enabling this shield.
                           </span>
                         </div>
                         <button
@@ -5268,7 +5280,7 @@ export const FirewallPage = ({
                             )}
                           </div>
                           <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
-                            Super-smart, zero-overhead defense engineered specifically for AffiliateWP (and all official add-ons), SliceWP, Solid Affiliate, Easy Affiliate, Ultimate Affiliate Pro, and YITH WooCommerce Affiliates. Automatically intercepts SQLi, XSS, and directory traversal in referral parameters (<code style={{ color: '#059669', fontSize: '10px' }}>?ref=</code>, <code style={{ color: '#059669', fontSize: '10px' }}>?aff=</code>, <code style={{ color: '#059669', fontSize: '10px' }}>?sld=</code>), rate-limits referral click-floods to prevent database bloat, drops fake crawler direct links, and blocks disposable emails on registration.
+                            Review affiliate link and registration checks for your active plugins. Test tracking and sign-up flows before enforcing new rules.
                           </div>
                         </div>
                       </label>
@@ -5835,7 +5847,7 @@ export const FirewallPage = ({
                     const isSaved = !!savedSingleRuleSuccess[rule.key];
 
                     return (
-                      <React.Fragment key={rule.key}>
+                      <Fragment key={rule.key}>
                         <div
                           className="webcare-firewall-rule-card"
                           style={{
@@ -5950,7 +5962,7 @@ export const FirewallPage = ({
                             </button>
                           </div>
                         )}
-                      </React.Fragment>
+                      </Fragment>
                     );
                   })}
                 </div>
@@ -8112,7 +8124,7 @@ export const FirewallPage = ({
 
               <div className="webcare-firewall-callout" style={{ fontSize: '11px', padding: '10px 12px', marginBottom: '12px' }}>
                 <strong style={{ display: 'block', marginBottom: '2px', color: 'var(--webcare-text-primary, #0f172a)' }}>Blocklist Policy:</strong>
-                Removing an IP unblocks it to allow normal browsing while preserving 100% of WAF firewall rules. Do not whitelist an attacker.
+                Removing an IP ban leaves other firewall rules in place. Check for separate bans at your hosting provider or Cloudflare.
               </div>
 
               {/* 1-Click Cloudflare Edge Blocklist Sync */}
@@ -8816,7 +8828,7 @@ export const FirewallPage = ({
                       </strong>
                     </div>
                     <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px', lineHeight: 1.35 }}>
-                      Retain 100% forensic visibility. Whenever an action from a whitelisted IP matches an inspection rule, record an audit entry with status <code>BYPASSED (WHITELIST)</code> instead of silently dropping telemetry.
+                      Whenever an action from a whitelisted IP matches an inspection rule, record an audit entry with status <code>BYPASSED (WHITELIST)</code> instead of silently dropping telemetry.
                     </div>
                   </div>
                   <label className="webcare-switch" style={{ margin: 0, flexShrink: 0 }}>
@@ -9989,7 +10001,7 @@ export const FirewallPage = ({
                     4 Master Compound Rules
                   </span>
                   <span className="webcare-badge-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#059669', border: '1px solid rgba(16, 185, 129, 0.3)', fontWeight: 600 }}>
-                    Slot 5 Guaranteed Free for Owner
+                    Reserve capacity for your own rules
                   </span>
                 </div>
                 <p className="webcare-firewall-section-desc">
@@ -12238,7 +12250,7 @@ export const FirewallPage = ({
               <div className="webcare-firewall-callout" style={{ fontSize: '11.5px', padding: '8px 12px', marginBottom: '14px', display: 'flex', alignItems: 'center', gap: '8px' }}>
                 <Info size={14} style={{ flexShrink: 0, color: '#4f46e5' }} />
                 <div>
-                  <strong>How Unblocking Works:</strong> Unblocking immediately restores ordinary visitor access while keeping all 35+ WAF inspection shields 100% active.
+                  Removing this ban leaves other firewall checks in place. Test the affected page again.
                 </div>
               </div>
 

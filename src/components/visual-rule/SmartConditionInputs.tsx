@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from '@wordpress/element';
+import type * as React from 'react';
+import { useState, useRef, useEffect, useMemo } from '@wordpress/element';
 import { ChevronDown, Globe, Package, Palette, X, Plus, LocateFixed } from 'lucide-react';
 import { COUNTRY_CATALOG, COUNTRY_BY_CODE, formatCountryBadgeLabel } from '../../utils/countryCatalog';
 

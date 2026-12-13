@@ -801,7 +801,6 @@ class AdaptiveRateLimiter {
         ];
     }
 
-    private const FILE_STORAGE_SUBDIR = 'webcare-pro-security/rate-limits';
 
     /**
      * Get storage directory for file-backed rate limiting.
@@ -809,12 +808,7 @@ class AdaptiveRateLimiter {
      * @return string
      */
     private static function get_rate_limit_storage_dir(): string {
-        $upload_dir = wp_upload_dir();
-        $base_dir = (empty($upload_dir['error']) && !empty($upload_dir['basedir'])) ? $upload_dir['basedir'] : '';
-        if (empty($base_dir)) {
-            return '';
-        }
-        return rtrim($base_dir, '/\\') . '/' . self::FILE_STORAGE_SUBDIR;
+        return \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('rate-limits') ?? '';
     }
 
     /**
@@ -841,10 +835,10 @@ class AdaptiveRateLimiter {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
             @file_put_contents($htaccess, $content);
         }
-        $index = $dir . '/index.php';
+        $index = $dir . '/index.html';
         if (!file_exists($index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
         return true;
     }
@@ -873,7 +867,7 @@ class AdaptiveRateLimiter {
         };
         $dir       = self::get_rate_limit_storage_dir();
         $shard     = substr(md5($base_key), 0, 2);
-        $file      = $dir . "/{$safe_prefix}_{$shard}.php";
+        $file      = $dir . "/{$safe_prefix}_{$shard}.json";
         $lock_file = $file . '.lock';
 
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
@@ -908,10 +902,10 @@ class AdaptiveRateLimiter {
                 }
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
                 $raw = @file_get_contents($file);
-                if (!is_string($raw) || $raw === '' || !str_starts_with($raw, "<?php exit; ?>\n")) {
+                if (!is_string($raw) || $raw === '') {
                     return null;
                 }
-                $parsed = json_decode(substr($raw, 15), true);
+                $parsed = json_decode($raw, true);
                 if (json_last_error() !== JSON_ERROR_NONE || !is_array($parsed)) {
                     return null;
                 }
@@ -939,7 +933,7 @@ class AdaptiveRateLimiter {
                 return null;
             }
 
-            $payload      = "<?php exit; ?>\n" . $encoded_json;
+            $payload      = $encoded_json;
             $expected_len = strlen($payload);
             $tmp_file     = $file . '.tmp.' . bin2hex(random_bytes(6));
 
@@ -2191,7 +2185,7 @@ class AdaptiveRateLimiter {
 
         // For single-server MySQL or file-backed environments: use atomic compare-and-replace
         global $wpdb;
-        $opt_key = 'wcps_cd_' . substr(md5($cooldown_key), 0, 20);
+        $opt_key = 'webcareproscan_cooldown_' . substr(md5($cooldown_key), 0, 20);
         $now = time();
         $target_exp = $now + $ttl_seconds;
 

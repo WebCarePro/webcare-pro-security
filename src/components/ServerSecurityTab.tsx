@@ -56,6 +56,8 @@ interface ServerSecurityOptions {
 interface FileInfo {
   storage_dir: string;
   nginx_path: string;
+  nginx_http_path?: string;
+  nginx_http_include_code?: string;
   nginx_exists: boolean;
   nginx_writable: boolean;
   nginx_size: number;
@@ -527,7 +529,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
       title: 'Install Preload Micro-WAF',
       message: 'Install Preload Micro-WAF via auto_prepend_file in your server configuration (.user.ini / .htaccess)? This will intercept hostile requests before WordPress core boots.',
       confirmLabel: 'Install Micro-WAF',
-      variant: 'info',
+      variant: 'primary',
     });
     if (!confirmed) {
       return;
@@ -861,7 +863,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 </div>
                 <div>
                   <div className="webcare-microwaf-title-row">
-                    <h3 className="webcare-microwaf-title">Zero-Latency Preload Micro-WAF (<code>auto_prepend_file</code>)</h3>
+                    Preload Micro-WAF (auto_prepend_file)
                     <div className="webcare-microwaf-status-badges">
                       {isInstalled ? (
                         <span className="webcare-telemetry-badge webcare-badge-success">

@@ -719,7 +719,7 @@ final class AdaptiveFirewallAdvisor {
 		}
 		$compile_success = false;
 		if ( class_exists( MicroWafCompiler::class ) ) {
-			$compile_success = MicroWafCompiler::compile_script();
+			$compile_success = MicroWafCompiler::refresh_if_installed();
 		}
 
 		return [
@@ -845,7 +845,7 @@ final class AdaptiveFirewallAdvisor {
 						|| MicroWafCompiler::is_active_in_runtime()
 						|| ( file_exists( $compiled_path ) && ! MicroWafCompiler::is_noop_stub( $compiled_path ) );
 					if ( $should_compile ) {
-						MicroWafCompiler::compile_script();
+						MicroWafCompiler::refresh_if_installed();
 					}
 				}
 				self::schedule_edge_auto_sync();

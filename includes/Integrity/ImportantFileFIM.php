@@ -106,7 +106,7 @@ class ImportantFileFIM {
      */
     private function audit_wordpress_dropins(string $scan_id): array {
         $findings = [];
-        $wp_content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $wp_content_dir = WP_CONTENT_DIR;
 
         $dropins = [
             'db.php'                  => 'Custom Database Driver / Replication drop-in',
@@ -178,7 +178,7 @@ class ImportantFileFIM {
      */
     private function audit_must_use_plugins(string $scan_id): array {
         $findings = [];
-        $mu_dir = defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/mu-plugins' : ABSPATH . 'wp-content/mu-plugins');
+        $mu_dir = WPMU_PLUGIN_DIR;
 
         if (!is_dir($mu_dir)) {
             return $findings;

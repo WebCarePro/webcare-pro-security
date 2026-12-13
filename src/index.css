@@ -37321,3 +37321,34 @@ a.webcare-doc-inline-link {
   color: #f87171;
   border-color: rgba(248, 113, 113, 0.4);
 }
+
+.webcare-snapshot-comparison {
+  width: min(90vw, 1100px);
+  padding: 20px;
+  border-radius: 12px;
+  border: 1px solid var(--webcare-border);
+  color: var(--webcare-text-primary);
+  background: var(--webcare-bg-panel);
+  overflow-wrap: anywhere;
+}
+
+.webcare-snapshot-comparison::backdrop {
+  background: rgb(0 0 0 / 45%);
+}
+
+.webcare-snapshot-panes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  gap: 16px;
+}
+
+.webcare-snapshot-panes section {
+  min-width: 0;
+}
+
+.webcare-snapshot-panes pre {
+  overflow: auto;
+  max-height: 55vh;
+  padding: 12px;
+  background: var(--webcare-bg-deep);
+}

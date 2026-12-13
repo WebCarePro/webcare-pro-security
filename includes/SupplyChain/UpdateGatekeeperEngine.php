@@ -488,7 +488,7 @@ class UpdateGatekeeperEngine {
         if (!is_dir($base_snapshots)) {
             wp_mkdir_p($base_snapshots);
             @file_put_contents($base_snapshots . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-            @file_put_contents($base_snapshots . '/index.php', "<?php\n// Silence is golden.\n");
+            @file_put_contents($base_snapshots . '/index.html', "<!-- Directory listing disabled. -->");
         }
 
         $snapshot_id = 'snap_' . $slug . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(3));

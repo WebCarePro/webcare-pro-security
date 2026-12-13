@@ -657,9 +657,9 @@ export const ScanOptionsModal: React.FC<ScanOptionsModalProps> = ({
                   <div className="webcare-scan-options-callout">
                     <ShieldCheck size={18} color="#059669" />
                     <div>
-                      <strong>Visitor Uptime &amp; Zero 500 Error Guarantee</strong>
+                      Scan speed and site responsiveness
                       <p>
-                        The scanner dynamically monitors server RAM. By reserving 20% to 40% of memory for web visitors, your site remains 100% responsive and checkout-ready even during deep malware scans.
+                        The scanner monitors PHP memory. Use smaller batches on a busy site and check that pages and checkout still respond normally.
                       </p>
                     </div>
                   </div>

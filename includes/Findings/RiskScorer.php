@@ -24,6 +24,8 @@ class RiskScorer {
         ];
 
         $raw_score = 0;
+        $coverage = $maintenance = $reviews = 0;
+        $review_score = 0.0;
         $open_count = 0;
 
         foreach ($findings as $finding) {
@@ -49,6 +51,28 @@ class RiskScorer {
             }
 
             // Weighted point system
+            $type = $f_data['type'] ?? '';
+            if (str_ends_with($type, '_checksums_unavailable')) {
+                ++$coverage;
+                continue;
+            }
+            if (in_array($type, ['outdated_plugin', 'outdated_theme', 'outdated_core'], true)) {
+                $evidence = $f_data['evidence'] ?? [];
+                if (is_string($evidence)) {
+                    $evidence = json_decode($evidence, true);
+                }
+                if (empty($f_data['has_cve']) && empty($f_data['cves']) && empty($evidence['has_cve']) && empty($evidence['cves'])) {
+                    ++$maintenance;
+                    continue;
+                }
+            }
+            if (($f_data['engine'] ?? '') === 'extension-review' && in_array($severity, ['info', 'medium'], true)) {
+                ++$reviews;
+                if ($severity === 'medium') {
+                    $review_score += 5 * $conf_factor;
+                }
+                continue;
+            }
             switch ($severity) {
                 case 'critical':
                     $raw_score += 40 * $conf_factor;
@@ -70,7 +94,7 @@ class RiskScorer {
         }
 
         // Cap at 100
-        $risk_score = min(100, (int) round($raw_score));
+        $risk_score = min(100, (int) round($raw_score + min(10, $review_score)));
 
         // Assign risk level based on point 43 of specifications
         if ($risk_score >= 80) {
@@ -82,11 +106,14 @@ class RiskScorer {
         } elseif ($risk_score >= 20) {
             $level = 'LOW RISK';
         } else {
-            $level = 'CLEAN / VERY LOW RISK';
+            $level = $coverage ? 'INTEGRITY UNVERIFIED' : ($reviews ? 'REVIEW PENDING' : 'LOW RISK');
         }
 
         return [
             'score'       => $risk_score,
+            'unverified'  => $coverage,
+            'maintenance' => $maintenance,
+            'extension_reviews' => $reviews,
             'level'       => $level,
             'counts'      => $counts,
             'total'       => $open_count,
@@ -107,6 +134,10 @@ class RiskScorer {
 
         $grade = 'A+';
         $status = 'healthy';
+        if ($calc['unverified'] || $calc['extension_reviews']) {
+            $grade = 'Pending';
+            $status = 'review';
+        }
         if ($score >= 80) {
             $grade = 'F';
             $status = 'critical';

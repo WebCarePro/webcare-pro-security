@@ -103,6 +103,7 @@ const VulnerabilitiesPage = ({ apiRequest, onInspectCve }: VulnerabilitiesPagePr
   const [busyActionKey, setBusyActionKey] = useState<string | null>(null);
   const [nistStatus, setNistStatus] = useState<{
     is_running: boolean;
+  next_fetch_in?: number;
     total_components: number;
     checked_count: number;
     last_fetch_human: string;

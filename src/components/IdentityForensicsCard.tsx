@@ -159,6 +159,45 @@ export const IdentityForensicsCard = ({ apiRequest, initialSubTab = 'sessions', 
     }
   };
 
+  const revokeSessions = async (userId: number, target: 'all' | 'single', verifier?: string) => {
+    if (revokingSession !== null || revokingAllUser !== null) return;
+    const all = target === 'all';
+    if (!Number.isSafeInteger(userId) || userId <= 0 || (!all && !verifier)) {
+      showNotification('error', 'Session details are missing. Refresh the list and try again.');
+      return;
+    }
+    const confirmed = await showConfirm({
+      title: all ? 'Sign out all devices?' : 'Sign out this device?',
+      message: all
+        ? `Every device for user #${userId} will be signed out, including this one if it belongs to that user.`
+        : `Only the selected session for user #${userId} will end.`,
+      confirmLabel: all ? 'Sign out all devices' : 'Sign out device',
+      variant: 'warning',
+    });
+    if (!confirmed) return;
+
+    if (all) setRevokingAllUser(userId);
+    else setRevokingSession(verifier);
+    try {
+      const res = await apiRequest({
+        path: all ? '/webcare-pro-security/v1/identity/revoke-all-sessions' : '/webcare-pro-security/v1/identity/revoke-session',
+        method: 'POST',
+        data: all ? { user_id: userId } : { user_id: userId, verifier },
+      });
+      if (!res?.success) {
+        showNotification('error', res?.message || 'Unable to end the selected sessions.');
+        return;
+      }
+      showNotification('success', res.message || 'Signed out successfully.');
+      await fetchTelemetry(true);
+    } catch (err) {
+      showNotification('error', err instanceof Error ? err.message : 'Unable to end the selected sessions.');
+    } finally {
+      setRevokingSession(null);
+      setRevokingAllUser(null);
+    }
+  };
+
   // Force Password Reset
   const handleForcePasswordReset = async (userId: number, login: string) => {
     const confirmed = await showConfirm({
@@ -454,7 +493,8 @@ export const IdentityForensicsCard = ({ apiRequest, initialSubTab = 'sessions', 
                         type="button"
                         className="webcare-btn-micro"
                         style={{ color: '#ea580c' }}
-                        onClick={() => handleRevokeAllSessions(a.user_id)}
+                        disabled={revokingAllUser !== null || revokingSession !== null}
+                        onClick={() => revokeSessions(a.user_id, 'all')}
                       >
                         Revoke All User Sessions
                       </button>
@@ -656,8 +696,8 @@ export const IdentityForensicsCard = ({ apiRequest, initialSubTab = 'sessions', 
                             <button
                               type="button"
                               className="webcare-btn-micro"
-                              onClick={() => handleRevokeSession(s.user_id, s.verifier)}
-                              disabled={isRevoking}
+                              onClick={() => revokeSessions(s.user_id, 'single', s.verifier)}
+                              disabled={revokingAllUser !== null || revokingSession !== null}
                               style={{ color: '#dc2626', fontSize: '11px' }}
                             >
                               {isRevoking ? <Loader2 size={11} className="webcare-spin" /> : 'Revoke Session'}

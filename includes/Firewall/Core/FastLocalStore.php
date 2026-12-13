@@ -570,10 +570,10 @@ final class FastLocalStore {
             @chmod($htaccess, 0600);
         }
 
-        $index = $dir . '/index.php';
+        $index = $dir . '/index.html';
         if (!file_exists($index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($index, 0600);
         }

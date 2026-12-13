@@ -1202,10 +1202,10 @@ final class SystemController extends AbstractApiController {
                 if ($has_whitelist_toggle) {
                     if (!empty($params['whitelist_ip']) && self::is_valid_ip_or_cidr($client_ip)) {
                         $desired_map[$client_ip] = $desired_map[$client_ip]
-                            ?? (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator Owner Guarantee (Setup Studio)', 'webcare-pro-security'));
+                            ?? (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator IP exception (Setup Studio)', 'webcare-pro-security'));
                     }
                 } elseif (in_array($client_ip, $existing_ips, true)) {
-                    $desired_map[$client_ip] = (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator Owner Guarantee (Setup Studio)', 'webcare-pro-security'));
+                    $desired_map[$client_ip] = (string) ($existing_meta[$client_ip]['reason'] ?? __('Administrator IP exception (Setup Studio)', 'webcare-pro-security'));
                 }
 
                 $new_ip_lines = array_keys($desired_map);
@@ -1798,25 +1798,17 @@ final class SystemController extends AbstractApiController {
 
         // Consolidated single master activity event for initial security onboarding (only upon full completion)
         if (empty($params['is_intermediate_step']) && class_exists('\\WebCareProScanner\\System\\WebCareActivityLogger')) {
-            $client_ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
-            $alert_email = sanitize_email($params['alerts']['email'] ?? get_option('admin_email'));
-            $arch_label = ucfirst($archetype ?? 'business');
             $event_desc = sprintf(
-                /* translators: 1: Site archetype profile label, 2: Client IP address, 3: Notification email */
-                __('Completed initial security onboarding setup with %1$s profile: enabled core firewall shields, whitelisted administrator IP (%2$s), and configured security alerts for %3$s.', 'webcare-pro-security'),
-                $arch_label,
-                $client_ip,
-                $alert_email
+                /* translators: %s: Site profile selected during setup. */
+                __('Completed initial security setup with the %s profile.', 'webcare-pro-security'),
+                ucfirst($archetype)
             );
             \WebCareProScanner\System\WebCareActivityLogger::notice(
                 'onboarding_wizard_completed',
                 'settings',
                 [
-                    'archetype'       => $archetype ?? 'business',
-                    'whitelisted_ip'  => !empty($params['whitelist_ip']) ? $client_ip : null,
-                    'alert_email'     => $alert_email,
-                    'firewall_active' => true,
-                    'description'     => $event_desc,
+                    'archetype'   => $archetype,
+                    'description' => $event_desc,
                 ]
             );
         }

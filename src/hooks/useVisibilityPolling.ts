@@ -1,3 +1,6 @@
+// wp-scripts replaces this expression at build time.
+declare const process: { env: { NODE_ENV: string } };
+
 import { useEffect, useRef } from '@wordpress/element';
 
 /**

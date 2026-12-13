@@ -32,8 +32,8 @@ class MicroWafCompiler {
     const FAIL2BAN_LOG_REL = 'waf-logs/fail2ban.log';
     const FAIL2BAN_LOG_MAX_BYTES = 10485760;
     const OPTION_STATUS = 'webcareproscan_micro_waf_status';
-    const CAF_COMPILED_FILE_NAME = 'webcare-caf-compiled-rules.php';
-    const CAF_COMPILED_SIG_FILE_NAME = 'webcare-caf-compiled-rules.sig.php';
+    const CAF_COMPILED_FILE_NAME = 'webcare-caf-compiled-rules.json';
+    const CAF_COMPILED_SIG_FILE_NAME = 'webcare-caf-compiled-rules.sig';
     const OPTION_CAF_HMAC = 'webcareproscan_caf_compiled_hmac';
 
     /**
@@ -55,7 +55,7 @@ class MicroWafCompiler {
         ) {
             return wp_normalize_path($recommended);
         }
-        $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $content_dir = WP_CONTENT_DIR;
         return wp_normalize_path(trailingslashit($content_dir) . self::COMPILED_DIR_REL);
     }
 
@@ -421,6 +421,15 @@ class MicroWafCompiler {
         return !empty($result['success']);
     }
 
+    /** Settings and lifecycle hooks must never install a new prepend script. */
+    public static function refresh_if_installed(): bool {
+        $path = self::get_compiled_file_path();
+        if (!is_file($path) || self::is_noop_stub($path)) {
+            return true;
+        }
+        return self::compile_script();
+    }
+
     public static function compile(?string $chained_file = null): array {
         $switched_to_main = false;
         if (function_exists('is_multisite') && is_multisite()) {
@@ -468,6 +477,12 @@ class MicroWafCompiler {
         }
 
         $dir = self::get_compiled_dir();
+        $uploads = wp_upload_dir(null, false);
+        if (!empty($uploads['error']) || empty($uploads['basedir'])
+            || \WebCareProScanner\Filesystem\PathValidator::is_inside_root($dir, (string) $uploads['basedir'])
+        ) {
+            return ['success' => false, 'message' => __('Verify a private preload location outside uploads first.', 'webcare-pro-security')];
+        }
         $allow_docroot_storage = defined('WEBCARE_WAF_ALLOW_DOCROOT_STORAGE') && WEBCARE_WAF_ALLOW_DOCROOT_STORAGE;
         if (!self::is_storage_outside_docroot($dir) && !$allow_docroot_storage) {
             return [
@@ -498,7 +513,7 @@ class MicroWafCompiler {
             ];
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($dir, 0755);
+        @chmod($dir, 0750);
         self::align_web_ownership($dir);
 
         if (!is_dir($dir) || !wp_is_writable($dir)) {
@@ -512,11 +527,11 @@ class MicroWafCompiler {
             ];
         }
 
-        // Place silent index.php and hardened .htaccess on every compilation run to prevent direct HTTP execution
-        $index_file = trailingslashit($dir) . 'index.php';
+        // Place silent index.html and hardened .htaccess on every compilation run to prevent direct HTTP execution
+        $index_file = trailingslashit($dir) . 'index.html';
         if (!file_exists($index_file)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index_file, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index_file, "<!-- Directory listing disabled. -->");
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($index_file, 0644);
@@ -540,10 +555,10 @@ class MicroWafCompiler {
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($fail2ban_dir, 0750);
         self::align_web_ownership($fail2ban_dir);
-        $f2b_index = trailingslashit($fail2ban_dir) . 'index.php';
+        $f2b_index = trailingslashit($fail2ban_dir) . 'index.html';
         if (!file_exists($f2b_index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($f2b_index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($f2b_index, "<!-- Directory listing disabled. -->");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($f2b_index, 0644);
             self::align_web_ownership($f2b_index);
@@ -701,7 +716,10 @@ class MicroWafCompiler {
         $temp_file = $compiled_file . '.tmp.' . bin2hex(random_bytes(8));
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
         $written = @file_put_contents($temp_file, $code, LOCK_EX);
-        if ($written === false) {
+        if ($written !== strlen($code)) {
+            if (is_file($temp_file)) {
+                wp_delete_file($temp_file);
+            }
             return [
                 'success' => false,
                 'message' => __('Failed to write temporary Micro-WAF file to storage directory.', 'webcare-pro-security'),
@@ -1648,12 +1666,12 @@ class MicroWafCompiler {
         $out .= "        \$caf_data_file = '{$caf_compiled_escaped}';\n";
         $out .= "        \$caf_sig_file  = '{$caf_sig_escaped}';\n";
         $out .= "        if (!\$url_whitelisted && !\$vis_allow_all_custom && file_exists(\$caf_data_file) && file_exists(\$caf_sig_file)) {\n";
-        $out .= "            \$sig_content = (string) @include \$caf_sig_file;\n";
-        $out .= "            \$raw_php = (string) @file_get_contents(\$caf_data_file);\n";
-        $out .= "            \$expected_hmac = hash_hmac('sha256', \$raw_php, '{$salt_escaped}');\n";
-        $out .= "            // Fail-open security guardrail: only execute artifact if cryptographic signature is intact\n";
-        $out .= "            if (!empty(\$sig_content) && hash_equals(\$expected_hmac, \$sig_content)) {\n";
-        $out .= "                \$caf_rules = include \$caf_data_file;\n";
+        $out .= "            \$sig_content = (string) @file_get_contents(\$caf_sig_file, false, null, 0, 65);\n";
+        $out .= "            \$raw_json = (string) @file_get_contents(\$caf_data_file, false, null, 0, 1048577);\n";
+        $out .= "            \$expected_hmac = hash_hmac('sha256', \$raw_json, '{$salt_escaped}');\n";
+        $out .= "            // Authenticate the same bounded bytes that will be decoded.\n";
+        $out .= "            if (strlen(\$raw_json) <= 1048576 && strlen(\$sig_content) === 64 && hash_equals(\$expected_hmac, \$sig_content)) {\n";
+        $out .= "                \$caf_rules = json_decode(\$raw_json, true, 64);\n";
         $out .= "                if (is_array(\$caf_rules) && !empty(\$caf_rules['lock_dormant_surface'])) {\n";
         $out .= "                    // 1. Inactive plugins directory probe drop\n";
         $out .= "                    \$dormant_plugins = !empty(\$caf_rules['inactive_plugin_slugs']) && is_array(\$caf_rules['inactive_plugin_slugs']) ? \$caf_rules['inactive_plugin_slugs'] : [];\n";
@@ -2448,7 +2466,7 @@ class MicroWafCompiler {
     }
 
     /**
-     * Compile active CAF data rules into a signed static array artifact.
+     * Write authenticated, data-only JSON for the optional preload.
      */
     public static function compile_caf_data_artifact(): bool {
         $caf_file = self::get_caf_compiled_file_path();
@@ -2541,18 +2559,15 @@ class MicroWafCompiler {
             'scoped_virtual_patches' => $scoped_patches,
         ];
 
-        $php_code = "<?php\n// Auto-generated by WebCare MicroWafCompiler - DO NOT EDIT MANUALLY.\nreturn "
-                  // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_var_export -- Compiling static data array artifact for OPcache bytecode caching.
-                  . var_export($artifact_data, true) . ";\n";
-
-        // Security Guardrail: Verify generated string contains strictly array/literal tokens (zero function calls)
-        if (!self::assert_strictly_data_tokens($php_code)) {
+        $json = wp_json_encode($artifact_data, 0, 64);
+        if (!is_string($json) || strlen($json) > 1048576) {
             return false;
         }
 
         $temp_file = $caf_file . '.tmp.' . bin2hex(random_bytes(8));
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        if (@file_put_contents($temp_file, $php_code, LOCK_EX) === false) {
+        if (@file_put_contents($temp_file, $json, LOCK_EX) !== strlen($json)) {
+            wp_delete_file($temp_file);
             return false;
         }
 
@@ -2573,24 +2588,24 @@ class MicroWafCompiler {
         // When running as root CLI, align ownership to the detected PHP-FPM execution owner
         self::align_web_ownership($caf_file);
 
-        // Detached HMAC-SHA256 signature wrapped in executable PHP protection
-        $salt = self::get_caf_auth_key();
-        $hmac = hash_hmac('sha256', $php_code, $salt);
+        // A detached MAC authenticates the JSON bytes without loading any executable artifact.
+        $hmac = hash_hmac('sha256', $json, self::get_caf_auth_key());
+        $sig_temp = $sig_file . '.tmp.' . bin2hex(random_bytes(8));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Private same-directory staging.
+        if (@file_put_contents($sig_temp, $hmac, LOCK_EX) !== strlen($hmac)
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict to the site account before publishing.
+            || !@chmod($sig_temp, 0600)
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomically replace the detached MAC.
+            || !@rename($sig_temp, $sig_file)
+        ) {
+            wp_delete_file($sig_temp);
+            return false;
+        }
+        self::align_web_ownership($sig_file);
         if (class_exists('\\WebCareProScanner\\Firewall\\NextGen\\RuntimeSqlRaspEngine')) {
             \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_option(self::OPTION_CAF_HMAC, $hmac, false);
         } else {
             update_option(self::OPTION_CAF_HMAC, $hmac, false);
-        }
-
-        $sig_code = "<?php\n// WebCare Pro CAF Cryptographic Signature\n\$s_file = isset(\$_SERVER['SCRIPT_FILENAME']) ? (realpath(\$_SERVER['SCRIPT_FILENAME']) ?: \$_SERVER['SCRIPT_FILENAME']) : '';\n\$this_file = realpath(__FILE__) ?: __FILE__;\nif ((\$s_file !== '' && (\$s_file === \$this_file || str_replace('\\\\', '/', \$s_file) === str_replace('\\\\', '/', \$this_file))) || (!defined('ABSPATH') && !defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE'))) {\n    http_response_code(403);\n    exit;\n}\nreturn '" . addslashes($hmac) . "';\n";
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        file_put_contents($sig_file, $sig_code, LOCK_EX);
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($sig_file, 0600);
-        self::align_web_ownership($sig_file);
-
-        if (function_exists('opcache_invalidate')) {
-            opcache_invalidate($caf_file, true);
         }
 
         return true;

@@ -1052,12 +1052,13 @@ class Plugin {
         $checks['rest_routes_audited'] = count($routes);
         $checks['rest_no_open_admin']  = empty($public_unexpected);
 
-        // 6. Micro-WAF Storage Protection: ensure .htaccess & index.php are present in compiled dir
-        \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+        // An inspection must not activate the optional server preload.
         $waf_dir = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_dir();
-        $checks['micro_waf_storage_protection'] = file_exists(trailingslashit($waf_dir) . '.htaccess')
-            && file_exists(trailingslashit($waf_dir) . 'index.php')
-            && str_contains((string) @file_get_contents(trailingslashit($waf_dir) . '.htaccess'), 'Require all denied');
+        if (is_file(\WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path())) {
+            $checks['micro_waf_storage_protection'] = file_exists(trailingslashit($waf_dir) . '.htaccess')
+                && file_exists(trailingslashit($waf_dir) . 'index.html')
+                && str_contains((string) @file_get_contents(trailingslashit($waf_dir) . '.htaccess'), 'Require all denied');
+        }
 
         // 7. Atomic Concurrency Lock: verify MySQL advisory mutex and option state isolation
         $lock_acquired = \WebCareProScanner\Scan\ScanLock::acquire(999991);
@@ -1139,7 +1140,7 @@ class Plugin {
             if (!empty($upload_dir['basedir'])) {
                 $paths[] = untrailingslashit((string) $upload_dir['basedir']) . '/webcare-pro-security';
             }
-            $content_base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+            $content_base = WP_CONTENT_DIR;
             $paths[] = rtrim((string) $content_base, '/\\') . '/webcare-waf/sites/' . $blog_id;
             if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
                 $paths[] = rtrim((string) WEBCARE_WAF_STORAGE_DIR, '/\\') . '/sites/' . $blog_id;
@@ -1190,9 +1191,9 @@ class Plugin {
             \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
             return;
         }
-        $index_file = $dir . '/index.php';
+        $index_file = $dir . '/index.html';
         if (!file_exists($index_file)) {
-            @file_put_contents($index_file, "<?php\nhttp_response_code(403);\nexit;\n");
+            @file_put_contents($index_file, "<!-- Directory listing disabled. -->");
         }
         $htaccess_file = $dir . '/.htaccess';
         if (!file_exists($htaccess_file)) {

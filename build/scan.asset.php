@@ -11,6 +11,6 @@ return array(
 		'wp-element',
 		'wp-i18n'
 	),
-	'version' => '71c29bd5d317d09402ff',
+	'version' => '6818df3f275b2dcc5f86',
 	'handle' => 'scripts-scan'
 );

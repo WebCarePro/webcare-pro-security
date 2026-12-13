@@ -247,7 +247,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                 }}
               >
                 <CheckCircle2 size={13} />
-                100% Private
+                Local by default
               </span>
             </div>
 
@@ -393,7 +393,7 @@ export const WelcomeModal: React.FC<WelcomeModalProps> = ({
                     className="webcare-welcome-card-desc"
                     style={{ margin: 0, fontSize: '13px', color: '#94a3b8', lineHeight: 1.5 }}
                   >
-                    Unlike other security plugins that copy your website files to external clouds, this scanner runs <strong>100% on your own web server</strong>. I never track your visitors or spy on your files.
+                    Scans run on this server. Strict Local Mode is on by default. Review optional external connections in Privacy before enabling them.
                   </p>
                 </div>
               </div>

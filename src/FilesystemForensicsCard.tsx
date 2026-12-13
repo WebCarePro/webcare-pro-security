@@ -186,7 +186,7 @@ export const FilesystemForensicsCard = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <span className="webcare-filesystem-title">
                 {isModifiedFile
-                  ? 'Filesystem Forensics & Integrity Auto-Cure'
+                  ? 'Filesystem Forensics & Integrity review'
                   : isUnknownOrRogue
                   ? 'Filesystem Forensics & Rogue File Containment'
                   : isChecksumsUnavailable
@@ -421,10 +421,10 @@ export const FilesystemForensicsCard = ({
                     }}
                     disabled={remediating}
                     onClick={() => onDisableWpDebug(issue)}
-                    title="1-Click Fix: Intelligently comment out debugging and disable WP_DEBUG in wp-config.php"
+                    title="Review debugging settings with your host"
                   >
                     <ShieldCheck size={14} />
-                    <span>1-Click Fix: Disable Debugging</span>
+                    <span>Review debugging</span>
                   </button>
                 )}
 
@@ -511,10 +511,10 @@ export const FilesystemForensicsCard = ({
                   }}
                   disabled={remediating}
                   onClick={() => onAutoCure(issue)}
-                  title="Auto-Cure: Restore bit-for-bit clean copy from official WordPress.org release with automatic 14-day Vault backup"
+                  title="Review reinstall options in WordPress"
                 >
                   <RotateCcw size={14} />
-                  <span>Auto-Cure: Restore Official WP.org</span>
+                  <span>Review reinstall</span>
                 </button>
               )}
 
@@ -922,7 +922,7 @@ export const FilesystemForensicsCard = ({
               <span>
                 This file is an official WordPress Core, Plugin, or Theme file whose contents differ from the official WordPress.org cryptographic release manifest. This frequently indicates malicious code injection, backdoors, webshell infection, or unauthorized manual file tampering.
                 <br />
-                • <strong>Auto-Cure: Restore Official WP.org (Recommended):</strong> Automatically downloads and replaces this file with the authentic, bit-for-bit pristine version from WordPress.org, while archiving an emergency snapshot to WebCare Vault.
+                        ? <strong>Review reinstall options</strong> to open WordPress after backing up your site. Check the file again after reinstalling.
                 <br />
                 • <strong>View File:</strong> Inspect the current file contents and examine detected modifications or injected lines before taking action.
               </span>
@@ -1064,10 +1064,10 @@ export const FilesystemForensicsCard = ({
                   }}
                   disabled={remediating}
                   onClick={() => onAutoCure(issue)}
-                  title="Auto-Cure: Restore bit-for-bit clean copy from official WordPress.org release with automatic 14-day Vault backup"
+                  title="Review reinstall options in WordPress"
                 >
                   <RotateCcw size={13} />
-                  <span>Auto-Cure: Restore Official WP.org</span>
+                  <span>Review reinstall</span>
                 </button>
               )}
             </Fragment>
@@ -1178,10 +1178,10 @@ export const FilesystemForensicsCard = ({
               }}
               disabled={remediating}
               onClick={() => onDisableWpDebug(issue)}
-              title="1-Click Fix: Intelligently comment out debugging and disable WP_DEBUG in wp-config.php"
+              title="Review debugging settings with your host"
             >
               <ShieldCheck size={13} color="#ffffff" />
-              <span>Disable Debugging & Lock Down wp-config.php</span>
+              <span>Review debugging</span>
             </button>
           )
         ) : !isRepaired && (

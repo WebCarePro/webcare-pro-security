@@ -11,12 +11,12 @@ import {
   AlertTriangle,
   RefreshCw,
 } from 'lucide-react';
-import { apiRequest } from '../utils/api';
+import { apiRequest, type RescuePause, type RescueStatus } from '../utils/api';
 
 interface RescueAssistantModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onPauseChange?: (pauseStatus: any) => void;
+  onPauseChange?: (pauseStatus: RescuePause) => void;
 }
 
 export const RescueAssistantModal = ({
@@ -27,7 +27,7 @@ export const RescueAssistantModal = ({
   const [loading, setLoading] = useState(false);
   const [recentBlocks, setRecentBlocks] = useState<any[]>([]);
   const [trustedActions, setTrustedActions] = useState<any[]>([]);
-  const [pauseStatus, setPauseStatus] = useState<any>(null);
+  const [pauseStatus, setPauseStatus] = useState<RescuePause | null>(null);
   const [secondsLeft, setSecondsLeft] = useState<number>(0);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -48,7 +48,7 @@ export const RescueAssistantModal = ({
   const loadRescueStatus = async () => {
     setLoading(true);
     try {
-      const res = await apiRequest({ path: '/rescue/status?minutes=15', method: 'GET' });
+      const res = await apiRequest<RescueStatus>({ path: '/rescue/status?minutes=15', method: 'GET' });
       if (res?.success) {
         setRecentBlocks(Array.isArray(res.recent_blocks) ? res.recent_blocks : []);
         setTrustedActions(Array.isArray(res.trusted_actions) ? res.trusted_actions : []);
@@ -94,7 +94,7 @@ export const RescueAssistantModal = ({
     setBusyAction(key);
     setFeedback(null);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<{ trusted_actions: unknown[] }>({
         path: '/rescue/trust-action',
         method: 'POST',
         data: {
@@ -123,10 +123,10 @@ export const RescueAssistantModal = ({
     setBusyAction('pause');
     setFeedback(null);
     try {
-      const res = await apiRequest({ path: '/rescue/pause-15m', method: 'POST' });
+      const res = await apiRequest<RescuePause>({ path: '/rescue/pause-15m', method: 'POST' });
       if (res?.success) {
         setPauseStatus(res);
-        setSecondsLeft(res.seconds_remaining || 900);
+        setSecondsLeft(res.seconds_remaining);
         setFeedback({ type: 'success', text: res.message });
         if (onPauseChange) {
           onPauseChange(res);
@@ -143,7 +143,7 @@ export const RescueAssistantModal = ({
     setBusyAction('resume');
     setFeedback(null);
     try {
-      const res = await apiRequest({ path: '/rescue/resume', method: 'POST' });
+      const res = await apiRequest<RescuePause>({ path: '/rescue/resume', method: 'POST' });
       if (res?.success) {
         setPauseStatus(res);
         setSecondsLeft(0);

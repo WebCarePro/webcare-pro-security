@@ -386,7 +386,7 @@ final class WafCliCommand {
 
         \WP_CLI::line(sprintf(
             'Strict Local Mode : %s%s',
-            !empty($report['strict_local_mode']) ? 'ON (100% Air-Gapped)' : 'OFF (Per-Channel Opt-In)',
+            !empty($report['strict_local_mode']) ? 'ON (optional external channels off)' : 'OFF (Per-Channel Opt-In)',
             !empty($report['constant_locked']) ? ' [LOCKED BY WEBCAREPROSCAN_STRICT_LOCAL_ONLY]' : ''
         ));
         \WP_CLI::line(sprintf(

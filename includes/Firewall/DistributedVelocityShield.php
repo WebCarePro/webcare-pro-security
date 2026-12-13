@@ -1068,12 +1068,7 @@ class DistributedVelocityShield {
         if (self::$custom_storage_dir !== null && self::$custom_storage_dir !== '') {
             $dir = self::$custom_storage_dir;
         } else {
-            $upload_dir = wp_upload_dir();
-            $base_dir = (empty($upload_dir['error']) && !empty($upload_dir['basedir'])) ? $upload_dir['basedir'] : '';
-            if (empty($base_dir)) {
-                return '';
-            }
-            $dir = rtrim($base_dir, '/\\') . '/webcare-pro-security/rate-limits';
+            return \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('rate-limits') ?? '';
         }
 
         if (!is_dir($dir)) {
@@ -1094,7 +1089,7 @@ class DistributedVelocityShield {
             return;
         }
 
-        $data_file = $dir . '/dvs_' . substr(md5($cache_key), 0, 8) . '.php';
+        $data_file = $dir . '/dvs_' . substr(md5($cache_key), 0, 8) . '.json';
         $lock_file = $data_file . '.lock';
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.PHP.DevelopmentFunctions.error_log_error_log
@@ -1137,8 +1132,8 @@ class DistributedVelocityShield {
             }
 
             $data = [];
-            if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
-                $parsed = json_decode(substr($raw, 15), true);
+            if ($raw !== '') {
+                $parsed = json_decode($raw, true);
                 if (is_array($parsed)) {
                     $data = $parsed;
                 }
@@ -1165,7 +1160,7 @@ class DistributedVelocityShield {
                 $data[$bucket_id]['ips'][] = $ip_hash;
             }
 
-            $payload = "<?php exit; ?>\n" . json_encode($data);
+            $payload = json_encode($data);
             $tmp = $data_file . '.tmp.' . bin2hex(random_bytes(4));
 
             // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fwrite, WordPress.WP.AlternativeFunctions.file_system_operations_fclose, WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_chmod, WordPress.WP.AlternativeFunctions.rename_rename
@@ -1506,7 +1501,7 @@ class DistributedVelocityShield {
 
         $dir = self::get_storage_dir();
         if ($dir !== '') {
-            $file = $dir . '/dvs_' . substr(md5($cache_key), 0, 8) . '.php';
+            $file = $dir . '/dvs_' . substr(md5($cache_key), 0, 8) . '.json';
             if (file_exists($file)) {
                 // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_fread, WordPress.PHP.DevelopmentFunctions.error_log_error_log, WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 $fp = @fopen($file, 'rb');
@@ -1544,8 +1539,8 @@ class DistributedVelocityShield {
                     @fclose($fp);
                     // phpcs:enable
 
-                    if ($raw !== '' && str_starts_with($raw, "<?php exit; ?>\n")) {
-                        $parsed = json_decode(substr($raw, 15), true);
+                    if ($raw !== '') {
+                        $parsed = json_decode($raw, true);
                         if (is_array($parsed)) {
                             for ($i = 0; $i < self::BUCKET_SLICES; $i++) {
                                 $b_id = $current_bucket - $i;

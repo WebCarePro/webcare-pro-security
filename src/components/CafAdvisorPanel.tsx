@@ -290,7 +290,7 @@ export const CafAdvisorPanel: React.FC<CafAdvisorPanelProps> = ({ apiRequest, on
             {recs.conflict_exemptions?.scoped_rules?.length || 0} Context Safe-Passes
           </div>
           <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-            Zero false-positive e-commerce &amp; builder saves
+            Helps reduce interruptions during checkout and page edits
           </div>
         </div>
 

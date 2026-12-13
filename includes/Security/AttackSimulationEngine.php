@@ -280,8 +280,12 @@ class AttackSimulationEngine {
     private static function get_drill_vectors(string $token): array {
         $site_url = home_url('/');
         $rest_users_url = rest_url('wp/v2/users');
+        $uploads = wp_upload_dir(null, false);
+        $uploads_url = empty($uploads['error']) && !empty($uploads['baseurl'])
+            ? trailingslashit((string) $uploads['baseurl'])
+            : '';
 
-        return [
+        $vectors = [
             [
                 'id'           => 'sqli',
                 'name'         => 'SQL Injection (SQLi) Probe',
@@ -347,7 +351,7 @@ class AttackSimulationEngine {
                 'method'       => 'GET',
                 'url'          => add_query_arg(
                     ['webcare_drill_token' => $token],
-                    (!empty(wp_upload_dir()['baseurl']) ? trailingslashit((string) wp_upload_dir()['baseurl']) : trailingslashit(content_url('uploads'))) . 'drill_probe.php'
+                    $uploads_url . 'drill_probe.php'
                 ),
                 'risk_if_open' => 'Webshell execution, remote Trojan backdoor deployment, and full server compromise.',
             ],
@@ -396,5 +400,9 @@ class AttackSimulationEngine {
                 'risk_if_open' => 'Autonomous scrapers and threat bots map internal endpoints without being trapped or edge-blocked.',
             ],
         ];
+        if ($uploads_url === '') {
+            $vectors = array_filter($vectors, static fn(array $item): bool => $item['id'] !== 'uploads_exec');
+        }
+        return array_values($vectors);
     }
 }

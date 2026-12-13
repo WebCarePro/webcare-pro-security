@@ -362,6 +362,18 @@ class PathValidator {
         return ($synced && $closed);
     }
 
+    /** @return list<string> Absolute paths registered by WordPress, including extra theme locations. */
+    public static function theme_directories(): array {
+        global $wp_theme_directories;
+        $paths = is_array($wp_theme_directories) ? $wp_theme_directories : [];
+        if (function_exists('get_theme_root')) {
+            $paths[] = get_theme_root();
+        }
+        return array_values(array_unique(array_filter($paths, static fn($path): bool =>
+            is_string($path) && self::is_absolute_path($path)
+        )));
+    }
+
     /**
      * Get all recognized WordPress root and content directories (supporting custom/relocated layouts).
      *
@@ -378,12 +390,10 @@ class PathValidator {
         if (defined('WPMU_PLUGIN_DIR')) {
             $roots[] = WPMU_PLUGIN_DIR;
         }
-        if (function_exists('get_theme_root')) {
-            $roots[] = get_theme_root();
-        }
+        $roots = array_merge($roots, self::theme_directories());
         if (function_exists('wp_upload_dir')) {
-            $uploads = wp_upload_dir();
-            if (!empty($uploads['basedir'])) {
+            $uploads = wp_upload_dir(null, false);
+            if (empty($uploads['error']) && !empty($uploads['basedir'])) {
                 $roots[] = $uploads['basedir'];
             }
         }
@@ -410,18 +420,7 @@ class PathValidator {
                 $managed_roots[] = (string) constant($constant);
             }
         }
-        if (function_exists('get_theme_root')) {
-            $managed_roots[] = get_theme_root();
-        }
-        if (function_exists('get_theme_roots') && defined('WP_CONTENT_DIR')) {
-            $theme_roots = get_theme_roots();
-            foreach (is_array($theme_roots) ? $theme_roots : [$theme_roots] as $root) {
-                if (is_string($root) && $root !== '') {
-                    $managed_roots[] = WP_CONTENT_DIR . '/' . ltrim($root, '/');
-                }
-            }
-        }
-
+        $managed_roots = array_merge($managed_roots, self::theme_directories());
         return !self::is_inside_any_root($path, $managed_roots);
     }
 

@@ -11,7 +11,7 @@ if (!defined('ABSPATH')) {
  * Implements:
  * 1. Strict 7-day UTC minimum immutability (deletions within last 7 days are strictly forbidden).
  * 2. Entire partition-level pruning (individual record deletion is barred to preserve chain integrity).
- * 3. Chained Checkpoint Ledger (.checkpoints.json.php):
+ * 3. Chained Checkpoint Ledger (.checkpoints.json):
  *    H_{chk,m} = SHA256( H_{chk,m-1} || CanonicalCheckpoint_m ).
  * 4. Audit trail emission for every retention pruning event.
  */
@@ -216,7 +216,7 @@ class ActivityRetention {
     }
 
     /**
-     * Append a new cryptographically chained checkpoint to .checkpoints.json.php.
+     * Append a new cryptographically chained checkpoint to .checkpoints.json.
      *
      * @param array $checkpoint_payload
      * @return bool

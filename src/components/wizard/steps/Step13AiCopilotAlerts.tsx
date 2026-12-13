@@ -331,7 +331,7 @@ export const Step13AiCopilotAlerts: React.FC<Step13Props> = ({
               Strict Local Mode (Recommended)
             </div>
             <div style={{ fontSize: '12px', lineHeight: 1.5, color: 'var(--webcare-text-muted)' }}>
-              100% air-gapped by default. All WAF rules, malware/taint scanning, and bundled integrity checks run locally without contacting external APIs or leaking installed plugin slugs.
+              Local checks work without an AI provider. Review what an integration sends and enable only the connections you need.
             </div>
           </button>
 

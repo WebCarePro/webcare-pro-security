@@ -1,4 +1,4 @@
-import { useState, useEffect } from '@wordpress/element';
+import { useState, useEffect, useRef } from '@wordpress/element';
 import { showConfirm } from '../utils/dialog';
 import {
   ShieldAlert,
@@ -25,7 +25,18 @@ import {
   Search,
   Check
 } from 'lucide-react';
-import VisualDiffModal from '../VisualDiffModal';
+
+interface SnapshotComparison {
+  snapshotId: string;
+  file: string;
+  original: string;
+  live: string;
+}
+
+function snapshotPreview(content: string) {
+  const limit = 128 * 1024;
+  return content.length > limit ? content.slice(0, limit) + '\n[Preview truncated]' : content;
+}
 
 interface WatchdogItem {
   id: string;
@@ -153,19 +164,7 @@ interface PersistenceWatchdogCardProps {
 }
 
 export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog', onSubTabChange }: PersistenceWatchdogCardProps) {
-  const getStartingTab = (): 'watchdog' | 'snapshots' | 'preloaders' | 'reputation' => {
-    try {
-      const urlParams = new URLSearchParams(window.location.search);
-      const sub = urlParams.get('section') || urlParams.get('subtab');
-      if (sub === 'baseline' || sub === 'reputation') return 'reputation';
-      if (sub && ['watchdog', 'snapshots', 'preloaders'].includes(sub)) {
-        return sub as any;
-      }
-    } catch (e) {}
-    return initialSubTab;
-  };
-
-  const [activeTab, setActiveTab] = useState<'watchdog' | 'snapshots' | 'preloaders' | 'reputation'>(getStartingTab);
+  const [activeTab, setActiveTab] = useState(initialSubTab);
 
   useEffect(() => {
     if (initialSubTab && initialSubTab !== activeTab) {
@@ -175,15 +174,15 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
 
   const handleSubTabSwitch = (tab: 'watchdog' | 'snapshots' | 'preloaders' | 'reputation') => {
     setActiveTab(tab);
-    const sectionName = tab === 'reputation' ? 'baseline' : tab;
     if (onSubTabChange) {
       onSubTabChange(tab);
     } else {
       try {
         const url = new URL(window.location.href);
-        url.searchParams.set('section', sectionName);
-        url.searchParams.delete('subtab');
-        window.history.pushState({ section: sectionName }, '', url.toString());
+        url.searchParams.set('tab', 'diagnostics');
+        url.searchParams.set('section', 'watchdog');
+        url.searchParams.set('subtab', tab);
+        window.history.pushState({ section: 'watchdog', subtab: tab }, '', url.toString());
       } catch (e) {}
     }
   };
@@ -211,10 +210,11 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
   const [showCreateModal, setShowCreateModal] = useState<boolean>(false);
 
   // Diff Modal State
-  const [diffModalOpen, setDiffModalOpen] = useState<boolean>(false);
-  const [diffFileName, setDiffFileName] = useState<string>('');
-  const [diffOriginal, setDiffOriginal] = useState<string>('');
-  const [diffModified, setDiffModified] = useState<string>('');
+  const [comparison, setComparison] = useState<SnapshotComparison | null>(null);
+  const comparisonDialog = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    if (comparison) comparisonDialog.current?.showModal();
+  }, [comparison]);
 
   // Preloaders State
   const [preloaders, setPreloaders] = useState<PreloaderItem[]>([]);
@@ -373,19 +373,23 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
         path: `/webcare-pro-security/v1/snapshots/diff?snapshot_id=${encodeURIComponent(selectedSnapshotId)}&rel_path=${encodeURIComponent(relPath)}`,
         method: 'GET',
       });
-      if (res && res.success) {
-        setDiffFileName(relPath);
-        setDiffOriginal(res.original_content || '');
-        setDiffModified(res.live_content || '');
-        setDiffModalOpen(true);
+      if (res?.success && typeof res.original_content === 'string' && typeof res.live_content === 'string') {
+        setComparison({
+          snapshotId: selectedSnapshotId,
+          file: relPath,
+          original: snapshotPreview(res.original_content),
+          live: snapshotPreview(res.live_content),
+        });
+      } else {
+        setBannerMessage({ type: 'error', text: res?.message || 'Unable to compare the selected file.' });
       }
     } catch (e: any) {
       setBannerMessage({ type: 'error', text: e.message || 'Failed to load diff' });
     }
   };
 
-  const handleRestoreFile = async (relPath: string) => {
-    if (!selectedSnapshotId) return;
+  const handleRestoreFile = async (relPath: string, snapshotId = selectedSnapshotId) => {
+    if (!snapshotId) return;
     const confirmed = await showConfirm({
       title: 'Restore File from Snapshot',
       message: `Restore "${relPath}" to its verified baseline snapshot? Live modifications will be overwritten.`,
@@ -400,11 +404,11 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       const res = await apiRequest({
         path: '/webcare-pro-security/v1/snapshots/restore',
         method: 'POST',
-        data: { snapshot_id: selectedSnapshotId, rel_path: relPath },
+        data: { snapshot_id: snapshotId, rel_path: relPath },
       });
       if (res && res.success) {
         setBannerMessage({ type: 'success', text: res.message });
-        await handleCompareSnapshot(selectedSnapshotId);
+        await handleCompareSnapshot(snapshotId);
       } else {
         setBannerMessage({ type: 'error', text: res?.message || 'Restoration failed' });
       }
@@ -825,7 +829,7 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
                 <div>
                   {compareResult.is_identical ? (
                     <span className="webcare-badge-pill webcare-badge-clean">
-                      <Check size={12} style={{ marginRight: '4px' }} /> 100% IDENTICAL TO BASELINE
+                      Matches the baseline
                     </span>
                   ) : (
                     <span className="webcare-badge-pill webcare-badge-danger">
@@ -1078,21 +1082,22 @@ export function PersistenceWatchdogCard({ apiRequest, initialSubTab = 'watchdog'
       )}
 
       {/* Visual Diff Modal */}
-      {diffModalOpen && (
-        <VisualDiffModal
-          isOpen={diffModalOpen}
-          onClose={() => setDiffModalOpen(false)}
-          fileName={diffFileName}
-          originalContent={diffOriginal}
-          modifiedContent={diffModified}
-          mode="side-by-side"
-          showRestoreOption={true}
-          onRestore={() => {
-            setDiffModalOpen(false);
-            handleRestoreFile(diffFileName);
-          }}
-        />
-      )}
+      <dialog ref={comparisonDialog} className="webcare-snapshot-comparison" aria-label="Compare snapshot with live file" onClose={() => setComparison(null)}>
+        {comparison && (
+          <>
+            <h3>{comparison.file}</h3>
+            <div className="webcare-snapshot-panes">
+              <section><h4>Snapshot</h4><pre tabIndex={0}>{comparison.original}</pre></section>
+              <section><h4>Live file</h4><pre tabIndex={0}>{comparison.live}</pre></section>
+            </div>
+            <button type="button" className="webcare-btn-micro" onClick={() => comparisonDialog.current?.close()}>Close</button>
+            <button type="button" className="webcare-btn-primary" disabled={actionLoading} onClick={() => {
+              comparisonDialog.current?.close();
+              handleRestoreFile(comparison.file, comparison.snapshotId);
+            }}>Restore from snapshot</button>
+          </>
+        )}
+      </dialog>
     </div>
   );
 }

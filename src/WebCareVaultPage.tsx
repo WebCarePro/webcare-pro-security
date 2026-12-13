@@ -28,7 +28,7 @@ import DatabaseBackupVault from './components/DatabaseBackupVault';
 import { RemediationTransactionsCard } from './components/RemediationTransactionsCard';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import ServerTelemetryPage from './ServerTelemetryPage';
-import { ForensicsPage, FORENSICS_TABS, type ForensicsSubTab } from './ForensicsPage';
+import { ForensicsPage, FORENSICS_TABS, forensicsSectionId, normalizeForensicsSection, type ForensicsSubTab } from './ForensicsPage';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 export type VaultSubTab = 'quarantine' | 'database' | 'rollback' | 'secrets' | 'forensics' | 'server';
@@ -105,14 +105,7 @@ export const WebCareVaultPage = ({
   const getStartingForensicsSubTab = (): ForensicsSubTab => {
     try {
       const urlParams = new URLSearchParams(window.location.search);
-      const sectionParam = (urlParams.get('section') || urlParams.get('subtab')) as ForensicsSubTab;
-      if (sectionParam && (FORENSICS_TABS as readonly string[]).includes(sectionParam)) {
-        return sectionParam;
-      }
-      const tabParam = urlParams.get('tab') as ForensicsSubTab;
-      if (tabParam && (FORENSICS_TABS as readonly string[]).includes(tabParam)) {
-        return tabParam;
-      }
+      return normalizeForensicsSection(urlParams.get('section') || urlParams.get('subtab') || urlParams.get('tab')) || 'persistence';
     } catch (e) {}
     return 'persistence';
   };
@@ -164,7 +157,7 @@ export const WebCareVaultPage = ({
       const canonicalTab = newTab === 'forensics' ? 'diagnostics' : newTab;
       url.searchParams.set('tab', canonicalTab);
       if (newTab === 'forensics' && forensicsSubTab) {
-        url.searchParams.set('section', forensicsSubTab);
+        url.searchParams.set('section', forensicsSectionId(forensicsSubTab));
       } else {
         url.searchParams.delete('section');
       }
@@ -228,23 +221,15 @@ export const WebCareVaultPage = ({
   // Listen to browser back/forward buttons
   useEffect(() => {
     const handlePopState = () => {
-      try {
-        const urlParams = new URLSearchParams(window.location.search);
-        const tabParam = urlParams.get('tab') as VaultSubTab;
-        const subtabParam = urlParams.get('subtab') as ForensicsSubTab;
-        if (tabParam && ['quarantine', 'database', 'rollback', 'secrets', 'forensics', 'server'].includes(tabParam)) {
-          setActiveTab(tabParam);
-          if (tabParam === 'forensics' && subtabParam && (FORENSICS_TABS as readonly string[]).includes(subtabParam)) {
-            setForensicsSubTab(subtabParam);
-          }
-        } else if (tabParam && (FORENSICS_TABS as readonly string[]).includes(tabParam)) {
-          setActiveTab('forensics');
-          setForensicsSubTab(tabParam as unknown as ForensicsSubTab);
-        }
-      } catch (e) {}
+      setActiveTab(getStartingTab());
+      setForensicsSubTab(getStartingForensicsSubTab());
     };
     window.addEventListener('popstate', handlePopState);
-    return () => window.removeEventListener('popstate', handlePopState);
+    window.addEventListener('webcare:route-change', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+      window.removeEventListener('webcare:route-change', handlePopState);
+    };
   }, []);
 
   const handleGenerateKey = () => {

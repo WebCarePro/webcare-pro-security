@@ -114,7 +114,7 @@ export const Step01StackArchetype: React.FC<Step01Props> = ({
           <div>
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 800, color: 'var(--webcare-text-title, #0f172a)' }}>
-                100% On-Premise Sovereign Security Guarantee
+                Strict Local Mode is on by default
               </h3>
               <span
                 style={{

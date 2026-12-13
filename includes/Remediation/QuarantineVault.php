@@ -14,16 +14,15 @@ if (!defined('ABSPATH')) {
 /**
  * QuarantineVault
  *
- * Clean-slate Remediation facade providing encrypted `.qvault.php` quarantine
- * storage (AES-256-GCM AEAD via SecretVault + PHP `<?php exit; ?>` guard header)
+ * Clean-slate Remediation facade providing encrypted `.qvault` quarantine
+ * storage (AES-256-GCM AEAD via SecretVault)
  * inside the private Vault directory, unified with QuarantineManager records.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
 final class QuarantineVault {
 
-    public const string GUARD_PREFIX = "<?php http_response_code(403); exit; ?>\n";
-    public const string FILE_EXT     = '.qvault.php';
+    public const string FILE_EXT     = '.qvault';
 
     /**
      * Resolve the isolated quarantine directory inside the Vault root.
@@ -33,7 +32,7 @@ final class QuarantineVault {
     }
 
     /**
-     * Encrypt raw bytes into an unexecutable `.qvault.php` AES-256-GCM Vault file.
+     * Encrypt raw bytes into an unexecutable `.qvault` AES-256-GCM Vault file.
      *
      * @return array{success: bool, id?: string, path?: string, sha256?: string, error?: string}
      */
@@ -59,7 +58,7 @@ final class QuarantineVault {
             return ['success' => false, 'error' => __('Failed to encode quarantine envelope.', 'webcare-pro-security')];
         }
 
-        $payload = self::GUARD_PREFIX . $envelope . "\n";
+        $payload = $envelope . "\n";
         $tmpPath = $dest . '.tmp.' . bin2hex(random_bytes(4));
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Atomic encrypted quarantine write in isolated Vault directory.
         $written = @file_put_contents($tmpPath, $payload, LOCK_EX);
@@ -84,7 +83,7 @@ final class QuarantineVault {
     }
 
     /**
-     * Decrypt and integrity-verify a `.qvault.php` sealed artifact.
+     * Decrypt and integrity-verify a `.qvault` sealed artifact.
      *
      * @return array{success: bool, plaintext?: string, original_path?: string, sha256?: string, error?: string}
      */
@@ -94,11 +93,11 @@ final class QuarantineVault {
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reading encrypted local Vault artifact.
         $raw = @file_get_contents($vaultFilePath);
-        if (!is_string($raw) || !str_starts_with($raw, self::GUARD_PREFIX)) {
+        if (!is_string($raw) || $raw === '') {
             return ['success' => false, 'error' => __('Malformed quarantine vault header.', 'webcare-pro-security')];
         }
 
-        $json = trim(substr($raw, strlen(self::GUARD_PREFIX)));
+        $json = trim($raw);
         if ($json === '' || !json_validate($json)) {
             return ['success' => false, 'error' => __('Corrupted quarantine envelope JSON.', 'webcare-pro-security')];
         }

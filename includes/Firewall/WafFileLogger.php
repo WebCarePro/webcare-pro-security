@@ -74,7 +74,8 @@ class WafFileLogger {
 
         // 2. Default to hardened WAF Vault / uploads storage root (never raw wp-content/webcare-waf)
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
-            return wp_normalize_path(rtrim(\WebCareProScanner\Firewall\Core\WafVaultManager::get_vault_dir(), '/\\') . '/' . self::SUBDIR);
+            $vault = \WebCareProScanner\Firewall\Core\WafVaultManager::get_vault_dir();
+            return $vault === '' ? '' : wp_normalize_path(trailingslashit($vault) . self::SUBDIR);
         }
 
         if (class_exists('\\WebCareProScanner\\Core\\PrivacyGate')) {
@@ -95,7 +96,10 @@ class WafFileLogger {
         $upload = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
         $base = (is_array($upload) && empty($upload['error']) && !empty($upload['basedir']))
             ? (string) $upload['basedir']
-            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/uploads');
+            : '';
+        if ($base === '') {
+            return '';
+        }
         $site_suffix = '';
         if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
             $blog_id = (int) get_current_blog_id();
@@ -113,6 +117,9 @@ class WafFileLogger {
      */
     public static function ensure_directory_secured(): bool {
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return false;
+        }
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         if (!is_dir($dir)) {
@@ -377,6 +384,9 @@ class WafFileLogger {
             return false;
         }
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return false;
+        }
 
         $filename = self::get_daily_filename();
         $filepath = $dir . '/' . $filename;
@@ -436,6 +446,9 @@ class WafFileLogger {
      */
     public static function get_available_files(): array {
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return [];
+        }
         if (!is_dir($dir)) {
             return [];
         }
@@ -1069,6 +1082,9 @@ class WafFileLogger {
      */
     private static function resolve_target_files(array $filters): array {
         $dir   = self::get_storage_dir();
+        if ($dir === '') {
+            return [];
+        }
         $range = $filters['range'] ?? 'today';
 
         if ($range === 'today' || $range === 'recent') {
@@ -1309,6 +1325,9 @@ class WafFileLogger {
         }
 
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return 0;
+        }
         if (!is_dir($dir)) {
             return 0;
         }
@@ -1390,6 +1409,9 @@ class WafFileLogger {
         }
 
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return false;
+        }
         $files_deleted = 0;
         $files_failed = 0;
 
@@ -1566,6 +1588,9 @@ class WafFileLogger {
         }
 
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return false;
+        }
         if (!is_dir($dir) && !self::ensure_directory_secured()) {
             return false;
         }
@@ -1611,6 +1636,9 @@ class WafFileLogger {
      */
     public static function record_lockout_index(string $ref_code, string $incident_id, string $client_ip, array $data): void {
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return;
+        }
         if (!is_dir($dir) && !self::ensure_directory_secured()) {
             return;
         }
@@ -1667,6 +1695,9 @@ class WafFileLogger {
      */
     public static function lookup_lockout_index(string $key_or_ip): ?array {
         $dir  = self::get_storage_dir();
+        if ($dir === '') {
+            return null;
+        }
         $file = $dir . '/lockout-index.json';
         if (!is_file($file) || !is_readable($file)) {
             return null;
@@ -1713,6 +1744,9 @@ class WafFileLogger {
         }
 
         $dir = self::get_storage_dir();
+        if ($dir === '') {
+            return 0;
+        }
         if (!is_dir($dir) && !self::ensure_directory_secured()) {
             return 1;
         }

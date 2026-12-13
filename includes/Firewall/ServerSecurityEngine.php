@@ -115,8 +115,7 @@ class ServerSecurityEngine {
 
         $resolved = Core\WafVaultManager::resolve_isolated_subdir('server-configs');
         $base     = $resolved['dir'];
-        Core\WafVaultManager::ensure_subdir_secured($base);
-        return untrailingslashit($base);
+        return $base !== '' && Core\WafVaultManager::ensure_subdir_secured($base) ? untrailingslashit($base) : '';
     }
 
     /**
@@ -124,10 +123,10 @@ class ServerSecurityEngine {
      */
     public static function get_file_info(): array {
         $dir = self::get_storage_dir();
-        $nginx_path = $dir . '/' . self::NGINX_FILENAME;
-        $nginx_http_path = $dir . '/' . self::NGINX_HTTP_FILENAME;
-        $apache_path = $dir . '/' . self::APACHE_FILENAME;
-        $caddy_path = $dir . '/' . self::CADDY_FILENAME;
+        $nginx_path = $dir === '' ? '' : $dir . '/' . self::NGINX_FILENAME;
+        $nginx_http_path = $dir === '' ? '' : $dir . '/' . self::NGINX_HTTP_FILENAME;
+        $apache_path = $dir === '' ? '' : $dir . '/' . self::APACHE_FILENAME;
+        $caddy_path = $dir === '' ? '' : $dir . '/' . self::CADDY_FILENAME;
         $htaccess_root = ABSPATH . '.htaccess';
         $server_software = isset($_SERVER['SERVER_SOFTWARE'])
             ? sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE']))
@@ -139,7 +138,7 @@ class ServerSecurityEngine {
             'is_nginx'                 => self::is_nginx_server(),
             'nginx_path'               => $nginx_path,
             'nginx_exists'             => file_exists($nginx_path),
-            'nginx_writable'           => wp_is_writable(dirname($nginx_path)),
+            'nginx_writable'           => $dir !== '' && wp_is_writable(dirname($nginx_path)),
             'nginx_size'               => file_exists($nginx_path) ? filesize($nginx_path) : 0,
             'nginx_updated_at'         => file_exists($nginx_path) ? gmdate('Y-m-d H:i:s', filemtime($nginx_path)) : null,
             'nginx_include_code'       => 'include ' . $nginx_path . ';',
@@ -492,8 +491,11 @@ class ServerSecurityEngine {
      * Save generated config file to disk
      */
     public static function save_config_file(string $server_type, array $options): array {
-        $saved_opts = self::save_options($options);
         $file_info = self::get_file_info();
+        if (empty($file_info['storage_dir'])) {
+            return ['success' => false, 'message' => __('Private configuration storage is unavailable.', 'webcare-pro-security')];
+        }
+        $saved_opts = self::save_options($options);
 
         global $wp_filesystem;
         if ($server_type === 'nginx') {
@@ -626,8 +628,10 @@ class ServerSecurityEngine {
 
         // Backup existing .htaccess first
         if (!empty($current)) {
-            $backup_path = self::get_storage_dir() . '/.htaccess.backup-' . gmdate('Ymd-His');
-            @file_put_contents($backup_path, $current);
+            $dir = self::get_storage_dir();
+            if ($dir === '' || @file_put_contents($dir . '/.htaccess.backup-' . gmdate('Ymd-His') . '-' . bin2hex(random_bytes(4)), $current, LOCK_EX) !== strlen($current)) {
+                return ['success' => false, 'message' => __('Unable to save the server configuration backup. No rules were changed.', 'webcare-pro-security')];
+            }
         }
 
         $wrapped = "{$marker_start}\n" . trim($rules) . "\n{$marker_end}\n";
@@ -803,7 +807,7 @@ class ServerSecurityEngine {
         // Probe 3: Active WAF Log Directory Probe (WafFileLogger::get_storage_dir())
         $active_log_dir = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
             ? \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir()
-            : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/webcare-waf/logs' : ABSPATH . 'wp-content/webcare-waf/logs');
+            : '';
         $active_log_dir_normalized = wp_normalize_path($active_log_dir);
         $site_abspath = wp_normalize_path(ABSPATH);
 

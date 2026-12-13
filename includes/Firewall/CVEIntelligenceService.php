@@ -1372,7 +1372,7 @@ class CVEIntelligenceService {
 
         // 5. Read previous inventory from vault/cve-inventory.json to compute smart diff
         $vault_dir = \WebCareProScanner\Firewall\Core\WafVaultManager::get_vault_dir();
-        $inv_file  = $vault_dir . '/cve-inventory.json';
+        $inv_file  = $vault_dir === '' ? '' : $vault_dir . '/cve-inventory.json';
         $prev_data = [];
         if (file_exists($inv_file)) {
             $raw_prev = @file_get_contents($inv_file);
@@ -1400,11 +1400,13 @@ class CVEIntelligenceService {
             'vulnerable_count' => count($findings),
             'findings'         => $findings,
         ];
-        // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
-        @file_put_contents($inv_file, (string) wp_json_encode($snapshot, JSON_PRETTY_PRINT), LOCK_EX);
-        if (file_exists($inv_file)) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($inv_file, 0600);
+        if ($inv_file !== '') {
+            // phpcs:ignore WordPress.WP.AlternativeFileSystem.file_put_contents_file_put_contents
+            @file_put_contents($inv_file, (string) wp_json_encode($snapshot, JSON_PRETTY_PRINT), LOCK_EX);
+            if (file_exists($inv_file)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($inv_file, 0600);
+            }
         }
 
         // 4. Smart notification dispatch: only send when new CVEs appear or if forced

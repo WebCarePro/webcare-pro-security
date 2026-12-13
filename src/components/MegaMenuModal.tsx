@@ -16,7 +16,7 @@ import {
 interface MegaMenuModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onNavigate: (tab: string, subTab?: string, nestedSubTab?: string) => void;
+  onNavigate: (slug: string, tab?: string, section?: string, subtab?: string) => void;
   currentTab: string;
 }
 
@@ -88,7 +88,7 @@ export const MegaMenuModal: React.FC<MegaMenuModalProps> = ({
           iconBg: 'rgba(239, 68, 68, 0.16)',
           iconColor: '#f87171',
         },
-        'Login & 2FA': {
+        'Login & Access': {
           primary: '#34d399',
           softBg: 'rgba(16, 185, 129, 0.08)',
           border: 'rgba(52, 211, 153, 0.25)',
@@ -96,7 +96,7 @@ export const MegaMenuModal: React.FC<MegaMenuModalProps> = ({
           iconBg: 'rgba(16, 185, 129, 0.16)',
           iconColor: '#34d399',
         },
-        'Vault & Forensics': {
+        'Vault & Tools': {
           primary: '#818cf8',
           softBg: 'rgba(99, 102, 241, 0.08)',
           border: 'rgba(129, 140, 248, 0.25)',
@@ -132,7 +132,7 @@ export const MegaMenuModal: React.FC<MegaMenuModalProps> = ({
         iconBg: 'rgba(220, 38, 38, 0.12)',
         iconColor: '#dc2626',
       },
-      'Login & 2FA': {
+      'Login & Access': {
         primary: '#059669',
         softBg: 'rgba(5, 150, 105, 0.05)',
         border: 'rgba(5, 150, 105, 0.22)',
@@ -140,7 +140,7 @@ export const MegaMenuModal: React.FC<MegaMenuModalProps> = ({
         iconBg: 'rgba(5, 150, 105, 0.12)',
         iconColor: '#059669',
       },
-      'Vault & Forensics': {
+      'Vault & Tools': {
         primary: '#4f46e5',
         softBg: 'rgba(79, 70, 229, 0.05)',
         border: 'rgba(79, 70, 229, 0.22)',
@@ -303,7 +303,7 @@ export const MegaMenuModal: React.FC<MegaMenuModalProps> = ({
 
   const handleNavigateItem = (item: NavigationItem) => {
     recordRecentNav(item.id);
-    onNavigate(item.slug, item.tab, item.section || item.subtab || item.nestedSubTab);
+    onNavigate(item.slug, item.tab, item.section || item.subtab || item.nestedSubTab, item.section ? item.nestedSubTab : undefined);
     onClose();
   };
 

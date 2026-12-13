@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from '@wordpress/element';
+import type * as React from 'react';
+import { useState, useEffect } from '@wordpress/element';
 import { WafLogsPage } from './WafLogsPage';
 import { ActivityLogsPage } from './ActivityLogs/ActivityLogsPage';
 import { ScanLogsPage } from './ScanLogsPage';

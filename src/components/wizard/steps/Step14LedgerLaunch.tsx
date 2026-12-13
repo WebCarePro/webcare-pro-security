@@ -147,7 +147,7 @@ export const Step14LedgerLaunch: React.FC<Step14Props> = ({
           </div>
           <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', lineHeight: 1.6, display: 'flex', flexDirection: 'column', gap: '3px' }}>
             <div>• Edge Rules: 4 Consolidated</div>
-            <div>• Slot 5: 100% Free Slot</div>
+            <div>Check available slots in your zone</div>
             <div>• Auto-Ban Sync: Active</div>
             <div>• Status: {isCfActive ? 'Connected' : 'Optional / Standby'}</div>
           </div>

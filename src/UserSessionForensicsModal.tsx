@@ -329,7 +329,7 @@ export const UserSessionForensicsModal = ({
           <div className="webcare-usf-notice-banner">
             <ShieldCheck size={22} color="#0284c7" style={{ flexShrink: 0 }} />
             <div>
-              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>Zero Plaintext Persistence Guarantee:</strong> All IP addresses, User-Agents, screen resolutions, and device fingerprints are stored strictly encrypted at rest in the database using <strong>AES-256-GCM authenticated encryption</strong>. Plaintext data is never written to disk or logs and is decrypted solely on-the-fly for your administrative session.
+              <strong>Session privacy</strong> This view may contain sensitive device and network details. Redact identifying information before sharing a report.
             </div>
           </div>
 

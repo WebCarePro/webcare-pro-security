@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Integrity;
 
 use WebCareProScanner\Findings\Finding;
@@ -32,7 +33,7 @@ class CoreIntegrity {
                 'type'        => 'core_checksums_unavailable',
                 'severity'    => 'info',
                 'confidence'  => 100,
-                'description' => "Could not retrieve official WordPress core checksums from api.wordpress.org."
+                'description' => "No reference checksums were available for WordPress core. File integrity remains unverified."
             ]);
             return $findings;
         }

@@ -92,7 +92,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
     title: string;
     message: string;
     confirmLabel?: string;
-    variant?: 'danger' | 'warning' | 'primary';
+    variant?: 'danger' | 'warning' | 'info';
     onConfirm: () => void;
   }>({
     isOpen: false,
@@ -141,7 +141,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
         setFeedback({
           type: 'success',
           message: response.report.status === 'clean'
-            ? 'Differential audit complete: 100% RAM vs Disk cryptographic parity verified.'
+            ? 'No differences found in the compared cache entries.'
             : 'Audit complete: Divergences detected between live memory and MySQL database.',
         });
       }
@@ -161,7 +161,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
       title: 'Flush Object Cache & Resynchronize from MySQL',
       message: 'Are you sure you want to purge the live In-Memory Object Cache (Redis / Memcached / APCu)? This will flush all cached keys, clear in-memory option dictionaries, reload pristine options directly from MySQL, and reset OPcache. This safely cures any fileless in-memory tampering.',
       confirmLabel: 'Flush & Resynchronize',
-      variant: 'primary',
+      variant: 'info',
       onConfirm: async () => {
         setConfirmDialog((prev) => ({ ...prev, isOpen: false }));
         setFlushing(true);
@@ -280,7 +280,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
                 </span>
               ) : (
                 <span className="webcare-badge-pill" style={{ background: '#ecfdf5', color: '#047857', border: '1px solid #a7f3d0' }}>
-                  <ShieldCheck size={12} style={{ marginRight: '4px', display: 'inline' }} /> 100% Cryptographic Parity
+                  Compared entries match
                 </span>
               )}
               <span className="webcare-badge-pill" style={{ background: '#f1f5f9', color: '#475569', border: '1px solid #cbd5e1' }}>
@@ -581,7 +581,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
         confirmLabel={confirmDialog.confirmLabel}
         variant={confirmDialog.variant}
         onConfirm={confirmDialog.onConfirm}
-        onCancel={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
+        onClose={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

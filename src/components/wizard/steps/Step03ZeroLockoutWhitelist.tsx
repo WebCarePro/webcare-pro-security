@@ -181,10 +181,10 @@ export const Step03ZeroLockoutWhitelist: React.FC<Step03Props> = ({
           <UserCheck size={14} /> Phase 1: Environment Telemetry &amp; Foundation
         </div>
         <h1 style={{ margin: '0 0 10px 0', fontSize: '24px', fontWeight: 800, color: 'var(--webcare-text-title, #0f172a)' }}>
-          Zero-Lockout Owner Guarantee &amp; IP Whitelist
+          Account recovery and trusted IPs
         </h1>
         <p style={{ fontSize: '14px', lineHeight: 1.6, color: 'var(--webcare-text-secondary, #475569)', margin: 0 }}>
-          WebCare Pro is architected with a strict <strong>Zero-Lockout Guarantee</strong>. Even under aggressive automated attack mitigation, authorized site owners and developers are permanently immune from false-positive firewall locks.
+          Keep another way to sign in before changing access rules. An IP exception can reduce interruptions, but a network change may affect access.
         </p>
       </div>
 

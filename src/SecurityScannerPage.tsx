@@ -1,3 +1,4 @@
+import { isCoverageNotice, isReviewOnly } from './utils/scanRisk';
 import React, { useState, useEffect, useMemo, Fragment } from 'react';
 import {
   ShieldCheck,
@@ -106,7 +107,7 @@ export interface SecurityScannerPageProps {
   customScanOptions: Record<string, boolean>;
   onOpenCustomScanModal: () => void;
   onStartScan: (target?: 'plugins_themes' | 'full' | 'custom', options?: Record<string, boolean>) => Promise<void>;
-  onAbortScan: () => Promise<void>;
+  onAbortScan: () => void;
   onReloadLatestScan: (scanId?: number) => Promise<void>;
   onNavigateTab: (tab: string, subTab?: string) => void;
   quarantinedFiles: any[];
@@ -391,7 +392,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   };
 
   const isQuarantinable = (iss: IssueData | null | undefined): boolean => {
-    if (iss.type?.includes('missing_')) {
+    if (!iss || isReviewOnly(iss) || iss.type?.includes('missing_')) {
       return false;
     }
     if (typeof canQuarantineIssue === 'function') {
@@ -539,7 +540,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       if (categoryFilter === 'critical') {
         if (item.severity !== 'critical' && item.severity !== 'high') return false;
       } else if (categoryFilter === 'fim') {
-        const isFim = item.type.includes('modified') || item.type.includes('integrity') || item.engine?.includes('fim');
+        const isFim = item.type.includes('modified') || item.type.includes('integrity') || isCoverageNotice(item) || item.engine?.includes('fim');
         if (!isFim) return false;
       } else if (categoryFilter === 'cve') {
         if (!isCveOrWarningIssue(item)) return false;
@@ -564,12 +565,21 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     });
   }, [uniqueIssues, issueStatusFilter, severityFilter, categoryFilter, issueSearch]);
 
-  const totalFindingsCount = filteredIssues.length;
+  // Keep coverage in the filtered export, but avoid one heavy findings row per unverified package.
+  const { coverage, findings } = useMemo(() => {
+    const coverage: IssueData[] = [];
+    const findings: IssueData[] = [];
+    for (const item of filteredIssues) {
+      (isCoverageNotice(item) ? coverage : findings).push(item);
+    }
+    return { coverage, findings };
+  }, [filteredIssues]);
+  const totalFindingsCount = findings.length;
   const totalFindingsPages = Math.max(1, Math.ceil(totalFindingsCount / findingsPageSize));
   const paginatedIssues = useMemo(() => {
     const start = (findingsPage - 1) * findingsPageSize;
-    return filteredIssues.slice(start, start + findingsPageSize);
-  }, [filteredIssues, findingsPage, findingsPageSize]);
+    return findings.slice(start, start + findingsPageSize);
+  }, [findings, findingsPage, findingsPageSize]);
 
   // Scanned files filter
   const filteredFiles = useMemo(() => {
@@ -621,6 +631,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
 
   // Concept D Smart Recommendation Guidance
   const getFindingRecommendationText = (issue: any): string => {
+    if (isReviewOnly(issue)) return issue.description;
     if (issue.simple_action) return issue.simple_action;
     const isUser = isUserIssue(issue);
     if (issue.type === 'unused_admin_app_password_risk' || issue.type?.includes('app_password')) {
@@ -642,13 +653,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       return `Software component is outdated${vDiff}. Upgrading to the latest release ensures compatibility, patches potential security risks, and keeps your store secure.`;
     }
     if (issue.type?.includes('theme') || issue.engine === 'integrity-theme' || issue.file_path?.includes('/themes/')) {
-      return 'Theme file differs from official WordPress.org cryptographic release. If this was not a deliberate child-theme edit, click "Restore Clean Copy" or view the Visual Diff.';
+      return 'Check whether your theme changes were intentional before reinstalling. Save any customizations first.';
     }
     if (issue.type?.includes('plugin') || issue.engine === 'integrity-plugin' || issue.file_path?.includes('/plugins/')) {
-      return 'Plugin file differs from official release checksum. Compare Visual Diff to inspect changes, or click "Restore Clean Copy" to revert to official repository code.';
+      return 'Compare the plugin changes with the official release and review reinstall options if needed.';
     }
     if (issue.type?.includes('core') || issue.engine === 'integrity-core' || issue.file_path?.includes('/wp-admin/') || issue.file_path?.includes('/wp-includes/')) {
-      return 'WordPress core file integrity mismatch. Core files must never be modified directly. Click "Restore Clean Copy" to restore official WordPress core files.';
+      return 'Review the core file differences and use WordPress Updates to reinstall the current version if needed.';
     }
     if (issue.type?.includes('unknown') || issue.type?.includes('webshell') || issue.type?.includes('backdoor') || issue.type?.includes('malware') || issue.file_path?.endsWith('webcare-test-runner.php')) {
       return 'Unrecognized or standalone script in WordPress root directory. These scripts can be executed directly without authentication. Move to Safe Quarantine to encrypt and isolate.';
@@ -673,7 +684,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     <Fragment>
       <TabDocsBanner
         slug="memory-safe-malware-scanner-and-auto-cure"
-        title="Using the Memory-Safe Malware Scanner & 1-Click Auto-Cure"
+        title="Using the Memory-Safe Malware Scanner & Recovery Guidance"
         description="Runs progressive file, database, and heuristic threat audits within safe memory ceilings—always preview code diffs or create a backup snapshot before quarantining unfamiliar files."
       />
       {/* =========================================================
@@ -1230,7 +1241,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     </>
                   )}
                   <span>•</span>
-                  <span className="webcare-scan-hud-onpremise">100% On-Premise</span>
+                  Local scanning
                 </div>
               </div>
 
@@ -1971,7 +1982,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               onClick={() => setCategoryFilter('fim')}
             >
               <FileCode size={12} color="#0284c7" />
-              Integrity &amp; FIM ({uniqueIssues.filter(i => i.type.includes('modified') || i.type.includes('integrity') || i.engine?.includes('fim')).length})
+              Integrity &amp; FIM ({uniqueIssues.filter(i => i.type.includes('modified') || i.type.includes('integrity') || isCoverageNotice(i) || i.engine?.includes('fim')).length})
             </button>
 
             <button
@@ -2086,6 +2097,22 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             ========================================================= */}
         {dashboardSubTab === 'issues' && (
           <div>
+            {coverage.length > 0 && (
+              <details className="webcare-firewall-section-group" style={{ padding: '14px 18px', margin: '12px 18px' }}>
+                <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
+                  Integrity checks unavailable ({coverage.length})
+                </summary>
+                <p>Reference checksums were unavailable for these versions. Their integrity remains unverified. These notices do not reduce the health score.</p>
+                <ul style={{ maxHeight: '16rem', overflowY: 'auto', overflowWrap: 'anywhere' }}>
+                  {coverage.map(item => (
+                    <li key={item.id}>
+                      <strong>{item.component_name || item.file_path || 'WordPress'}</strong>
+                      {item.installed_version ? ' ' + item.installed_version : ''} &middot; {item.description}
+                    </li>
+                  ))}
+                </ul>
+              </details>
+            )}
             {filteredIssues.length === 0 ? (
               <div className="webcare-empty-state-clean">
                 <div className="webcare-empty-state-icon-wrap">
@@ -2100,7 +2127,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     ? (currentScan?.diagnostics?.engine_status === 'degraded'
                         ? 'Scan Incomplete · Review Degraded Engine Diagnostics'
                         : (currentScan?.completed_at && !scanning
-                            ? 'All Clear · Your Website Looks Great & Protected'
+                            ? 'No findings in the completed checks'
                             : 'No Findings Recorded'))
                     : 'No Findings Match Active Filters'}
                 </h4>
@@ -2109,7 +2136,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     ? (currentScan?.diagnostics?.engine_status === 'degraded'
                         ? 'At least one audit engine encountered a database or runtime error and could not complete inspection. Check the diagnostic banner above and re-run the scan.'
                         : (currentScan?.completed_at && !scanning
-                            ? 'Zero active webshells, backdoor code, unauthorized scripts, or database injections detected. All core files and active components satisfy official security benchmarks.'
+                            ? 'Review scan coverage and any excluded files before making changes.'
                             : 'Run a security check to inspect your core files, themes, and plugins for potential vulnerabilities.'))
                     : 'Try resetting your search query or category filters to inspect all security records.'}
                 </p>
@@ -2810,10 +2837,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 cursor: 'pointer'
                               }}
                               onClick={() => handleAutoCureIssue(issue)}
-                              title="Restore clean bit-for-bit pristine copy from official WordPress.org"
+                              title="Review reinstall options in WordPress"
                             >
                               <RotateCcw size={13} />
-                              <span>Restore Clean Official Copy</span>
+                              <span>Review reinstall</span>
                             </button>
                           )}
 
@@ -2900,10 +2927,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 cursor: 'pointer'
                               }}
                               onClick={() => handleDisableWpDebug(issue)}
-                              title="1-Click Fix: Intelligently comment out debugging and disable WP_DEBUG in wp-config.php"
+                              title="Review debugging settings with your host"
                             >
                               <ShieldCheck size={13} color="#059669" />
-                              <span>Disable Debugging</span>
+                              <span>Review debugging</span>
                             </button>
                           )}
 
@@ -3624,7 +3651,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                   </>
                                 )}
 
-                                {/* 2. Auto-Cure: 1-Click Restore Clean Official Copy */}
+                                {/* 2. Auto-Cure: 1-Click Review reinstall */}
                                 {issue.status === 'open' && !isUpdate && !isCustomOrPremium && !isChecksumsUnavailable && !isUnknownFile && !issue.file_path?.endsWith('wp-config.php') && (isPlugin || isCore || isTheme) && (
                                   <button
                                     type="button"
@@ -3642,10 +3669,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                       gap: '4px'
                                     }}
                                     onClick={() => handleAutoCureIssue(issue)}
-                                    title="Restore bit-for-bit clean copy from official WordPress.org repository"
+                                    title="Review reinstall options in WordPress"
                                   >
                                     <RotateCcw size={12} />
-                                    <span>Restore Official</span>
+                                    <span>Review reinstall</span>
                                   </button>
                                 )}
 
@@ -3759,10 +3786,10 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                       gap: '4px'
                                     }}
                                     onClick={() => handleDisableWpDebug(issue)}
-                                    title="1-Click Fix: Intelligently comment out debugging and disable WP_DEBUG in wp-config.php"
+                                    title="Review debugging settings with your host"
                                   >
                                     <ShieldCheck size={12} color="#059669" />
-                                    <span>Disable Debug</span>
+                                    <span>Review debugging</span>
                                   </button>
                                 )}
 
@@ -4506,7 +4533,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   surgicalModal.loading
                     ? 'Analyzing file...'
                     : (!surgicalModal.preview?.success || !surgicalModal.preview?.cleanable)
-                    ? 'Cannot apply: no safe injectable block could be isolated (use Code Diff, Quarantine, or Restore Official Copy)'
+                    ? 'Cannot apply: no safe injectable block could be isolated (use Code Diff, Quarantine, or Review reinstall)'
                     : surgicalModal.preview?.can_apply
                       ? 'Apply surgical disinfection with automatic rollback protection'
                       : 'Direct repair is unavailable for this file'

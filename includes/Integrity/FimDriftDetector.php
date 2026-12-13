@@ -89,7 +89,7 @@ class FimDriftDetector {
         }
 
         // 4. Themes Scope: WP_CONTENT_DIR/themes
-        $theme_root = function_exists('get_theme_root') ? get_theme_root() : WP_CONTENT_DIR . '/themes';
+        $theme_root = get_theme_root();
         $theme_files = is_dir($theme_root) ? self::scan_directory_files([$theme_root], true, $normalized_abs) : [];
         FimVaultManager::write_shard('themes', $theme_files);
         $results['scopes']['themes'] = count($theme_files);
@@ -551,7 +551,7 @@ class FimDriftDetector {
                 return self::scan_directory_files($dirs, true, $normalized_abs);
 
             case 'themes':
-                $theme_root = function_exists('get_theme_root') ? get_theme_root() : WP_CONTENT_DIR . '/themes';
+                $theme_root = get_theme_root();
                 return is_dir($theme_root) ? self::scan_directory_files([$theme_root], true, $normalized_abs) : [];
 
             case 'uploads':

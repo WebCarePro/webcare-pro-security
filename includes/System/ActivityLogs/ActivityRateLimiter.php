@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) {
  *
  * Implements:
  * 1. In-request in-memory deduplication (suppresses duplicate identical actions within one PHP run).
- * 2. Cross-worker synchronized rate limiting via file-backed bucket (.rate-buckets.json.php).
+ * 2. Cross-worker synchronized rate limiting via file-backed bucket (.rate-buckets.json).
  * 3. Priority Protection: Critical security events (settings_updated, quarantine, firewall_ruleset_modified)
  *    are NEVER throttled.
  * 4. Automatic rollup summarization when high-frequency repetitive events exceed rate limits.
@@ -80,7 +80,7 @@ class ActivityRateLimiter {
     }
 
     /**
-     * Synchronize and check counter in .rate-buckets.json.php under lock.
+     * Synchronize and check counter in .rate-buckets.json under lock.
      *
      * @param string $action
      * @return array
@@ -103,9 +103,6 @@ class ActivityRateLimiter {
             $content .= fread($fp, 8192);
         }
 
-        if (strpos($content, ActivityStorage::PHP_HEADER_STUB) === 0) {
-            $content = substr($content, strlen(ActivityStorage::PHP_HEADER_STUB));
-        }
 
         $buckets = json_decode($content, true);
         if (!is_array($buckets)) {

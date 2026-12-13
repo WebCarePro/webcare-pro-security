@@ -205,7 +205,7 @@ class MCPExtendedTools {
             ],
             [
                 'name'        => 'webcareproscan_repair_official_file',
-                'description' => 'Restore a tampered WordPress core, WordPress.org plugin, or theme file bit-for-bit using RemediationManager.',
+                'description' => 'Return manual reinstall guidance for a WordPress core, plugin or theme file. Leaves the file and finding unchanged.',
                 'category'    => 'mutating',
                 'tier'        => 3,
                 'isMutating'  => true,

@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\WordPress;
 
 use WebCareProScanner\Findings\Finding;
@@ -113,7 +114,17 @@ class PersistenceScanner {
 
         // 2. Convert Drop-In issues to Findings
         foreach ($audit['dropins'] as $drop) {
-            if ($drop['is_unexpected']) {
+            if (in_array($drop['status'], ['inactive', 'warning'], true) && !$drop['is_unexpected']) {
+                $inactive = $drop['status'] === 'inactive';
+                $findings[] = new Finding([
+                    'engine'      => 'wordpress-persistence',
+                    'type'        => $inactive ? 'inactive_plugin_artifact' : 'dropin_review',
+                    'severity'    => $inactive ? 'info' : 'medium',
+                    'file_path'   => $drop['path'],
+                    'description' => $drop['threat_summary'],
+                    'evidence'    => $drop['evidence'] ?: $drop['filename'],
+                ]);
+            } elseif ($drop['is_unexpected']) {
                 $findings[] = new Finding([
                     'engine'      => 'wordpress-persistence',
                     'type'        => 'unexpected_wp_content_file',
@@ -492,7 +503,7 @@ class PersistenceScanner {
      */
     private function audit_mu_plugins(): array {
         $results = [];
-        $mu_dir = defined('WPMU_PLUGIN_DIR') ? WPMU_PLUGIN_DIR : WP_CONTENT_DIR . '/mu-plugins';
+        $mu_dir = WPMU_PLUGIN_DIR;
 
         if (!is_dir($mu_dir)) {
             return $results;
@@ -566,6 +577,43 @@ class PersistenceScanner {
         return $results;
     }
 
+    /** Recognize a small settings file by its contents and installed owner. Never execute the file. */
+    private static function is_super_cache_config(string $file, string $content): bool {
+        if (basename($file) !== 'wp-cache-config.php' || is_link($file)
+            || !is_file(WP_PLUGIN_DIR . '/wp-super-cache/wp-cache-config-sample.php')
+            || strlen($content) > 32768 || !str_contains($content, 'WPCACHEHOME')
+            || !str_contains($content, 'wp-super-cache')
+            || !\WebCareProScanner\Core\MemoryGuard::can_safely_tokenize_content($content)) {
+            return false;
+        }
+
+        $keys = [];
+        $previous = null;
+        foreach (\PhpToken::tokenize($content) as $token) {
+            if ($token->isIgnorable() || $token->id === T_CLOSE_TAG) {
+                continue;
+            }
+            if ($token->id === T_VARIABLE) {
+                if (str_starts_with($token->text, '$_') || $token->text === '$GLOBALS') {
+                    return false;
+                }
+                $keys[$token->text] = true;
+            } elseif ($token->id === T_STRING) {
+                if (!in_array($token->text, ['defined', 'define', 'substr', 'true', 'false', 'null', 'WP_CONTENT_DIR', 'WPCACHEHOME'], true)) {
+                    return false;
+                }
+            } elseif (!$token->is([T_CONSTANT_ENCAPSED_STRING, T_LNUMBER, T_ARRAY, T_IF, T_CONCAT_EQUAL,
+                T_DOUBLE_ARROW, T_IS_NOT_EQUAL, '=', ';', ',', '(', ')', '[', ']', '{', '}', '.', '!', '-'])) {
+                return false;
+            }
+            if ($token->is('(') && $previous?->is([T_VARIABLE, T_CONSTANT_ENCAPSED_STRING, ')', ']'])) {
+                return false;
+            }
+            $previous = $token;
+        }
+        return isset($keys['$cache_enabled'], $keys['$cache_path'], $keys['$super_cache_enabled']);
+    }
+
     /**
      * Vector 2: Audit Drop-Ins & wp-content Loose Files
      */
@@ -605,11 +653,14 @@ class PersistenceScanner {
 
         foreach ($wp_content_files as $file) {
             $filename = basename($file);
-            $content = @file_get_contents($file) ?: '';
             $fsize = @filesize($file) ?: 0;
+            $content = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file) ?? '';
+            $complete = $content !== '' && strlen($content) === $fsize
+                && \WebCareProScanner\Core\MemoryGuard::can_safely_tokenize_content($content);
+            $cache_config = $complete && self::is_super_cache_config($file, $content);
             $mtime = @filemtime($file) ?: 0;
 
-            $is_recognized = isset($this->recognized_dropins[$filename]);
+            $is_recognized = $cache_config || isset($this->recognized_dropins[$filename]);
             $is_unexpected = !$is_recognized;
             $status = 'clean';
             $threat_summary = '';
@@ -622,7 +673,7 @@ class PersistenceScanner {
             }
 
             // AST Token Check
-            $ast = $this->analyze_php_tokens($content, $file);
+            $ast = $this->analyze_php_tokens($complete ? $content : '', $file);
             if ($ast['is_malicious']) {
                 $status = 'malicious';
                 $threat_summary = $ast['reason'];
@@ -647,7 +698,19 @@ class PersistenceScanner {
 
             // Verify legitimate plugin backing
             if ($status === 'clean') {
-                if ($filename === 'object-cache.php' && !$has_caching_plugin) {
+                $monitor = WP_PLUGIN_DIR . '/query-monitor/wp-content/db.php';
+                if (!$complete) {
+                    $status = 'warning';
+                    $threat_summary = __('This file could not be fully inspected within the scan budget. Review it separately.', 'webcare-pro-security');
+                } elseif ($cache_config && !in_array('wp-super-cache/wp-cache.php', $active_plugins, true)) {
+                    $status = 'inactive';
+                    $threat_summary = __('This looks like a WP Super Cache configuration file. The plugin is inactive. Check whether it is still needed.', 'webcare-pro-security');
+                } elseif ($filename === 'db.php' && is_link($file) && is_file($monitor)
+                    && realpath($monitor) === $monitor && realpath($file) === $monitor
+                    && !in_array('query-monitor/query-monitor.php', $active_plugins, true)) {
+                    $status = 'inactive';
+                    $threat_summary = __('This database link points to Query Monitor. The plugin is inactive but its drop-in can still load. Review the link.', 'webcare-pro-security');
+                } elseif ($filename === 'object-cache.php' && !$has_caching_plugin) {
                     $status = 'unauthorized';
                     $threat_summary = __('object-cache.php is present, but no active Redis, Memcached, or Object Cache plugin is enabled.', 'webcare-pro-security');
                 } elseif ($filename === 'db.php' && !$has_db_plugin) {

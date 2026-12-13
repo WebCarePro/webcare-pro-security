@@ -64,7 +64,7 @@ class WeeklyDigestEngine {
             'open_issues'      => $open_issues,
             'has_woocommerce'  => class_exists('WooCommerce'),
             /* translators: %d: number of items for review */
-            'peace_of_mind'    => $open_issues === 0 ? __('100% Secure & Clean', 'webcare-pro-security') : sprintf(__('%d Items for Review', 'webcare-pro-security'), $open_issues),
+            'peace_of_mind'    => $open_issues === 0 ? __('No open findings in this report', 'webcare-pro-security') : sprintf(__('%d Items for Review', 'webcare-pro-security'), $open_issues),
         ];
     }
 

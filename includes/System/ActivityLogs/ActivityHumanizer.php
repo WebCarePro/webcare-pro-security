@@ -221,7 +221,7 @@ class ActivityHumanizer {
             case 'route_graduated':
                 $route = $details['route'] ?? 'API Route';
                 $title       = sprintf('Adaptive Learning: Route Graduated (%s)', $route);
-                $description = sprintf('REST API route "%1$s" achieved 100%% confidence with 25+ verified benign requests. Added to adaptive allowlist.', $route);
+                $description = sprintf('REST API route "%1$s" met the learning threshold. Added to adaptive allowlist.', $route);
                 $badge       = 'clean';
                 $badge_label = 'Adaptive Learning';
                 break;

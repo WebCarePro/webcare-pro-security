@@ -607,22 +607,12 @@ class ThreatScoreTracker {
      * Resolve locked vault shard file path for a given IP.
      */
     private static function get_shard_file_path(string $ip): string {
-        $base = class_exists(WafVaultManager::class)
-            ? WafVaultManager::get_vault_dir_readonly()
-            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf/vault');
-        $dir = wp_normalize_path(rtrim($base, '/\\') . '/tscore');
-        if (!is_dir($dir)) {
-            if (function_exists('wp_mkdir_p')) {
-                @wp_mkdir_p($dir);
-            } else {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
-                @mkdir($dir, 0750, true);
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($dir, 0750);
+        $dir = WafVaultManager::require_private_subdir('tscore');
+        if ($dir === null) {
+            return '';
         }
         $shard = substr(md5($ip), 0, 2);
-        return $dir . "/ts_{$shard}.php";
+        return $dir . "/ts_{$shard}.json";
     }
 
     /**
@@ -633,7 +623,7 @@ class ThreatScoreTracker {
     }
 
     /**
-     * Atomically mutate one IP entry inside a bounded, locked JSON-PHP shard via stable sidecar lock +
+     * Atomically mutate one IP entry inside a bounded, locked JSON shard via stable sidecar lock +
      * same-directory temp file + complete write verification + fflush() + atomic rename().
      *
      * @param string $ip
@@ -646,6 +636,9 @@ class ThreatScoreTracker {
         }
 
         $file      = self::get_shard_file_path($ip);
+        if ($file === '') {
+            return ['ok' => false, 'state' => null, 'reason' => 'private_storage_unavailable'];
+        }
         $lock_file = self::get_lock_file_path($ip);
         $dir       = dirname($file);
         if (!is_dir($dir) || !wp_is_writable($dir)) {
@@ -704,7 +697,7 @@ class ThreatScoreTracker {
                 return ['ok' => false, 'state' => null, 'reason' => 'shard_encode_failed'];
             }
 
-            $payload      = "<?php exit; ?>\n" . $encoded;
+            $payload      = $encoded;
             $expected_len = strlen($payload);
             $tmp_file     = $file . '.tmp.' . bin2hex(random_bytes(6));
 
@@ -870,6 +863,9 @@ class ThreatScoreTracker {
         }
 
         $file      = self::get_shard_file_path($ip);
+        if ($file === '') {
+            return ['available' => false, 'state' => [], 'reason' => 'private_storage_unavailable'];
+        }
         $lock_file = self::get_lock_file_path($ip);
         if (is_file($file) || is_file($lock_file)) {
             $dir = dirname($file);
@@ -984,10 +980,7 @@ class ThreatScoreTracker {
         if ($raw === '') {
             return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_empty'];
         }
-        if (!str_starts_with($raw, "<?php exit; ?>\n")) {
-            return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_header'];
-        }
-        $parsed = json_decode(substr($raw, 15), true);
+        $parsed = json_decode($raw, true);
         if (json_last_error() !== JSON_ERROR_NONE || !is_array($parsed)) {
             return ['valid' => false, 'entries' => [], 'reason' => 'shard_corrupt_json'];
         }

@@ -75,7 +75,7 @@ class RescueAssistantManager {
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
             return \WebCareProScanner\Firewall\Core\WafVaultManager::get_safe_mode_marker_path();
         }
-        $base = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $base = WP_CONTENT_DIR;
         return wp_normalize_path(rtrim($base, '/\\') . '/webcare-waf/.rescue_pause_until');
     }
 
@@ -686,7 +686,7 @@ class RescueAssistantManager {
         }
         $preload_file = class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')
             ? \WebCareProScanner\Firewall\Core\WafVaultManager::get_preload_allow_path()
-            : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf/.rescue_allow.json';
+            : WP_CONTENT_DIR . '/webcare-waf/.rescue_allow.json';
         if (!self::write_marker_file($preload_file, (string) wp_json_encode($preload_allow))) {
             // Compensate network option by restoring original array and verifying read-back unconditionally
             self::update_preboot_option(self::OPTION_TRUSTED_ACTIONS, $original_trusted);

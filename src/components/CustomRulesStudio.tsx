@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo } from '@wordpress/element';
+import type * as React from 'react';
+import { useState, useEffect, useMemo } from '@wordpress/element';
 import {
   Shield,
   Layers,
@@ -38,7 +39,7 @@ import {
   Save
 } from 'lucide-react';
 import { apiRequest } from '../utils/api';
-import { formatDuration, useBehavioralScanRunner } from '../utils/scanTelemetry';
+import { formatDuration, useBehavioralScanRunner, type BehavioralRulesStatus, type CodePreview } from '../utils/scanTelemetry';
 import { BehavioralScanProgressPanel } from './BehavioralScanProgressPanel';
 import { VisualRuleBuilderPanel, VisualRuleDraft } from './VisualRuleBuilderPanel';
 import { NextGenEcosystemPanel } from './NextGenEcosystemPanel';
@@ -84,6 +85,14 @@ interface ModularRule {
   known_vendor_lib?: string | null;
   false_positive_risk?: string;
   provenance_note?: string;
+}
+
+interface StudioStatus extends BehavioralRulesStatus<ModularRule> {
+  inventory: ComponentInventoryItem[] | Record<string, ComponentInventoryItem>;
+  endpoint_map: unknown[];
+  findings: unknown[];
+  vault_summary: Record<string, unknown>;
+  trust_summary: TrustSummary;
 }
 
 interface ComponentInventoryItem {
@@ -275,7 +284,8 @@ export const CustomRulesStudio: React.FC = () => {
   const [selectedComponentDossier, setSelectedComponentDossier] = useState<ComponentInventoryItem | null>(null);
 
   // Status & action notifications
-  const [notification, setNotification] = useState<string | null>(null);
+  type NoticeKind = 'success' | 'warning' | 'error';
+  const [notification, setNotification] = useState<{ text: string; kind: NoticeKind } | null>(null);
 
   // Custom rule drag-and-drop & priority ordering state
   const [customOrderIds, setCustomOrderIds] = useState<string[]>([]);
@@ -284,15 +294,18 @@ export const CustomRulesStudio: React.FC = () => {
   const [dragRuleId, setDragRuleId] = useState<string | null>(null);
   const [dragOverRuleId, setDragOverRuleId] = useState<string | null>(null);
 
-  const showNotification = (msg: string) => {
-    setNotification(msg);
-    setTimeout(() => setNotification(null), 4000);
-  };
+  const showNotification = (text: string, kind: NoticeKind = 'success') => setNotification({ text, kind });
+  useEffect(() => {
+    if (!notification) return;
+    const timer = window.setTimeout(() => setNotification(null), 4000);
+    return () => window.clearTimeout(timer);
+  }, [notification]);
 
   const loadStudioData = async () => {
+    const version = snapshotRevision();
     try {
       setLoading(true);
-      const res = await apiRequest({ path: '/custom-rules/status' });
+      const res = await apiRequest<StudioStatus>({ path: '/custom-rules/status' });
       if (res && res.success) {
         const nextRules: ModularRule[] = Array.isArray(res.rules) ? res.rules : [];
         setRules(nextRules);
@@ -306,7 +319,7 @@ export const CustomRulesStudio: React.FC = () => {
         const invList = Array.isArray(rawInv)
           ? rawInv
           : (rawInv && typeof rawInv === 'object' ? Object.values(rawInv) : []);
-        setInventory(invList as ComponentInventoryItem[]);
+        setInventory(invList);
         setEndpointMap(Array.isArray(res.endpoint_map) ? res.endpoint_map : []);
         setFindings(Array.isArray(res.findings) ? res.findings : []);
         setVaultSummary(res.vault_summary || null);
@@ -315,7 +328,7 @@ export const CustomRulesStudio: React.FC = () => {
           setAutopilotEnabled(res.autopilot_enabled);
         }
         if (res.scan_progress) {
-          syncProgressSnapshot(res.scan_progress);
+          syncProgressSnapshot(res.scan_progress, version);
           if (res.scan_progress.status === 'running' || res.scan_progress.status === 'paused') {
             setShowScanPanel(true);
           }
@@ -332,6 +345,7 @@ export const CustomRulesStudio: React.FC = () => {
     scanning,
     isPaused,
     scanProgress,
+    snapshotRevision,
     syncProgressSnapshot,
     liveElapsedSeconds,
     scanError,
@@ -345,7 +359,7 @@ export const CustomRulesStudio: React.FC = () => {
       showNotification('Deep Behavioral Scan complete! Vault shards and modular rules refreshed.');
     },
     onScanError: (msg) => {
-      showNotification(`Behavioral scan stopped: ${msg}`);
+      showNotification(`Behavioral scan stopped: ${msg}`, 'error');
     },
   });
 
@@ -370,7 +384,7 @@ export const CustomRulesStudio: React.FC = () => {
     const next = !autopilotEnabled;
     setTogglingAutopilot(true);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<BehavioralRulesStatus<ModularRule>>({
         path: '/custom-rules/autopilot',
         method: 'POST',
         data: { enabled: next },
@@ -431,7 +445,13 @@ export const CustomRulesStudio: React.FC = () => {
     const filename = `webcare-custom-rules-${host}-${dateStr}.json`;
 
     try {
-      const res = await apiRequest({ path: '/custom-rules/export' });
+      const res = await apiRequest<{
+        webcare_export_type: string;
+        rules: ModularRule[];
+        component_inventory: ComponentInventoryItem[];
+        summary?: { unique_files_hashed?: number; recent_custom_rule_hits?: number };
+        file_hash_index?: Record<string, unknown>;
+      }>({ path: '/custom-rules/export' });
       const exportPayload =
         res && res.webcare_export_type
           ? res
@@ -473,8 +493,8 @@ export const CustomRulesStudio: React.FC = () => {
 
       const ruleCount = Array.isArray(exportPayload.rules) ? exportPayload.rules.length : rules.length;
       const compCount = Array.isArray(exportPayload.component_inventory) ? exportPayload.component_inventory.length : inventory.length;
-      const hashedCount = exportPayload.summary?.unique_files_hashed ?? Object.keys(exportPayload.file_hash_index || {}).length;
-      const logCount = exportPayload.summary?.recent_custom_rule_hits ?? 0;
+      const hashedCount = res?.summary?.unique_files_hashed ?? Object.keys(res?.file_hash_index || {}).length;
+      const logCount = res?.summary?.recent_custom_rule_hits ?? 0;
       showNotification(`Exported complete forensic JSON (${ruleCount} rules, ${compCount} components, ${hashedCount} hashed files, ${logCount} log events) to ${filename}`);
     } catch (err) {
       console.error('Failed to export forensic JSON via REST, using client snapshot:', err);
@@ -524,7 +544,7 @@ export const CustomRulesStudio: React.FC = () => {
       loading: true,
     });
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<CodePreview>({
         path: `/modular-waf/code-preview?file=${encodeURIComponent(rule.file)}&line=${rule.line || 1}`,
       });
       if (res && res.success) {
@@ -598,7 +618,7 @@ export const CustomRulesStudio: React.FC = () => {
     if (customOrderIds.length === 0) return;
     try {
       setSavingOrder(true);
-      const res = await apiRequest({
+      const res = await apiRequest<{ rules: ModularRule[] }>({
         path: '/custom-rules/rule/custom/reorder',
         method: 'POST',
         data: { ordered_ids: customOrderIds },
@@ -617,10 +637,10 @@ export const CustomRulesStudio: React.FC = () => {
         setHasPendingOrder(false);
         showNotification(res.message || 'Saved custom firewall rule execution order.');
       } else {
-        showNotification(res?.message || 'Failed to save custom rule order.');
+        showNotification(res?.message || 'Failed to save custom rule order.', 'error');
       }
     } catch (err: any) {
-      showNotification(err?.message || 'Error saving custom rule order.');
+      showNotification(err?.message || 'Error saving custom rule order.', 'error');
     } finally {
       setSavingOrder(false);
     }
@@ -869,7 +889,7 @@ export const CustomRulesStudio: React.FC = () => {
                   ? `${Number(scanProgress?.processed_files ?? 0).toLocaleString()} / ${Number(scanProgress?.total_files ?? 0).toLocaleString()} files • ${isPaused ? 'Paused' : formatDuration(liveElapsedSeconds)}`
                   : (scanProgress?.total_files || vaultSummary?.total_files)
                   ? `${Number(scanProgress?.total_files ?? vaultSummary?.total_files ?? 0).toLocaleString()} PHP files • ${showScanPanel ? 'Hide' : 'Details'}`
-                  : 'Compiled (< 0.1ms latency)'}
+                  : 'Show scan details'}
               </button>
             </div>
           </div>
@@ -881,15 +901,13 @@ export const CustomRulesStudio: React.FC = () => {
             isPaused={isPaused}
             scanProgress={scanProgress}
             liveElapsedSeconds={liveElapsedSeconds}
-            rulesCount={rules.length}
-            vaultSummary={vaultSummary}
             scanError={scanError}
             mode="studio"
             onPause={pauseScan}
             onResume={resumeScan}
             onCancel={async () => {
-              await cancelScan();
-              showNotification('Pending scan session cancelled. Existing sealed Vault rules remain intact.');
+              const result = await cancelScan();
+              if (result?.status === 'cancelled') showNotification('The scan was cancelled.');
             }}
             onDismiss={scanning || isPaused ? undefined : () => setShowScanPanel(false)}
           />
@@ -897,12 +915,11 @@ export const CustomRulesStudio: React.FC = () => {
 
         {notification && (
           <div
+            role={notification.kind === 'error' ? 'alert' : 'status'}
+            className={`webcare-badge-pill webcare-badge-${notification.kind === 'error' ? 'danger' : notification.kind}`}
             style={{
               padding: '12px 18px',
               borderRadius: '10px',
-              background: 'rgba(16, 185, 129, 0.1)',
-              border: '1px solid rgba(16, 185, 129, 0.3)',
-              color: '#059669',
               fontSize: '13px',
               fontWeight: 700,
               marginBottom: '20px',
@@ -911,7 +928,7 @@ export const CustomRulesStudio: React.FC = () => {
               gap: '8px',
             }}
           >
-            <Check size={16} /> {notification}
+            {notification.kind === 'success' ? <Check size={16} /> : <AlertTriangle size={16} />} {notification.text}
           </div>
         )}
 
@@ -1807,7 +1824,7 @@ export const CustomRulesStudio: React.FC = () => {
                 {inventory.length === 0 && (
                   <button
                     type="button"
-                    onClick={handleStartDeepScan}
+                    onClick={handleStartScan}
                     disabled={scanning}
                     style={{
                       display: 'inline-flex',

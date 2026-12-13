@@ -255,7 +255,7 @@ class LearningModeEngine {
                 $p['status'] = 'graduated';
                 AuditLogger::log(
                     'route_graduated',
-                    sprintf('Adaptive Learning Mode: Route "%s" reached 100%% confidence (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
+                    sprintf('Adaptive Learning Mode: Route "%s" met the learning threshold (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
                 );
             }
             // Only flag option updates if new params were discovered or graduation status shifted

@@ -473,7 +473,7 @@ final class ModularWafController extends AbstractApiController {
 
         $params = $request->get_json_params() ?: [];
         $batch_size = max(10, min(500, intval($params['batch_size'] ?? 400)));
-        $result = \WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::process_batch($batch_size);
+        $result = \WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::process_batch($batch_size, sanitize_key($params['session_id'] ?? ''));
         return new \WP_REST_Response($result, 200);
     }
 
@@ -487,7 +487,7 @@ final class ModularWafController extends AbstractApiController {
         if (!class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\SiteBehavioralAnalyzer')) {
             return new \WP_REST_Response(['success' => false, 'message' => __('Behavioral analyzer engine unavailable.', 'webcare-pro-security')], 500);
         }
-        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::pause_scan(), 200);
+        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::pause_scan(sanitize_key($request->get_param('session_id') ?? '')), 200);
     }
 
     /**
@@ -500,7 +500,7 @@ final class ModularWafController extends AbstractApiController {
         if (!class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\SiteBehavioralAnalyzer')) {
             return new \WP_REST_Response(['success' => false, 'message' => __('Behavioral analyzer engine unavailable.', 'webcare-pro-security')], 500);
         }
-        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::resume_scan(), 200);
+        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::resume_scan(sanitize_key($request->get_param('session_id') ?? '')), 200);
     }
 
     /**
@@ -513,7 +513,7 @@ final class ModularWafController extends AbstractApiController {
         if (!class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\SiteBehavioralAnalyzer')) {
             return new \WP_REST_Response(['success' => false, 'message' => __('Behavioral analyzer engine unavailable.', 'webcare-pro-security')], 500);
         }
-        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::cancel_scan(), 200);
+        return new \WP_REST_Response(\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::cancel_scan(sanitize_key($request->get_param('session_id') ?? '')), 200);
     }
 
     /**
@@ -523,6 +523,15 @@ final class ModularWafController extends AbstractApiController {
      * @return \WP_REST_Response
      */
     public static function get_custom_rules_status(\WP_REST_Request $request) {
+        // Step 3 needs the current rules and cursor, not a second component census or full forensic dossier.
+        if ($request->get_param('view') === 'wizard') {
+            return new \WP_REST_Response([
+                'success' => true,
+                'rules' => \WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::get_active_rules(),
+                'autopilot_enabled' => \WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::is_autopilot_enabled(),
+                'scan_progress' => \WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::get_scan_progress(),
+            ], 200);
+        }
         $ctx            = self::build_modular_dossier_context(false);
         $preload_active = defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE;
         $autopilot      = class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\ModularFirewallSynthesizer')
@@ -917,7 +926,7 @@ final class ModularWafController extends AbstractApiController {
                 'ast_findings_count'   => count($findings),
                 'unique_files_hashed'  => count($file_hash_index),
                 'recent_modular_hits'  => $log_analysis_context['total_events_analyzed'],
-                'vault_sealed'         => !empty($ctx['vault_summary']),
+                'vault_sealed'         => !empty($ctx['vault_summary']['all_shards_intact']) && ($ctx['vault_summary']['scan_status'] ?? '') === 'completed',
             ],
             'trust_and_integrity_summary' => $ctx['trust_summary'],
             'rules'                       => $rules_list,

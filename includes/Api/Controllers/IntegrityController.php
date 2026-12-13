@@ -568,7 +568,7 @@ final class IntegrityController extends AbstractApiController {
             'audit'   => $audit,
             'message' => !empty($audit['has_issues'])
                 ? __('Self-defense verification completed: anomalies detected in plugin files.', 'webcare-pro-security')
-                : __('All plugin core files are 100% authentic, intact, and verified against the official release signature.', 'webcare-pro-security'),
+                : __('The local check reported no differences. Review coverage and signature status separately.', 'webcare-pro-security'),
         ]);
     }
 

@@ -188,6 +188,7 @@ interface TrustedDevice {
 }
 
 interface AuthStatus {
+  user_id: number;
   auth_2fa_enabled: boolean;
   auth_2fa_algorithm?: 'sha1' | 'sha512';
   auth_2fa_digits?: number;
@@ -1751,7 +1752,7 @@ export const AuthSecurityPage = ({
               <Smartphone size={18} color="#0284c7" /> Supported Authenticator Apps
             </h3>
             <p style={{ fontSize: '13px', color: 'var(--webcare-text-secondary, #64748b)', margin: '0 0 16px 0', lineHeight: 1.5 }}>
-              WebCare Pro Security & Firewall implements the universal open standard <strong>RFC 6238 TOTP</strong>, making it 100% compatible with:
+              WebCare Pro Security & Firewall implements the universal open standard <strong>RFC 6238 TOTP</strong>, which is supported by apps such as
             </p>
 
             <ul style={{ margin: '0 0 20px 0', paddingLeft: '20px', fontSize: '13px', color: 'var(--webcare-text-primary, #334155)', lineHeight: 1.8 }}>

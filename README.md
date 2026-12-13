@@ -109,10 +109,9 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 - **Direct User Meta Privilege Trap:** Traps raw SQL or REST metadata injections targeting `wp_capabilities`, `wp_user_level`, or `_application_passwords`.
 - **Plugin Check.** The packaged plugin is checked in a single-site WordPress environment for applicable directory requirements.
 
-### 8. 🩹 1-Click Auto-Cure, CRC-32 Package Integrity & Rollback Vault
-- **Official Release Mirrors:** Surgically restores altered core, plugin, and theme files back to clean, official WordPress.org release packages with 100MB streaming limits, 10MB per-entry caps, and CRC-32 integrity validation.
-- **Non-Destructive Webshell Stripping:** Neutralizes obfuscated code blocks and malicious headers while preserving legitimate file customizations with tokenizer syntax verification.
-- **Pre-Cure Safety Snapshots:** Generates timestamped Gzip backups in the WebCare Vault before any file remediation, enabling instant 1-click rollbacks.
+### 8. File review and recovery
+- Compare a finding with a trusted reference, save a backup and open the relevant WordPress screen to reinstall core, a plugin or a theme. Scan again to confirm the outcome.
+- Direct repairs and rollbacks are restricted to eligible data files. Debugging settings remain under the control of the site owner and host.
 
 ### 9. 🔐 Enterprise Cryptographic Secret Vault (AES-256-GCM AEAD)
 - **Zero Plaintext Credentials in Database:** All API tokens (Cloudflare, AI keys, webhooks, 2FA secrets) are encrypted at rest with military-grade AES-256-GCM AEAD encryption.
@@ -176,7 +175,7 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 
 - **12+ Years Enterprise Experience**: Senior Linux SysAdmin and Web Architecture background across high-traffic digital infrastructures.
 - **Direct Senior Engineering**: Every architecture, server migration, malware cleanup, and speed optimization is personally designed and handled—**zero junior contractor outsourcing**.
-- **100% Proven Track Record**: Over 680 successfully completed client projects with a flawless **100% Job Success Score** on Upwork and 5-star ratings worldwide.
+- [View my recent projects and client feedback on Upwork](https://www.upwork.com/freelancers/~0162afa9a578170c67).
 - **15-Minute Emergency SLA**: Rapid diagnostic triage when servers crash, gateways timeout, or websites suffer critical malware attacks.
 
 ### Specialized Professional Services:
@@ -208,10 +207,13 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 git clone https://github.com/WebCarePro/webcare-pro-security.git
 cd webcare-pro-security
 
-# Install dependencies
-npm install
+# Install the locked dependencies
+npm ci
 
-# Compile the production React build
+# Check TypeScript without rebuilding the admin screens
+npm run typecheck
+
+# Run the type check and compile the production React build
 npm run build
 
 # Package the clean release zip for WordPress.org
@@ -258,7 +260,7 @@ Open phpMyAdmin or your MySQL client, navigate to your site's `wp_options` table
 ## 🔒 Security & WordPress.org Directory Compliance
 
 WebCare Pro Security & Firewall is strictly developed in adherence to the **WordPress.org Plugin Guidelines**:
-- **Non-Destructive Core Policy**: Does not blindly delete or modify core files. When core files are flagged as tampered, administrators can use 1-click Auto-Cure to restore clean, bit-for-bit official copies directly from WordPress.org with automated pre-restoration rollback backups, or leverage official WordPress update workflows (`update-core.php`) and WP-CLI (`wp core download --force`).
+- **Recovery guidance.** WebCare Pro leaves managed code in place. Use WordPress Updates or your trusted package publisher for reinstalls.
 - **Protected file storage.** Scan queues, manifests, and quarantine require verified private storage. Place them outside the document root or configure and verify server-side HTTP denial. Database backups have their own storage guard. The preload script uses restricted permissions and includes a deactivation path for its PHP bootstrap.
 - **Directory Traversal Defense**: All quarantine, file inspection, and backup operations enforce strict path normalization and trailing-slash boundary checks against `ABSPATH`.
 - **Transparent Third-Party Services**: External API calls (official WordPress.org Checksum API, community threat feeds, and optional AI providers) are fully documented with explicit triggers, payload descriptions, and links to Terms of Service and Privacy Policies.
@@ -288,7 +290,7 @@ Have questions, need an emergency malware cleanup, or want to hire a certified S
 </p>
 
 ### Direct Contact Channels:
-- 🌟 **Upwork Profile:** [Mir Alamin — Top Rated Plus Freelancer (100% Job Success Score)](https://www.upwork.com/freelancers/~0162afa9a578170c67)
+- [Upwork profile for Mir Alamin](https://www.upwork.com/freelancers/~0162afa9a578170c67)
 - 🌐 **Official Website:** [https://webcarepro.dev](https://webcarepro.dev)
 - 🚨 **Emergency Triage & Consultations:** [https://webcarepro.dev/contact](https://webcarepro.dev/contact)
 - 💬 **WhatsApp / Direct Line:** [+880 1322 691090](https://wa.me/8801322691090)

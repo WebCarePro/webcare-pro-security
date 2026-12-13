@@ -194,9 +194,6 @@ class ActivityTamperNotifier {
         if (empty($raw)) {
             return [];
         }
-        if (strpos($raw, ActivityStorage::PHP_HEADER_STUB) === 0) {
-            $raw = substr($raw, strlen(ActivityStorage::PHP_HEADER_STUB));
-        }
         $data = json_decode($raw, true);
         return is_array($data) ? $data : [];
     }

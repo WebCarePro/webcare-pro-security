@@ -2057,12 +2057,12 @@ final class FirewallController extends AbstractApiController {
         $snapshot = $advisor->capture_stack_snapshot();
 
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            \WebCareProScanner\Firewall\MicroWafCompiler::compile_script();
+            \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
         }
 
         return rest_ensure_response([
             'success'         => true,
-            'message'         => 'Stack snapshot refreshed and CAF Micro-WAF recompiled.',
+            'message'         => 'Stack snapshot refreshed.',
             'snapshot'        => $snapshot->to_array(),
             'recommendations' => $advisor->get_recommendations_matrix($snapshot),
         ]);

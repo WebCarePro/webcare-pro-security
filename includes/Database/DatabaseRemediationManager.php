@@ -14,7 +14,7 @@ class DatabaseRemediationManager {
             $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('remediation-backups');
             $this->backup_dir = $resolved['dir'];
         } else {
-            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $base = untrailingslashit(WP_CONTENT_DIR);
             $this->backup_dir = wp_normalize_path($base . '/webcare-waf/remediation-backups');
         }
         $this->ensure_backup_directory();
@@ -24,6 +24,9 @@ class DatabaseRemediationManager {
      * Ensure backup directory exists and is heavily locked down.
      */
     private function ensure_backup_directory() {
+        if ($this->backup_dir === '') {
+            return;
+        }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
             \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
             return;
@@ -43,9 +46,9 @@ class DatabaseRemediationManager {
             @chmod($htaccess, 0600);
         }
 
-        $index = $this->backup_dir . '/index.php';
+        $index = $this->backup_dir . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($index, 0600);
         }
@@ -63,7 +66,9 @@ class DatabaseRemediationManager {
      */
     private function validate_table_name($table) {
         global $wpdb;
-        return (bool) preg_match('/^[a-zA-Z0-9_]+$/', $table) && str_starts_with($table, $wpdb->prefix);
+        $prefix = $wpdb->prefix ?? null;
+        return is_string($prefix) && $prefix !== '' && is_string($table)
+            && preg_match('/^[a-zA-Z0-9_]+$/D', $table) === 1 && str_starts_with($table, $prefix);
     }
 
     /**
@@ -119,6 +124,9 @@ class DatabaseRemediationManager {
      * Create an auto-backup snapshot of a database row before remediation.
      */
     public function create_row_backup($table, $pk, $row_id, $column = '', $action = 'delete_row', $issue_id = null) {
+        if ($this->backup_dir === '') {
+            return false;
+        }
         $row_data = $this->get_row($table, $row_id);
         if (!$row_data) {
             return false;
@@ -282,6 +290,9 @@ class DatabaseRemediationManager {
      * Restore a deleted database row or cleansed field from an auto-backup snapshot.
      */
     public function restore_backup($backup_id) {
+        if ($this->backup_dir === '') {
+            return ['success' => false, 'message' => __('Private backup storage is unavailable.', 'webcare-pro-security')];
+        }
         global $wpdb;
 
         $safe_id = function_exists('sanitize_file_name') ? sanitize_file_name($backup_id) : preg_replace('/[^a-zA-Z0-9_\-]/', '', $backup_id);

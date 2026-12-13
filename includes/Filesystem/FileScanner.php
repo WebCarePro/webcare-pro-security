@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Filesystem;
 
 use WebCareProScanner\Findings\Finding;
@@ -349,6 +350,11 @@ class FileScanner {
                     && !str_contains($norm_lower, '/wp-content/uploads/')
                     && !str_contains($norm_lower, '/wp-content/mu-plugins/');
 
+                if ($do_urls && $is_plugin_or_theme_php) {
+                    // PHP package strings are not browser markup. Report the intentional URL-only omission.
+                    $this->last_scan_coverage['engines']['markup_urls'] = 'skipped_package_php';
+                }
+
                 if ($this->js_scanner !== null && in_array($ext, ['js', 'mjs', 'cjs'], true)) {
                     $js_findings = $this->js_scanner->scan_file($file_path, $scan_id);
                     if (!empty($js_findings)) {
@@ -450,8 +456,10 @@ class FileScanner {
                                         $this->last_scan_coverage['status'] = 'partial';
                                         $this->last_scan_coverage['reason'] = 'memory_hard_ceiling';
                                         $this->last_scan_coverage['engines']['inline_js_url'] = 'partial';
-                                    } else {
-                                        foreach ($this->url_scanner->scan_urls($raw_markup) as $uh) {
+                                            } else {
+                                        // PHP documentation often contains example URLs. Keep strings and inline HTML.
+                                        $url_source = !empty($parsed_ctx->tokens) ? $parsed_ctx->commentStrippedCode : $raw_markup;
+                                        foreach ($this->url_scanner->scan_urls($url_source) as $uh) {
                                             if (($uh['severity'] ?? 'low') === 'low') {
                                                 continue;
                                             }
@@ -467,7 +475,7 @@ class FileScanner {
                                         }
                                     }
                                 }
-                                unset($raw_markup);
+                                unset($raw_markup, $url_source);
                             }
                         }
                     }

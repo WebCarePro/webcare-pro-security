@@ -1,4 +1,4 @@
-import React from '@wordpress/element';
+import type * as React from 'react';
 import { Save, RotateCcw, AlertCircle, Loader2 } from 'lucide-react';
 
 export interface UnsavedChangesBarProps {

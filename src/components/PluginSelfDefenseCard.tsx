@@ -320,7 +320,7 @@ export const PluginSelfDefenseCard: React.FC<PluginSelfDefenseCardProps> = ({ ap
         <div className="webcare-self-defense-kpi-card">
           <div className="webcare-self-defense-kpi-label">
             <FileCheck size={14} color="#10b981" />
-            <span>100% Intact &amp; Verified</span>
+            No differences reported
           </div>
           <div className="webcare-self-defense-kpi-val" style={{ color: '#10b981' }}>
             {audit?.verified_count || 0}

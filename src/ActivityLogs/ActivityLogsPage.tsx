@@ -146,7 +146,7 @@ function getFriendlySettingName(key: string): string {
 }
 
 // Plain-English Action Translator for Non-Technical Users
-function formatActivitySummary(rec: ActivityRecord): { title: string; subtitle: string; icon: React.ElementType; badgeColor: string } {
+function formatActivitySummary(rec: ActivityRecord): { title: string; subtitle: string; icon: React.ElementType; badgeColor: string; badgeLabel?: string } {
   const action = rec.action || '';
   const details = rec.details || {};
 
@@ -703,7 +703,7 @@ function formatActivitySummary(rec: ActivityRecord): { title: string; subtitle: 
       const route = details.route || 'API Route';
       return {
         title: 'Adaptive Learning Route Graduated',
-        subtitle: `Route "${route}" reached 100% confidence with zero anomalies. Added to verified safe profile.`,
+        subtitle: `Route "${route}" met the learning threshold. Review the saved profile.`,
         icon: CheckCircle2,
         badgeColor: 'webcare-badge-clean',
         badgeLabel: 'Adaptive Learning',
@@ -1339,7 +1339,7 @@ export function ActivityLogsPage({ apiRequest }: ActivityLogsPageProps) {
 
             <button
               type="button"
-              onClick={loadLogs}
+              onClick={() => loadLogs()}
               disabled={loading}
               className="webcare-btn webcare-btn-secondary"
               style={{ padding: '8px 12px' }}

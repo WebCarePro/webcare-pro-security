@@ -125,7 +125,7 @@ export function FilesystemPermissionHardeningCard({ apiRequest, onPermissionsFix
       title: 'Standardize Permissions',
       message: 'Standardize all directory permissions to 0755 and file permissions to 0644 across the WordPress tree?',
       confirmLabel: 'Standardize All Permissions',
-      variant: 'info',
+      variant: 'primary',
     });
     if (!confirmed) {
       return;

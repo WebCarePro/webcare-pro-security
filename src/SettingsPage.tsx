@@ -106,7 +106,19 @@ interface ScannerSettings {
   generic_webhook_url?: string;
 
   ai_enabled: boolean;
-  ai_provider: 'openai' | 'gemini' | 'claude' | 'wp_ai_connect';
+  ai_provider: 'openai' | 'gemini' | 'claude' | 'wp_ai_connect' | 'deepseek' | 'openrouter';
+  deepseek_api_key?: string;
+  deepseek_model?: string;
+  openrouter_api_key?: string;
+  openrouter_model?: string;
+  waf_disable_xmlrpc?: boolean;
+  waf_allow_jetpack_xmlrpc?: boolean;
+  scan_memory_safety_envelope?: string;
+  scan_adaptive_throttling?: boolean;
+  uninstall_drop_tables?: boolean;
+  uninstall_delete_options?: boolean;
+  uninstall_delete_crons?: boolean;
+  uninstall_delete_uploads?: boolean;
   openai_api_key?: string;
   openai_model?: string;
   gemini_api_key?: string;
@@ -271,7 +283,7 @@ const SETTINGS_TAB_DOCS: Record<SettingsSubTab, { slug: string; title: string; d
   },
   privacy: {
     slug: 'installation-and-system-requirements',
-    title: '100% Local Privacy & Outbound Network Gate',
+    title: 'Local privacy and outbound connections',
     description: 'Control Strict Local Mode (zero external connections by default), review per-channel opt-ins, and inspect the vault-only outbound audit ledger.',
   },
   import_export: {
@@ -2507,7 +2519,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                 </div>
                 {!(scheduleTimeInfo as any)?.cron_disabled && (
                   <div style={{ marginTop: '6px', padding: '10px 12px', background: 'var(--webcare-bg-surface, #f8fafc)', border: '1px solid var(--webcare-border, #e2e8f0)', borderRadius: '8px', fontSize: '12px', color: '#475569', lineHeight: 1.5 }}>
-                    <strong style={{ color: 'var(--webcare-text-primary, #0f172a)' }}>ℹ️ Web-Traffic-Triggered Notice:</strong> Standard WordPress cron triggers when visitors access the website. If nobody visits during certain hours (e.g. overnight or in staging), scans wait until the next page load. For guaranteed 24/7 background execution without visitor traffic, configure a Linux system cron or external uptime ping.
+                    WordPress checks for due tasks when the site receives traffic. On low-traffic sites, ask your host about a system cron job.
                   </div>
                 )}
               </div>
@@ -2673,7 +2685,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleTabSwitch('alerts')}
+                  onClick={() => handleTabChange('alerts')}
                   className="webcare-btn webcare-btn-primary"
                   style={{ padding: '8px 14px', fontSize: '12.5px', fontWeight: 600 }}
                 >
@@ -3398,7 +3410,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               </div>
               <button
                 type="button"
-                onClick={() => handleTabSwitch('alerts')}
+                onClick={() => handleTabChange('alerts')}
                 className="webcare-btn webcare-btn-primary"
                 style={{ padding: '9px 16px', fontSize: '13px', fontWeight: 600 }}
               >
@@ -3797,7 +3809,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                     </div>
 
                     <p className="webcare-settings-callout-desc" style={{ margin: 0, fontSize: '13px', lineHeight: '1.5' }}>
-                      {settings.ai_connect_status.details || 'Your site already has WordPress Native AI Connect active! WebCare Pro Security & Firewall is 100% compatible with your existing WordPress AI infrastructure. You can route deep code de-obfuscation and threat forensics directly through your WordPress AI connect subsystem without needing to configure separate external API keys.'}
+                      {settings.ai_connect_status.details || 'WordPress AI Connect is available. Review the selected provider and privacy settings before sending a request.'}
                     </p>
 
                     {/* Security Notice Callout */}
@@ -3912,7 +3924,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                         <strong style={{ fontSize: '13px', color: 'var(--webcare-text-primary, #1e293b)' }}>Recommended: WordPress Native AI Connect</strong>
                       </div>
                       <span style={{ fontSize: '11px', background: '#e0e7ff', color: '#4338ca', padding: '2px 8px', borderRadius: '12px', fontWeight: 600 }}>
-                        100% Compatible with WebCare Pro
+                        Compatible provider settings
                       </span>
                     </div>
 
@@ -4772,7 +4784,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               <div>
                 <h3 style={{ margin: 0, fontSize: '15.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>Public Threat Intelligence Feeds</h3>
                 <p style={{ margin: '2px 0 0', fontSize: '13px', color: 'var(--webcare-text-secondary, #475569)' }}>
-                  Managed in its dedicated tab under Firewall → Threat Intel Feeds (100% pull-only, zero telemetry).
+                  Review the enabled sources in the Threat Intel Feeds tab under Firewall.
                 </p>
               </div>
             </div>
@@ -4831,7 +4843,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                   <option value="performance">High Performance (80% Max Memory - Dedicated servers & high RAM environments)</option>
                 </select>
                 <span style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '4px', display: 'block' }}>
-                  Guarantees 30%–40% of PHP memory and CPU time is permanently reserved for active website visitors, preventing any 500 fatal errors during scans.
+                  Smaller batches can reduce load on shared hosting. If a scan slows your site, pause it and resume during a quieter period.
                 </span>
               </div>
 
@@ -5527,7 +5539,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                   Permanent Plugin Deletion (Uninstall)
                 </strong>
                 <span className="webcare-settings-inner-box-desc">
-                  When you click "Delete" in WordPress, WordPress triggers <code>uninstall.php</code>. If the option on the left is active, the entire footprint is cleanly removed, keeping your WordPress database 100% lean and tidy.
+                  When you delete the plugin in WordPress, <code>uninstall.php</code> uses your cleanup preference. Export any records you need first.
                 </span>
               </div>
 
@@ -5806,8 +5818,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           },
           {
             title: 'Upwork Top Rated Plus Profile',
-            handle: 'Mir Alamin (100% Job Success)',
-            description: 'Hire our certified Senior Linux SysAdmin with escrow protection and guaranteed delivery.',
+            handle: 'Mir Alamin',
+            description: 'Review my profile, client feedback and availability.',
             badge: 'Top Rated Plus',
             badgeBg: '#f0fdf4',
             badgeColor: '#16a34a',
@@ -6082,7 +6094,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
                 <CheckCircle2 size={18} color="#10b981" />
                 <span className="webcare-settings-guarantee-text">
-                  <strong className="webcare-settings-guarantee-bold">100% Confidentiality &amp; NDA Guarantee:</strong> All direct consultations, diagnostic audits, and server credentials shared with Mir Alamin (WebCare Pro) are encrypted and handled with strict confidentiality.
+                  <strong className="webcare-settings-guarantee-bold">Confidentiality</strong> Discuss the scope and any NDA before sharing diagnostic details. Keep credentials out of messages.
                 </span>
               </div>
               <a

@@ -28,7 +28,7 @@ final class HtaccessVaultManager {
     public const VAULT_SUBDIR         = 'webcare-pro-security/.vault';
     public const EMERGENCY_FILE_NAME  = '.htaccess.emergency-clean';
     public const MAX_SNAPSHOTS        = 5;
-    public const HEADER_GUARD         = "<?php http_response_code(403); exit('WebCare Pro Security: Direct access forbidden.'); __halt_compiler(); ?>\n";
+    public const string ARCHIVE_HEADER = "WEBCAREPROSCAN-CONFIG\n";
 
     /**
      * Get the absolute path to the hardened vault directory.
@@ -83,11 +83,11 @@ final class HtaccessVaultManager {
             self::safe_chmod($htaccess, 0644);
         }
 
-        // 2. Lock with index.php
-        $index = $vault_dir . '/index.php';
+        // 2. Lock with index.html
+        $index = $vault_dir . '/index.html';
         if (!file_exists($index)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
             self::safe_chmod($index, 0644);
         }
     }
@@ -148,8 +148,8 @@ final class HtaccessVaultManager {
 
         // 3. Rolling shift on disk: 4->5, 3->4, 2->3, 1->2
         for ($i = self::MAX_SNAPSHOTS - 1; $i >= 1; $i--) {
-            $from = $vault_dir . '/.htaccess.vault.' . $i . '.php';
-            $to   = $vault_dir . '/.htaccess.vault.' . ($i + 1) . '.php';
+            $from = $vault_dir . '/.htaccess.vault.' . $i . '.enc';
+            $to   = $vault_dir . '/.htaccess.vault.' . ($i + 1) . '.enc';
             if (file_exists($from)) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
                 @rename($from, $to);
@@ -169,8 +169,8 @@ final class HtaccessVaultManager {
 
         $json_payload      = (string) wp_json_encode($snapshot_data);
         $encrypted_payload = SecretVault::encrypt($json_payload);
-        $disk_file_content = self::HEADER_GUARD . $encrypted_payload;
-        $dest_file         = $vault_dir . '/.htaccess.vault.1.php';
+        $disk_file_content = self::ARCHIVE_HEADER . $encrypted_payload;
+        $dest_file         = $vault_dir . '/.htaccess.vault.1.enc';
 
         $written = PathValidator::safe_atomic_write($dest_file, $disk_file_content, $vault_dir, 0600);
         if (!$written) {
@@ -245,11 +245,11 @@ final class HtaccessVaultManager {
         $snapshots = [];
 
         for ($i = 1; $i <= self::MAX_SNAPSHOTS; $i++) {
-            $file = $vault_dir . '/.htaccess.vault.' . $i . '.php';
+            $file = $vault_dir . '/.htaccess.vault.' . $i . '.enc';
             if (file_exists($file)) {
                 $raw = (string) @file_get_contents($file);
-                if (strpos($raw, '__halt_compiler(); ?>') !== false) {
-                    $parts = explode('__halt_compiler(); ?>', $raw, 2);
+                if (strpos($raw, self::ARCHIVE_HEADER) !== false) {
+                    $parts = explode(self::ARCHIVE_HEADER, $raw, 2);
                     $enc   = trim($parts[1] ?? '');
                     if (!empty($enc)) {
                         $dec = SecretVault::decrypt($enc);
@@ -309,15 +309,15 @@ final class HtaccessVaultManager {
         }
 
         $vault_dir     = self::get_vault_dir();
-        $target_file   = $vault_dir . '/.htaccess.vault.' . $version . '.php';
+        $target_file   = $vault_dir . '/.htaccess.vault.' . $version . '.enc';
         $clean_content = '';
         $source        = 'disk';
 
         // 1. Try reading from disk vault
         if (file_exists($target_file)) {
             $raw = (string) @file_get_contents($target_file);
-            if (strpos($raw, '__halt_compiler(); ?>') !== false) {
-                $parts = explode('__halt_compiler(); ?>', $raw, 2);
+            if (strpos($raw, self::ARCHIVE_HEADER) !== false) {
+                $parts = explode(self::ARCHIVE_HEADER, $raw, 2);
                 $enc   = trim($parts[1] ?? '');
                 if (!empty($enc)) {
                     $dec  = SecretVault::decrypt($enc);
@@ -409,7 +409,7 @@ final class HtaccessVaultManager {
         // 7. Recompile Micro-WAF so preloader recognizes updated .htaccess mtime
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
             try {
-                MicroWafCompiler::compile();
+                MicroWafCompiler::refresh_if_installed();
             } catch (\Throwable $e) {
                 // Fail safely
             }

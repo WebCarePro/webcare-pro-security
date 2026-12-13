@@ -76,7 +76,7 @@ export const AppPasswordSentinelCard = ({ apiRequest }: AppPasswordSentinelCardP
     title: string;
     message: string;
     confirmLabel?: string;
-    variant?: 'danger' | 'warning' | 'primary';
+    variant?: 'danger' | 'warning' | 'info';
     onConfirm: () => void;
   }>({
     isOpen: false,
@@ -949,7 +949,7 @@ export const AppPasswordSentinelCard = ({ apiRequest }: AppPasswordSentinelCardP
         confirmLabel={confirmDialog.confirmLabel}
         variant={confirmDialog.variant}
         onConfirm={confirmDialog.onConfirm}
-        onCancel={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
+        onClose={() => setConfirmDialog((prev) => ({ ...prev, isOpen: false }))}
       />
     </div>
   );

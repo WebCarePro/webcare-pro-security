@@ -1,4 +1,5 @@
-import { useState, useEffect, ReactNode } from '@wordpress/element';
+import { useState, useEffect } from '@wordpress/element';
+import type { ReactNode } from 'react';
 import { 
   LayoutDashboard, 
   Radar, 
@@ -399,10 +400,10 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
     navigateToRoute(targetPillar, tabParam || '', sectionParam || '');
   };
 
-  const handleMegaMenuNavigate = (tab: string, subTab?: string, nestedSubTab?: string) => {
+  const handleMegaMenuNavigate = (tab: string, subTab?: string, nestedSubTab?: string, detail?: string) => {
     setMegaMenuOpen(false);
     const targetPillar = PAGE_MAP[tab] || (tab.startsWith('webcare-pro-') ? tab : `webcare-pro-${tab}`);
-    navigateToRoute(targetPillar, subTab || '', nestedSubTab || '');
+    navigateToRoute(targetPillar, subTab || '', nestedSubTab || '', detail ? { subtab: detail } : {});
   };
 
   return (

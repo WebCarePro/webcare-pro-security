@@ -148,6 +148,9 @@ final readonly class ConfidenceQuorumEvaluator {
             $engine = strtolower((string) $f->engine);
             $type   = strtolower((string) $f->type);
 
+            if ($engine === 'extension-review' || str_ends_with($type, '_checksums_unavailable')) {
+                continue;
+            }
             if (str_contains($engine, 'hash') || str_contains($type, 'known_malware_hash') || str_contains($type, 'timestomp_file_tamper')) {
                 $axes['known_hash'] = true;
                 $axes['proof']      = true;
@@ -185,6 +188,9 @@ final readonly class ConfidenceQuorumEvaluator {
         if (!$axes['known_hash']) {
             foreach ($findings as $f) {
                 if (!$f instanceof Finding) {
+                    continue;
+                }
+                if ($f->engine === 'extension-review') {
                     continue;
                 }
                 $sev = strtolower((string) $f->severity);

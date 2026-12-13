@@ -54,7 +54,19 @@ class CorrelationEngine {
                 $seen_types[$type_key] = count($deduped_target_findings);
                 $deduped_target_findings[] = $f;
             }
-            $target_findings = $deduped_target_findings;
+            // An unavailable checksum or handler review cannot corroborate another engine.
+            $target_findings = [];
+            foreach ($deduped_target_findings as $finding) {
+                if ($finding->engine === 'extension-review' || str_ends_with($finding->type, '_checksums_unavailable')
+                    || $finding->type === 'inactive_plugin_artifact') {
+                    $correlated_findings[] = $finding;
+                } else {
+                    $target_findings[] = $finding;
+                }
+            }
+            if (!$target_findings) {
+                continue;
+            }
 
             if (count($target_findings) === 1) {
                 $correlated_findings[] = $target_findings[0];
@@ -150,7 +162,7 @@ class CorrelationEngine {
         // Fact Source B: Recent Daily Partitioned WAF Logs (via WafFileLogger isolated vault + bounded tail read)
         $waf_dir = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
             ? \WebCareProScanner\Firewall\WafFileLogger::get_storage_dir()
-            : ((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf/logs');
+            : (WP_CONTENT_DIR . '/webcare-waf/logs');
         if (is_dir($waf_dir)) {
             $today_log = rtrim($waf_dir, '/\\') . '/' . strtolower(gmdate('F-j-Y')) . '-waf-logs.json';
             if (file_exists($today_log)) {

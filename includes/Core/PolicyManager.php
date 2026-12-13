@@ -24,7 +24,7 @@ final class PolicyManager {
      * Get the absolute path to the declarative policy file.
      */
     public static function get_policy_file_path(): string {
-        $content_dir = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content';
+        $content_dir = WP_CONTENT_DIR;
         return wp_normalize_path(trailingslashit($content_dir) . self::POLICY_FILE_NAME);
     }
 

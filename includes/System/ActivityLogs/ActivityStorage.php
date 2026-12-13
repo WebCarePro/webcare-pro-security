@@ -10,16 +10,14 @@ if (!defined('ABSPATH')) {
  *
  * Implements:
  * 1. 3-Tier Mutex Lock Hierarchy: Level 1 (.chain-state.lock) -> Level 2 (.journal.lock) -> Level 3 (Segment Lock).
- * 2. Write-Ahead Logging (WAL) protocol in .journal.json.php.
- * 3. Daily Partition Segments with 15 MB capacity rollover (activity-YYYY-MM-DD-001.json.php).
+ * 2. Write-Ahead Logging (WAL) protocol in .journal.json.
+ * 3. Daily Partition Segments with 15 MB capacity rollover (activity-YYYY-MM-DD-001.json).
  * 4. Verified Complete-Byte append loop with zero-byte write traps and fflush/fsync.
- * 5. <?php exit; ?> header protection preventing direct web execution.
  */
 class ActivityStorage {
 
     const MAX_SEGMENT_BYTES   = 15728640; // 15 MB per segment
     const MAX_DAILY_SEGMENTS  = 20;       // Max 20 segments per day (300 MB cap)
-    const PHP_HEADER_STUB     = "<?php exit; ?>\n";
 
     /**
      * Get the absolute filesystem directory for activity logs.
@@ -105,9 +103,6 @@ class ActivityStorage {
         }
 
         // Strip PHP exit stub
-        if (strpos($content, self::PHP_HEADER_STUB) === 0) {
-            $content = substr($content, strlen(self::PHP_HEADER_STUB));
-        }
 
         $data = json_decode($content, true);
         if (!is_array($data) || !isset($data['current_seq']) || !isset($data['latest_hash'])) {

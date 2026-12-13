@@ -219,7 +219,7 @@ export const ThreatIntelCockpitCard = ({ apiRequest, clientIp }: ThreatIntelCock
                 </span>
               </div>
               <p style={{ margin: '6px 0 0 0', fontSize: '13px', color: '#e0f2fe', maxWidth: '780px' }}>
-                Continuous real-time aggregation across 4 global community feeds (Ipsum L1/L2, Blocklist.de, Tor Exits). Scores incoming traffic with a 0–100% multi-dimensional reputation engine and broadcasts privacy-preserving consensus attack telemetry.
+                Review the available intelligence sources and the latest local reputation assessment. External feeds require permission.
               </p>
             </div>
           </div>

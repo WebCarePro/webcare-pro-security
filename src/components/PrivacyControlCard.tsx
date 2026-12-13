@@ -245,7 +245,7 @@ export const PrivacyControlCard = ({
             <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap', marginBottom: '4px' }}>
               <h3 style={{ margin: 0, fontSize: '16px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
                 {strictLocalMode
-                  ? '100% Local Privacy Active — Zero data leaves your website.'
+                  ? 'Strict Local Mode is on.'
                   : 'Selective Outbound Mode — Explicit per-channel opt-ins active.'}
               </h3>
               {isConstantLocked && (
@@ -257,12 +257,12 @@ export const PrivacyControlCard = ({
             </div>
             <p style={{ margin: 0, fontSize: '13px', lineHeight: 1.55, color: 'var(--webcare-text-muted)' }}>
               {strictLocalMode
-                ? 'All local WAF rules, malware scanning, heuristic/taint detection, and bundled self-defense checks run 100% locally on your server. No external APIs, threat feeds, or checksum servers are contacted.'
+                ? 'WebCare Pro runs local scans and bundled integrity checks. Its optional external integrations are disabled.'
                 : 'Strict Local Mode is off. Only the individual outbound channels you explicitly enable below are allowed to contact their allowlisted hosts.'}
             </p>
             <div style={{ marginTop: '10px', display: 'flex', flexDirection: 'column', gap: '8px', fontSize: '12.5px', color: 'var(--webcare-text-muted)', lineHeight: 1.6 }}>
               <div>
-                <strong>What this means for you:</strong> Unlike many security plugins, WebCare Pro <strong>never</strong> phones home, tracks your visitors, or shares your plugin list with third-party servers. In <strong>Strict Local Mode</strong>, all firewall and malware scans run 100% privately inside your own server. In <strong>Selective Outbound Mode</strong>, only the specific tools you turn ON below (such as checking WordPress.org for official clean files or syncing Cloudflare blocks) can connect outside—and every connection is recorded in the simple log at the bottom of this page so nothing ever happens behind your back.
+                <strong>Review optional connections</strong> before enabling them. WordPress, other plugins and hosting services have separate network settings.
               </div>
               <div>
                 <a

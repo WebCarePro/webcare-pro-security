@@ -1,9 +1,12 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Identity;
 
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 use WebCareProScanner\Firewall\FirewallEngine;
+use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -490,8 +493,27 @@ class SessionForensicsEngine {
      * @return array
      */
     public static function revoke_session(int $user_id, string $verifier): array {
-        $manager = \WP_Session_Tokens::get_instance($user_id);
-        $manager->destroy($verifier);
+        // The report already holds the verifier. Core's destroy() accepts a raw token.
+        if ($user_id <= 0 || !preg_match('/\A[a-f0-9]{64}\z/', $verifier)
+            || \WP_Session_Tokens::get_instance($user_id)::class !== \WP_User_Meta_Session_Tokens::class
+        ) {
+            return ['success' => false, 'message' => __('This session cannot be managed here.', 'webcare-pro-security')];
+        }
+
+        $sessions = get_user_meta($user_id, 'session_tokens', true);
+        if (!is_array($sessions) || !isset($sessions[$verifier])) {
+            return ['success' => false, 'message' => __('Session not found. Refresh the session list.', 'webcare-pro-security')];
+        }
+
+        // Match the previous value so a concurrent change does not get overwritten.
+        $remaining = $sessions;
+        unset($remaining[$verifier]);
+        $changed = $remaining
+            ? RuntimeSqlRaspEngine::update_internal_user_meta($user_id, 'session_tokens', wp_slash($remaining), $sessions)
+            : RuntimeSqlRaspEngine::delete_internal_user_meta($user_id, 'session_tokens', $sessions);
+        if (!$changed) {
+            return ['success' => false, 'message' => __('Unable to end this session. Refresh the list and try again.', 'webcare-pro-security')];
+        }
 
         // Also clean up our fingerprint record
         $fingerprints = get_user_meta($user_id, self::META_SESSION_FINGERPRINTS, true);
@@ -502,7 +524,7 @@ class SessionForensicsEngine {
 
         AuditLogger::log(
             'session_revoked',
-            sprintf('Administrator session verifier "%s" for user ID %d was revoked.', substr($verifier, 0, 12), $user_id)
+            sprintf('One session for user ID %d was revoked.', $user_id)
         );
 
         return [

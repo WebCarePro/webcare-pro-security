@@ -61,7 +61,7 @@ final class AdvisorySnapshotStore {
                 return rtrim($intelDir, '/\\');
             }
         }
-        $wp_content = defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : (ABSPATH . 'wp-content');
+        $wp_content = WP_CONTENT_DIR;
         return rtrim($wp_content, '/\\') . DIRECTORY_SEPARATOR . 'webcare-waf';
     }
 

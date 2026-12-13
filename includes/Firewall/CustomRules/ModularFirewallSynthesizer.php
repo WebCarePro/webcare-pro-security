@@ -747,8 +747,8 @@ class ModularFirewallSynthesizer {
             $rules[] = $cr;
         }
 
-        // Save synthesized rules to option
-        self::save_rules($rules);
+        // Require a durable rule set before publishing scan completion.
+        self::save_rules($rules, true);
 
         return $rules;
     }
@@ -960,17 +960,23 @@ class ModularFirewallSynthesizer {
      * @param array $rules
      * @return bool
      */
-    public static function save_rules(array $rules): bool {
+    public static function save_rules(array $rules, bool $verify_scan = false): bool {
         self::reset_custom_rule_cache();
         $rules   = self::normalize_custom_rule_ordering($rules, true);
         $updated = update_option(self::OPTION_RULES, $rules, false);
 
         // Also sync to vault shard
-        BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_RULES, $rules);
+        if ($verify_scan && !$updated && get_option(self::OPTION_RULES, null) !== $rules) {
+            throw new \RuntimeException('Unable to persist synthesized rules.');
+        }
+        $stored = BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_RULES, $rules);
+        if ($verify_scan && !$stored) {
+            throw new \RuntimeException('Unable to persist the rules shard.');
+        }
 
         // Trigger Preload Micro-WAF re-compilation
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            \WebCareProScanner\Firewall\MicroWafCompiler::compile();
+            \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
         }
 
         return $updated;
@@ -1519,10 +1525,10 @@ class ModularFirewallSynthesizer {
                 $method,
                 [],
                 // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Pre-dispatch method-override resolution
-                isset($_GET) && is_array($_GET) ? wp_unslash($_GET) : [],
+                is_array($_GET) ? wp_unslash($_GET) : [],
                 // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Pre-dispatch method-override resolution
-                isset($_POST) && is_array($_POST) ? wp_unslash($_POST) : [],
-                isset($_SERVER) && is_array($_SERVER) ? wp_unslash($_SERVER) : []
+                is_array($_POST) ? wp_unslash($_POST) : [],
+                is_array($_SERVER) ? wp_unslash($_SERVER) : []
             )
             : $method;
         $ip     = class_exists('\\WebCareProScanner\\Firewall\\FirewallEngine')

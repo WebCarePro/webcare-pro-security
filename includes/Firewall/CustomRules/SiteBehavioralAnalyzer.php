@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 /**
  * Site Behavioral Intelligence & AST Analyzer
  *
@@ -28,7 +29,6 @@ class SiteBehavioralAnalyzer {
 
     const OPTION_STATE          = 'webcareproscan_custom_rules_scan_state';
     const CRON_STEP_HOOK        = 'webcareproscan_custom_rules_ast_step';
-    const TRANSIENT_LOCK        = 'webcareproscan_custom_rules_scan_lock';
     const MAX_FILE_SIZE    = 2097152; // 2MB
     const BATCH_TIME_LIMIT = 2.8;     // 2.8 seconds per batch to maximize throughput safely under proxy/FPM timeouts
 
@@ -53,15 +53,15 @@ class SiteBehavioralAnalyzer {
      * @return array Scan initialization summary
      */
     public static function start_scan(array $options = []): array {
-        set_transient(self::TRANSIENT_LOCK, 1, 15);
-        self::unschedule_cron_continuation();
-
-        try {
-            // Build Component & File Inventory with live official origin, vendor & checksum verification
+        return BehavioralScanStore::locked(static function (): array {
             $components = self::discover_all_components(true);
-            $file_queue = self::build_file_queue($components);
-
-            $session_id = 'scan_' . time() . '_' . wp_generate_password(6, false, false);
+            $session_id = 'scan_' . bin2hex(random_bytes(16));
+            $store = new BehavioralScanStore($session_id);
+            $total = $store->queue(self::build_file_queue($components));
+            if (!$total) {
+                return BehavioralScanStore::error(__('No eligible PHP files were found. Check the installed extensions and their read permissions.', 'webcare-pro-security'));
+            }
+            $store->write('inventory', $components);
 
             $initial_cve_count      = 0;
             $initial_outdated_count = 0;
@@ -86,7 +86,7 @@ class SiteBehavioralAnalyzer {
                 'current_phase'      => 1, // 1: Census, 2: Hooks/AST, 3: REST, 4: Taint/Sinks, 5: Direct-Access, 6: Synthesis
                 'total_components'   => count($components),
                 'visited_components' => [],
-                'total_files'        => count($file_queue),
+                'total_files'        => $total,
                 'processed_files'    => 0,
                 'current_index'      => 0,
                 'current_component'  => '',
@@ -108,38 +108,23 @@ class SiteBehavioralAnalyzer {
                     'abandoned_components'   => 0,
                     'rules_synthesized'      => 0,
                 ],
-                'inventory'          => $components,
-                'endpoint_map'       => [],
-                'findings'           => [],
-                'file_queue'         => $file_queue,
-                'options'            => $options,
+                'result_pages'       => 0,
             ];
 
-            update_option(self::OPTION_STATE, $initial_state, false);
+            // Publish only after all work pages exist. Keep the previous completed vault during a rescan.
+            BehavioralScanStore::save($initial_state);
+            BehavioralScanStore::clean($session_id);
             self::schedule_cron_continuation(15);
-
-            // Pre-save component census to Vault
-            BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_INVENTORY, $components);
-
-            // Update vault meta
-            $meta = BehavioralVaultManager::read_meta();
-            $meta['last_scan'] = time();
-            $meta['scan_session'] = $session_id;
-            $meta['total_components'] = count($components);
-            $meta['total_files'] = count($file_queue);
-            BehavioralVaultManager::write_meta($meta);
 
             $progress = self::format_progress_response($initial_state);
             $progress['message'] = sprintf(
                 /* translators: %1$d: components count, %2$d: files count */
                 __('Behavioral scan session initialized: %1$d components and %2$d PHP files queued.', 'webcare-pro-security'),
                 count($components),
-                count($file_queue)
+                $total
             );
             return $progress;
-        } finally {
-            delete_transient(self::TRANSIENT_LOCK);
-        }
+        });
     }
 
     /**
@@ -148,45 +133,29 @@ class SiteBehavioralAnalyzer {
      * @param int $batch_size Maximum files to process in this chunk
      * @return array Live progress telemetry
      */
-    public static function process_batch(int $batch_size = 400): array {
-        if (get_transient(self::TRANSIENT_LOCK)) {
-            return self::get_scan_progress();
-        }
-        set_transient(self::TRANSIENT_LOCK, 1, 12);
-
-        try {
+    public static function process_batch(int $batch_size = 400, string $session_id = ''): array {
+        return BehavioralScanStore::locked(static function () use ($batch_size, $session_id): array {
             $state = get_option(self::OPTION_STATE, null);
-            if (!$state || !is_array($state) || empty($state['status'])) {
-                $summary = BehavioralVaultManager::get_vault_summary();
-                if (!empty($summary['last_scan'])) {
-                    return self::get_scan_progress();
-                }
-                return [
-                    'success' => false,
-                    'status'  => 'idle',
-                    'message' => __('No active behavioral scan session found.', 'webcare-pro-security'),
-                ];
+            if (!is_array($state) || !self::matches_session($state, $session_id)) {
+                return self::session_lost();
             }
-
-            if ($state['status'] === 'completed' || $state['status'] === 'paused') {
+            if (in_array($state['status'] ?? '', ['completed', 'paused'], true)) {
                 return self::format_progress_response($state);
             }
-
+            if (($state['status'] ?? '') !== 'running') {
+                return self::session_lost();
+            }
+            $store = new BehavioralScanStore($state['session_id']);
             $start_time         = microtime(true);
             $prev_updated_micro = floatval($state['updated_at_micro'] ?? ($state['updated_at'] ?? $start_time));
-            $file_queue         = $state['file_queue'] ?? [];
-            $total_files        = count($file_queue);
-            $current_index      = intval($state['current_index'] ?? 0);
-
-            // Seed baseline active elapsed if upgrading mid-scan from a legacy pre-2.12 state lacking active_elapsed_ms
-            if (!isset($state['active_elapsed_ms'])) {
-                $legacy_rate = max(25.0, floatval($state['last_batch_rate'] ?? 50.0));
-                $state['active_elapsed_ms'] = $current_index > 0 ? round(($current_index / $legacy_rate) * 1000, 1) : 0.0;
-            }
+            $total_files        = (int) $state['total_files'];
+            $current_index      = (int) $state['current_index'];
+            $page_index         = -1;
+            $page               = [];
 
             $processed_in_this_batch = 0;
-            $endpoint_map            = $state['endpoint_map'] ?? [];
-            $findings                = $state['findings'] ?? [];
+            $endpoint_map            = [];
+            $findings                = [];
             $counters                = $state['counters'] ?? [];
             $visited_components      = is_array($state['visited_components'] ?? null) ? $state['visited_components'] : [];
             $batch_limit             = max(10, min(500, $batch_size));
@@ -196,13 +165,17 @@ class SiteBehavioralAnalyzer {
                     break;
                 }
 
-                $file_info = $file_queue[$current_index] ?? null;
+                $next_page = intdiv($current_index, BehavioralScanStore::PAGE_SIZE);
+                if ($page_index !== $next_page) {
+                    $page = $store->read('queue-' . $next_page);
+                    $page_index = $next_page;
+                }
+                $file_info = $page[$current_index % BehavioralScanStore::PAGE_SIZE] ?? null;
+                if (!is_array($file_info) || empty($file_info['path'])) {
+                    return self::session_lost();
+                }
                 $current_index++;
                 $processed_in_this_batch++;
-
-                if (!$file_info || empty($file_info['path'])) {
-                    continue;
-                }
 
                 $comp_name = (string) ($file_info['component'] ?? '');
                 $comp_key  = (string) ($file_info['slug'] ?? $comp_name);
@@ -237,8 +210,11 @@ class SiteBehavioralAnalyzer {
             $state['last_batch_files']   = $processed_in_this_batch;
             $state['last_batch_ms']      = (int) round($batch_work_sec * 1000);
             $state['last_batch_rate']    = round($processed_in_this_batch / $batch_work_sec, 1);
-            $state['endpoint_map']       = $endpoint_map;
-            $state['findings']           = $findings;
+            if ($endpoint_map || $findings) {
+                // A failed cursor save leaves this page uncommitted. A retry replaces it.
+                $store->write('results-' . $state['result_pages'], [$endpoint_map, $findings]);
+                $state['result_pages']++;
+            }
             $state['counters']           = $counters;
             $state['updated_at']         = time();
             $state['updated_at_micro']   = $now_micro;
@@ -266,27 +242,56 @@ class SiteBehavioralAnalyzer {
                 $state['current_phase']       = 6;
                 $state['current_file']        = '';
 
-                // Commit Shards to Vault
-                BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_ENDPOINTS, $endpoint_map);
-                BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_FINDINGS, $findings);
-
-                // Synthesize Modular Firewall Rules from Vault Shards
-                $synthesized = ModularFirewallSynthesizer::synthesize_rules($state['inventory'], $endpoint_map, $findings);
-                $state['counters']['rules_synthesized'] = count($synthesized);
-
-                // Write synthesized rules to Vault Shard
-                BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_RULES, $synthesized);
-
-                // Update Vault Meta
+                if (empty($counters['files_tokenized'])) {
+                    return BehavioralScanStore::error(__('None of the queued files could be inspected. Check file permissions and sizes before scanning again.', 'webcare-pro-security'));
+                }
+                unset($page);
+                $inventory = $store->read('inventory');
+                $endpoint_map = $findings = [];
+                for ($part = 0; $part < $state['result_pages']; $part++) {
+                    [$routes, $issues] = $store->read('results-' . $part);
+                    foreach ($routes as $route) {
+                        $endpoint_map[] = $route;
+                    }
+                    foreach ($issues as $issue) {
+                        $findings[] = $issue;
+                    }
+                    unset($routes, $issues);
+                }
+                // Invalidate the previous snapshot before replacing any of its shards.
                 $meta = BehavioralVaultManager::read_meta();
+                $meta['scan_status'] = 'publishing';
+                if (!BehavioralVaultManager::write_meta($meta)
+                    || !BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_INVENTORY, $inventory)
+                    || !BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_ENDPOINTS, $endpoint_map)
+                    || !BehavioralVaultManager::write_shard(BehavioralVaultManager::SHARD_FINDINGS, $findings)) {
+                    throw new \RuntimeException('Failed to save behavioral results.');
+                }
+
+                $synthesized = ModularFirewallSynthesizer::synthesize_rules($inventory, $endpoint_map, $findings);
+                $state['counters']['rules_synthesized'] = count($synthesized);
+                unset($endpoint_map, $findings);
+                if (empty(BehavioralVaultManager::get_vault_summary()['all_shards_intact'])) {
+                    throw new \RuntimeException('Incomplete behavioral vault.');
+                }
+
+                $meta = BehavioralVaultManager::read_meta();
+                $meta['scan_session']          = $state['session_id'];
+                $meta['total_components']      = $state['total_components'];
+                $meta['components_scanned']    = count($visited_components);
+                $meta['total_files']           = $total_files;
+                $meta['processed_files']       = $current_index;
                 $meta['last_scan']             = time();
                 $meta['scan_status']           = 'completed';
                 $meta['total_rules']           = count($synthesized);
                 $meta['counters']              = $state['counters'];
                 $meta['last_duration_seconds'] = $total_duration;
                 $meta['last_files_per_sec']    = $total_files > 0 ? round($total_files / $total_duration, 1) : 0.0;
-                BehavioralVaultManager::write_meta($meta);
-
+                if (!BehavioralVaultManager::write_meta($meta)) {
+                    throw new \RuntimeException('Failed to publish behavioral summary.');
+                }
+                BehavioralScanStore::save($state);
+                BehavioralScanStore::clean();
                 self::unschedule_cron_continuation();
 
                 // Log activity event
@@ -296,12 +301,12 @@ class SiteBehavioralAnalyzer {
                         sprintf(
                             /* translators: %1$d: components, %2$d: rules count */
                             __('Deep Behavioral Intelligence scan completed across %1$d components. Synthesized %2$d tailored Custom Rules.', 'webcare-pro-security'),
-                            count($state['inventory']),
+                            count($inventory),
                             count($synthesized)
                         ),
                         'info',
                         [
-                            'components' => count($state['inventory']),
+                            'components' => count($inventory),
                             'rules'      => count($synthesized),
                             'duration'   => $total_duration,
                         ]
@@ -309,15 +314,12 @@ class SiteBehavioralAnalyzer {
                 }
             } else {
                 // Keep WP-Cron safety fallback armed in case user closes the browser mid-scan
+                BehavioralScanStore::save($state);
                 self::schedule_cron_continuation(15);
             }
 
-            update_option(self::OPTION_STATE, $state, false);
-
             return self::format_progress_response($state);
-        } finally {
-            delete_transient(self::TRANSIENT_LOCK);
-        }
+        }, true);
     }
 
     /**
@@ -357,7 +359,9 @@ class SiteBehavioralAnalyzer {
     private static function unschedule_cron_continuation(): void {
         $ts = wp_next_scheduled(self::CRON_STEP_HOOK);
         while ($ts) {
-            wp_unschedule_event($ts, self::CRON_STEP_HOOK);
+            if (!wp_unschedule_event($ts, self::CRON_STEP_HOOK)) {
+                break;
+            }
             $ts = wp_next_scheduled(self::CRON_STEP_HOOK);
         }
     }
@@ -393,7 +397,7 @@ class SiteBehavioralAnalyzer {
         while ($slices < 12 && (microtime(true) - $cron_start) < 18.0) {
             $slices++;
             $res = self::process_batch(400);
-            if (($res['status'] ?? '') !== 'running') {
+            if (!empty($res['busy']) || ($res['status'] ?? '') !== 'running') {
                 break;
             }
         }
@@ -414,58 +418,74 @@ class SiteBehavioralAnalyzer {
     /**
      * Pause the currently running scan cleanly without losing processed progress.
      */
-    public static function pause_scan(): array {
-        $state = get_option(self::OPTION_STATE, null);
-        if (!$state || !is_array($state) || ($state['status'] ?? '') !== 'running') {
-            return self::get_scan_progress();
-        }
-        $state['status']    = 'paused';
-        $state['paused_at'] = time();
-        update_option(self::OPTION_STATE, $state, false);
-        self::unschedule_cron_continuation();
-        return self::format_progress_response($state);
+    public static function pause_scan(string $session_id = ''): array {
+        return self::control_scan('paused', $session_id);
     }
 
-    /**
-     * Resume a paused or stale scan without counting idle sleep gap against speed/elapsed telemetry.
-     */
-    public static function resume_scan(): array {
-        $state = get_option(self::OPTION_STATE, null);
-        if (!$state || !is_array($state) || !in_array($state['status'] ?? '', ['paused', 'running'], true)) {
-            return self::get_scan_progress();
-        }
-        $now_micro                 = microtime(true);
-        $state['status']           = 'running';
-        $state['updated_at']       = time();
-        $state['updated_at_micro'] = $now_micro;
-        unset($state['paused_at']);
-        update_option(self::OPTION_STATE, $state, false);
-        self::schedule_cron_continuation(15);
-        return self::format_progress_response($state);
+    public static function resume_scan(string $session_id = ''): array {
+        return self::control_scan('running', $session_id);
     }
 
-    /**
-     * Cancel and discard an in-progress/paused scan while preserving previously sealed Vault shards.
-     */
-    public static function cancel_scan(): array {
-        delete_option(self::OPTION_STATE);
-        delete_transient(self::TRANSIENT_LOCK);
-        self::unschedule_cron_continuation();
-        return self::get_scan_progress();
+    public static function cancel_scan(string $session_id = ''): array {
+        return self::control_scan('cancelled', $session_id);
     }
 
-    /**
-     * Get live scan progress status.
-     *
-     * @return array
-     */
+    private static function matches_session(array $state, string $expected): bool {
+        return !empty($state['session_id']) && isset($state['result_pages'], $state['current_index'])
+            && in_array($state['status'] ?? '', ['running', 'paused', 'completed'], true)
+            && $state['current_index'] === ($state['processed_files'] ?? null)
+            && $state['current_index'] >= 0 && $state['current_index'] <= ($state['total_files'] ?? 0)
+            && ($state['total_files'] ?? 0) > 0
+            && ($expected === '' || $expected === $state['session_id']);
+    }
+
+    private static function session_lost(): array {
+        return BehavioralScanStore::error(__('The scan session is missing or changed. Reload to check its status or start a new scan.', 'webcare-pro-security'));
+    }
+
+    private static function control_scan(string $action, string $session_id): array {
+        return BehavioralScanStore::locked(static function () use ($action, $session_id): array {
+            $state = get_option(self::OPTION_STATE, null);
+            if (!is_array($state) || !self::matches_session($state, $session_id)) {
+                return self::session_lost();
+            }
+            if (($state['status'] ?? '') === 'completed') {
+                return self::format_progress_response($state);
+            }
+            if ($action === 'cancelled') {
+                if (!delete_option(self::OPTION_STATE)) {
+                    return self::session_lost();
+                }
+                self::unschedule_cron_continuation();
+                BehavioralScanStore::clean();
+                return ['success' => true, 'status' => 'cancelled', 'is_completed' => false];
+            }
+            $state['status'] = $action;
+            $state['updated_at'] = time();
+            $state['updated_at_micro'] = microtime(true);
+            BehavioralScanStore::save($state);
+            if ($action === 'paused') {
+                self::unschedule_cron_continuation();
+            } else {
+                self::schedule_cron_continuation(15);
+            }
+            return self::format_progress_response($state);
+        });
+    }
+
     public static function get_scan_progress(): array {
         $state = get_option(self::OPTION_STATE, null);
         if (!$state || !is_array($state)) {
             $summary    = BehavioralVaultManager::get_vault_summary();
-            $has_scan   = !empty($summary['last_scan']);
             $meta_files = intval($summary['total_files'] ?? 0);
             $meta_comps = intval($summary['total_components'] ?? 0);
+            $has_scan = ($summary['scan_status'] ?? '') === 'completed'
+                && !empty($summary['last_scan']) && !empty($summary['all_shards_intact'])
+                && $meta_files > 0 && $meta_files === (int) ($summary['processed_files'] ?? 0)
+                && !empty($summary['counters']['files_tokenized']);
+            if (!$has_scan && (!empty($summary['last_scan']) || !empty($summary['scan_status']))) {
+                return self::session_lost();
+            }
             return [
                 'success'                     => true,
                 'status'                      => $has_scan ? 'idle_with_results' : 'not_started',
@@ -477,7 +497,7 @@ class SiteBehavioralAnalyzer {
                 'processed_files'             => $has_scan ? $meta_files : 0,
                 'remaining_files'             => 0,
                 'total_components'            => $meta_comps,
-                'components_scanned'          => $has_scan ? $meta_comps : 0,
+                'components_scanned'          => $has_scan ? (int) $summary['components_scanned'] : 0,
                 'current_component'           => '',
                 'current_file'                => '',
                 'files_per_sec'               => floatval($summary['last_files_per_sec'] ?? 0),
@@ -487,11 +507,20 @@ class SiteBehavioralAnalyzer {
                 'elapsed_seconds'             => floatval($summary['last_duration_seconds'] ?? 0),
                 'estimated_remaining_seconds' => $has_scan ? 0 : null,
                 'is_completed'                => $has_scan,
-                'vault_summary'               => $summary,
                 'counters'                    => $summary['counters'] ?? [],
             ];
         }
 
+        if (!self::matches_session($state, '')) {
+            return self::session_lost();
+        }
+        if (($state['status'] ?? '') === 'completed') {
+            $summary = BehavioralVaultManager::get_vault_summary();
+            if (empty($summary['all_shards_intact']) || ($summary['scan_status'] ?? '') !== 'completed'
+                || ($summary['scan_session'] ?? '') !== $state['session_id']) {
+                return self::session_lost();
+            }
+        }
         return self::format_progress_response($state);
     }
 
@@ -523,10 +552,13 @@ class SiteBehavioralAnalyzer {
         $remaining_files = max(0, $raw_total - $processed);
         $status          = (string) ($state['status'] ?? 'idle');
         $is_completed    = ($status === 'completed');
+        if ($is_completed && (!$raw_total || $processed !== $raw_total || empty($state['counters']['files_tokenized']))) {
+            return self::session_lost();
+        }
 
         $pct = $raw_total > 0
-            ? min(100, round(($processed / $raw_total) * 100, 1))
-            : ($is_completed ? 100 : 0);
+            ? min($is_completed ? 100 : 99.9, round(($processed / $raw_total) * 100, 1))
+            : 0;
 
         $last_batch_rate = floatval($state['last_batch_rate'] ?? 0.0);
         if (isset($state['active_elapsed_ms'])) {
@@ -558,10 +590,8 @@ class SiteBehavioralAnalyzer {
             $eta_seconds = (int) ceil($remaining_files / $files_per_sec);
         }
 
-        $total_components   = max(0, intval($state['total_components'] ?? count((array) ($state['inventory'] ?? []))));
-        $components_scanned = $is_completed
-            ? $total_components
-            : count((array) ($state['visited_components'] ?? []));
+        $total_components   = max(0, intval($state['total_components'] ?? 0));
+        $components_scanned = count((array) ($state['visited_components'] ?? []));
 
         $phase_labels  = self::get_phase_labels();
         $current_phase = max(1, min(6, intval($state['current_phase'] ?? 1)));
@@ -623,13 +653,12 @@ class SiteBehavioralAnalyzer {
             return;
         }
 
-        $counters['files_tokenized']++;
-
         $tokens = @token_get_all($content);
         if (!is_array($tokens)) {
             return;
         }
 
+        $counters['files_tokenized']++;
         $token_count    = count($tokens);
         $component_name = $file_info['component'] ?? 'WordPress Core/Custom';
         $component_type = $file_info['type'] ?? 'unknown';
@@ -2155,14 +2184,9 @@ class SiteBehavioralAnalyzer {
     }
 
     /**
-     * Build flat array of PHP files to inspect from components.
-     *
-     * @param array $components
-     * @return array
+     * Stream discovered PHP files without retaining the whole queue in PHP memory.
      */
-    private static function build_file_queue(array $components): array {
-        $queue = [];
-
+    private static function build_file_queue(array $components): \Generator {
         foreach ($components as $comp) {
             // Skip self-plugin AST scanning when verified clean against plugin-manifest.json
             if (($comp['slug'] ?? '') === 'webcare-pro-security' && !empty($comp['checksum_verified'])) {
@@ -2181,10 +2205,13 @@ class SiteBehavioralAnalyzer {
             ];
 
             $path = $comp['path'] ?? '';
+            if ($path === '') {
+                continue;
+            }
             if (!is_dir($path)) {
                 // Single file plugin
                 if (file_exists($path . '.php')) {
-                    $queue[] = array_merge($meta, [
+                    yield array_merge($meta, [
                         'path'     => $path . '.php',
                         'rel_path' => basename($path . '.php'),
                     ]);
@@ -2210,7 +2237,7 @@ class SiteBehavioralAnalyzer {
                         continue;
                     }
 
-                    $queue[] = array_merge($meta, [
+                    yield array_merge($meta, [
                         'path'     => $filePath,
                         'rel_path' => ltrim(str_replace(wp_normalize_path(WP_CONTENT_DIR), '', $filePath), '/\\'),
                     ]);
@@ -2220,6 +2247,5 @@ class SiteBehavioralAnalyzer {
             }
         }
 
-        return $queue;
     }
 }

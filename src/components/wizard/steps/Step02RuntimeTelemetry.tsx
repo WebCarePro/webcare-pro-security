@@ -1,4 +1,5 @@
-﻿import React, { useState } from '@wordpress/element';
+﻿import type * as React from 'react';
+import { useState } from '@wordpress/element';
 import { copyToClipboard as copyTextToClipboard } from '../../../utils/clipboard';
 import {
   Server,
@@ -120,7 +121,7 @@ export const Step02RuntimeTelemetry: React.FC<Step02Props> = ({
           )}
         </div>
         <p style={{ fontSize: '14px', lineHeight: 1.6, color: 'var(--webcare-text-secondary, #475569)', margin: '8px 0 0 0' }}>
-          Validates your server's PHP extensions, cryptographic engines, memory envelope, and runtime limits to guarantee 100% stable pre-boot WAF and behavioral analysis execution.
+          Checks whether this server meets the PHP, encryption and memory requirements for early protection and behavior analysis.
         </p>
       </div>
 

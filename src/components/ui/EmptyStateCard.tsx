@@ -1,4 +1,4 @@
-import React from '@wordpress/element';
+import type * as React from 'react';
 import { LucideIcon } from 'lucide-react';
 
 export interface EmptyStateCardProps {

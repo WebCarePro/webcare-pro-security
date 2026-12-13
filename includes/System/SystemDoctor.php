@@ -133,7 +133,7 @@ final class SystemDoctor {
         // 4. WAF Vault Permissions (webcare-waf/ 0750 dir, 0600 files) - READ-ONLY inspection
         $vault_dir = class_exists(WafVaultManager::class)
             ? WafVaultManager::get_vault_dir_readonly()
-            : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf';
+            : WP_CONTENT_DIR . '/webcare-waf';
 
         $vault_dir_exists = is_dir($vault_dir);
         $vault_writable = $vault_dir_exists && wp_is_writable($vault_dir);
@@ -158,8 +158,8 @@ final class SystemDoctor {
             ]
             : [
                 $waf_parent_dir . '/micro-waf-compiled.php',
-                $waf_parent_dir . '/webcare-caf-compiled-rules.php',
-                $waf_parent_dir . '/webcare-caf-compiled-rules.sig.php',
+                $waf_parent_dir . '/webcare-caf-compiled-rules.json',
+                $waf_parent_dir . '/webcare-caf-compiled-rules.sig',
             ];
         foreach (array_unique($preload_artifacts) as $artifact_file) {
             if (is_string($artifact_file) && $artifact_file !== '' && file_exists($artifact_file)) {
@@ -212,7 +212,7 @@ final class SystemDoctor {
 
         $guard_files_ok = class_exists('\\WebCareProScanner\\Firewall\\WafFileLogger')
             ? \WebCareProScanner\Firewall\WafFileLogger::ensure_directory_secured()
-            : (file_exists($log_storage_dir . '/.htaccess') && file_exists($log_storage_dir . '/index.php'));
+            : (file_exists($log_storage_dir . '/.htaccess') && file_exists($log_storage_dir . '/index.html'));
 
         // Symlink-aware and normalized filesystem directory boundary check (supports relocated web roots)
         $doc_root_raw      = isset($_SERVER['DOCUMENT_ROOT']) ? sanitize_text_field(wp_unslash((string) $_SERVER['DOCUMENT_ROOT'])) : '';
@@ -224,14 +224,19 @@ final class SystemDoctor {
         $real_abspath_norm = rtrim(wp_normalize_path($real_abspath), '/');
         $real_webroot_norm = rtrim(wp_normalize_path($real_web_root), '/');
 
-        $is_outside_webroot = !str_starts_with($real_storage_norm . '/', $real_abspath_norm . '/')
+        $document_root_known = $doc_root_raw !== '' && is_dir($doc_root_raw) && realpath($doc_root_raw) !== false;
+        $is_outside_webroot = $document_root_known && !str_starts_with($real_storage_norm . '/', $real_abspath_norm . '/')
             && !str_starts_with($real_storage_norm . '/', $real_webroot_norm . '/');
 
         $waf_prot_status   = 'fail';
         $waf_prot_message  = '';
         $waf_prot_current  = '';
 
-        if ($is_outside_webroot) {
+        if (!$document_root_known) {
+            $waf_prot_status = 'warning';
+            $waf_prot_current = 'Unknown document root';
+            $waf_prot_message = __('The server did not provide its public document root. Verify log access with your host.', 'webcare-pro-security');
+        } elseif ($is_outside_webroot) {
             // State 1: Outside webroot (WEBCARE_WAF_STORAGE_DIR above ABSPATH)
             $waf_prot_status  = 'pass';
             $waf_prot_message = __('WAF log storage is stored outside the public document root for complete isolation.', 'webcare-pro-security');
@@ -240,11 +245,11 @@ final class SystemDoctor {
             // State 2: Apache 2.4+ / LiteSpeed with verified guard files
             if ($guard_files_ok) {
                 $waf_prot_status  = 'pass';
-                $waf_prot_message = __('WAF log storage is isolated with auto-repaired .htaccess and index.php access barriers.', 'webcare-pro-security');
-                $waf_prot_current = 'Secured (.htaccess + index.php verified)';
+                $waf_prot_message = __('WAF log storage is isolated with auto-repaired .htaccess and index.html directory guards.', 'webcare-pro-security');
+                $waf_prot_current = 'Secured (.htaccess + index.html present)';
             } else {
                 $waf_prot_status  = 'fail';
-                $waf_prot_message = __('WAF log directory guard files (.htaccess / index.php) could not be created or verified.', 'webcare-pro-security');
+                $waf_prot_message = __('WAF log directory guard files (.htaccess / index.html) could not be created or verified.', 'webcare-pro-security');
                 $waf_prot_current = 'Unprotected / Inaccessible guards';
             }
         } elseif ($is_nginx || $is_caddy) {
@@ -662,7 +667,7 @@ final class SystemDoctor {
         $mw_exp_label    = '';
         $mw_exp_snippet  = '';
 
-        $docroot_waf_dir = wp_normalize_path((defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR : ABSPATH . 'wp-content') . '/webcare-waf');
+        $docroot_waf_dir = wp_normalize_path(WP_CONTENT_DIR . '/webcare-waf');
         $legacy_docroot_waf_path = $docroot_waf_dir . '/micro-waf-compiled.php';
         $has_legacy_docroot_waf  = $waf_outside_docroot
             && wp_normalize_path($compiled_waf_path) !== $legacy_docroot_waf_path
@@ -968,11 +973,11 @@ final class SystemDoctor {
                     return [
                         'success' => false,
                         'status'  => 500,
-                        'message' => __('Unable to write .htaccess / index.php guards to the WAF log directory.', 'webcare-pro-security'),
+                        'message' => __('Unable to write .htaccess / index.html guards to the WAF log directory.', 'webcare-pro-security'),
                         'report'  => self::run_diagnostics(),
                     ];
                 }
-                $msg = __('Repaired .htaccess and index.php guards on the WAF log storage directory.', 'webcare-pro-security');
+                $msg = __('Repaired .htaccess and index.html guards on the WAF log storage directory.', 'webcare-pro-security');
                 break;
 
             case 'recompile_manifest':

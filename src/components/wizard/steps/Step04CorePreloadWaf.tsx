@@ -125,7 +125,7 @@ export const Step04CorePreloadWaf: React.FC<Step04Props> = ({
     setPreloadResult(null);
     const endpoint = isRuntimeActive ? '/firewall/micro-waf/compile' : '/firewall/micro-waf/install';
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<NonNullable<typeof preloadResult> & { status?: Record<string, unknown>; nginx_guard_required?: boolean; manual_required?: boolean }>({
         path: endpoint,
         method: 'POST',
         data: {}

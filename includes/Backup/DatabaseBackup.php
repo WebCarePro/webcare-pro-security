@@ -41,7 +41,7 @@ class DatabaseBackup {
             $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('db-backups');
             $this->backup_dir = $resolved['dir'];
         } else {
-            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $base = untrailingslashit(WP_CONTENT_DIR);
             $this->backup_dir = wp_normalize_path($base . '/webcare-waf/db-backups');
         }
 
@@ -61,6 +61,9 @@ class DatabaseBackup {
      * Ensure the backup directory exists and is strictly blocked from public web access.
      */
     private function ensure_directory() {
+        if ($this->backup_dir === '') {
+            return;
+        }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
             \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
             return;
@@ -88,9 +91,9 @@ class DatabaseBackup {
             @chmod($htaccess, 0600);
         }
 
-        $index = $this->backup_dir . '/index.php';
+        $index = $this->backup_dir . '/index.html';
         if (!file_exists($index) && wp_is_writable($this->backup_dir)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
             @chmod($index, 0600);
         }
@@ -255,7 +258,7 @@ class DatabaseBackup {
         }
 
         // Free disk space check
-        $free_disk_bytes = @disk_free_space($this->backup_dir);
+        $free_disk_bytes = $this->backup_dir === '' ? false : @disk_free_space($this->backup_dir);
         $free_disk_mb = $free_disk_bytes !== false ? round($free_disk_bytes / (1024 * 1024), 1) : null;
         $free_disk_gb = $free_disk_bytes !== false ? round($free_disk_bytes / (1024 * 1024 * 1024), 2) : null;
 
@@ -348,7 +351,7 @@ class DatabaseBackup {
     public function start_session(array $options = []): array {
         global $wpdb;
 
-        if (!wp_is_writable($this->backup_dir)) {
+        if ($this->backup_dir === '' || !wp_is_writable($this->backup_dir)) {
             return [
                 'success' => false,
                 'message' => 'Backup vault directory is not writable. Check folder permissions: ' . $this->backup_dir,
@@ -1039,6 +1042,9 @@ class DatabaseBackup {
      * @return array|null
      */
     public function get_session_state(string $session_id): ?array {
+        if ($this->backup_dir === '') {
+            return null;
+        }
         if (!preg_match('/^webcareproscan_bak_[a-zA-Z0-9]{12}$/D', $session_id)) {
             return null;
         }
@@ -1163,6 +1169,9 @@ class DatabaseBackup {
     }
 
     private function save_session_state(string $session_id, array $state): bool {
+        if ($this->backup_dir === '') {
+            return false;
+        }
         $state_file = $this->backup_dir . "/.state_{$session_id}.json";
         $temporary = $state_file . '.tmp';
         $json = wp_json_encode($state);
@@ -1361,6 +1370,9 @@ class DatabaseBackup {
      * @return string|null
      */
     public function get_backup_path(string $filename): ?string {
+        if ($this->backup_dir === '') {
+            return null;
+        }
         $basename = basename($filename);
 
         // Security check: Never serve or touch hidden files, directory traversal, or vault security files (.htaccess, web.config, index.php)

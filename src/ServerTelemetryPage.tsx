@@ -502,11 +502,11 @@ export const ServerTelemetryPage: React.FC<ServerTelemetryPageProps> = ({
                         ? `Cloudflare credentials are saved, but API connection could not be verified: "${apiError}". Please check your API Token and Zone ID in Settings.`
                         : (edgeAdvisor.has_cloudflare
                           ? 'Your site traffic is routed through Cloudflare DNS proxy (Orange Cloud). Connect your Cloudflare API Token to enable 1-Click Edge WAF rulesets, Rate Limiting, and automated IP ban sync.'
-                          : `Detected Web Server: ${edgeAdvisor.server_software}. Executing PHP-FPM workers for high-volume exploit scanners and automated bot floods consumes valuable server CPU, memory, and database connections. Offloading perimeter inspection to Cloudflare Free Edge drops hostile traffic globally before it reaches your server, preserving 100% of your origin resources and PHP workers for real visitors and customers.`
+                          : `Detected server: ${edgeAdvisor.server_software}. Cloudflare can reduce PHP work by filtering eligible requests before they reach your server.`
                         )}
                   </p>
                   <div style={{ marginTop: '5px', fontSize: '11px', opacity: 0.85 }}>
-                    💡 <em>Senior Linux SysAdmin Advisory (Mir Alamin, WebCare Pro):</em> Cloudflare Free Edge terminates volumetric bots and crawler noise at the network boundary with 0ms origin overhead, keeping your server's PHP-FPM workers and MySQL connections 100% free to serve legitimate visitors, customers, and checkout requests.
+                    Review proposed rules and test sign-in, forms and checkout before enabling edge enforcement.
                   </div>
                 </div>
               </div>

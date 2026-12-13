@@ -78,7 +78,7 @@ class FileIntegrityMonitor {
         }
 
         // 3. Themes
-        $theme_root = function_exists('get_theme_root') ? get_theme_root() : WP_CONTENT_DIR . '/themes';
+        $theme_root = get_theme_root();
         if (is_dir($theme_root)) {
             $dirs_to_check[] = [
                 'path'      => $theme_root,
@@ -139,7 +139,7 @@ class FileIntegrityMonitor {
 
                         // Skip files inside custom or premium themes (no official WP.org baseline)
                         if ($cat === 'themes') {
-                            $theme_root_norm = wp_normalize_path(function_exists('get_theme_root') ? get_theme_root() : WP_CONTENT_DIR . '/themes');
+                            $theme_root_norm = wp_normalize_path(get_theme_root());
                             $rel_to_themes = ltrim(str_replace($theme_root_norm, '', $file_path), '/');
                             $theme_parts = explode('/', $rel_to_themes, 2);
                             $t_slug = $theme_parts[0];
@@ -333,7 +333,7 @@ class FileIntegrityMonitor {
         // 4. Enrich each change item
         $enriched = [];
         $plugins_dir_norm = wp_normalize_path(WP_PLUGIN_DIR);
-        $theme_root_norm = wp_normalize_path(function_exists('get_theme_root') ? get_theme_root() : WP_CONTENT_DIR . '/themes');
+        $theme_root_norm = wp_normalize_path(get_theme_root());
 
         foreach ($changes as $item) {
             $file_path = $item['file_path'];

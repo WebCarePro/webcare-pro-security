@@ -314,7 +314,7 @@ class CloudflareService {
             return [
                 'configured'       => false,
                 'has_token'        => $has_token,
-                'has_zone_id'      => !empty($zone_id),
+                'has_zone_id'      => true,
                 'error'            => $verify['message'],
                 'site_root_domain' => $site_root_domain,
                 'auto_sync_bans'   => !empty($settings['cloudflare_auto_sync_bans']),
@@ -396,7 +396,7 @@ class CloudflareService {
         }
 
         // 3. Fallback to DNS resolution / CF IP Range Check if API returned no record or token lacked DNS permissions
-        if ($detection_method === 'dns_records' || empty($zone_id)) {
+        if ($detection_method === 'dns_records') {
             if ($has_cf_headers) {
                 $is_proxied = true;
                 $detection_method = 'server_headers';
@@ -499,7 +499,7 @@ class CloudflareService {
             'savings_estimate'  => $savings_estimate,
             'headline'          => __('Origin Resource Shield & Edge Offload Advisory', 'webcare-pro-security'),
             'summary'           => __('Executing PHP-FPM processes for high-volume exploit scanners and automated bot floods drains server CPU, memory pools, and database connections across Cloud VPS, dedicated, or managed hosts. Offloading perimeter protection to Cloudflare Free Edge blocks 90%+ of automated probes at the network edge before they ever reach your hosting server.', 'webcare-pro-security'),
-            'expert_note'       => __('Advisory by Mir Alamin (WebCare Pro) — Senior Linux SysAdmin & WordPress Security Engineer. Cloudflare Free Edge terminates volumetric bots and crawler noise with 0ms origin overhead, keeping server PHP-FPM workers and MySQL connections 100% free for legitimate visitors, shoppers, and admin operations.', 'webcare-pro-security'),
+            'expert_note' => __('Cloudflare rules can reduce requests reaching PHP. Review the proposed scope and test legitimate traffic before enabling a rule.', 'webcare-pro-security'),
         ];
     }
 
@@ -848,7 +848,7 @@ class CloudflareService {
             '3' => 'compound_login_bot',
             '4' => 'compound_sqli_lfi',
         ];
-        if (isset($compound_keys[$suffix])) {
+        if ($suffix !== null && isset($compound_keys[$suffix])) {
             return $compound_keys[$suffix];
         }
         if ($suffix !== null && str_starts_with($suffix, 'visual_')
@@ -1659,9 +1659,9 @@ class CloudflareService {
             @file_put_contents($htaccess, $rules);
         }
 
-        $index = $vault_dir . '/index.php';
+        $index = $vault_dir . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
 
         return $vault_dir . '/cloudflare-edge-events.json';

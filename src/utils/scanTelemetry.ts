@@ -1,6 +1,18 @@
 import { useState, useEffect, useRef, useCallback } from '@wordpress/element';
 import { apiRequest } from './api';
 
+export interface BehavioralRulesStatus<Rule> {
+  rules: Rule[];
+  autopilot_enabled: boolean;
+  scan_progress?: BehavioralScanProgress;
+}
+
+export interface CodePreview {
+  file: string;
+  target_line: number;
+  snippet: Array<{ number: number; code: string; is_target: boolean }>;
+}
+
 export interface BehavioralScanCounters {
   files_tokenized?: number;
   ajax_hooks_found?: number;
@@ -19,6 +31,7 @@ export interface BehavioralScanCounters {
 export interface BehavioralScanProgress {
   success?: boolean;
   session_id?: string;
+  busy?: boolean;
   status?: string;
   progress_pct?: number;
   current_phase?: number;
@@ -104,256 +117,173 @@ interface UseBehavioralScanRunnerOptions {
   onScanError?: (message: string) => void;
 }
 
-/**
- * Shared sequential batch scan controller with jitter-free 1-second elapsed timer.
- * Uses awaited sequential batches instead of overlapping setInterval calls so WordPress
- * option writes never race under slow batches.
- */
+/** Only a server-confirmed, nonempty run can produce a completion indicator. */
+export function hasCompletedScan(progress?: BehavioralScanProgress | null): boolean {
+  return Boolean(progress?.success && progress.is_completed &&
+    (progress.status === 'completed' || progress.status === 'idle_with_results') &&
+    Number(progress.total_files) > 0 && progress.processed_files === progress.total_files &&
+    Number(progress.counters?.files_tokenized) > 0);
+}
+
+async function scanRequest(action: string, data: Record<string, unknown>): Promise<BehavioralScanProgress> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 90000);
+  try {
+    const result = await apiRequest({
+      path: '/custom-rules/scan/' + action,
+      method: 'POST',
+      signal: controller.signal,
+      data,
+    });
+    if (!result?.success) throw new Error(result?.message || 'Scan interrupted. Refresh to check the saved progress.');
+    return result;
+  } catch (error) {
+    if (controller.signal.aborted) throw new Error('The server took too long. Refresh to check the saved progress.');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export function useBehavioralScanRunner(options: UseBehavioralScanRunnerOptions = {}) {
-  const [scanning, setScanning] = useState(false);
-  const [isInitializing, setIsInitializing] = useState(false);
   const [scanProgress, setScanProgress] = useState<BehavioralScanProgress | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const [liveElapsedSeconds, setLiveElapsedSeconds] = useState(0);
-
-  const mountedRef = useRef(true);
-  const loopActiveRef = useRef(false);
-  const snapshotTimeRef = useRef<{ baseElapsed: number; capturedAtMs: number }>({
-    baseElapsed: 0,
-    capturedAtMs: Date.now(),
-  });
-
-  const onCompleteRef = useRef(options.onScanComplete);
-  const onErrorRef = useRef(options.onScanError);
-  onCompleteRef.current = options.onScanComplete;
-  onErrorRef.current = options.onScanError;
+  const [pending, setPending] = useState('');
+  const revision = useRef(0);
+  const pendingRef = useRef(false);
+  const activeBatch = useRef<Promise<BehavioralScanProgress> | null>(null);
+  const callbacks = useRef(options);
+  callbacks.current = options;
+  const mounted = useRef(false);
+  const running = scanProgress?.status === 'running' && !scanProgress.is_stale && !scanError;
+  const isPaused = scanProgress?.status === 'paused' || Boolean(scanProgress?.is_stale);
+  const snapshotRevision = useCallback(() => revision.current, []);
 
   useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-      loopActiveRef.current = false;
-    };
+    mounted.current = true;
+    return () => { mounted.current = false; revision.current++; };
   }, []);
 
-  const syncProgressSnapshot = useCallback((next: BehavioralScanProgress | null) => {
+  const fail = useCallback((error: unknown) => {
+    const message = (error as { message?: string })?.message || 'Scan interrupted. Refresh to check the saved progress.';
+    setScanError(message);
+    callbacks.current.onScanError?.(message);
+  }, []);
+
+  // Ignore status requests issued before a more recent batch, start or control action.
+  const syncProgressSnapshot = useCallback((next: BehavioralScanProgress | null, version: number) => {
+    if (!mounted.current || pendingRef.current || version !== revision.current) return;
+    revision.current++;
     setScanProgress(next);
-    if (!next) {
-      return;
-    }
-    const baseElapsed = Math.max(0, Number(next.elapsed_seconds ?? 0));
-    snapshotTimeRef.current = {
-      baseElapsed,
-      capturedAtMs: Date.now(),
-    };
-    setLiveElapsedSeconds(baseElapsed);
-    if (next.status === 'running' && !next.is_stale) {
-      setScanning(true);
+    setLiveElapsedSeconds(Number(next?.elapsed_seconds || 0));
+    if (next?.success === false || next?.status === 'interrupted') {
+      setScanError(next.message || 'The last scan was interrupted. Run the scan again.');
+    } else if ((next?.is_completed || next?.status === 'completed' || next?.status === 'idle_with_results') && !hasCompletedScan(next)) {
+      setScanError('There are no verified scan results. Run the scan again.');
     } else {
-      setScanning(false);
+      setScanError(null);
     }
   }, []);
 
-  // Client 1s live elapsed ticker synchronized against the latest backend snapshot
   useEffect(() => {
-    if (!scanning) {
-      return;
-    }
-    const tick = setInterval(() => {
-      if (!mountedRef.current) return;
-      if (typeof document !== 'undefined' && document.hidden) return;
-      const deltaSec = (Date.now() - snapshotTimeRef.current.capturedAtMs) / 1000;
-      setLiveElapsedSeconds(Math.max(0, snapshotTimeRef.current.baseElapsed + deltaSec));
+    if (!running && pending !== 'start') return;
+    const started = Date.now();
+    const base = Number(scanProgress?.elapsed_seconds || 0);
+    const ticker = setInterval(() => {
+      if (!document.hidden) setLiveElapsedSeconds(base + (Date.now() - started) / 1000);
     }, 1000);
-    return () => clearInterval(tick);
-  }, [scanning]);
+    return () => clearInterval(ticker);
+  }, [running, pending, scanProgress]);
 
-  // Sequential awaited batch processor while scanning === true
+  const session = scanProgress?.session_id;
+  const cursor = useRef(0);
+  cursor.current = Number(scanProgress?.processed_files || 0);
   useEffect(() => {
-    if (!scanning || isInitializing || loopActiveRef.current) {
+    if (!running || pending) return;
+    if (!session) {
+      fail(new Error('The scan session is missing. Start a new scan.'));
       return;
     }
-
     let cancelled = false;
-    loopActiveRef.current = true;
-
-    const runLoop = async () => {
-      while (!cancelled && mountedRef.current) {
-        try {
-          const res: BehavioralScanProgress = await apiRequest({
-            path: '/custom-rules/scan/batch',
-            method: 'POST',
-            data: { batch_size: 400 },
-          });
-
-          if (cancelled || !mountedRef.current) {
-            break;
-          }
-
-          if (!res) {
-            break;
-          }
-
-          if (res.success === false) {
-            setScanError(res.message || 'Scan session interrupted.');
-            setScanning(false);
-            if (onErrorRef.current && res.message) {
-              onErrorRef.current(res.message);
-            }
-            break;
-          }
-
-          setScanError(null);
-          syncProgressSnapshot(res);
-
-          if (res.status === 'completed' || res.is_completed) {
-            setScanning(false);
-            setScanError(null);
-            if (onCompleteRef.current) {
-              await onCompleteRef.current(res);
-            }
-            break;
-          }
-
-          // Brief yield between batches so UI paints smoothly without hammering PHP workers
-          await new Promise((resolve) => setTimeout(resolve, 140));
-        } catch (err: any) {
-          if (cancelled || !mountedRef.current) {
-            break;
-          }
-          const msg = err?.message || 'Batch scan request failed.';
-          setScanError(msg);
-          setScanning(false);
-          if (onErrorRef.current) {
-            onErrorRef.current(msg);
-          }
-          break;
+    let timer: ReturnType<typeof setTimeout>;
+    let stalls = 0;
+    const step = async () => {
+      if (cancelled || pendingRef.current || !mounted.current) return;
+      try {
+        const request = scanRequest('batch', { batch_size: 400, session_id: session });
+        activeBatch.current = request;
+        const result = await request;
+        if (cancelled || !mounted.current || pendingRef.current) return;
+        if (result.session_id !== session) throw new Error('The scan changed. Refresh to load the current session.');
+        if (result.status === 'running') {
+          stalls = Number(result.processed_files) > cursor.current ? 0 : stalls + 1;
+          if (stalls >= 20) throw new Error('Progress has stopped. Refresh to check the saved session.');
+        } else if (!hasCompletedScan(result) && result.status !== 'paused') {
+          throw new Error('The scan stopped without verified results. Refresh or run it again.');
         }
+        syncProgressSnapshot(result, revision.current);
+        if (hasCompletedScan(result)) {
+          await callbacks.current.onScanComplete?.(result);
+        } else if (result.status === 'running' && !result.is_stale) {
+          timer = setTimeout(step, result.busy || stalls ? 1000 : 140);
+        }
+      } catch (error) {
+        if (!cancelled && mounted.current && !pendingRef.current) fail(error);
+      } finally {
+        activeBatch.current = null;
       }
-      loopActiveRef.current = false;
     };
+    timer = setTimeout(step, 0);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [running, pending, session, fail, syncProgressSnapshot]);
 
-    runLoop();
-
-    return () => {
-      cancelled = true;
-      loopActiveRef.current = false;
-    };
-  }, [scanning, isInitializing, syncProgressSnapshot]);
-
-  const startScan = useCallback(async (): Promise<BehavioralScanProgress | null> => {
+  const control = useCallback(async (action: 'start' | 'pause' | 'resume' | 'cancel') => {
+    if (pendingRef.current) return null;
+    pendingRef.current = true;
+    revision.current++;
+    setPending(action);
     setScanError(null);
-    setIsInitializing(true);
-    snapshotTimeRef.current = { baseElapsed: 0, capturedAtMs: Date.now() };
-    setLiveElapsedSeconds(0);
-
+    if (action === 'start') {
+      setScanProgress(null);
+      setLiveElapsedSeconds(0);
+    }
     try {
-      const res: BehavioralScanProgress = await apiRequest({
-        path: '/custom-rules/scan/start',
-        method: 'POST',
-        data: { force_rescan: true },
-      });
-
-      if (res && res.success) {
-        setScanError(null);
-        syncProgressSnapshot(res);
-        setScanning(true);
-        return res;
+      // Let the server finish the outstanding checkpoint before a pause or cancellation.
+      const last = await activeBatch.current?.catch(() => null);
+      if (!mounted.current) return null;
+      const result = action !== 'start' && hasCompletedScan(last) && last
+        ? last
+        : await scanRequest(action, action === 'start' ? { force_rescan: true } : { session_id: session });
+      if (!mounted.current) return null;
+      if ((action === 'start' || action === 'resume') && !hasCompletedScan(result) &&
+          (result.status !== 'running' || !result.session_id || !result.total_files)) {
+        throw new Error(result.message || 'No scan queue was saved. Check private storage and run the scan again.');
       }
-
-      const msg = res?.message || 'Failed to initialize behavioral AST scan.';
-      setScanError(msg);
-      setScanning(false);
-      if (onErrorRef.current) {
-        onErrorRef.current(msg);
-      }
-      return null;
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to initialize behavioral AST scan.';
-      setScanError(msg);
-      setScanning(false);
-      if (onErrorRef.current) {
-        onErrorRef.current(msg);
-      }
+      pendingRef.current = false;
+      syncProgressSnapshot(result, revision.current);
+      if (hasCompletedScan(result)) await callbacks.current.onScanComplete?.(result);
+      return result;
+    } catch (error) {
+      if (mounted.current) fail(error);
       return null;
     } finally {
-      setIsInitializing(false);
+      pendingRef.current = false;
+      if (mounted.current) setPending('');
     }
-  }, [syncProgressSnapshot]);
-
-  const pauseScan = useCallback(async (): Promise<BehavioralScanProgress | null> => {
-    setScanning(false);
-    try {
-      const res: BehavioralScanProgress = await apiRequest({
-        path: '/custom-rules/scan/pause',
-        method: 'POST',
-      });
-      if (res && res.success) {
-        syncProgressSnapshot(res);
-      }
-      return res || null;
-    } catch (err) {
-      console.error('Failed to pause scan:', err);
-      return null;
-    }
-  }, [syncProgressSnapshot]);
-
-  const resumeScan = useCallback(async (): Promise<BehavioralScanProgress | null> => {
-    setScanError(null);
-    try {
-      const res: BehavioralScanProgress = await apiRequest({
-        path: '/custom-rules/scan/resume',
-        method: 'POST',
-      });
-      if (res && res.success) {
-        syncProgressSnapshot({ ...res, is_stale: false, status: 'running' });
-        setScanning(true);
-        return res;
-      }
-      return null;
-    } catch (err: any) {
-      const msg = err?.message || 'Failed to resume behavioral AST scan.';
-      setScanError(msg);
-      if (onErrorRef.current) onErrorRef.current(msg);
-      return null;
-    }
-  }, [syncProgressSnapshot]);
-
-  const cancelScan = useCallback(async (): Promise<BehavioralScanProgress | null> => {
-    setScanning(false);
-    setScanError(null);
-    try {
-      const res: BehavioralScanProgress = await apiRequest({
-        path: '/custom-rules/scan/cancel',
-        method: 'POST',
-      });
-      if (res && res.success) {
-        syncProgressSnapshot(res);
-      }
-      return res || null;
-    } catch (err) {
-      console.error('Failed to cancel scan:', err);
-      return null;
-    }
-  }, [syncProgressSnapshot]);
-
-  const isPaused = Boolean(
-    !scanning &&
-      scanProgress &&
-      (scanProgress.status === 'paused' || (scanProgress.status === 'running' && scanProgress.is_stale))
-  );
+  }, [session, syncProgressSnapshot, fail]);
 
   return {
-    scanning: scanning || isInitializing,
+    scanning: Boolean(running || pending),
     isPaused,
-    setScanning,
     scanProgress,
+    snapshotRevision,
     syncProgressSnapshot,
     liveElapsedSeconds,
     scanError,
-    startScan,
-    pauseScan,
-    resumeScan,
-    cancelScan,
+    startScan: () => control('start'),
+    pauseScan: () => control('pause'),
+    resumeScan: () => control('resume'),
+    cancelScan: () => control('cancel'),
   };
 }

@@ -76,7 +76,7 @@ interface ScanLogsPageProps {
   scanning?: boolean;
   targetedScanning?: any;
   handleNavTabChange?: (tab: string, subTab?: string) => void;
-  setVisualDiffModal?: (modal: any) => void;
+  setVisualDiffModal?: (modal: { isOpen: boolean; filePath: string; issueId: number }) => void;
   handleOpenFileViewer?: (issue: any) => void;
   handleOpenChangelog?: (issue: any) => void;
   canQuarantineIssue?: (issue: any) => boolean;
@@ -111,7 +111,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
   scanning = false,
   targetedScanning = null,
   handleNavTabChange: propHandleNavTabChange,
-  setVisualDiffModal: propSetVisualDiffModal,
+  setVisualDiffModal,
   handleOpenFileViewer = () => {},
   handleOpenChangelog = () => {},
   canQuarantineIssue = () => false,
@@ -1886,7 +1886,7 @@ export const ScanLogsPage: React.FC<ScanLogsPageProps> = ({
                                 ) : (
                                   <Fragment>
                                     {/* Visual Code Diff (FIM) */}
-                                    {isFimEligible && (
+                                    {isFimEligible && setVisualDiffModal && (
                                       <button
                                         type="button"
                                         className="webcare-btn-diff"

@@ -12,6 +12,10 @@ class RemediationManager {
 
     public function __construct() {
         $uploads = wp_upload_dir();
+        if (!empty($uploads['error']) || empty($uploads['basedir'])) {
+            $this->backup_dir = '';
+            return;
+        }
         $base = untrailingslashit($uploads['basedir']);
         // Primary vault: Dot-prefixed protected directory blocked by Nginx /\.(?!well-known).* rules
         $this->backup_dir = $base . '/webcare-pro-security/.backups/remediation';
@@ -32,9 +36,9 @@ class RemediationManager {
             @file_put_contents($htaccess, $rules);
         }
 
-        $index = $this->backup_dir . '/index.php';
+        $index = $this->backup_dir . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
     }
 
@@ -57,10 +61,15 @@ class RemediationManager {
             return ['success' => false, 'message' => __('Direct repair of executable or managed files is unavailable. Reinstall the affected component through WordPress or restore it from a trusted host backup.', 'webcare-pro-security')];
         }
 
-        foreach ($path_validator::get_wordpress_roots() as $root) {
-            if ($path_validator::is_inside_root($real_path, $root, true)) {
+        $root = null;
+        foreach ($path_validator::get_wordpress_roots() as $candidate_root) {
+            if ($path_validator::is_inside_root($real_path, $candidate_root, true)) {
+                $root = $candidate_root;
                 break;
             }
+        }
+        if ($root === null) {
+            return ['success' => false, 'message' => __('The target is outside configured WordPress directories.', 'webcare-pro-security')];
         }
 
         $original_content = @file_get_contents($real_path);
@@ -172,455 +181,25 @@ class RemediationManager {
         ];
     }
 
-    /**
-     * Safely extract a single file from an official WordPress.org release zip package.
-     * Streams WordPress.org packages through the WordPress HTTP API with strict size and entry checks.
-     *
-     * @param string $zip_url Must be an https://downloads.wordpress.org/... URL
-     * @param string $internal_zip_path Relative path of the file inside the zip archive
-     * @return string|null File content or null on failure
-     */
-    private function extract_file_from_official_zip(string $zip_url, string $internal_zip_path): ?string {
-        $parsed = wp_parse_url($zip_url);
-        if (($parsed['scheme'] ?? '') !== 'https' || ($parsed['host'] ?? '') !== 'downloads.wordpress.org') {
-            return null;
-        }
-
-        // Validate target zip entry path structure to prevent null bytes or traversal
-        $clean_entry_path = str_replace(["\0", "\r", "\n"], '', $internal_zip_path);
-        if ($clean_entry_path === '' || strpos($clean_entry_path, '..') !== false) {
-            return null;
-        }
-
-        if (!function_exists('wp_tempnam')) {
-            require_once ABSPATH . 'wp-admin/includes/file.php';
-        }
-
-        $max_archive_bytes = 100 * 1024 * 1024; // 100 MB ceiling
-        // Read one sentinel byte beyond the accepted maximum so a truncated oversized response is distinguishable.
-        $transport_limit_bytes = $max_archive_bytes + 1;
-        $temp_zip = wp_tempnam('wcp_official_');
-        if (!$temp_zip) {
-            return null;
-        }
-
-        // Stream download with active wire-level size limit enforcement through PrivacyGateway
-        $response = \WebCareProScanner\Kernel\PrivacyGateway::httpRequest(
-            \WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_WP_ORG_CHECKSUMS,
-            $zip_url,
-            [
-                'method'              => 'GET',
-                'timeout'             => 30,
-                'stream'              => true,
-                'filename'            => $temp_zip,
-                'limit_response_size' => $transport_limit_bytes,
-            ]
-        );
-
-        if (is_wp_error($response) && $response->get_error_code() === 'webcare_privacy_blocked') {
-            return new \WP_Error(
-                'webcare_privacy_blocked',
-                __('Remote WordPress.org repair download is blocked by Strict Local Mode. Enable WordPress.org Checksums in Privacy settings to download clean packages.', 'webcare-pro-security')
-            );
-        }
-
-        if (is_wp_error($response) || (int) wp_remote_retrieve_response_code($response) !== 200 || !file_exists($temp_zip)) {
-            if (file_exists($temp_zip)) {
-                wp_delete_file($temp_zip);
-            }
-            return null;
-        }
-
-        // Enforce maximum package archive download limit (100 MB)
-        $archive_size = (int) @filesize($temp_zip);
-        if ($archive_size <= 0 || $archive_size > $max_archive_bytes) {
-            wp_delete_file($temp_zip);
-            return null;
-        }
-
-        $content = null;
-        if (class_exists('\ZipArchive')) {
-            $zip = new \ZipArchive();
-            $flags = \ZipArchive::RDONLY;
-            if (defined('\ZipArchive::CHECKCONS')) {
-                $flags |= \ZipArchive::CHECKCONS;
-            }
-            if ($zip->open($temp_zip, $flags) === true) {
-                $stat = $zip->statName($clean_entry_path);
-                // Enforce maximum extracted entry limit (10 MB) to protect memory boundaries
-                $max_entry_bytes = 10 * 1024 * 1024;
-                if ($stat && isset($stat['size'], $stat['crc']) && $stat['size'] >= 0 && $stat['size'] <= $max_entry_bytes) {
-                    $extracted = $zip->getFromName($clean_entry_path);
-                    if (false !== $extracted && is_string($extracted)) {
-                        // Fail closed: compare extracted bytes with the ZIP entry's CRC-32 metadata to detect corruption.
-                        $calc_crc = sprintf('%u', crc32($extracted));
-                        $stat_crc = sprintf('%u', $stat['crc']);
-                        if ($calc_crc === $stat_crc) {
-                            $content = $extracted;
-                        }
-                    }
-                }
-                $zip->close();
-            }
-        }
-
-        wp_delete_file($temp_zip);
-        return $content;
-    }
-
-    /**
-     * Restore an infected or modified plugin file with its official, bit-for-bit clean copy from WordPress.org.
-     *
-     * @param string $file_path Absolute path to the plugin file
-     * @param int|null $issue_id Optional scan issue ID
-     * @return array Result metadata
-     */
-    public function restore_official_plugin_file($file_path, $issue_id = null) {
-        $real_path = realpath($file_path);
-        if (!$real_path) {
-            $candidate = wp_normalize_path(ABSPATH . ltrim($file_path, '/\\'));
-            if (file_exists($candidate)) {
-                $real_path = realpath($candidate);
-            }
-        }
-        if (!$real_path || !file_exists($real_path) || is_dir($real_path)) {
-            return ['success' => false, 'message' => 'Target file does not exist on server.'];
-        }
-        $normalized_real = wp_normalize_path($real_path);
-
-        $raw_plugins_dir = WP_PLUGIN_DIR;
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_root($real_path, $raw_plugins_dir)) {
-            return ['success' => false, 'message' => 'Action Blocked: File is not inside the WordPress plugins directory.'];
-        }
-        $normalized_plugins = rtrim(wp_normalize_path(realpath($raw_plugins_dir) ?: $raw_plugins_dir), '/') . '/';
-
-        // Prohibit scanner's own plugin
-        if (strpos($normalized_real, '/webcare-pro-security/') !== false) {
-            return ['success' => false, 'message' => 'Action Blocked: Cannot reinstall security scanner files.'];
-        }
-
-        if (strpos($normalized_real, $normalized_plugins) === 0) {
-            $rel_within_plugins = substr($normalized_real, strlen($normalized_plugins));
-        } elseif (preg_match('#/wp-content/plugins/(.+)#i', $normalized_real, $matches)) {
-            $rel_within_plugins = $matches[1];
-        } else {
-            return ['success' => false, 'message' => 'Action Blocked: File is not inside the WordPress plugins directory.'];
-        }
-
-        $parts = explode('/', ltrim($rel_within_plugins, '/'), 2);
-        $plugin_slug = $parts[0] ?? '';
-        $internal_file = $parts[1] ?? '';
-
-        if (empty($internal_file) && substr($plugin_slug, -4) === '.php') {
-            $internal_file = $plugin_slug;
-            $update_plugins = get_site_transient('update_plugins');
-            $plugin_slug = $update_plugins->no_update[$internal_file]->slug ?? $update_plugins->response[$internal_file]->slug ?? basename($internal_file, '.php');
-            if ($plugin_slug === 'hello') {
-                $plugin_slug = 'hello-dolly';
-            }
-        }
-
-        if (!$plugin_slug || !$internal_file) {
-            return ['success' => false, 'message' => 'Invalid plugin directory structure.'];
-        }
-
-        // Find installed version
-        $version = $this->get_plugin_version_by_slug($plugin_slug);
-        if (!$version) {
-            return [
-                'success' => false,
-                'message' => "Could not determine installed version for plugin '{$plugin_slug}'. It may be a custom or non-standard plugin.",
-            ];
-        }
-
-        $official_content = null;
-
-        // 1. Try local verified cryptographic FIM vault baseline first
-        $baseline_content = \WebCareProScanner\Integrity\FimVaultManager::get_baseline_content($real_path);
-        if ($baseline_content !== null && !empty($baseline_content)) {
-            $official_content = $baseline_content;
-        }
-
-        // 2. Fetch official release package from downloads.wordpress.org
-        if ($official_content === null) {
-            $zip_url = "https://downloads.wordpress.org/plugin/{$plugin_slug}.{$version}.zip";
-            $zip_entry = "{$plugin_slug}/{$internal_file}";
-            $official_content = $this->extract_file_from_official_zip($zip_url, $zip_entry);
-        }
-
-        if (empty($official_content)) {
-            return [
-                'success' => false,
-                'message' => "Plugin '{$plugin_slug}' could not be fetched from official WordPress.org release packages. It may be a premium or private custom plugin. Use Webshell Stripping or Quarantine instead.",
-            ];
-        }
-
-        // Create safety backup
-        $backup_result = $this->create_file_backup($real_path, 'official_restore');
-        if (!$backup_result['success']) {
-            return ['success' => false, 'message' => 'Failed to generate safety backup. Aborting.'];
-        }
-
-        // Atomically replace file with official source, preventing symlink follower races
-        $written = \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($real_path, $official_content, ABSPATH);
-        if (!$written) {
-            return ['success' => false, 'message' => 'Could not write to file. Please check file permissions.'];
-        }
-
-        $this->mark_file_issues_repaired($real_path, $issue_id);
-
+    /** Direct replacement of installed packages is reserved for WordPress and the site owner. */
+    public function restore_official_plugin_file($file_path, $issue_id = null): array {
         return [
-            'success'     => true,
-            'message'     => sprintf(
-                /* translators: 1: plugin slug, 2: version */
-                __('File restored to pristine official WordPress.org release (Plugin: %1$s, v%2$s). Safety backup created.', 'webcare-pro-security'),
-                $plugin_slug,
-                $version
-            ),
-            'backup_id'   => $backup_result['backup_id'],
-            'plugin_slug' => $plugin_slug,
-            'version'     => $version,
-            'bytes_restored' => strlen($official_content),
+            'success' => false,
+            'message' => __('Back up the site, then reinstall the plugin from its trusted publisher in Plugins. Run another scan to verify the result.', 'webcare-pro-security'),
+            'redirect_url' => admin_url('plugins.php'),
         ];
     }
 
-    /**
-     * Restore an infected or modified theme file with official WordPress.org repository source.
-     *
-     * @param string $file_path Absolute path to theme file
-     * @param int|null $issue_id Optional scan issue ID
-     * @return array Result metadata
-     */
-    public function restore_official_theme_file($file_path, $issue_id = null) {
-        $real_path = realpath($file_path);
-        if (!$real_path) {
-            $candidate = wp_normalize_path(ABSPATH . ltrim($file_path, '/\\'));
-            if (file_exists($candidate)) {
-                $real_path = realpath($candidate);
-            }
-        }
-        if (!$real_path || !file_exists($real_path) || is_dir($real_path)) {
-            return ['success' => false, 'message' => 'Target file does not exist on server.'];
-        }
-        $normalized_real = wp_normalize_path($real_path);
-
-        $raw_theme_root = get_theme_root();
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_root($real_path, $raw_theme_root)) {
-            return ['success' => false, 'message' => 'Action Blocked: File is not inside the WordPress themes directory.'];
-        }
-        $theme_root = rtrim(wp_normalize_path(realpath($raw_theme_root) ?: $raw_theme_root), '/') . '/';
-
-        if (strpos($normalized_real, $theme_root) === 0) {
-            $rel_within_themes = substr($normalized_real, strlen($theme_root));
-        } elseif (preg_match('#/wp-content/themes/(.+)#i', $normalized_real, $matches)) {
-            $rel_within_themes = $matches[1];
-        } else {
-            return ['success' => false, 'message' => 'Action Blocked: File is not inside the WordPress themes directory.'];
-        }
-
-        $parts = explode('/', ltrim($rel_within_themes, '/'), 2);
-        $theme_slug = $parts[0] ?? '';
-        $internal_file = $parts[1] ?? '';
-
-        if (!$theme_slug || !$internal_file) {
-            return ['success' => false, 'message' => 'Invalid theme directory structure.'];
-        }
-
-        $theme = wp_get_theme($theme_slug);
-        $version = ($theme && $theme->exists()) ? $theme->get('Version') : '';
-        if (empty($version)) {
-            $version = 'trunk';
-        }
-
-        // Check official theme repository sources in priority order
-        global $wp_version;
-        $clean_wp = preg_replace('/-.*$/', '', $wp_version);
-
-        $official_content = null;
-
-        // 1. Try local verified cryptographic FIM vault baseline first
-        $baseline_content = \WebCareProScanner\Integrity\FimVaultManager::get_baseline_content($real_path);
-        if ($baseline_content !== null && !empty($baseline_content)) {
-            $official_content = $baseline_content;
-        }
-
-        // 2. Fetch official theme release package from downloads.wordpress.org
-        if ($official_content === null && !empty($version) && $version !== 'trunk') {
-            $zip_url = "https://downloads.wordpress.org/theme/{$theme_slug}.{$version}.zip";
-            $zip_entry = "{$theme_slug}/{$internal_file}";
-            $official_content = $this->extract_file_from_official_zip($zip_url, $zip_entry);
-        }
-
-        // 3. If bundled default theme, check WordPress core release package
-        if ($official_content === null) {
-            $core_zip = "https://downloads.wordpress.org/release/wordpress-{$clean_wp}-no-content.zip";
-            $zip_entry = "wordpress/wp-content/themes/{$theme_slug}/{$internal_file}";
-            $official_content = $this->extract_file_from_official_zip($core_zip, $zip_entry);
-        }
-
-        if (empty($official_content)) {
-            return [
-                'success' => false,
-                'message' => "Theme '{$theme_slug}' could not be fetched from official WordPress.org repositories. Custom or child themes cannot be auto-restored.",
-            ];
-        }
-
-        $backup_result = $this->create_file_backup($real_path, 'official_theme_restore');
-        if (!$backup_result['success']) {
-            return ['success' => false, 'message' => 'Failed to generate safety backup.'];
-        }
-
-        // Atomically replace theme file with official source, preventing symlink follower races
-        $written = \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($real_path, $official_content, ABSPATH);
-        if (!$written) {
-            return ['success' => false, 'message' => 'Could not write to theme file.'];
-        }
-
-        $this->mark_file_issues_repaired($real_path, $issue_id);
-
+    public function restore_official_theme_file($file_path, $issue_id = null): array {
         return [
-            'success'     => true,
-            'message'     => sprintf(
-                /* translators: 1: theme slug, 2: version */
-                __('Theme file restored to pristine official WordPress.org release (Theme: %1$s, v%2$s). Safety backup created.', 'webcare-pro-security'),
-                $theme_slug,
-                $version
-            ),
-            'backup_id'   => $backup_result['backup_id'],
-            'theme_slug'  => $theme_slug,
-            'version'     => $version,
-            'bytes_restored' => strlen($official_content),
+            'success' => false,
+            'message' => __('Save customizations and reinstall the theme from its trusted publisher in Appearance. Run another scan to verify the result.', 'webcare-pro-security'),
+            'redirect_url' => admin_url('themes.php'),
         ];
     }
 
-    /**
-     * Restore an infected or modified WordPress core file with official WordPress.org repository source.
-     *
-     * @param string $file_path Absolute path to core file
-     * @param int|null $issue_id Optional scan issue ID
-     * @return array Result metadata
-     */
-    public function restore_official_core_file($file_path, $issue_id = null) {
-        $real_path = realpath($file_path);
-        if (!$real_path) {
-            $candidate = wp_normalize_path(ABSPATH . ltrim($file_path, '/\\'));
-            if (file_exists($candidate)) {
-                $real_path = realpath($candidate);
-            }
-        }
-        if (is_link($file_path) || !$real_path || !file_exists($real_path) || is_dir($real_path) || is_link($real_path)) {
-            return ['success' => false, 'message' => __('Target file does not exist, is a directory, or is a symbolic link.', 'webcare-pro-security')];
-        }
-        $normalized_real = wp_normalize_path($real_path);
-
-        // Security check: Must reside within ABSPATH
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_root($real_path, ABSPATH)) {
-            return ['success' => false, 'message' => __('Action Blocked: File is outside the WordPress root directory.', 'webcare-pro-security')];
-        }
-
-        $normalized_abs = rtrim(wp_normalize_path(realpath(ABSPATH) ?: ABSPATH), '/') . '/';
-        if (strpos($normalized_real, $normalized_abs) === 0) {
-            $rel_file = ltrim(substr($normalized_real, strlen($normalized_abs)), '/');
-        } else {
-            $rel_file = ltrim(str_replace($normalized_abs, '', $normalized_real), '/');
-        }
-
-        // Explicitly forbid restoring wp-config.php, .htaccess, or config templates
-        $forbidden_basenames = ['wp-config.php', '.htaccess', 'php.ini', '.user.ini', 'web.config', 'robots.txt'];
-        if (in_array(strtolower(basename($real_path)), $forbidden_basenames, true)) {
-            return ['success' => false, 'message' => __('Action Blocked: Critical configuration files cannot be overwritten with standard core templates.', 'webcare-pro-security')];
-        }
-
-        // Must be in wp-admin, wp-includes, or root core PHP file
-        $is_core_dir = (strpos($rel_file, 'wp-admin/') === 0 || strpos($rel_file, 'wp-includes/') === 0);
-        $is_root_core = (!strpos($rel_file, '/') && preg_match('/^wp-.*\.php$|^index\.php$/', $rel_file));
-
-        if (!$is_core_dir && !$is_root_core) {
-            return ['success' => false, 'message' => __('Action Blocked: Target file is not recognized as a WordPress core system file.', 'webcare-pro-security')];
-        }
-
-        // Never modify scanner plugin files
-        if (strpos($normalized_real, '/plugins/webcare-pro-security/') !== false) {
-            return ['success' => false, 'message' => __('Action Blocked: Cannot modify security scanner files.', 'webcare-pro-security')];
-        }
-
-        global $wp_version;
-        $clean_version = preg_replace('/-.*$/', '', $wp_version);
-
-        $official_content = null;
-
-        // 1. Try local verified cryptographic FIM vault baseline first
-        $baseline_content = \WebCareProScanner\Integrity\FimVaultManager::get_baseline_content($real_path);
-        if ($baseline_content !== null && !empty($baseline_content)) {
-            $official_content = $baseline_content;
-        }
-
-        // 2. Fetch official WordPress release package from downloads.wordpress.org
-        if ($official_content === null) {
-            $zip_url = "https://downloads.wordpress.org/release/wordpress-{$clean_version}-no-content.zip";
-            $zip_entry = "wordpress/{$rel_file}";
-            $official_content = $this->extract_file_from_official_zip($zip_url, $zip_entry);
-            if ($official_content === null) {
-                // Fallback to full WordPress package
-                $full_zip = "https://downloads.wordpress.org/release/wordpress-{$clean_version}.zip";
-                $official_content = $this->extract_file_from_official_zip($full_zip, $zip_entry);
-            }
-        }
-
-        if (empty($official_content)) {
-            return [
-                'success' => false,
-                'message' => sprintf(
-                    /* translators: 1: relative file path, 2: WordPress version */
-                    __('Could not fetch official WordPress core release source for \'%1$s\' (WP v%2$s). Please verify server outbound internet connectivity.', 'webcare-pro-security'),
-                    $rel_file,
-                    $clean_version
-                ),
-            ];
-        }
-
-        // Create safety backup before touching the file
-        $backup_result = $this->create_file_backup($real_path, 'official_core_restore');
-        if (!$backup_result['success']) {
-            return ['success' => false, 'message' => __('Failed to generate safety backup. Aborting for safety.', 'webcare-pro-security')];
-        }
-
-        // Atomically replace core file with pristine official source, preventing symlink follower races
-        $written = \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($real_path, $official_content, ABSPATH);
-        if (!$written) {
-            return ['success' => false, 'message' => __('Could not write to core file. Please check server filesystem permissions.', 'webcare-pro-security')];
-        }
-
-        // Mark scan issues as repaired
-        $this->mark_file_issues_repaired($real_path, $issue_id);
-
-        if (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
-            \WebCareProScanner\Notifications\NotificationDispatcher::trigger('fim_auto_cure_applied', [
-                'severity' => 'info',
-                /* translators: 1: relative file path, 2: WordPress version */
-                'message'  => sprintf(__('Auto-Cure restored "%1$s" to pristine official source (WP v%2$s).', 'webcare-pro-security'), $rel_file, $clean_version),
-                'details'  => [
-                    'Restored File'   => $rel_file,
-                    'WordPress Version' => $clean_version,
-                    'Backup ID'       => $backup_result['backup_id'],
-                    'Bytes Restored'  => strlen($official_content),
-                ],
-            ]);
-        }
-
-        return [
-            'success'        => true,
-            'message'        => sprintf(
-                /* translators: 1: WordPress version, 2: relative file path */
-                __('Core file successfully restored to pristine official WordPress.org release (WP v%1$s: %2$s). Safety backup created in vault.', 'webcare-pro-security'),
-                $clean_version,
-                $rel_file
-            ),
-            'backup_id'      => $backup_result['backup_id'],
-            'rel_file'       => $rel_file,
-            'wp_version'     => $clean_version,
-            'bytes_restored' => strlen($official_content),
-        ];
+    public function restore_official_core_file($file_path, $issue_id = null): array {
+        return (new \WebCareProScanner\Quarantine\CoreRepairManager())->repair_core_file($file_path);
     }
 
     /**
@@ -846,249 +425,14 @@ class RemediationManager {
         ];
     }
 
-    /**
-     * Intelligently and safely disable WP_DEBUG and related error-reporting directives in wp-config.php.
-     *
-     * This hardening action:
-     * 1. Safely creates an encrypted, permission-locked snapshot in the WebCare Vault prior to modification.
-     * 2. Sets WP_DEBUG to false.
-     * 3. Sets WP_DEBUG_LOG to false.
-     * 4. Sets WP_DEBUG_DISPLAY to false.
-     * 5. Silences display_errors via @ini_set('display_errors', '0').
-     * 6. Sets SCRIPT_DEBUG and SAVEQUERIES to false if present.
-     * 7. Validates the PHP syntax via token_get_all before committing.
-     * 8. Atomically writes the hardened configuration and flushes OPcache.
-     * 9. Marks the issue as permanently repaired in the scanner database.
-     *
-     * @param string|null $file_path Optional target path (defaults to wp-config.php)
-     * @param int|null $issue_id Optional scan issue ID
-     * @return array
-     */
-    public function disable_wp_debug($file_path = null, $issue_id = null) {
-        if (empty($file_path)) {
-            $file_path = ABSPATH . 'wp-config.php';
-            if (!file_exists($file_path) && file_exists(dirname(ABSPATH) . '/wp-config.php')) {
-                $file_path = dirname(ABSPATH) . '/wp-config.php';
-            }
-        }
-
-        $real_path = realpath($file_path);
-        if (!$real_path) {
-            $candidate = wp_normalize_path(ABSPATH . ltrim($file_path, '/\\'));
-            if (file_exists($candidate)) {
-                $real_path = realpath($candidate);
-            }
-        }
-
-        if (!$real_path || !file_exists($real_path)) {
-            return [
-                'success' => false,
-                'message' => __('Target wp-config.php file does not exist on server.', 'webcare-pro-security'),
-            ];
-        }
-
-        $is_wp_config = (strtolower(basename($real_path)) === 'wp-config.php');
-        if (!$is_wp_config) {
-            return [
-                'success' => false,
-                'message' => __('Action Blocked: Target file is not wp-config.php.', 'webcare-pro-security'),
-            ];
-        }
-
-        $wp_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
-        $is_wp_config_parent = (realpath(dirname(ABSPATH) . '/wp-config.php') && realpath($real_path) === realpath(dirname(ABSPATH) . '/wp-config.php'));
-        if (!\WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($real_path, $wp_roots) && !$is_wp_config_parent) {
-            return [
-                'success' => false,
-                'message' => __('Action Blocked: File is outside WordPress root directory.', 'webcare-pro-security'),
-            ];
-        }
-
-        global $wp_filesystem;
-        if (empty($wp_filesystem)) {
-            if (!function_exists('WP_Filesystem')) {
-                require_once ABSPATH . 'wp-admin/includes/file.php';
-            }
-            WP_Filesystem();
-        }
-
-        $is_writable = false;
-        if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'is_writable')) {
-            $is_writable = $wp_filesystem->is_writable($real_path);
-        } else {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_is_writable -- Intentional fallback check when WP_Filesystem is not initialized
-            $is_writable = is_writable($real_path);
-        }
-
-        if (!$is_writable) {
-            return [
-                'success' => false,
-                'message' => __('wp-config.php is not writable by the web server. Please check file permissions or owner.', 'webcare-pro-security'),
-            ];
-        }
-
-        // Create safety backup in WebCare Vault before modifying
-        $backup_result = $this->create_file_backup($real_path, 'disable_wp_debug');
-        if (empty($backup_result['success'])) {
-            return [
-                'success' => false,
-                'message' => __('Failed to create encrypted safety backup before modification. Aborting to protect your configuration.', 'webcare-pro-security'),
-            ];
-        }
-
-        $content = @file_get_contents($real_path);
-        if ($content === false || strlen($content) < 30) {
-            return [
-                'success' => false,
-                'message' => __('Could not read contents of wp-config.php.', 'webcare-pro-security'),
-            ];
-        }
-
-        // Split by lines to intelligently comment out all developer debugging lines and blocks
-        $config_lines = explode("\n", $content);
-        $output = [];
-        $depth = 0;
-        $in_debug_if = false;
-        $commented_directives = 0;
-
-        for ($i = 0; $i < count($config_lines); $i++) {
-            $line = $config_lines[$i];
-
-            // 1. Detect start of wrapped if ( ! defined( 'WP_DEBUG' ) ) block
-            if (!$in_debug_if && preg_match('/^\s*if\s*\(\s*!\s*defined\s*\(\s*[\'\"]WP_DEBUG[\'\"]\s*\)\s*\)/i', $line)) {
-                $in_debug_if = true;
-                $depth = 0;
-            }
-
-            if ($in_debug_if) {
-                $depth += substr_count($line, '{');
-                $depth -= substr_count($line, '}');
-                if (!preg_match('/^\s*\/\//', $line)) {
-                    $output[] = '// [Disabled by WebCare Pro Security]: ' . $line;
-                    $commented_directives++;
-                } else {
-                    $output[] = $line;
-                }
-                if ($depth <= 0 && strpos($line, '}') !== false) {
-                    $in_debug_if = false;
-                }
-                continue;
-            }
-
-            // 2. Detect standalone debugging constants and error-reporting directives
-            $is_debug_directive = (
-                preg_match('/define\s*\(\s*[\'\"](?:WP_DEBUG|WP_DEBUG_LOG|WP_DEBUG_DISPLAY|SCRIPT_DEBUG|SAVEQUERIES)[\'\"](?:\s*,|\s*\))/i', $line) ||
-                preg_match('/@?ini_set\s*\(\s*[\'\"](?:display_errors|log_errors|error_reporting)[\'\"]/i', $line) ||
-                preg_match('/@?error_reporting\s*\(/i', $line)
-            );
-
-            // Do not re-comment our own hardening block if already applied
-            $is_already_hardened = (
-                strpos($line, 'Hardened by WebCare Pro Security') !== false ||
-                strpos($line, 'Hardened by WebCare Pro Security & Firewall') !== false ||
-                strpos($line, 'Disabled by WebCare Pro Security') !== false ||
-                strpos($line, 'Disabled by WebCare Pro Security & Firewall') !== false
-            );
-
-            if ($is_debug_directive && !$is_already_hardened) {
-                if (!preg_match('/^\s*\/\//', $line)) {
-                    $output[] = '// [Disabled by WebCare Pro Security]: ' . $line;
-                    $commented_directives++;
-                    continue;
-                }
-            }
-
-            $output[] = $line;
-        }
-
-        $reconstructed = implode("\n", $output);
-
-        // Standardized, high-security production debugging lockdown block (wrapped with if (!defined) to guarantee zero Constant already defined warnings)
-        $hardened_block = implode("\n", [
-            "// [Hardened by WebCare Pro Security - Safe Production Debugging Lockdown]",
-            "if ( ! defined( 'WP_DEBUG' ) ) { define( 'WP_DEBUG', false ); }",
-            "if ( ! defined( 'WP_DEBUG_LOG' ) ) { define( 'WP_DEBUG_LOG', false ); }",
-            "if ( ! defined( 'WP_DEBUG_DISPLAY' ) ) { define( 'WP_DEBUG_DISPLAY', false ); }",
-            "if ( ! defined( 'SCRIPT_DEBUG' ) ) { define( 'SCRIPT_DEBUG', false ); }",
-            "@ini_set( 'display_errors', '0' );",
-        ]);
-
-        $modified = $reconstructed;
-
-        // Check if an existing hardening block exists to replace, otherwise insert cleanly before the stop-editing marker
-        if (strpos($modified, 'Safe Production Debugging Lockdown') !== false) {
-            $modified = preg_replace(
-                '/\/\/\s*\[Hardened by (?:WebCare Pro Security|WebCare Pro Security & Firewall) - Safe Production Debugging Lockdown\][\s\S]*?(?:@ini_set\s*\(\s*[\'\"]display_errors[\'\"]\s*,\s*[\'\"]0[\'\"]\s*\)\s*;|define\s*\(\s*[\'\"]WP_DEBUG_DISPLAY[\'\"]\s*,\s*false\s*\)\s*;)/i',
-                $hardened_block,
-                $modified
-            );
-        } else {
-            $inserted = false;
-            $targets = [
-                '/* That\'s all, stop editing!',
-                '/* Thatâ€™s all, stop editing!',
-                "require_once ABSPATH . 'wp-settings.php';",
-                'require_once(ABSPATH . \'wp-settings.php\');',
-                'require_once ABSPATH . "wp-settings.php";',
-            ];
-            foreach ($targets as $target) {
-                if (strpos($modified, $target) !== false) {
-                    $modified = str_replace($target, $hardened_block . "\n\n" . $target, $modified);
-                    $inserted = true;
-                    break;
-                }
-            }
-            if (!$inserted) {
-                $modified .= "\n\n" . $hardened_block . "\n";
-            }
-        }
-
-        // Validate PHP token stream
-        $tokens = @token_get_all($modified);
-        if (empty($tokens) || count($tokens) < 5) {
-            return [
-                'success' => false,
-                'message' => __('Syntax verification failed on transformed configuration. Modification canceled to avoid site downtime.', 'webcare-pro-security'),
-            ];
-        }
-
-        // Atomic write via WP_Filesystem with fallback
-        $write_success = false;
-        if (!empty($wp_filesystem) && method_exists($wp_filesystem, 'put_contents')) {
-            $file_mode = defined('FS_CHMOD_FILE') ? FS_CHMOD_FILE : 0644;
-            $write_success = $wp_filesystem->put_contents($real_path, $modified, $file_mode);
-        } else {
-            // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected,WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Intentional atomic fallback to modify wp-config.php when WP_Filesystem is unavailable
-            $write_success = (@file_put_contents($real_path, $modified, LOCK_EX) !== false);
-        }
-
-        if (!$write_success) {
-            return [
-                'success' => false,
-                'message' => __('Failed to write updated configuration to wp-config.php. Check disk space and permissions.', 'webcare-pro-security'),
-            ];
-        }
-
-        if (function_exists('opcache_invalidate')) {
-            @opcache_invalidate($real_path, true);
-        }
-        clearstatcache(true, $real_path);
-
-        $this->mark_file_issues_repaired($real_path, $issue_id);
-
-        \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(['type' => 'wp_debug_enabled'], ['status' => 'repaired']);
-
+    /** Configuration belongs to the operator, even when the scanner detects debug output. */
+    public function disable_wp_debug($file_path = null, $issue_id = null): array {
         return [
-            'success'   => true,
-            'message'   => __('WordPress debugging has been securely disabled in wp-config.php (WP_DEBUG, WP_DEBUG_LOG, and WP_DEBUG_DISPLAY set to false; display_errors silenced). Encrypted backup retained in WebCare Vault.', 'webcare-pro-security'),
-            'backup_id' => $backup_result['backup_id'],
-            'file_path' => $real_path,
+            'success' => false,
+            'message' => __('Review debug mode with your hosting provider. WebCare Pro leaves wp-config.php unchanged.', 'webcare-pro-security'),
         ];
     }
 
-    /**
-     * Create safety backup before any remediation action
-     */
     /**
      * Create a secure backup of a file prior to remediation.
      *
@@ -1097,8 +441,11 @@ class RemediationManager {
      * @return array Backup metadata
      */
     public function create_file_backup($file_path, $action_type) {
-        $backup_id = uniqid('rem_', true);
-        $filename  = basename($file_path) . '_' . gmdate('Ymd_His') . '_' . substr(md5($backup_id), 0, 8) . '.bak.php';
+        if ($this->backup_dir === '') {
+            return ['success' => false, 'message' => __('Private backup storage is unavailable.', 'webcare-pro-security')];
+        }
+        $backup_id = 'rem_' . bin2hex(random_bytes(16));
+        $filename  = bin2hex(random_bytes(16)) . '.bak';
         $dest_path = $this->backup_dir . '/' . $filename;
 
         $file_size = (int) @filesize($file_path);
@@ -1107,7 +454,6 @@ class RemediationManager {
             return ['success' => false];
         }
 
-        $guard = "<?php http_response_code(403); exit('WebCare Pro Security: Direct access forbidden.'); __halt_compiler(); ?>\n";
 
         $vault_res = \WebCareProScanner\Security\SecretVault::encrypt_file_to_vault($file_path, $dest_path);
         if (empty($vault_res['success'])) {
@@ -1187,6 +533,9 @@ class RemediationManager {
         $backup_path = $record['backup_path'];
         $original_path = $record['original_path'];
 
+        if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($original_path)) {
+            return ['success' => false, 'message' => __('Restore this file through WordPress or your hosting provider. The backup has been preserved.', 'webcare-pro-security')];
+        }
         if (!file_exists($backup_path)) {
             return ['success' => false, 'message' => 'Physical backup file is missing from storage.'];
         }
@@ -1297,34 +646,5 @@ class RemediationManager {
                 ['status' => 'repaired']
             );
         }
-    }
-
-    /**
-     * Resolve plugin version from header
-     */
-    private function get_plugin_version_by_slug($slug) {
-        if (!function_exists('get_plugins')) {
-            require_once ABSPATH . 'wp-admin/includes/plugin.php';
-        }
-        $plugins = get_plugins();
-        foreach ($plugins as $file => $data) {
-            $dir = dirname($file);
-            if ($dir === $slug || $file === $slug || ($dir === '.' && (basename($file, '.php') === $slug || (!empty($data['TextDomain']) && $data['TextDomain'] === $slug)))) {
-                return !empty($data['Version']) ? $data['Version'] : null;
-            }
-        }
-        $update_plugins = get_site_transient('update_plugins');
-        if (!empty($update_plugins)) {
-            foreach (['no_update', 'response'] as $group) {
-                if (!empty($update_plugins->$group)) {
-                    foreach ($update_plugins->$group as $file => $obj) {
-                        if (!empty($obj->slug) && $obj->slug === $slug && !empty($plugins[$file]['Version'])) {
-                            return $plugins[$file]['Version'];
-                        }
-                    }
-                }
-            }
-        }
-        return null;
     }
 }

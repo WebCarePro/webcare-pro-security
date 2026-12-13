@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from '@wordpress/element';
+import type * as React from 'react';
+import { useState, useEffect } from '@wordpress/element';
 import {
   Radar,
   Play,
@@ -21,7 +22,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { apiRequest } from '../../../utils/api';
-import { useBehavioralScanRunner } from '../../../utils/scanTelemetry';
+import { useBehavioralScanRunner, type BehavioralRulesStatus, type CodePreview } from '../../../utils/scanTelemetry';
 import { BehavioralScanProgressPanel } from '../../BehavioralScanProgressPanel';
 import { DeveloperDeepDive } from '../DeveloperDeepDive';
 
@@ -57,7 +58,6 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
   onContinueInBackground,
 }) => {
   const [rules, setRules] = useState<ModularRule[]>([]);
-  const [vaultSummary, setVaultSummary] = useState<any>(null);
   const [activeCategory, setActiveCategory] = useState<string>('all');
   const [selectedSnippet, setSelectedSnippet] = useState<{
     ruleId: string;
@@ -75,20 +75,21 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
 
   // Fetch current modular WAF status on mount
   const fetchStatus = async () => {
+    const version = snapshotRevision();
     try {
-      const res = await apiRequest({ path: '/custom-rules/status' });
+      const res = await apiRequest<BehavioralRulesStatus<ModularRule>>({ path: '/custom-rules/status?view=wizard' });
       if (res && res.success) {
         setRules(res.rules || []);
-        setVaultSummary(res.vault_summary || null);
         if (typeof res.autopilot_enabled === 'boolean') {
           setAutopilotEnabled(res.autopilot_enabled);
         }
-        if (res.scan_progress) {
-          syncProgressSnapshot(res.scan_progress);
-        }
+        if (!res.scan_progress) throw new Error('Missing scan status.');
+        syncProgressSnapshot(res.scan_progress, version);
+      } else {
+        throw new Error('Missing scan status.');
       }
-    } catch (err) {
-      console.error('Failed to fetch modular WAF status:', err);
+    } catch {
+      syncProgressSnapshot({ success: false, status: 'interrupted', message: 'Could not load scan status. Refresh to try again.' }, version);
     }
   };
 
@@ -96,6 +97,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
     scanning,
     isPaused,
     scanProgress,
+    snapshotRevision,
     syncProgressSnapshot,
     liveElapsedSeconds,
     scanError,
@@ -114,7 +116,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
     const next = !autopilotEnabled;
     setTogglingAutopilot(true);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<BehavioralRulesStatus<ModularRule>>({
         path: '/custom-rules/autopilot',
         method: 'POST',
         data: { enabled: next },
@@ -199,7 +201,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
     });
 
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<CodePreview>({
         path: `/modular-waf/code-preview?file=${encodeURIComponent(rule.file)}&line=${rule.line || 1}`,
       });
       if (res && res.success) {
@@ -243,7 +245,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
               Deep Behavioral Intelligence &amp; Modular Firewall Synthesizer
             </h1>
             <p style={{ fontSize: '14px', lineHeight: 1.6, color: 'var(--webcare-text-secondary, #475569)', margin: 0 }}>
-              Scans all active/inactive plugins, themes (including <code>functions.php</code>), and endpoints using token-level AST parsing to automatically synthesize tailored Modular Firewall rules for your exact codebase.
+              Checks eligible PHP files in installed plugins, the active theme and its parent, and must-use plugins. Review any suggested firewall rules before applying them.
             </p>
           </div>
 
@@ -269,7 +271,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
             >
               {scanning ? (
                 <>
-                  <Loader2 size={16} className="webcare-spin" /> Scanning AST... {Number(scanProgress?.progress_pct ?? 0).toFixed(0)}%
+                  <Loader2 size={16} className="webcare-spin" /> {scanProgress?.total_files ? 'Scanning... ' + Number(scanProgress.progress_pct || 0).toFixed(1) + '%' : 'Preparing scan...'}
                 </>
               ) : (
                 <>
@@ -309,8 +311,6 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
         isPaused={isPaused}
         scanProgress={scanProgress}
         liveElapsedSeconds={liveElapsedSeconds}
-        rulesCount={rules.length}
-        vaultSummary={vaultSummary}
         scanError={scanError}
         mode="wizard"
         onPause={pauseScan}
@@ -341,7 +341,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
               </span>
             </div>
             <p style={{ margin: '4px 0 0 0', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
-              Synthesized specifically for your active plugins and themes. Enforced rules compile into the 0ms Pre-Boot Micro-WAF.
+              Review these suggestions against your normal site traffic before enabling them.
             </p>
           </div>
 
@@ -349,7 +349,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
             <button
               type="button"
               onClick={handleToggleAutopilot}
-              disabled={togglingAutopilot}
+              disabled={togglingAutopilot || scanning || (!autopilotEnabled && rules.length === 0)}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',
@@ -372,7 +372,7 @@ export const Step03BehavioralModularWaf: React.FC<Step03Props> = ({
             <button
               type="button"
               onClick={handleBulkApply}
-              disabled={bulkApplying || rules.length === 0}
+              disabled={bulkApplying || scanning || rules.length === 0}
               style={{
                 display: 'inline-flex',
                 alignItems: 'center',

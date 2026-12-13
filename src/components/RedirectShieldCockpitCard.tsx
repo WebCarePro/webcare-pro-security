@@ -715,7 +715,7 @@ export const RedirectShieldCockpitCard: React.FC<RedirectShieldCockpitProps> = (
           </span>
         </div>
         <span className="webcare-badge-pill webcare-badge-clean" style={{ fontSize: '10px' }}>
-          100% Coexistence
+          Compatibility checks
         </span>
       </div>
     </div>

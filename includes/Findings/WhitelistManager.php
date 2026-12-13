@@ -82,10 +82,10 @@ class WhitelistManager {
             @file_put_contents($htaccess, $rules);
         }
 
-        // Silent index.php
-        $index = $dir . '/index.php';
+        // Silent index.html
+        $index = $dir . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
 
         return $dir;
@@ -190,6 +190,12 @@ class WhitelistManager {
         ];
     }
 
+    private static function in_uploads(string $path): bool {
+        $uploads = wp_upload_dir(null, false);
+        return empty($uploads['error']) && !empty($uploads['basedir'])
+            && \WebCareProScanner\Filesystem\PathValidator::is_inside_root($path, (string) $uploads['basedir'], true);
+    }
+
     /**
      * Checks if a given file located inside wp-content/uploads/ matches an active verified hash in the JSON registry.
      * Executes in 0 database queries via in-memory O(1) dictionary lookup.
@@ -202,7 +208,7 @@ class WhitelistManager {
         $norm_path = str_replace('\\', '/', $file_path);
 
         // Strictly restricted to files inside wp-content/uploads/
-        if (strpos($norm_path, '/wp-content/uploads/') === false) {
+        if (!self::in_uploads($norm_path)) {
             return false;
         }
 
@@ -433,11 +439,11 @@ class WhitelistManager {
 
         $base_dir = '';
         if ($type === 'theme') {
-            $theme_root = function_exists('get_theme_root') ? (string) get_theme_root() : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/themes' : '');
-            $base_dir = rtrim(str_replace('\\', '/', $theme_root), '/') . '/' . $clean_slug;
+            $theme_root = function_exists('get_theme_root') ? (string) get_theme_root($clean_slug) : '';
+            $base_dir = $theme_root === '' ? '' : rtrim(wp_normalize_path($theme_root), '/') . '/' . $clean_slug;
         } else {
-            $plugin_root = defined('WP_PLUGIN_DIR') ? (string) WP_PLUGIN_DIR : (defined('WP_CONTENT_DIR') ? WP_CONTENT_DIR . '/plugins' : '');
-            $base_dir = rtrim(str_replace('\\', '/', $plugin_root), '/') . '/' . $clean_slug;
+            $plugin_root = defined('WP_PLUGIN_DIR') ? (string) WP_PLUGIN_DIR : '';
+            $base_dir = $plugin_root === '' ? '' : rtrim(wp_normalize_path($plugin_root), '/') . '/' . $clean_slug;
         }
 
         if ($base_dir === '' || !is_dir($base_dir)) {
@@ -616,7 +622,10 @@ class WhitelistManager {
             if ($abs && file_exists($abs) && is_file($abs)) {
                 $target_hash = hash_file('sha256', $abs);
                 $norm_abs = str_replace('\\', '/', $abs);
-                if ($rule_type === 'file_hash' && (str_contains($norm_abs, '/wp-content/plugins/') || str_contains($norm_abs, '/wp-content/themes/'))) {
+                if ($rule_type === 'file_hash' && \WebCareProScanner\Filesystem\PathValidator::is_inside_any_root(
+                    $norm_abs,
+                    array_merge([WP_PLUGIN_DIR], \WebCareProScanner\Filesystem\PathValidator::theme_directories())
+                )) {
                     self::trust_file_hash($abs, $reason);
                 }
             }
@@ -675,7 +684,7 @@ class WhitelistManager {
         // and instantly cascade-resolve all other open findings in the database matching this exact file across all upload folders!
         $norm_target = str_replace('\\', '/', $target_path);
         $cascade_resolved_count = 0;
-        if (strpos($norm_target, '/wp-content/uploads/') !== false) {
+        if (self::in_uploads($norm_target)) {
             self::add_uploads_whitelisted_hash($target_path, $reason, $author);
 
             $target_basename = basename($target_path);
@@ -687,7 +696,7 @@ class WhitelistManager {
                 $ids_to_resolve = [];
                 foreach ($open_matches as $open_issue) {
                     $issue_path = $open_issue['file_path'] ?? '';
-                    if (strpos(str_replace('\\', '/', $issue_path), '/wp-content/uploads/') !== false) {
+                    if (self::in_uploads((string) $issue_path)) {
                         // Check if file on disk matches whitelisted uploads hash
                         if (self::is_uploads_hash_whitelisted($issue_path)) {
                             $ids_to_resolve[] = (int) $open_issue['id'];

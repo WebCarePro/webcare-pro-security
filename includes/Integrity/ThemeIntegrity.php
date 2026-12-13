@@ -1,4 +1,5 @@
 <?php
+declare(strict_types=1);
 namespace WebCareProScanner\Integrity;
 
 use WebCareProScanner\Findings\Finding;
@@ -122,31 +123,9 @@ class ThemeIntegrity {
             $checksums = $this->provider->get_theme_checksums($theme_slug, $version);
 
             if (!$checksums) {
-                // Not from WP.org or theme manifest unavailable (Custom, Child, or Premium Theme)
-                $is_child = (bool) $theme_data->parent() || (bool) preg_match('/(?:^|[-_])child(?:[-_]|$)/i', $theme_slug);
+                $is_child = (bool) $theme_data->parent();
                 $theme_name = $theme_data->get('Name') ?: $theme_slug;
-                $theme_uri = (string) $theme_data->get('ThemeURI');
-                $author_uri = (string) $theme_data->get('AuthorURI');
-                $parent_name = ($is_child && $theme_data->parent()) ? $theme_data->parent()->get('Name') : null;
-
-                $is_premium = (bool) preg_match(
-                    '/\b(premium|pro|commercial|license|themeforest|envato|elegantthemes|studiopress|woocommerce|flavor)\b/i',
-                    $theme_slug . ' ' . $theme_name . ' ' . $theme_uri . ' ' . $author_uri
-                );
-
-                if ($is_child) {
-                    $classification = 'custom_child_theme';
-                    $display_title = 'Custom Child Theme';
-                    $desc_type = $parent_name ? "child theme (parent: {$parent_name})" : "child theme";
-                } elseif ($is_premium) {
-                    $classification = 'premium_theme';
-                    $display_title = 'Premium Theme';
-                    $desc_type = 'premium theme';
-                } else {
-                    $classification = 'custom_theme';
-                    $display_title = 'Custom or Premium Theme';
-                    $desc_type = 'custom or premium theme';
-                }
+                $parent_name = $is_child ? $theme_data->parent()->get('Name') : null;
 
                 $findings[] = new Finding([
                     'engine'      => 'integrity-theme',
@@ -158,15 +137,13 @@ class ThemeIntegrity {
                         'component_type' => 'theme',
                         'is_dir'         => true,
                         'is_child'       => $is_child,
-                        'is_premium'     => $is_premium,
-                        'classification' => $classification,
-                        'display_title'  => $display_title,
+                        'coverage'       => 'unverified',
                         'theme_slug'     => $theme_slug,
                         'theme_name'     => $theme_name,
                         'parent_theme'   => $parent_name,
                         'version'        => $version,
                     ]),
-                    'description' => "Integrity checksums unavailable for {$desc_type}: {$theme_name} (unmanaged/non-WordPress.org theme)."
+                    'description' => "No reference checksums were available for {$theme_name}. File integrity remains unverified."
                 ]);
                 continue;
             }

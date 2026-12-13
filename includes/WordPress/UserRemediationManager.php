@@ -29,7 +29,7 @@ class UserRemediationManager {
             $resolved = \WebCareProScanner\Firewall\Core\WafVaultManager::resolve_isolated_subdir('remediation-backups');
             $this->backup_dir = $resolved['dir'];
         } else {
-            $base = defined('WP_CONTENT_DIR') ? untrailingslashit(WP_CONTENT_DIR) : untrailingslashit(ABSPATH . 'wp-content');
+            $base = untrailingslashit(WP_CONTENT_DIR);
             $this->backup_dir = wp_normalize_path($base . '/webcare-waf/remediation-backups');
         }
         $this->ensure_backup_directory();
@@ -60,6 +60,9 @@ class UserRemediationManager {
      * Ensure backup directory exists and is heavily locked down.
      */
     private function ensure_backup_directory() {
+        if ($this->backup_dir === '') {
+            return;
+        }
         if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
             \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($this->backup_dir);
             return;
@@ -74,9 +77,9 @@ class UserRemediationManager {
             @file_put_contents($htaccess, $rules);
         }
 
-        $index = $this->backup_dir . '/index.php';
+        $index = $this->backup_dir . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\nhttp_response_code(403);\nexit('WebCare Pro Security: Direct access forbidden.');\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
     }
 
@@ -88,6 +91,9 @@ class UserRemediationManager {
      * @return string|false Backup filename or false on failure
      */
     public function backup_user(int $user_id, string $action_context = 'remediation') {
+        if ($this->backup_dir === '') {
+            return false;
+        }
         global $wpdb;
         $users_table    = $wpdb->prefix . 'users';
         $usermeta_table = $wpdb->prefix . 'usermeta';
@@ -321,6 +327,9 @@ class UserRemediationManager {
      * @return array
      */
     public function restore_user(string $backup_file): array {
+        if ($this->backup_dir === '') {
+            return ['success' => false, 'error' => __('Private backup storage is unavailable.', 'webcare-pro-security')];
+        }
         global $wpdb;
 
         $filepath = $backup_file;

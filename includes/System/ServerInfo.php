@@ -311,9 +311,7 @@ class ServerInfo {
             if (!empty($_SERVER['HTTP_HOST'])) {
                 $host_candidates[] = preg_replace('/:[0-9]+$/', '', sanitize_text_field(wp_unslash($_SERVER['HTTP_HOST'])));
             }
-            if (!empty($site_host)) {
-                $host_candidates[] = $site_host;
-            }
+            $host_candidates[] = $site_host;
 
             foreach ($host_candidates as $host) {
                 $host = trim((string) $host);
@@ -448,7 +446,7 @@ class ServerInfo {
         $includes_path = wp_normalize_path(ABSPATH . WPINC);
         $content_path = wp_normalize_path(WP_CONTENT_DIR);
         $plugins_path = wp_normalize_path(WP_PLUGIN_DIR);
-        $themes_path = wp_normalize_path(function_exists('get_theme_root') ? get_theme_root() : (WP_CONTENT_DIR . '/themes'));
+        $themes_path = wp_normalize_path(get_theme_root());
         $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
         $uploads_path = !empty($upload_dir['basedir']) ? wp_normalize_path($upload_dir['basedir']) : '';
 

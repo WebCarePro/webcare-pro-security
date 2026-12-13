@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from '@wordpress/element';
+import { useState, useEffect } from '@wordpress/element';
 import {
   ArrowLeft,
   ArrowRight,
@@ -36,6 +36,8 @@ import { Step13AiCopilotAlerts } from './wizard/steps/Step13AiCopilotAlerts';
 import { Step14LedgerLaunch } from './wizard/steps/Step14LedgerLaunch';
 
 interface WizardStatus {
+  affiliate_telemetry?: { is_active: boolean };
+  commerce_telemetry?: { has_detected_plugins: boolean };
   client_ip: string;
   is_whitelisted: boolean;
   ip_whitelist?: Array<{ ip: string; label: string; created_at?: string }>;
@@ -343,7 +345,6 @@ export const SetupWizard = () => {
 
   const [scannerSettings, setScannerSettings] = useState<any>({
     auto_quarantine_high_confidence: true,
-    auto_repair_core_files: true,
     excluded_paths: [],
     excluded_extensions: ['mp4', 'mov', 'avi', 'mkv', 'iso', 'tar', 'gz'],
     max_file_size_mb: 10,
@@ -696,7 +697,7 @@ export const SetupWizard = () => {
 
   const fetchStatus = async () => {
     try {
-      const res = await apiRequest({ path: '/wizard/status' });
+      const res = await apiRequest<WizardStatus>({ path: '/wizard/status' });
       if (res) {
         hydrateFromStatus(res, false);
       }
@@ -712,7 +713,7 @@ export const SetupWizard = () => {
     setSavingWhitelist(true);
     setWhitelistSaveNotice(null);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
         path: '/wizard/save',
         method: 'POST',
         data: {
@@ -766,7 +767,7 @@ export const SetupWizard = () => {
     let isMounted = true;
     (async () => {
       try {
-        const res = await apiRequest({ path: '/wizard/status' });
+        const res = await apiRequest<WizardStatus>({ path: '/wizard/status' });
         if (isMounted && res) {
           hydrateFromStatus(res, true);
         }
@@ -921,7 +922,7 @@ export const SetupWizard = () => {
 
     setSavingStep(true);
     try {
-      const saveRes = await apiRequest({
+      const saveRes = await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
         path: '/wizard/save',
         method: 'POST',
         data: {
@@ -962,7 +963,7 @@ export const SetupWizard = () => {
     if (step > 1) {
       const prevStep = step - 1;
       // Quietly persist settings with target step so refresh stays on prevStep
-      apiRequest({
+      apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
         path: '/wizard/save',
         method: 'POST',
         data: {
@@ -1056,7 +1057,7 @@ export const SetupWizard = () => {
   const handleCompleteWizard = async (launchAudit: boolean = true) => {
     setSaving(true);
     try {
-      await apiRequest({
+      await apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
         path: '/wizard/save',
         method: 'POST',
         data: {
@@ -1424,7 +1425,7 @@ export const SetupWizard = () => {
               <CheckCircle2 size={20} color="#10b981" style={{ flexShrink: 0 }} />
               <div>
                 <strong style={{ fontSize: '13px', color: 'var(--webcare-text-title, #0f172a)' }}>
-                  60-Second Calm Setup (Step 2 of 3): Alerts &amp; Zero-Lockout Safety
+                  Setup (Step 2 of 3) &middot; Alerts and recovery
                 </strong>
                 <p style={{ margin: '2px 0 0 0', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
                   Confirm your alert email, safe Learning Mode, and explicitly verify your detected admin IP address so you can never be locked out.
@@ -1854,7 +1855,7 @@ export const SetupWizard = () => {
             onSelectStep={(targetStep) => {
               setConfiguredSteps((prev) => new Set([...prev, step]));
               // Quietly persist settings with target step so refresh stays on targetStep
-              apiRequest({
+              apiRequest<Pick<WizardStatus, 'is_whitelisted' | 'ip_whitelist'>>({
                 path: '/wizard/save',
                 method: 'POST',
                 data: {

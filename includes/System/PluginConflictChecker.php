@@ -126,7 +126,7 @@ final readonly class PluginConflictChecker {
                         __('%s page caching is active and compatible', 'webcare-pro-security'),
                         $plugin_name
                     ),
-                    'extended_details'   => __('WebCare Pro is built to work smoothly with full-page caches. Its form protection and firewall headers automatically adapt so cached pages never block real visitors.', 'webcare-pro-security'),
+                    'extended_details' => __('Cached pages can affect form checks and response headers. Test a form submission with the cache enabled and compare the result on an uncached page.', 'webcare-pro-security'),
                     'recommended_action' => __('No action needed. If you ever update firewall rules, clearing your page cache once ensures visitors see the latest protection.', 'webcare-pro-security'),
                     'target_page'        => 'webcare-pro-settings',
                     'target_tab'         => 'general',

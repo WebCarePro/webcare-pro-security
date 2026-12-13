@@ -107,7 +107,7 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
     message: string;
     targetItem?: string;
     confirmLabel?: string;
-    variant?: 'danger' | 'warning' | 'primary';
+    variant?: 'danger' | 'warning' | 'info';
     isLoading?: boolean;
     onConfirm?: () => Promise<void> | void;
   }>({
@@ -128,7 +128,7 @@ export const BansAndAllowlistsPanel: React.FC<BansAndAllowlistsPanelProps> = ({
     message: string;
     targetItem?: string;
     confirmLabel?: string;
-    variant?: 'danger' | 'warning' | 'primary';
+    variant?: 'danger' | 'warning' | 'info';
     onConfirm: () => Promise<void> | void;
   }) => {
     setConfirmDialog({

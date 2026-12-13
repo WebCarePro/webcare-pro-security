@@ -9,7 +9,7 @@ if (!defined('ABSPATH')) {
  * Crash Recovery & Forensic Tail Inspection Coordinator.
  *
  * Responsibilities:
- * 1. Reconcile Write-Ahead Log (.journal.json.php) against active segment tails on startup.
+ * 1. Reconcile Write-Ahead Log (.journal.json) against active segment tails on startup.
  * 2. Detect damaged, malformed, or incomplete trailing records without silently truncating them.
  * 3. Quarantine damaged fragments with SHA-256 dumps into .forensic-quarantine/.
  * 4. Transition system into explicit recovery_required / degraded states when evidence is found.
@@ -53,9 +53,6 @@ class ActivityRecovery {
         }
 
         // Strip PHP stub
-        if (strpos($raw, ActivityStorage::PHP_HEADER_STUB) === 0) {
-            $raw = substr($raw, strlen(ActivityStorage::PHP_HEADER_STUB));
-        }
 
         $journal = json_decode($raw, true);
         if (!is_array($journal) || empty($journal['status'])) {

@@ -13,7 +13,7 @@ class SecretVault {
     public const VAULT_FORMAT_CHUNKED = 'V2_CHUNKED_GCM';
     public const VAULT_FORMAT_INLINE  = 'V2_INLINE_AEAD';
     public const CHUNK_SIZE           = 1048576; // 1 MB (1,048,576 bytes) chunking for constant memory
-    public const GUARD_HEADER         = "<?php http_response_code(403); exit('WebCare Pro Security: Direct access forbidden.'); __halt_compiler(); ?>\n";
+    public const string ARCHIVE_HEADER = "WEBCAREPROSCAN-ARCHIVE\n";
 
     /**
      * Derive a cryptographically uniform 256-bit (32-byte) key.
@@ -459,13 +459,13 @@ class SecretVault {
         ];
 
         $header_line = "// WEBCARE_VAULT_FORMAT:" . self::VAULT_FORMAT_CHUNKED . ":" . wp_json_encode($meta) . "\n";
-        $header_full = self::GUARD_HEADER . $header_line;
+        $header_full = self::ARCHIVE_HEADER . $header_line;
         $written_hdr = fwrite($dst_fp, $header_full);
         if ($written_hdr !== strlen($header_full)) {
             fclose($src_fp);
             fclose($dst_fp);
             wp_delete_file($temp_dest);
-            return ['success' => false, 'error' => 'Failed to write complete vault guard header.'];
+            return ['success' => false, 'error' => 'Failed to write complete vault header.'];
         }
 
         $h_ctx = hash_init('sha256');
@@ -613,9 +613,9 @@ class SecretVault {
             return ['success' => false, 'error' => 'Failed to open vault file for reading.'];
         }
 
-        // Seek past PHP guard header
+        // Seek past archive header
         $header_buffer = fread($v_fp, 4096);
-        $halt_marker = '__halt_compiler(); ' . '?>';
+        $halt_marker = self::ARCHIVE_HEADER;
         $halt_pos = strpos($header_buffer, $halt_marker);
 
         $payload_offset = 0;
@@ -979,11 +979,11 @@ class SecretVault {
         }
 
         $header_buffer = fread($fp, 4096);
-        $halt_marker = '__halt_compiler(); ' . '?>';
+        $halt_marker = self::ARCHIVE_HEADER;
         $halt_pos = strpos($header_buffer, $halt_marker);
         if ($halt_pos === false) {
             fclose($fp);
-            return ['valid' => false, 'error' => 'Missing PHP guard header.'];
+            return ['valid' => false, 'error' => 'Missing archive header.'];
         }
 
         $offset = $halt_pos + strlen($halt_marker);

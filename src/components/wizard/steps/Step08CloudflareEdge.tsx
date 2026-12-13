@@ -109,7 +109,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
     setVerifying(true);
     setVerifyMsg(null);
     try {
-      const res = await apiRequest({
+      const res = await apiRequest<{ zone_id?: string; zone_name?: string; plan?: string; privacy_blocked?: boolean }>({
         path: '/cloudflare/verify',
         method: 'POST',
         data: {
@@ -487,7 +487,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
               Cloudflare Free Plan "4 + 1" Rule Budget Visualizer
             </div>
             <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-              Free Cloudflare accounts allow exactly 5 custom WAF rules. WebCare utilizes exactly 4 slots, leaving 1 slot 100% free for your custom rules.
+              Check how many slots are available in your zone. Review the suggested rules and leave room for your own rules.
             </div>
           </div>
           <button

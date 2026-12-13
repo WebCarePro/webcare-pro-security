@@ -118,7 +118,7 @@ const SERVICES: ServiceItem[] = [
     badge: 'Zero Downtime',
     description: 'Flawless server migrations with live WooCommerce order delta synchronization, database integrity checks, and DNS TTL staging.',
     features: [
-      'Guaranteed zero service disruption during cutover',
+      'Cutover planning with a rollback window',
       'Live WooCommerce order delta syncing (no lost sales)',
       'Database schema, collation & prefix reconciliation',
       'Business email, mailboxes & SSL certificate preservation',
@@ -138,7 +138,7 @@ const SERVICES: ServiceItem[] = [
       'Emergency response triage within 15 minutes',
       'Resolution of HTTP 500, 502 Bad Gateway & 504 Timeouts',
       'Deep server error log analysis & PHP backtrace debugging',
-      'Backed by our transparent "No Fix, No Fee" guarantee',
+      'Review the repair scope and fee before work begins',
     ],
     icon: Activity,
     href: 'https://webcarepro.dev/services/website-server-troubleshooting',
@@ -150,7 +150,7 @@ const SERVICES: ServiceItem[] = [
     category: 'speed',
     title: 'Domain & DNS Setup',
     badge: 'Cloudflare & Email Auth',
-    description: 'Enterprise Cloudflare Edge Caching, bot defense, safe DNS cutovers, and SPF/DKIM/DMARC records for 100% email deliverability.',
+    description: 'Enterprise Cloudflare Edge Caching, bot defense, safe DNS cutovers, and SPF/DKIM/DMARC records to improve email deliverability.',
     features: [
       'Cloudflare Edge caching rules, WAF & Bot Fight Mode',
       'SPF, DKIM & DMARC records for in-box email delivery',
@@ -186,8 +186,8 @@ const SERVICES: ServiceItem[] = [
     badge: 'Agency Partner',
     description: 'Behind-the-scenes senior Linux sysadmin & technical partner for digital agencies, with a 15-minute SLA and NDA protection.',
     features: [
-      '100% invisible behind-the-scenes technical execution',
-      'Guaranteed 15-minute emergency SLA for client downtime',
+      'Behind-the-scenes technical support',
+      'Discuss response times and availability before booking',
       'Mutual Non-Disclosure Agreement (NDA) protected',
       'Direct Slack/Teams integration or branded agency email',
     ],
@@ -324,8 +324,8 @@ export const AboutServicesPage = () => {
             <div className="webcare-stat-label">Client Projects Delivered</div>
           </div>
           <div className="webcare-stat-box">
-            <div className="webcare-stat-num">100%</div>
-            <div className="webcare-stat-label">Job Success Score</div>
+            <div className="webcare-stat-num">1:1</div>
+            <div className="webcare-stat-label">Direct support</div>
           </div>
           <div className="webcare-stat-box">
             <div className="webcare-stat-num">12+ Years</div>
@@ -378,7 +378,7 @@ export const AboutServicesPage = () => {
             >
               <Star size={16} color="#f59e0b" />
               <div>
-                <strong>Upwork Profile:</strong> 100% Job Success
+                <strong>Upwork profile</strong> and client feedback
                 <span className="webcare-chat-tag webcare-chat-tag-verified">Verified</span>
               </div>
             </a>
@@ -536,9 +536,9 @@ export const AboutServicesPage = () => {
             <div className="webcare-pillar-icon-box webcare-pillar-icon-amber">
               <Star size={26} />
             </div>
-            <h4>100% Proven Track Record</h4>
+            <h4>Project experience</h4>
             <p>
-              Over 680 successfully completed projects with a perfect 100% Job Success Score and 5-star client ratings worldwide.
+              View my recent projects and client feedback on Upwork.
             </p>
           </div>
         </div>
@@ -639,7 +639,7 @@ export const AboutServicesPage = () => {
           </a>
           <div className="webcare-cta-guarantee">
             <CheckCircle2 size={14} color="#10b981" />
-            <span>Guaranteed Confidentiality & NDA Protected</span>
+            <span>Discuss confidentiality and NDA requirements</span>
           </div>
         </div>
       </div>

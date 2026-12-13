@@ -184,7 +184,7 @@ class SbomSentinelEngine {
      * @return array
      */
     public static function scan_mu_plugins(): array {
-        $mu_dir = defined('WPMU_PLUGIN_DIR') ? wp_normalize_path(WPMU_PLUGIN_DIR) : wp_normalize_path(WP_CONTENT_DIR . '/mu-plugins');
+        $mu_dir = defined('WPMU_PLUGIN_DIR') ? wp_normalize_path(WPMU_PLUGIN_DIR) : '';
         if (!is_dir($mu_dir)) {
             return [];
         }

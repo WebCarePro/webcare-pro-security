@@ -1,3 +1,4 @@
+import { scanRisk } from './utils/scanRisk';
 /**
  * WebCare Pro Security & Firewall - Scan Results Export Utility
  * 
@@ -80,6 +81,9 @@ export interface ExportIssue {
   id: number;
   severity: string;
   engine?: string;
+  confidence?: number;
+  has_cve?: boolean;
+  is_whitelisted?: boolean;
   type: string;
   display_title?: string;
   file_path: string;
@@ -221,61 +225,12 @@ function getSeverityCounts(issues: ExportIssue[]): { critical: number; high: num
   return counts;
 }
 
-/**
- * Calculate dynamic health score
- * 100 = Perfect/Clean posture (0 findings)
- * 0 = Critical Risk / Heavily Compromised
- */
+// A score supplied by the scan is already a health score. Recompute only for offline exports.
 function calculateHealthScore(issues: ExportIssue[], explicitScore?: number): number {
-  const list = issues || [];
-  
-  // Compute true findings-based score from current issues
-  let deductions = 0;
-  let hasCriticalOrHigh = false;
-  for (const issue of list) {
-    const sev = (issue.severity || 'low').toLowerCase();
-    if (sev === 'critical') {
-      deductions += 25;
-      hasCriticalOrHigh = true;
-    } else if (sev === 'high') {
-      deductions += 12;
-      hasCriticalOrHigh = true;
-    } else if (sev === 'medium') {
-      deductions += 5;
-    } else if (sev === 'info') {
-      deductions += 0;
-    } else {
-      deductions += 1;
-    }
+  if (typeof explicitScore === 'number' && Number.isFinite(explicitScore)) {
+    return Math.max(0, Math.min(100, Math.round(explicitScore)));
   }
-
-  const computedHealth = Math.max(0, 100 - deductions);
-
-  // If there are no issues at all, health is 100
-  if (list.length === 0) {
-    return 100;
-  }
-
-  // If an explicit score is supplied:
-  // Note: RiskScorer backend produces a risk score (0 = clean, 100 = critical risk).
-  // Some places might pass a health score (100 = clean, 0 = critical risk).
-  if (typeof explicitScore === 'number' && !isNaN(explicitScore)) {
-    const scoreVal = Math.max(0, Math.min(100, Math.round(explicitScore)));
-    
-    // If explicitScore is passed as a Risk Score (where high = dangerous, e.g. 80-100 risk),
-    // or if someone passed 100 when there are active critical/high findings, resolve correctly:
-    if (hasCriticalOrHigh && scoreVal >= 80) {
-      // If explicitScore was 100 but we have critical/high issues, this 100 was clearly a default/uncalibrated score
-      // or explicitScore was actually a 100/100 RISK score (meaning 0/100 health)!
-      // In either case, the site is NOT 100% healthy. Use the computed health score.
-      return computedHealth;
-    }
-    
-    // Otherwise return the minimum of computed health and the passed health score
-    return Math.min(computedHealth, scoreVal);
-  }
-
-  return computedHealth;
+  return 100 - scanRisk(issues).risk;
 }
 
 function resolveExportHealthScore(
@@ -301,6 +256,7 @@ export function exportScanAsJSON(
   summary?: ExportSummary
 ): void {
   const counts = summary?.counts || getSeverityCounts(issues);
+  const breakdown = scanRisk(issues);
   const healthScore = resolveExportHealthScore(issues, meta, summary);
   const dateStr = formatDateForFilename();
 
@@ -308,7 +264,7 @@ export function exportScanAsJSON(
     report_generator: 'WebCare Pro Security & Firewall',
     specialist: 'Mir Alamin (WebCare Pro)',
     specialist_role: 'Senior Linux SysAdmin & WordPress Security Engineer',
-    version: meta.version || (window as any).webcareScannerSettings?.version || '1.14.0',
+    version: meta.version || (window as any).webcareScannerSettings?.version || '0.0.1',
     site_url: meta.siteUrl || (window as any).webcareScannerSettings?.siteUrl || window.location.origin,
     site_name: meta.siteName || (window as any).webcareScannerSettings?.siteName || document.title,
     exported_at: new Date().toISOString(),
@@ -324,6 +280,9 @@ export function exportScanAsJSON(
     },
     risk_summary: {
       health_score: healthScore,
+      unverified_components: breakdown.unverified,
+      maintenance_updates: breakdown.maintenance,
+      extension_reviews: breakdown.reviews,
       total_findings: issues.length,
       severity_breakdown: counts,
     },
@@ -357,6 +316,7 @@ export function exportScanAsJSON(
       const fs = issue.fs_forensics || {};
       return {
         id: issue.id,
+        confidence: issue.confidence ?? null,
         severity: issue.severity,
         engine: issue.engine || 'filesystem',
         type: issue.type,
@@ -693,7 +653,7 @@ export function exportScanAsExcel(
         </tr>
         <tr>
           <td colspan="18" style="font-size:10pt;color:#64748b;padding:2px 6px 12px 6px;">
-            Auditor: <strong>Mir Alamin (WebCare Pro)</strong> &mdash; Senior Linux SysAdmin &amp; WordPress Security Specialist &bull; Engine v${escapeXml(meta.version || '1.14.0')}
+            Auditor: <strong>Mir Alamin (WebCare Pro)</strong> &mdash; Senior Linux SysAdmin &amp; WordPress Security Specialist &bull; Engine v${escapeXml(meta.version || '0.0.1')}
           </td>
         </tr>
         <tr><td colspan="18" style="height:10px;"></td></tr>
@@ -803,6 +763,10 @@ export function exportScanAsPDF(
   });
 
   const getScoreTheme = (score: number) => {
+    const { unverified, reviews } = scanRisk(issues);
+    if (score >= 80 && (unverified || reviews)) {
+      return { label: unverified ? 'Integrity unverified' : 'Review pending', color: '#b45309', bg: '#fffbeb', grade: 'Pending' };
+    }
     if (score >= 90) return { label: 'Hardened Posture', color: '#10b981', bg: '#ecfdf5', grade: 'A+' };
     if (score >= 80) return { label: 'Secure Posture', color: '#059669', bg: '#f0fdf4', grade: 'A' };
     if (score >= 70) return { label: 'Acceptable Posture', color: '#0284c7', bg: '#f0f9ff', grade: 'B' };
@@ -1471,7 +1435,7 @@ export function exportScanAsPDF(
             ${meta.scanId ? `<div><strong>Scan ID:</strong> #${escapeHtml(meta.scanId)}</div>` : ''}
             <div><strong>Scope:</strong> ${escapeHtml(meta.scanTarget === 'full' ? 'Full System Scan' : 'Plugins & Themes')}</div>
             ${meta.duration ? `<div><strong>Execution Time:</strong> ${escapeHtml(meta.duration)}</div>` : ''}
-            <div><strong>Engine:</strong> v${escapeHtml(meta.version || '1.14.0')} (10 Engines Active)</div>
+            <div><strong>Engine:</strong> v${escapeHtml(meta.version || '0.0.1')} (10 Engines Active)</div>
           </div>
         </div>
 
@@ -1821,14 +1785,6 @@ export function exportScanAsPDF(
         </footer>
       </div>
 
-      <script>
-        // Automatically prompt print dialog after page renders
-        window.addEventListener('load', () => {
-          setTimeout(() => {
-            window.print();
-          }, 450);
-        });
-      </script>
     </body>
     </html>
   `.trim();
@@ -1837,6 +1793,11 @@ export function exportScanAsPDF(
   if (printWindow) {
     printWindow.document.open();
     printWindow.document.write(printDocument);
+    printWindow.addEventListener('load', () => {
+      printWindow.setTimeout(() => {
+        if (!printWindow.closed) printWindow.print();
+      }, 450);
+    }, { once: true });
     printWindow.document.close();
   } else {
     toast.error('Please allow popups for this site to open and print the PDF Security Audit Report.');

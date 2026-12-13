@@ -1,3 +1,4 @@
+import { reinstallGuidance } from './utils/reinstallGuidance';
 import { useState, useEffect, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
 import {
@@ -427,96 +428,15 @@ ${rawPatch}
   };
 
   const handleAutoCurePlugin = async (targetFile: string) => {
-    requestDiffConfirm({
-      title: 'Auto-Cure Plugin File',
-      message: 'Are you sure you want to restore this plugin file to its pristine official WordPress.org release? An automated safety backup will be created in your vault before updating.',
-      targetItem: targetFile,
-      confirmLabel: 'Restore Official Release',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          setRemediating(true);
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/remediation/restore-plugin',
-            method: 'POST',
-            data: { file_path: targetFile, issue_id: issueId },
-          });
-          if (res && res.success) {
-            toast.success(res.message || 'File restored to official release successfully!');
-            loadDiff(targetFile);
-            if (onRemediated) onRemediated(targetFile, issueId);
-          } else {
-            toast.error(res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          toast.error(err?.message || 'Error executing auto-cure.');
-        } finally {
-          setRemediating(false);
-        }
-      },
-    });
+    requestDiffConfirm(reinstallGuidance('plugin', targetFile));
   };
 
   const handleAutoCureTheme = async (targetFile: string) => {
-    requestDiffConfirm({
-      title: 'Auto-Cure Theme File',
-      message: 'Are you sure you want to restore this theme file to its official WordPress.org copy? An automated safety backup will be created before updating.',
-      targetItem: targetFile,
-      confirmLabel: 'Restore Official Release',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          setRemediating(true);
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/remediation/restore-theme',
-            method: 'POST',
-            data: { file_path: targetFile, issue_id: issueId },
-          });
-          if (res && res.success) {
-            toast.success(res.message || 'Theme file restored to official release!');
-            loadDiff(targetFile);
-            if (onRemediated) onRemediated(targetFile, issueId);
-          } else {
-            toast.error(res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          toast.error(err?.message || 'Error executing auto-cure.');
-        } finally {
-          setRemediating(false);
-        }
-      },
-    });
+    requestDiffConfirm(reinstallGuidance('theme', targetFile));
   };
 
   const handleAutoCureCore = async (targetFile: string) => {
-    requestDiffConfirm({
-      title: 'Auto-Cure WordPress Core File',
-      message: 'Are you sure you want to restore this WordPress core file to its pristine official WordPress.org release? An automated safety backup will be created in your vault before updating.',
-      targetItem: targetFile,
-      confirmLabel: 'Restore Core File',
-      variant: 'primary',
-      onConfirm: async () => {
-        try {
-          setRemediating(true);
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/remediation/restore-core',
-            method: 'POST',
-            data: { file_path: targetFile, issue_id: issueId },
-          });
-          if (res && res.success) {
-            toast.success(res.message || 'WordPress core file restored to official release successfully!');
-            loadDiff(targetFile);
-            if (onRemediated) onRemediated(targetFile, issueId);
-          } else {
-            toast.error(res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          toast.error(err?.message || 'Error executing auto-cure.');
-        } finally {
-          setRemediating(false);
-        }
-      },
-    });
+    requestDiffConfirm(reinstallGuidance('core', targetFile));
   };
 
   const handleAutoCureStrip = async (targetFile: string) => {
@@ -1453,7 +1373,7 @@ ${rawPatch}
                         File Content Matches Official Baseline (0 Modifications)
                       </div>
                       <div style={{ fontSize: '12.5px', color: '#cbd5e1', marginTop: '2px', lineHeight: 1.5 }}>
-                        Every line of code in this server file is 100% identical to the official WordPress.org release (+0 lines, -0 lines). No malicious edits or tampering detected.
+                        No line differences found in this comparison.
                       </div>
                     </div>
                   </div>
@@ -1593,7 +1513,7 @@ ${rawPatch}
           ) : null}
         </div>
 
-        {/* Modal Footer with One-Click Auto-Cure Actions */}
+        {/* Modal Footer with Reinstall Guidance Actions */}
         <div
           style={{
             padding: '14px 24px',
@@ -1654,7 +1574,7 @@ ${rawPatch}
                 }}
               >
                 <RotateCcw size={14} className={remediating ? 'webcare-spin-icon' : ''} />
-                {remediating ? 'Restoring...' : 'Auto-Cure: Restore Official WP.org Release'}
+                  Review plugin reinstall
               </button>
             )}
 
@@ -1679,7 +1599,7 @@ ${rawPatch}
                 }}
               >
                 <RotateCcw size={14} className={remediating ? 'webcare-spin-icon' : ''} />
-                {remediating ? 'Restoring...' : 'Auto-Cure: Restore Official WP.org Theme'}
+                  Review theme reinstall
               </button>
             )}
 
@@ -1704,7 +1624,7 @@ ${rawPatch}
                 }}
               >
                 <RotateCcw size={14} className={remediating ? 'webcare-spin-icon' : ''} />
-                {remediating ? 'Restoring...' : 'Auto-Cure: Restore Official WP.org Core File'}
+                  Review core reinstall
               </button>
             )}
 

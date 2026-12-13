@@ -84,8 +84,8 @@ final class BehavioralCampaignEngine {
         $target_hash = hash('xxh128', $normalized_target);
 
         $ip_hash       = substr(hash('xxh128', $ip), 0, 16);
-        $transient_key = 'wcps_camp_' . $ip_hash;
-        $lock_option   = 'wcps_camp_lock_' . $ip_hash;
+        $transient_key = 'webcareproscan_campaign_' . $ip_hash;
+        $lock_option   = 'webcareproscan_campaign_lock_' . $ip_hash;
 
         $distinct_targets_count = 0;
         $vectors_count          = 0;
@@ -430,7 +430,7 @@ final class BehavioralCampaignEngine {
 
     /**
      * Concurrency-fenced, cursor-advancing bounded cleanup of expired completed/retryable campaign operation records.
-     * Serialized under an owner-fenced mutex ('wcps_camp_prune_lock') with verified CAS cursor persistence so
+     * Serialized under an owner-fenced mutex ('webcareproscan_campaign_prune_lock') with verified CAS cursor persistence so
      * overlapping workers can never regress a newer cursor or starve expired records.
      */
     private static function prune_expired_campaign_operations(int $now): void {
@@ -440,14 +440,14 @@ final class BehavioralCampaignEngine {
             return;
         }
 
-        $prune_lock_option = 'wcps_camp_prune_lock';
+        $prune_lock_option = 'webcareproscan_campaign_prune_lock';
         $prune_lock_token  = self::acquire_campaign_lock($prune_lock_option, 15);
         if ($prune_lock_token === null) {
             return;
         }
 
         try {
-            $cursor_option = 'wcps_camp_prune_cursor';
+            $cursor_option = 'webcareproscan_campaign_prune_cursor';
             wp_cache_delete($cursor_option, 'options');
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Read current prune cursor inside mutex
             $raw_cursor = $wpdb->get_var(
@@ -463,7 +463,7 @@ final class BehavioralCampaignEngine {
             $rows = $wpdb->get_results(
                 $wpdb->prepare(
                     "SELECT option_id, option_name, option_value FROM {$wpdb->options} WHERE option_name LIKE %s AND option_id > %d ORDER BY option_id ASC LIMIT 25",
-                    'wcps_camp_op_%',
+                    $wpdb->esc_like('webcareproscan_campaign_op_') . '%',
                     $last_id
                 ),
                 ARRAY_A
@@ -552,7 +552,7 @@ final class BehavioralCampaignEngine {
      * @return array{local_banned: bool, cf_sync_state: string, cf_operation_id: ?string}
      */
     public static function commit_campaign_autoban(string $ip, string $reason, ?string $campaign_op_id = null): array {
-        $op_option    = $campaign_op_id !== null ? ('wcps_camp_op_' . $campaign_op_id) : null;
+        $op_option    = $campaign_op_id !== null ? ('webcareproscan_campaign_op_' . $campaign_op_id) : null;
         $op_owner     = null;
         $op_claim_raw = null;
 
@@ -670,7 +670,7 @@ final class BehavioralCampaignEngine {
      * @param string $ip
      */
     public static function reset_bucket_for_testing(string $ip): void {
-        $transient_key = 'wcps_camp_' . substr(hash('xxh128', $ip), 0, 16);
+        $transient_key = 'webcareproscan_campaign_' . substr(hash('xxh128', $ip), 0, 16);
         if (function_exists('apcu_delete')) {
             @apcu_delete($transient_key);
         }

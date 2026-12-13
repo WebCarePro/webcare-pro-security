@@ -259,7 +259,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       hostnames: ['paypal.com'],
       methods: ['POST', 'GET'],
       log_payload: true,
-      description: 'Official PayPal server CIDR subnets & *.paypal.com rDNS. Guarantees PayPal IPN and webhook callbacks bypass WAF filters without timeout.'
+      description: 'Review PayPal network and reverse DNS checks for payment callbacks. Test delivery before enforcing changes.'
     }
   },
   {
@@ -646,7 +646,7 @@ export const PRESET_TEMPLATES: PresetTemplate[] = [
       hostnames: ['memberpress.com'],
       methods: ['GET', 'POST', 'PUT'],
       log_payload: true,
-      description: 'Guarantees external membership management systems, mobile companion apps, and CRM hooks pass freely.'
+      description: 'Review access for membership tools, mobile apps and CRM callbacks.'
     }
   },
   {
@@ -1981,7 +1981,7 @@ export const TargetedAllowlistManagerCard: React.FC<TargetedAllowlistManagerCard
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '4px', color: '#047857', fontWeight: 600, marginTop: '4px', fontSize: '10.5px' }}>
                 <Check size={12} />
-                <span>Zero-tolerance exploit checks (SQLi, RCE, LFI, XXE, SSRF) remain 100% active.</span>
+                Review the scope and test legitimate requests after saving.
               </div>
             </div>
 

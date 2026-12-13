@@ -54,7 +54,7 @@ export const WizardNavigationRail: React.FC<WizardNavigationRailProps> = ({
     { num: 1, label: 'Stack & Archetype', phaseId: 1, icon: <Layers size={14} />, isAutoTuned: true },
     { num: 2, label: 'PHP Gate & Telemetry', phaseId: 1, icon: <Server size={14} /> },
     { num: 3, label: 'Behavioral Scan & WAF', phaseId: 1, icon: <Radar size={14} />, isAutoTuned: true },
-    { num: 4, label: 'Zero-Lockout & IP Safety', phaseId: 1, icon: <UserCheck size={14} />, isAutoTuned: true },
+    { num: 4, label: 'Account recovery & IP safety', phaseId: 1, icon: <UserCheck size={14} />, isAutoTuned: true },
     { num: 5, label: 'Core WAF & Micro-WAF', phaseId: 2, icon: <Shield size={14} /> },
     { num: 6, label: 'CAF 2.0 & Woo Armor', phaseId: 2, icon: <Zap size={14} />, isAutoTuned: hasWoo },
     { num: 7, label: 'Privacy Gate, Egress & SMTP', phaseId: 2, icon: <Activity size={14} /> },
@@ -76,7 +76,7 @@ export const WizardNavigationRail: React.FC<WizardNavigationRailProps> = ({
 
   // Express 6 Steps Definitions
   const expressSteps: StepDefinition[] = [
-    { num: 1, label: 'Archetype & Zero-Lockout', phaseId: 1, icon: <Shield size={14} />, isAutoTuned: true },
+    { num: 1, label: 'Site profile & recovery', phaseId: 1, icon: <Shield size={14} />, isAutoTuned: true },
     { num: 2, label: 'PHP Gate & Pre-Boot Shield', phaseId: 1, icon: <Server size={14} /> },
     { num: 3, label: 'Behavioral Intelligence WAF', phaseId: 1, icon: <Radar size={14} />, isAutoTuned: true },
     { num: 4, label: 'Edge Defense & E-Commerce', phaseId: 2, icon: <Globe size={14} />, isAutoTuned: hasWoo },

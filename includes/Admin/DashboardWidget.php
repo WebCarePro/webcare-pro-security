@@ -205,7 +205,7 @@ CSS;
                 </div>
                 <div class="webcare-privacy-tag">
                     <span class="dashicons dashicons-lock" style="font-size: 12px; line-height: 1;"></span>
-                    <?php esc_html_e('100% Local · Zero Telemetry', 'webcare-pro-security'); ?>
+                    <?php esc_html_e('Local scanning', 'webcare-pro-security'); ?>
                 </div>
             </div>
 

@@ -40,7 +40,6 @@ interface ForensicsPageProps {
   onNavigateToSupport?: () => void;
   scannedFiles?: any[];
   initialSubTab?: ForensicsSubTab;
-  initialNestedSubTab?: string;
   onSubTabChange?: (sub: ForensicsSubTab, nested?: string) => void;
   onOpenFileViewer?: (issue?: any, directFilePath?: string) => void;
   onRefreshScanData?: () => void;
@@ -48,25 +47,35 @@ interface ForensicsPageProps {
 
 export const FORENSICS_TABS: ForensicsSubTab[] = ['persistence', 'watchdog', 'baseline', 'files', 'attack_chain', 'correlation', 'whitelist', 'transactions', 'self_defense'];
 
+export const normalizeForensicsSection = (raw: string | null): ForensicsSubTab | null => {
+  if (!raw) return null;
+  if (raw === 'self-defense' || raw === 'self_defense') return 'self_defense';
+  if (raw === 'attack-chains' || raw === 'attack_chain') return 'attack_chain';
+  if (raw === 'allowlist' || raw === 'whitelist') return 'whitelist';
+  return FORENSICS_TABS.find((value) => value === raw) ?? null;
+};
+
+export function forensicsSectionId(tab: ForensicsSubTab) {
+  if (tab === 'attack_chain') return 'attack-chains';
+  if (tab === 'whitelist') return 'allowlist';
+  return tab;
+}
+
 export const ForensicsPage: React.FC<ForensicsPageProps> = ({
   apiRequest,
   onNavigateToDashboard,
   onNavigateToSupport,
   scannedFiles = [],
   initialSubTab = 'persistence',
-  initialNestedSubTab,
   onSubTabChange,
   onOpenFileViewer,
   onRefreshScanData,
 }) => {
-  const normalizeForensicsSection = (raw: string | null): ForensicsSubTab | null => {
-    if (!raw) return null;
-    if (raw === 'self-defense' || raw === 'self_defense') return 'self_defense';
-    if (raw === 'attack-chains' || raw === 'attack_chain') return 'attack_chain';
-    if (raw === 'allowlist' || raw === 'whitelist') return 'whitelist';
-    if (FORENSICS_TABS.includes(raw as any)) return raw as ForensicsSubTab;
-    return null;
+  const readWatchdogTab = () => {
+    const sub = new URLSearchParams(window.location.search).get('subtab');
+    return sub === 'snapshots' || sub === 'preloaders' || sub === 'reputation' ? sub : 'watchdog';
   };
+  const [watchdogTab, setWatchdogTab] = useState<ReturnType<typeof readWatchdogTab>>(readWatchdogTab);
 
   const [activeTab, setActiveTab] = useState<ForensicsSubTab>(() => {
     try {
@@ -100,6 +109,7 @@ export const ForensicsPage: React.FC<ForensicsPageProps> = ({
         const section = normalizeForensicsSection(urlParams.get('section') || urlParams.get('subtab') || urlParams.get('tab'));
         if (section) {
           setActiveTab(section);
+          setWatchdogTab(readWatchdogTab());
           if (onSubTabChange) onSubTabChange(section);
         }
       } catch (e) {}
@@ -138,21 +148,16 @@ export const ForensicsPage: React.FC<ForensicsPageProps> = ({
     }
   };
 
-  const handleTabChange = (tab: ForensicsSubTab, nestedSubTab?: string) => {
+  const handleTabChange = (tab: ForensicsSubTab, nestedSubTab?: typeof watchdogTab) => {
     setActiveTab(tab);
+    setWatchdogTab(nestedSubTab || 'watchdog');
     try {
       const url = new URL(window.location.href);
-      const currentPage = url.searchParams.get('page') || '';
-      if (currentPage === 'webcare-pro-backups' || currentPage === 'webcare-pro-vault') {
-        url.searchParams.set('tab', 'diagnostics');
-        url.searchParams.set('section', tab);
-        url.searchParams.delete('subtab');
-      } else {
-        url.searchParams.set('tab', 'diagnostics');
-        url.searchParams.set('section', tab);
-        url.searchParams.delete('subtab');
-      }
-      window.history.pushState({ tab: 'diagnostics', section: tab }, '', url.toString());
+      url.searchParams.set('tab', 'diagnostics');
+      url.searchParams.set('section', forensicsSectionId(tab));
+      if (tab === 'watchdog' && nestedSubTab) url.searchParams.set('subtab', nestedSubTab);
+      else url.searchParams.delete('subtab');
+      window.history.pushState({ tab: 'diagnostics', section: tab, subtab: nestedSubTab }, '', url.toString());
     } catch (e) {
       // URL push state fallback
     }
@@ -447,7 +452,7 @@ export const ForensicsPage: React.FC<ForensicsPageProps> = ({
           {activeTab === 'watchdog' && (
             <PersistenceWatchdogCard
               apiRequest={apiRequest}
-              initialSubTab={(initialNestedSubTab as any) || (new URLSearchParams(window.location.search).get('subtab') as any) || 'watchdog'}
+              initialSubTab={watchdogTab}
               onSubTabChange={(sub) => handleTabChange('watchdog', sub)}
             />
           )}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { scanRisk } from '../utils/scanRisk';
 import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldCheck,
@@ -35,7 +36,7 @@ import {
   Sparkles,
   Radar,
 } from 'lucide-react';
-import { apiRequest } from '../utils/api';
+import { apiRequest, type RescuePause, type RescueStatus } from '../utils/api';
 import { buildAdminUrl } from '../utils/routeRegistry';
 import { DocHelpLink } from './ui/DocHelpLink';
 import './DashboardOverview.css';
@@ -73,6 +74,8 @@ interface CloudflareLiveStatus {
 }
 
 interface ScheduleLiveStatus {
+  aiAgentName: string;
+  threatIntelEnabled: boolean;
   loaded: boolean;
   enabled: boolean;
   frequency: string;
@@ -259,8 +262,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   useEffect(() => {
     let active = true;
 
-    apiRequest({ path: '/webcare-pro-security/v1/rescue/status?minutes=15', method: 'GET' })
-      .then((res: any) => {
+    apiRequest<RescueStatus>({ path: '/webcare-pro-security/v1/rescue/status?minutes=15', method: 'GET' })
+      .then((res) => {
         if (!active || !res?.success) return;
         if (res.pause_status?.paused) {
           setInternalPaused(true);
@@ -425,10 +428,10 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     } else {
       setIsPausing(true);
       try {
-        const res = await apiRequest({ path: '/webcare-pro-security/v1/rescue/pause-15m', method: 'POST' });
+        const res = await apiRequest<RescuePause>({ path: '/webcare-pro-security/v1/rescue/pause-15m', method: 'POST' });
         if (res?.success) {
-          setInternalPaused(true);
-          setPauseSecondsLeft(res.pause_status?.seconds_remaining || 900);
+          setInternalPaused(res.paused);
+          setPauseSecondsLeft(res.seconds_remaining);
         } else {
           onOpenRescueModal();
         }
@@ -478,22 +481,17 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   );
 
   const { healthScore, protectionStatusLabel, protectionStatusColor } = useMemo(() => {
-    let activeRaw = 0;
-    for (const issue of openIssues) {
-      const conf = issue.confidence && issue.confidence > 1 ? issue.confidence / 100 : issue.confidence || 1;
-      if (issue.severity === 'critical') activeRaw += 40 * conf;
-      else if (issue.severity === 'high') activeRaw += 15 * conf;
-      else if (issue.severity === 'medium') activeRaw += 5 * conf;
-      else if (issue.severity === 'low') activeRaw += 1 * conf;
-    }
-    const activeRiskScore = Math.min(100, Math.round(activeRaw));
-    const score = Math.max(0, 100 - activeRiskScore);
+    const { risk, unverified, reviews } = scanRisk(openIssues);
+    const score = 100 - risk;
 
     let label = 'Strong';
     let color = '#059669';
     if (score < 50 && reviewItemsCount > 0) {
       label = 'Needs Attention';
       color = '#dc2626';
+    } else if (unverified || reviews) {
+      label = unverified ? 'Integrity unverified' : 'Review pending';
+      color = 'var(--webcare-text-secondary)';
     } else if (score < 85) {
       label = 'Good — Tips Available';
       color = '#d97706';

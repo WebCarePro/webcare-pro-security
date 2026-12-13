@@ -66,9 +66,9 @@ class SessionSentinel {
             @file_put_contents($htaccess, "# WebCare Pro Security Auth Vault - Direct Access Prohibited\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
 
-        $index = rtrim($vault_dir, '/\\') . '/index.php';
+        $index = rtrim($vault_dir, '/\\') . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
 
         return $vault_dir;
@@ -331,7 +331,7 @@ class SessionSentinel {
         }
 
         // Case 3: Vault has data, DB is missing -> heal DB from Vault
-        if (empty($db_meta) && !empty($vault_meta)) {
+        if (empty($db_meta)) {
             self::save_to_db_encrypted($user_id, $vault_meta);
             if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
                 \WebCareProScanner\System\AuditLogger::log('session_db_healed_from_vault', sprintf('Restored missing encrypted Session Sentinel database record for user ID %d from Auth Vault.', $user_id));
@@ -869,7 +869,7 @@ class SessionSentinel {
                 ? $session_info['ip_history']
                 : (isset($decoded['ip_history']) && is_array($decoded['ip_history']) ? $decoded['ip_history'] : []);
 
-            if (empty($raw_ip_history) && !empty($current_login_ip)) {
+            if (empty($raw_ip_history)) {
                 $raw_ip_history[] = [
                     'ip'         => $current_login_ip,
                     'first_seen' => (int) ($session_info['login_time'] ?? $now),

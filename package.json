@@ -3,13 +3,20 @@
   "version": "0.0.1",
   "description": "React Admin UI for WebCare Pro Security & Firewall",
   "scripts": {
-    "build": "wp-scripts build",
+    "typecheck": "tsc --noEmit",
+    "build": "npm run typecheck && wp-scripts build",
     "start": "wp-scripts start",
     "package": "node scripts/package.js",
     "verify-manifests": "node scripts/verify-manifests.js"
   },
   "devDependencies": {
-    "@wordpress/scripts": "^37.3.0"
+    "@types/react": "18.3.32",
+    "@types/react-dom": "18.3.7",
+    "@wordpress/api-fetch": "7.40.2",
+    "@wordpress/element": "6.40.2",
+    "@wordpress/i18n": "6.30.0",
+    "@wordpress/scripts": "^37.3.0",
+    "typescript": "6.0.3"
   },
   "dependencies": {
     "lucide-react": "^0.363.0"

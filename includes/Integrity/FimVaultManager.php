@@ -72,9 +72,9 @@ class FimVaultManager {
             @file_put_contents($htaccess, "# WebCare Pro Security Vault - Direct Access Prohibited\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
         }
 
-        $index = rtrim($dir, '/\\') . '/index.php';
+        $index = rtrim($dir, '/\\') . '/index.html';
         if (!file_exists($index)) {
-            @file_put_contents($index, "<?php\n// Silence is golden.\n");
+            @file_put_contents($index, "<!-- Directory listing disabled. -->");
         }
     }
 

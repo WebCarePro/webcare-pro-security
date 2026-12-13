@@ -488,17 +488,12 @@ class VaultRotator {
         // Seek past PHP guard header
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
         $header_buffer = fread($fp, 4096);
-        $halt_marker = '__halt_compiler(); ?' . '>';
+        $halt_marker = SecretVault::ARCHIVE_HEADER;
         $halt_pos = strpos($header_buffer, $halt_marker);
-        if ($halt_pos === false) {
-            $halt_marker_alt = '__halt_compiler(); ' . '?>';
-            $halt_pos = strpos($header_buffer, $halt_marker_alt);
-            if ($halt_pos === false) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                fclose($fp);
-                return false;
-            }
-            $halt_marker = $halt_marker_alt;
+        if ($halt_pos !== 0) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Reject an invalid archive.
+            fclose($fp);
+            return false;
         }
 
         $payload_offset = $halt_pos + strlen($halt_marker);
@@ -642,11 +637,11 @@ class VaultRotator {
         $candidates = array_merge(
             @glob($base_dir . 'webcare-quarantine/*.vault*') ?: [],
             @glob($base_dir . 'webcare-pro-security/.vault/*.quarantine*') ?: [],
-            @glob($base_dir . 'webcare-pro-security/.backups/remediation/*.bak.php') ?: [],
+            @glob($base_dir . 'webcare-pro-security/.backups/remediation/*.bak') ?: [],
             @glob($base_dir . 'webcare-pro-security/.remediation/transactions/*/files/*.bak*') ?: []
         );
 
-        $halt_marker = '__halt_compiler(); ?' . '>';
+        $halt_marker = SecretVault::ARCHIVE_HEADER;
         foreach ($candidates as $file_path) {
             if (!is_file($file_path) || is_link($file_path)) {
                 continue;

@@ -1,3 +1,4 @@
+import { reinstallGuidance } from './utils/reinstallGuidance';
 import { useState, useEffect, useRef, Fragment } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
 import {
@@ -93,7 +94,7 @@ export const FIM_AVAILABLE_COLUMNS: FimColumnDef[] = [
   { id: 'file_permissions', label: 'File Permissions', description: 'Octal permissions (e.g. 0644, 0755)', defaultVisible: false, minWidth: '100px' },
   { id: 'file_owner', label: 'Owner & Group', description: 'OS user and group (e.g. www-data)', defaultVisible: false, minWidth: '115px' },
   { id: 'file_hash', label: 'MD5 Hash', description: 'Cryptographic MD5 hash with 1-click copy', defaultVisible: false, minWidth: '120px' },
-  { id: 'actions', label: 'Remediation & Diff', description: 'Visual Diff viewer & 1-Click Auto-Cure', defaultVisible: true, minWidth: '165px', align: 'right' },
+  { id: 'actions', label: 'Remediation & Diff', description: 'Visual Diff viewer & Recovery Guidance', defaultVisible: true, minWidth: '165px', align: 'right' },
 ];
 
 interface FimStats {
@@ -639,38 +640,8 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
     });
   };
 
-  const [remediating, setRemediating] = useState<boolean>(false);
-
-  // 1-Click Auto-Cure for plugin files directly from FIM list
   const handleAutoCurePlugin = async (filePath: string) => {
-    requestFimConfirm({
-      title: 'Auto-Cure Plugin File',
-      message: 'Are you sure you want to restore this file from the official WordPress.org release? An automated safety snapshot backup is retained in WebCare Vault for 14 days, allowing 1-click rollback at any time.',
-      targetItem: filePath,
-      confirmLabel: 'Restore Official Release',
-      variant: 'primary',
-      onConfirm: async () => {
-        setRemediating(true);
-        try {
-          const res: any = await apiRequest({
-            path: '/webcare-pro-security/v1/remediation/restore-plugin',
-            method: 'POST',
-            data: { file_path: filePath },
-          });
-          if (res && res.success) {
-            toast.success(res.message || 'File successfully restored from official WordPress.org release!');
-            loadChanges();
-          } else {
-            toast.error(res?.message || 'Auto-cure failed.');
-          }
-        } catch (err: any) {
-          console.error(err);
-          toast.error(err?.message || 'Auto-cure failed.');
-        } finally {
-          setRemediating(false);
-        }
-      },
-    });
+    requestFimConfirm(reinstallGuidance('plugin', filePath));
   };
 
   const filteredChanges = changes.filter((item) => {
@@ -761,13 +732,13 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
                 {activeTab === 'fim' ? 'File Integrity Engine' : 'Filesystem Compliance'}
               </span>
               <h2 style={{ margin: 0, fontSize: '22px', fontWeight: 700 }}>
-                {activeTab === 'fim' ? 'File Integrity (FIM) & One-Click Auto-Cure' : 'Filesystem Permissions & Ownership Auditor'}
+                {activeTab === 'fim' ? 'File Integrity (FIM) & Reinstall Guidance' : 'Filesystem Permissions & Ownership Auditor'}
               </h2>
             </div>
             {activeTab === 'fim' ? (
               <p style={{ margin: '8px 0 0 0', fontSize: '14px', maxWidth: '750px', lineHeight: 1.5 }}>
                 Detects newly modified, created, or injected files across WordPress Core, Plugins, Themes, and Uploads.
-                Inspect line-by-line visual diffs against official WordPress.org mirrors and apply <strong>1-Click Auto-Cure</strong> to neutralize webshell headers or restore authentic plugin releases with automated safety rollback.
+                Compare changes with the official release, review unexpected edits and open WordPress to reinstall a trusted package.
               </p>
             ) : (
               <p style={{ margin: '8px 0 0 0', fontSize: '14px', maxWidth: '750px', lineHeight: 1.5 }}>
@@ -795,7 +766,7 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
                   onClick={loadBackups}
                 >
                   <History size={14} color="#059669" />
-                  Auto-Cure Vault Backups
+                  Vault backups
                 </button>
 
                 {/* Timeframe selector */}
@@ -1290,7 +1261,7 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
             </div>
             <div style={{ fontSize: '14px', fontWeight: 700, marginTop: '4px' }}>
               <span style={{ color: 'var(--webcare-status-clean, #16a34a)', display: 'flex', alignItems: 'center', gap: '4px' }}>
-                <Check size={14} /> Auto-Cure Ready
+                <Check size={14} /> Review available
               </span>
             </div>
           </div>
@@ -1633,7 +1604,7 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
               <ShieldCheck size={34} />
             </div>
             <h4 className="webcare-empty-state-title">
-              Core & Component Files 100% Intact
+              No differences found in the files checked
             </h4>
             <p className="webcare-empty-state-desc">
               No files were altered or created within the selected {timeframe}-hour audit window.
@@ -1938,12 +1909,11 @@ export default function FileIntegrityPage({ apiRequest, initialFilePath, initial
                                 <button
                                   type="button"
                                   className="webcare-btn webcare-fim-btn-autocure"
-                                  disabled={remediating}
                                   onClick={() => handleAutoCurePlugin(item.file_path)}
-                                  title="1-Click Auto-Cure: Restore clean official WP.org release bit-for-bit"
+                                  title="Review reinstall options in WordPress"
                                 >
                                   <RotateCcw size={12} />
-                                  Auto-Cure
+                                  Review reinstall
                                 </button>
                               )}
 

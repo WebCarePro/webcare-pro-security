@@ -1,6 +1,24 @@
 import apiFetch from '@wordpress/api-fetch';
 
-export const apiRequest = async (options: { path: string; method?: string; data?: any; body?: FormData; parse?: boolean }) => {
+export interface RescuePause {
+  paused: boolean;
+  seconds_remaining: number;
+}
+
+export interface RescueStatus {
+  pause_status: RescuePause;
+  daily_story: Record<string, unknown>;
+  recent_blocks: unknown[];
+  trusted_actions: unknown[];
+}
+
+export interface ApiResult {
+  success: boolean;
+  message?: string;
+  error?: string;
+}
+
+export const apiRequest = async <T = unknown, Parse extends boolean = true>(options: { path: string; method?: string; data?: any; body?: FormData; parse?: Parse; signal?: AbortSignal }) => {
   const root = (window as any).webcareScannerSettings?.root;
   const nonce = (window as any).webcareScannerSettings?.nonce;
 
@@ -25,12 +43,13 @@ export const apiRequest = async (options: { path: string; method?: string; data?
       }
     }
 
-    return apiFetch({
+    return apiFetch<ApiResult & T, Parse>({
       url,
+      signal: options.signal,
       method: options.method || 'GET',
       data: options.data,
       body: options.body,
-      parse: options.parse ?? true,
+      parse: options.parse,
       headers: nonce ? { 'X-WP-Nonce': nonce } : undefined,
     });
   }
@@ -40,7 +59,7 @@ export const apiRequest = async (options: { path: string; method?: string; data?
   const namespacedPath = rawPath.startsWith('/webcare-pro-security/v1')
     ? rawPath
     : `/webcare-pro-security/v1${cleanSubPath.startsWith('/') ? cleanSubPath : `/${cleanSubPath}`}`;
-  return apiFetch({
+  return apiFetch<ApiResult & T, Parse>({
     ...options,
     path: namespacedPath,
     headers: nonce ? { 'X-WP-Nonce': nonce, ...(options as any).headers } : (options as any).headers,

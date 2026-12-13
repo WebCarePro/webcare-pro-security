@@ -1,4 +1,5 @@
-import React, { useEffect, useState } from '@wordpress/element';
+import type * as React from 'react';
+import { useEffect, useState } from '@wordpress/element';
 import { Cpu, Shield, RefreshCw, Activity, CheckCircle2, XCircle, Layers } from 'lucide-react';
 import { apiRequest } from '../utils/api';
 import { WebCareSlot } from '../utils/moduleSlots';
@@ -37,12 +38,12 @@ export const NextGenEcosystemPanel: React.FC = () => {
     try {
       setLoading(true);
       const [ecoRes, icRes, sqlRes, deltaRes, chkRes, dlpRes] = await Promise.all([
-        apiRequest({ path: '/modules/ecosystem' }).catch(() => null),
-        apiRequest({ path: '/nextgen/intent-chains' }).catch(() => null),
-        apiRequest({ path: '/nextgen/sql-rasp-events' }).catch(() => null),
-        apiRequest({ path: '/nextgen/delta-reports' }).catch(() => null),
-        apiRequest({ path: '/nextgen/checkout-skimmer' }).catch(() => null),
-        apiRequest({ path: '/nextgen/dlp-events' }).catch(() => null),
+        apiRequest<{ modules: EcosystemModuleItem[] }>({ path: '/modules/ecosystem' }).catch(() => null),
+        apiRequest<{ events: unknown[] }>({ path: '/nextgen/intent-chains' }).catch(() => null),
+        apiRequest<{ events: unknown[] }>({ path: '/nextgen/sql-rasp-events' }).catch(() => null),
+        apiRequest<{ reports: unknown[] }>({ path: '/nextgen/delta-reports' }).catch(() => null),
+        apiRequest<{ alerts: unknown[] }>({ path: '/nextgen/checkout-skimmer' }).catch(() => null),
+        apiRequest<{ events: unknown[] }>({ path: '/nextgen/dlp-events' }).catch(() => null),
       ]);
       if (ecoRes?.success && Array.isArray(ecoRes.modules)) {
         setModules(ecoRes.modules);
@@ -67,7 +68,7 @@ export const NextGenEcosystemPanel: React.FC = () => {
     if (!mod.enable_key) return;
     try {
       setTogglingId(mod.id);
-      const res = await apiRequest({
+      const res = await apiRequest<{ modules: EcosystemModuleItem[] }>({
         path: '/modules/toggle',
         method: 'POST',
         data: { module_id: mod.id, enabled: !mod.enabled },
