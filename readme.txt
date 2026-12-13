@@ -52,7 +52,7 @@ The scanner processes work in batches and can hand work to a background worker. 
 The vault encrypts supported plugin secrets at rest. Protect the server-side key and your backups as well as the database.
 
 = Can I use Cloudflare Free Plan with this plugin? =
-Cloudflare integration is optional. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them. The combined Free deployment requires a configured origin secret and an active Free zone matching the site hostname. The login limit applies across the zone. Run wp webcare edge preview offline, then wp webcare edge preflight with Cloudflare access enabled. Use wp webcare edge rollback to restore the last recorded changes while the rules still match.
+Cloudflare integration is optional. Open Cloudflare Free planner in the dashboard for local guidance on caching, redirects, compression, privacy, headers, custom WAF rules and rate limiting. The local preview works without a token. A separate capacity check reads the selected group and makes no changes. Missing or incomplete responses mean capacity is unknown. Available rules, lists, and rate limits depend on your plan and zone configuration. Review the proposed rules before deploying them. The combined Free deployment requires a configured origin secret and an active Free zone matching the site hostname. The login limit applies across the zone. Run wp webcare edge preview offline, then wp webcare edge preflight with Cloudflare access enabled. Use wp webcare edge rollback to restore the last recorded changes while the rules still match.
 
 = Does this plugin phone home or collect telemetry? =
 Learning Mode lasts 24 hours, including when a route is manually put into learning. The Firewall settings show the remaining time and let administrators start a new window. Confirmed exploit checks continue during learning.
@@ -194,6 +194,7 @@ For services 8 through 12, disable the webhook channel, destination or event to 
 * Purpose: Deploys edge WAF rules, wp-login rate limiting, and IP access block rules to Cloudflare CDN, and purges edge cache.
 * Data Sent: Configured account or zone information and authentication, managed rules, the configured origin header secret for the requested transform and eligible IP entries if separate address synchronization is enabled. The combined Free deployment does not create account lists. Review and undo managed rules before disconnecting. Disabling the channel stops new requests and leaves existing rules at Cloudflare.
 * When: After the Cloudflare channel and integration are enabled, during requested configuration and enabled synchronization or proxy-list refreshes.
+* Capacity checks: An administrator can request a read of zone details and one rule group from the dashboard or WP-CLI. This sends the token, zone ID and requested rule phases to Cloudflare. The planner returns counts and does not retain provider rule bodies. Cloudflare may retain request logs. Disable the Cloudflare outbound channel to stop further checks. Opening a documentation link visits Cloudflare in your browser.
 * Terms of Service: https://www.cloudflare.com/terms/
 * Privacy Policy: https://www.cloudflare.com/privacypolicy/
 

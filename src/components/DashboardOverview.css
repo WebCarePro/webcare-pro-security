@@ -1830,3 +1830,68 @@
   color: #38bdf8;
   border-color: rgba(255, 255, 255, 0.08);
 }
+
+/* Cloudflare Free planner on the dashboard. */
+#webcare-free-planner {
+  grid-column: 1 / -1;
+  min-width: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  color: var(--webcare-text-primary);
+}
+
+#webcare-free-planner .wcp-cf-start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
+  gap: 16px;
+  margin: 16px 0;
+}
+
+#webcare-free-planner p {
+  margin: 5px 0 12px;
+  font-size: 13px;
+  color: var(--webcare-text-secondary);
+}
+
+#webcare-free-planner .wcp-cf-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
+#webcare-free-planner select {
+  width: 18rem;
+  max-width: 100%;
+  min-width: 0;
+}
+
+#webcare-free-planner .wcp-dash-cf-preview-header { flex-wrap: wrap; }
+#webcare-free-planner .wcp-dash-cf-preview-item { padding: 16px; }
+#webcare-free-planner .wcp-dash-cf-preview-code { font-size: 12px; max-height: 14rem; margin-block: 6px 12px; }
+#webcare-free-planner .wcp-cf-capacity:not(:empty) { margin-bottom: 12px; padding-inline-start: 12px; border-inline-start: 3px solid currentColor; }
+#webcare-free-planner summary { cursor: pointer; font-weight: 600; }
+#webcare-free-planner details { margin: 10px 0; }
+#webcare-free-planner button:disabled { opacity: .65; cursor: not-allowed; }
+#webcare-free-planner :focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+
+#webcare-free-planner .wcp-cf-title { font-size: 16px; }
+#webcare-free-planner .wcp-cf-start strong { display: flex; gap: 8px; align-items: center; }
+#webcare-free-planner .wcp-cf-start svg { flex-shrink: 0; }
+#webcare-free-planner a { color: inherit; text-decoration: underline; text-underline-offset: 3px; }
+#webcare-free-planner .wcp-dash-cf-preview-code code { background: transparent; border: 0; padding: 0; color: inherit; }
+#webcare-free-planner .wcp-dash-cf-preview-code { color: var(--webcare-text-secondary); text-align: start; }
+#webcare-free-planner select,
+#webcare-free-planner button { min-height: 36px; padding-block: 6px; font-size: 13px; }
+#webcare-free-planner .wcp-cf-check { background: var(--webcare-primary-soft); border-color: var(--webcare-primary-border); color: var(--webcare-text-primary); }
+#webcare-free-planner .wcp-dash-cf-preview-item-head { font-size: 13px; }
+#webcare-free-planner .wcp-cf-start > div { border-block-start: 1px solid var(--webcare-border-default); padding-top: 14px; }
+
+@media (max-width: 600px) {
+  #webcare-free-planner .wcp-cf-start { gap: 4px; }
+  #webcare-free-planner select,
+  #webcare-free-planner button { min-height: 44px; }
+}

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-13T23:20:42.412Z",
+  "generated_at": "2026-12-13T23:47:33.591Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -57,16 +57,16 @@
       "size": 72889
     },
     "build/admin-styles.asset.php": {
-      "sha256": "8e9305538f9f8522375156ef3f31fe595c10b346626f3b266f637849a97ec41e",
+      "sha256": "5bb6498446465190cbd13f3aed18f4a84b7d0c70e73349cd36d3e866f5d07c14",
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "5f555a1a94fc605c642a4501de38771b2623d8a8a8272a66ab629543c91f4d3c",
+      "sha256": "a70ff389d3cee168a30eac32a5006da70cbcd16e22c58c3a60580c1530a7443a",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "cd9b698dc9217feb3a1dde73e0647f17bd5b3ca77098f83a36a6007a2b88b954",
-      "size": 8375
+      "sha256": "9c67c11effac480540d2626b29048dc9c7b0bf583c214a6ae4dbd206b9429960",
+      "size": 8393
     },
     "build/base-rtl.css": {
       "sha256": "8847585eb146a6b490d9303ef354912ea1d2e83abb77999bf7f267df10659219",
@@ -101,12 +101,12 @@
       "size": 23055
     },
     "build/dashboard-rtl.css": {
-      "sha256": "aee385d58bacba40e50318f708c7e5a2a3672c725ba089c7fd508f5da82c0cfa",
-      "size": 33860
+      "sha256": "05fe04bdf8cb4d1a5781e2e905aee899c98002382f169d36a34c9b4f3fef92d4",
+      "size": 36131
     },
     "build/dashboard.css": {
-      "sha256": "d8b577cf0a1175e89ad9a37070930031cfa1e41ae5acfede2c6fa875f041bfe9",
-      "size": 33855
+      "sha256": "fa89a0965632377bea9f72108c6aa969c1c03141b1651a7ad3bfbd96a383bea0",
+      "size": 36126
     },
     "build/details-rtl.css": {
       "sha256": "da27a975418f7f8f03d5995689a4a3d5fa1294b23485dbba5cfdbc2b92686c0f",
@@ -264,6 +264,10 @@
       "sha256": "87c2e92515bfc2586eba943996ca83166af359aac97df0d5357f6582c308ec48",
       "size": 2059
     },
+    "build/part-4320.99b2bc2bf0.js": {
+      "sha256": "e95b2f7c80f4c8d8c3c62a53f5ac5ea55bbc054aac7aa4aa935d4c560812f45f",
+      "size": 10356
+    },
     "build/part-4323.156863131a.js": {
       "sha256": "3609b360490cd90c23c84ea0c458ad047bfbeb85e470c7f27c0eee3763bc41cb",
       "size": 122356
@@ -400,9 +404,9 @@
       "sha256": "2652e7d981bce8384196a4d007c5e84bb10069ac1ea14e050f1aa7b56f85a9d6",
       "size": 30341
     },
-    "build/part-8024.09f46ff326.js": {
-      "sha256": "f5bbb755418665b37d4e141fb768561e791cf94fef6d1ad90ee3b6ef9cc326bc",
-      "size": 37013
+    "build/part-8024.bfbda11265.js": {
+      "sha256": "72ecca3666a110702263d9c7433c2be9c721c4859ac48d665f0f869824534e79",
+      "size": 35381
     },
     "build/part-8063.25beb5a18f.js": {
       "sha256": "418aaad056ea866f011bebe2828cead28a46b7eeab1dc3e45189c68302a5a9f6",
@@ -557,8 +561,8 @@
       "size": 38585
     },
     "includes/Api/CliCommands.php": {
-      "sha256": "abc0f81959bd463bd7e0fb85e7654b8a6a34acc6d9d1a1e9e6d4b5964dd55452",
-      "size": 5170
+      "sha256": "060405c8c09e348198f0900aef00304162a91e12f9b6fbbbe053f507ffcc221a",
+      "size": 5904
     },
     "includes/Api/Controllers/AbstractApiController.php": {
       "sha256": "9a98b684b5443770b4a3b7112501838717374452255be4cc1547c658f5cc20cf",
@@ -569,8 +573,8 @@
       "size": 58918
     },
     "includes/Api/Controllers/CloudflareController.php": {
-      "sha256": "0822ba63b108075ede202f7e31b537594cfe81f1c90fcf37744c757cf04b2c5b",
-      "size": 49030
+      "sha256": "62e54717fc8446568144b4c579795254227f3d101894a60ce984c0d12efee9e1",
+      "size": 50310
     },
     "includes/Api/Controllers/CrawlerController.php": {
       "sha256": "a3d8e71495acf3ad2e6a35456ec31117b3472d16914f8ad0d027d302a97aab4b",
@@ -689,8 +693,8 @@
       "size": 30533
     },
     "includes/Cloudflare/CloudflareService.php": {
-      "sha256": "096acd53bce564c607750726d90d94f0985533cb59e97f87cf237f0c332eedd8",
-      "size": 96657
+      "sha256": "6ac2437c9207b65cd9c77af3cc37722f73ffd589348511a3806c67d26857b515",
+      "size": 96797
     },
     "includes/Cloudflare/OwnedRulesetWriter.php": {
       "sha256": "d0c3ea0ab6cb170602f41570db2e02bc7cf0faabd8f9304bd1d131fcb7a9644a",
@@ -847,6 +851,10 @@
     "includes/Edge/CloudflareClient.php": {
       "sha256": "da2d6f4926c4c68d8146b0b6a6c6e9dff234c65c7e7cc3f756f5ef1da2970c9f",
       "size": 10982
+    },
+    "includes/Edge/FreePlanAdvisor.php": {
+      "sha256": "06dfb9e9fb7340710b7429d6e5f17250b0ccb20f468fb8fdacd43c2128812be8",
+      "size": 9235
     },
     "includes/Edge/FreePlanDeployment.php": {
       "sha256": "591c69e6970374e7bccdc66228516c50030b04806a8815bb7ca3c2bf029c626e",
@@ -1865,8 +1873,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "8cda757f779beca135c2d542c0086dd9e530d71c1d82bb1efdf4275f728baa6b",
-      "size": 24737
+      "sha256": "57737a1f7b5382d11f8df080b7e91333cbb9a4ce3ac7474cd1912ddf7b063b44",
+      "size": 25488
     },
     "uninstall.php": {
       "sha256": "f2343cfa2f5ce9cc9d0c26215be13557a87773e7738dcffb51dd2176006afccc",

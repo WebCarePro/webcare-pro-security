@@ -5,6 +5,7 @@ namespace WebCareProScanner\Api\Controllers;
 
 use WebCareProScanner\Firewall\ThreatIntelNetwork;
 use WebCareProScanner\Api\ScannerRoutes;
+use WebCareProScanner\Edge\FreePlanAdvisor;
 use WebCareProScanner\Edge\FreePlanOrchestrator;
 
 if (!defined('ABSPATH')) {
@@ -74,6 +75,12 @@ final class CloudflareController extends AbstractApiController {
         register_rest_route($namespace, '/cloudflare/free-policy-preview', [
             'methods'             => 'GET',
             'callback'            => [self::class, 'get_cloudflare_free_policy_preview'],
+            'permission_callback' => $permission,
+        ]);
+
+        register_rest_route($namespace, '/cloudflare/free-capacity', [
+            'methods'             => 'POST',
+            'callback'            => [self::class, 'check_free_capacity'],
             'permission_callback' => $permission,
         ]);
 
@@ -837,27 +844,23 @@ final class CloudflareController extends AbstractApiController {
         ];
     }
 
-    /**
-     * Token-free Manual Cloudflare Free Plan Policy Preview.
-     * Generates generic, site-independent copy-ready Wirefilter rules without requiring
-     * an API token or transmitting any inventory/evidence off the origin.
-     */
+    /** Only an explicit admin action may read zone capacity. Never accept a zone or token here. */
+    public static function check_free_capacity(\WP_REST_Request $request): \WP_REST_Response {
+        $params = $request->get_json_params();
+        if (!current_user_can('manage_options')) {
+            return new \WP_REST_Response(['success' => false, 'reason' => 'permission_required'], 403);
+        }
+        if (!is_array($params) || array_keys($params) !== ['family'] || !is_string($params['family'])
+            || !FreePlanAdvisor::supports($params['family'])) {
+            return new \WP_REST_Response(['success' => false, 'reason' => 'invalid_family'], 400);
+        }
+        return new \WP_REST_Response(FreePlanAdvisor::capacity($params['family']), 200);
+    }
+
+    /** Build the manual preview locally, even with no token or outbound permissions. */
     public static function get_cloudflare_free_policy_preview(\WP_REST_Request $request) {
         $optimizer = new \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer();
-        // Use a strictly generic empty snapshot so zero site-specific plugin slugs are included
-        $generic_snapshot = new \WebCareProScanner\Firewall\CAF\StackSnapshot(
-            '7.0',
-            PHP_VERSION,
-            [],
-            [],
-            [],
-            [],
-            [],
-            [],
-            time(),
-            'generic-preview'
-        );
-
+        $advisor = FreePlanAdvisor::preview();
         $omitted = [];
         $rule1 = $optimizer->compile_rule1_perimeter_expression(false, $omitted);
         $rule3 = $optimizer->compile_rule3_bot_challenge_expression(false, $omitted);
@@ -872,7 +875,7 @@ final class CloudflareController extends AbstractApiController {
                 'expression'  => $rule1,
                 'bytes'       => strlen($rule1),
                 'valid'       => $optimizer->validate_wirefilter_expression($rule1),
-                'notes'       => __('Start with this single narrowly scoped rule. Leaves 4 of 5 Free-plan custom rule slots open for your own rules.', 'webcare-pro-security'),
+                'notes'       => __('Review sensitive file and download paths before adding this rule. Keep one custom slot for the zone owner.', 'webcare-pro-security'),
             ],
             [
                 'slot'        => 2,
@@ -882,7 +885,7 @@ final class CloudflareController extends AbstractApiController {
                 'expression'  => $rule3,
                 'bytes'       => strlen($rule3),
                 'valid'       => $optimizer->validate_wirefilter_expression($rule3),
-                'notes'       => __('Optional slot. Preserves HTTP/1.1 logins, API integrations, and webhooks while challenging automated scanners.', 'webcare-pro-security'),
+                'notes'       => __('Review login, comment and integration traffic first. Challenges can interrupt forms and automated clients.', 'webcare-pro-security'),
             ],
             [
                 'slot'        => 3,
@@ -895,6 +898,20 @@ final class CloudflareController extends AbstractApiController {
                 'notes'       => __('Optional slot. Blocks common SQL injection, path traversal, and author enumeration probes at the edge.', 'webcare-pro-security'),
             ],
         ];
+
+        // A copied filter must never silently cover sibling hosts in a shared zone.
+        $scoped = [];
+        if ($advisor['host'] !== '') {
+            $host = \WebCareProScanner\Edge\CloudflareClient::siteHostExpression();
+            foreach ($preview_rules as $rule) {
+                $rule['expression'] = '(' . $host . ') and (' . $rule['expression'] . ')';
+                $rule['bytes'] = strlen($rule['expression']);
+                $rule['valid'] = $rule['valid'] && $optimizer->validate_wirefilter_expression(
+                    $rule['expression'], FreePlanOrchestrator::MAX_WIREFILTER_BYTES
+                );
+                $scoped[] = $rule;
+            }
+        }
 
         $rate_limit = \WebCareProScanner\Edge\FreePlanOrchestrator::compileFreeRateLimitRule();
         $rate_limit_preview = [
@@ -915,12 +932,13 @@ final class CloudflareController extends AbstractApiController {
                 'owner_reserved_slots'    => 1,
                 'rate_limit_rules_max'    => 1,
                 'rate_limit_window_secs'  => 10,
-                'max_expression_bytes'    => \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer::MAX_EXPRESSION_BYTES,
+                'max_expression_bytes'    => FreePlanOrchestrator::MAX_WIREFILTER_BYTES,
                 'supports_custom_log'     => false,
                 'supports_regex'          => false,
             ],
             'edge_state'             => self::build_edge_connection_state(),
-            'rules'                  => $preview_rules,
+            'rules'                  => $scoped,
+            'advisor'                => $advisor,
             'rate_limit_preview'     => $rate_limit_preview,
             'free_plan_orchestrator' => FreePlanOrchestrator::compilePlanPreview(),
             'free_plan_status'       => FreePlanOrchestrator::status(),

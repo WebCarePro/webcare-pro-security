@@ -5,6 +5,7 @@ namespace WebCareProScanner\Api;
 
 use WebCareProScanner\Cli\WafCliCommand;
 use WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer;
+use WebCareProScanner\Edge\FreePlanAdvisor;
 use WebCareProScanner\Edge\FreePlanOrchestrator;
 use WebCareProScanner\Integrity\PluginIntegrity;
 use WebCareProScanner\Integrity\ThemeIntegrity;
@@ -43,7 +44,20 @@ final class CliCommands {
 
         \WP_CLI::add_command('webcare edge preview', static function (): void {
             $preview = FreePlanOrchestrator::compilePlanPreview();
+            $preview['advisor'] = FreePlanAdvisor::preview();
             \WP_CLI::line(wp_json_encode($preview, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) ?: '{}');
+        });
+
+        \WP_CLI::add_command('webcare edge capacity', static function (array $args): void {
+            if (count($args) !== 1 || !FreePlanAdvisor::supports($args[0])) {
+                \WP_CLI::error('Choose cache, redirect, compression, configuration, transform, custom or rate.');
+                return;
+            }
+            $result = FreePlanAdvisor::capacity($args[0]);
+            \WP_CLI::line(wp_json_encode($result, JSON_PRETTY_PRINT) ?: '{}');
+            if (!$result['success']) {
+                \WP_CLI::error('Capacity is unknown. Check the selected rule family in Cloudflare.');
+            }
         });
 
         foreach (['preflight' => 'check', 'deploy' => 'apply', 'rollback' => 'rollback'] as $command => $action) {

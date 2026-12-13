@@ -36,9 +36,10 @@ class CloudflareService {
      * @param string $method
      * @param array|null $body
      * @param string|null $override_token
+     * @param int $timeout Individual request deadline in seconds, capped at 20.
      * @return array
      */
-    public static function request(string $endpoint, string $method = 'GET', ?array $body = null, ?string $override_token = null): array {
+    public static function request(string $endpoint, string $method = 'GET', ?array $body = null, ?string $override_token = null, int $timeout = 20): array {
         if (is_callable(self::$mock_request_handler)) {
             $mocked = (self::$mock_request_handler)($endpoint, $method, $body, $override_token);
             if (is_array($mocked)) {
@@ -59,7 +60,7 @@ class CloudflareService {
         $url = self::API_BASE . '/' . ltrim($endpoint, '/');
         $args = [
             'method'  => strtoupper($method),
-            'timeout' => 20,
+            'timeout' => max(1, min(20, $timeout)),
             'redirection' => 0,
             'headers' => [
                 'Authorization' => 'Bearer ' . trim($token),
@@ -68,7 +69,7 @@ class CloudflareService {
             ],
         ];
 
-        if (str_contains($endpoint, '/rulesets')) {
+        if (str_contains($endpoint, '/rulesets') || $timeout < 20) {
             $args['limit_response_size'] = 524288;
         }
         if ($body !== null && in_array(strtoupper($method), ['POST', 'PUT', 'PATCH'], true)) {

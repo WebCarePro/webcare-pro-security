@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { scanRisk } from '../utils/scanRisk';
-import { copyToClipboard } from '../utils/clipboard';
 import {
   ShieldCheck,
   ShieldAlert,
@@ -39,6 +38,8 @@ import {
 import { apiRequest, type RescuePause, type RescueStatus } from '../utils/api';
 import { buildAdminUrl } from '../utils/routeRegistry';
 import { DocHelpLink } from './ui/DocHelpLink';
+
+const CloudflareFreePlanner = React.lazy(() => import('./CloudflareFreePlanner'));
 
 export interface DashboardOverviewProps {
   currentScan: any;
@@ -180,9 +181,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   const [opsSummaryError, setOpsSummaryError] = useState<boolean>(false);
   const [opsLastFetchedAt, setOpsLastFetchedAt] = useState<number>(0);
   const [cfPreviewOpen, setCfPreviewOpen] = useState<boolean>(false);
-  const [cfPreviewLoading, setCfPreviewLoading] = useState<boolean>(false);
-  const [cfPreviewData, setCfPreviewData] = useState<any>(null);
-  const [copiedRuleSlot, setCopiedRuleSlot] = useState<number | null>(null);
+  const plannerButton = useRef<HTMLButtonElement>(null);
+  const closePlanner = () => {
+    setCfPreviewOpen(false);
+    plannerButton.current?.focus();
+  };
 
   const loadOpsSummary = async () => {
     try {
@@ -200,33 +203,6 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
   useEffect(() => {
     loadOpsSummary();
   }, []);
-
-  const handleToggleCfPreview = async () => {
-    const nextOpen = !cfPreviewOpen;
-    setCfPreviewOpen(nextOpen);
-    if (nextOpen && !cfPreviewData && !cfPreviewLoading) {
-      setCfPreviewLoading(true);
-      try {
-        const res: any = await apiRequest({ path: '/webcare-pro-security/v1/cloudflare/free-policy-preview', method: 'GET' });
-        if (res?.success) {
-          setCfPreviewData(res);
-        }
-      } catch (_) {
-        // Keep drawer open with fallback message
-      } finally {
-        setCfPreviewLoading(false);
-      }
-    }
-  };
-
-  const handleCopyRuleExpression = (slot: number, expr: string) => {
-    void copyToClipboard(expr).then((copied) => {
-      if (copied) {
-        setCopiedRuleSlot(slot);
-        setTimeout(() => setCopiedRuleSlot((prev) => (prev === slot ? null : prev)), 2000);
-      }
-    });
-  };
 
   useEffect(() => {
     setInternalPaused(isRescuePaused);
@@ -871,62 +847,22 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   <button
                     type="button"
                     className="wcp-dash-triage-link-btn"
-                    onClick={handleToggleCfPreview}
+                    ref={plannerButton}
+                    onClick={() => setCfPreviewOpen(open => !open)}
+                    aria-controls={cfPreviewOpen ? 'webcare-free-planner' : undefined}
                     aria-expanded={cfPreviewOpen}
                   >
                     <Cloud size={12} />
-                    {cfPreviewOpen ? 'Hide Cloudflare Free Preview' : 'Cloudflare Free Policy Preview (No Token)'}
+                    {cfPreviewOpen ? 'Hide Cloudflare Free planner' : 'Open Cloudflare Free planner'}
                   </button>
                 </div>
               </div>
             </div>
 
-            {/* Token-free Manual Cloudflare Free Policy Preview Drawer */}
             {cfPreviewOpen && (
-              <div className="wcp-dash-cf-preview-drawer" role="region" aria-label="Manual Cloudflare Free Policy Preview">
-                <div className="wcp-dash-cf-preview-header">
-                  <div>
-                    <strong>Manual Cloudflare Free Plan Policy Preview (Zero API Token Required)</strong>
-                    <p>
-                      Generic, site-independent Wirefilter expressions safe to paste into Cloudflare Free (5 custom rules max, 1 rate-limit rule on a 10s window). No site inventory or visitor data leaves your server.
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    className="wcp-dash-triage-link-btn"
-                    onClick={() => setCfPreviewOpen(false)}
-                  >
-                    Close
-                  </button>
-                </div>
-
-                {cfPreviewLoading && (
-                  <p className="wcp-dash-cf-preview-loading">Compiling generic Cloudflare Free policy preview…</p>
-                )}
-
-                {!cfPreviewLoading && cfPreviewData?.rules && (
-                  <div className="wcp-dash-cf-preview-list">
-                    {cfPreviewData.rules.map((r: any) => (
-                      <div key={r.slot} className="wcp-dash-cf-preview-item">
-                        <div className="wcp-dash-cf-preview-item-head">
-                          <span>
-                            <strong>Slot {r.slot}: {r.name}</strong> ({String(r.action || 'block').toUpperCase()} · {r.bytes} bytes)
-                          </span>
-                          <button
-                            type="button"
-                            className="wcp-dash-triage-link-btn"
-                            onClick={() => handleCopyRuleExpression(r.slot, String(r.expression || ''))}
-                          >
-                            {copiedRuleSlot === r.slot ? 'Copied!' : 'Copy Expression'}
-                          </button>
-                        </div>
-                        <p className="wcp-dash-cf-preview-notes">{r.notes}</p>
-                        <pre className="wcp-dash-cf-preview-code"><code>{r.expression}</code></pre>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
+              <React.Suspense fallback={<span role="status">Loading Cloudflare Free planner...</span>}>
+                <CloudflareFreePlanner onClose={closePlanner} />
+              </React.Suspense>
             )}
           </section>
         );

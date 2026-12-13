@@ -325,6 +325,10 @@ Repeated missing-path requests can trigger a temporary 404 lockout. Review the i
 
 ## 13. Optional Cloudflare Edge Defense
 
+**Free planner.** The dashboard loads this panel on demand. Opening it builds a local preview using the WordPress and site addresses. When both addresses have a compatible hostname and path, the planner offers manual filters for that host. Review custom paths, other rules, and logged-in sessions before use. The planner never enables HTML caching or deploys any rule.
+
+An administrator with an enabled integration and Cloudflare consent can request one read-only inventory. The CLI equivalent is `wp webcare edge capacity <family>`. Choose `cache`, `redirect`, `configuration`, `compression`, `transform`, `custom` or `rate`. Cloudflare receives zone and phase requests. No visitor data or WordPress inventory is included. Counts include disabled entries and reserve one custom slot. Unknown counts require manual review. This operation is separate from the combined Free deployment.
+
 The combined Free deployment needs a private vault outside the served tree, explicit Cloudflare consent and a configured origin secret. The login rate limit covers the entire zone. Automatic deployment stops on a parent zone, unknown entitlement, missing phase access, insufficient capacity or a conflicting header. The REST operation runs through WP-Cron and expires after ten minutes if it has not started. The CLI supports offline preview, connected preflight, deployment and rollback. Rollback checks current rule IDs, ownership and contents. Review any conflicts manually. Previously accepted provider changes can remain while recovery is pending.
 
 ### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
