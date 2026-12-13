@@ -9,31 +9,29 @@ import {
   ShieldCheck,
   Globe
 } from 'lucide-react';
-import { PrivacyControlCard } from './PrivacyControlCard';
+import { isPrivacyAuditReport, PrivacyControlCard } from './PrivacyControlCard';
 import { apiRequest } from '../utils/api';
 import { applyWebCareTheme, getWebCareTheme } from '../utils/theme';
 import { WizardTopBar } from './wizard/WizardTopBar';
 import { WizardNavigationRail } from './wizard/WizardNavigationRail';
 import { BlueprintModal } from './wizard/BlueprintModal';
 import { DetectedSmartRulesPanel, SmartRulesPayload } from './shared/DetectedSmartRulesPanel';
+import { lazyPanel } from './ui/lazyPanel';
 
-// Step Cards
-import { Step01StackArchetype } from './wizard/steps/Step01StackArchetype';
-import { Step02RuntimeTelemetry } from './wizard/steps/Step02RuntimeTelemetry';
-import { Step03BehavioralModularWaf } from './wizard/steps/Step03BehavioralModularWaf';
-import { Step03ZeroLockoutWhitelist } from './wizard/steps/Step03ZeroLockoutWhitelist';
-import { Step04CorePreloadWaf } from './wizard/steps/Step04CorePreloadWaf';
-import { Step05CafWooShield } from './wizard/steps/Step05CafWooShield';
-import { Step06EgressSmtpShield } from './wizard/steps/Step06EgressSmtpShield';
-import { Step07BypassSeoBots } from './wizard/steps/Step07BypassSeoBots';
-import { Step08CloudflareEdge } from './wizard/steps/Step08CloudflareEdge';
-import { Step09Login2faPasskeys } from './wizard/steps/Step09Login2faPasskeys';
-import { Step10ServerArmorHeaders } from './wizard/steps/Step10ServerArmorHeaders';
-import { Step11MalwareScanner } from './wizard/steps/Step11MalwareScanner';
-import { Step12ResourceEnvelope } from './wizard/steps/Step12ResourceEnvelope';
-import { Step12MalwareResourceEnvelope } from './wizard/steps/Step12MalwareResourceEnvelope';
-import { Step13AiCopilotAlerts } from './wizard/steps/Step13AiCopilotAlerts';
-import { Step14LedgerLaunch } from './wizard/steps/Step14LedgerLaunch';
+const Step01StackArchetype = lazyPanel(async () => (await import('./wizard/steps/Step01StackArchetype')).Step01StackArchetype);
+const Step02RuntimeTelemetry = lazyPanel(async () => (await import('./wizard/steps/Step02RuntimeTelemetry')).Step02RuntimeTelemetry);
+const Step03BehavioralModularWaf = lazyPanel(async () => (await import('./wizard/steps/Step03BehavioralModularWaf')).Step03BehavioralModularWaf);
+const Step03ZeroLockoutWhitelist = lazyPanel(async () => (await import('./wizard/steps/Step03ZeroLockoutWhitelist')).Step03ZeroLockoutWhitelist);
+const Step04CorePreloadWaf = lazyPanel(async () => (await import('./wizard/steps/Step04CorePreloadWaf')).Step04CorePreloadWaf);
+const Step05CafWooShield = lazyPanel(async () => (await import('./wizard/steps/Step05CafWooShield')).Step05CafWooShield);
+const Step06EgressSmtpShield = lazyPanel(async () => (await import('./wizard/steps/Step06EgressSmtpShield')).Step06EgressSmtpShield);
+const Step07BypassSeoBots = lazyPanel(async () => (await import('./wizard/steps/Step07BypassSeoBots')).Step07BypassSeoBots);
+const Step08CloudflareEdge = lazyPanel(async () => (await import('./wizard/steps/Step08CloudflareEdge')).Step08CloudflareEdge);
+const Step09Login2faPasskeys = lazyPanel(async () => (await import('./wizard/steps/Step09Login2faPasskeys')).Step09Login2faPasskeys);
+const Step10ServerArmorHeaders = lazyPanel(async () => (await import('./wizard/steps/Step10ServerArmorHeaders')).Step10ServerArmorHeaders);
+const Step12MalwareResourceEnvelope = lazyPanel(async () => (await import('./wizard/steps/Step12MalwareResourceEnvelope')).Step12MalwareResourceEnvelope);
+const Step13AiCopilotAlerts = lazyPanel(async () => (await import('./wizard/steps/Step13AiCopilotAlerts')).Step13AiCopilotAlerts);
+const Step14LedgerLaunch = lazyPanel(async () => (await import('./wizard/steps/Step14LedgerLaunch')).Step14LedgerLaunch);
 
 interface WizardStatus {
   affiliate_telemetry?: { is_active: boolean };
@@ -117,16 +115,14 @@ export const SetupWizard = () => {
   useEffect(() => {
     let mounted = true;
     apiRequest({ path: '/webcare-pro-security/v1/privacy/audit', method: 'GET' })
-      .then((res: any) => {
-        if (!mounted || !res || !Array.isArray(res.channels)) return;
-        const hydrated: Record<string, any> = {
-          privacy_strict_local_mode: Boolean(res.strict_local_mode),
+      .then(res => {
+        if (!mounted || !isPrivacyAuditReport(res)) return;
+        const hydrated: Record<string, boolean> = {
+          privacy_strict_local_mode: res.strict_local_mode,
         };
-        res.channels.forEach((ch: any) => {
-          if (ch?.setting_key) {
-            hydrated[ch.setting_key] = Boolean(ch.enabled);
-          }
-        });
+        for (const ch of res.channels) {
+          hydrated[ch.setting_key] = ch.enabled;
+        }
         setPrivacySettings((prev) => ({
           ...prev,
           ...hydrated,

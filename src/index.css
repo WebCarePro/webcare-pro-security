@@ -1,3 +1,4 @@
+/* webcare-style: base */
 /* WebCare Pro Security - Modern Executive Design System */
 
 /* =========================================================================
@@ -5143,6 +5144,7 @@ input.webcare-modal-search-input,
   }
 }
 
+/* webcare-style: overview */
 /* FIM Full-Width WordPress Admin Container */
 #webcare-scanner-root.webcare-fim-fullwidth {
   max-width: 100% !important;
@@ -10754,6 +10756,7 @@ button[style*="background: linear-gradient"] {
   color: #dc2626;
 }
 
+/* webcare-style: controls */
 /* =========================================================================
    COMPREHENSIVE COLOR FIXES FOR COMMAND CENTERS & HEROES
    1. WebCare Vault: Database Vault tab
@@ -15783,6 +15786,7 @@ button[style*="background: linear-gradient"] {
   background: #334155;
 }
 
+/* webcare-style: forensics */
 /* ==========================================================================
    FILESYSTEM PERMISSIONS HARDENING CARD (.webcare-perm-*)
    ========================================================================== */
@@ -18840,6 +18844,7 @@ button[style*="background: linear-gradient"] {
   color: #f8fafc;
 }
 
+/* webcare-style: protection */
 /* ==========================================================================
    WebCare Firewall (WAF Lite) Comprehensive Dark & Light Mode Suite
    ========================================================================== */
@@ -22151,6 +22156,7 @@ button[style*="background: linear-gradient"] {
   color: #fca5a5 !important;
 }
 
+/* webcare-style: inspector */
 /* ==========================================================================
    CHANGELOG MODAL THEME (LIGHT & DARK MODE)
    ========================================================================== */
@@ -24470,6 +24476,7 @@ button[style*="background: linear-gradient"] {
   border-color: rgba(16, 185, 129, 0.35) !important;
 }
 
+/* webcare-style: sessions */
 /* =========================================================================
    USER SESSION FORENSICS MODAL (THEME-ADAPTIVE LIGHT & DARK MODES)
    ========================================================================= */
@@ -27267,6 +27274,7 @@ button[style*="background: linear-gradient"] {
   border-color: rgba(255, 255, 255, 0.08) !important;
 }
 
+/* webcare-style: activity */
 /* =========================================================================
    22. SCAN PROGRESS, ACTIVE BANNER CHIP & RESOURCE HUD (LIGHT & DARK THEMES)
    ========================================================================= */
@@ -30634,6 +30642,7 @@ button[style*="background: linear-gradient"] {
   }
 }
 
+/* webcare-style: setup */
 /* =========================================================================
    WebCare Setup Studio Layout Consistency (Fixed Full Width Across All Steps)
    ========================================================================= */
@@ -31380,6 +31389,7 @@ progress.webcare-ast-progress.is-paused::-moz-progress-bar {
 }
 
 
+/* webcare-style: cron */
 /* =========================================================================
    CENTRALIZED CRON & SCHEDULED TASKS CONTROL CENTER
    Light & Dark Mode Adaptive + Container-Query Responsive Tables
@@ -32688,6 +32698,7 @@ progress.webcare-ast-progress.is-paused::-moz-progress-bar {
   }
 }
 
+/* webcare-style: builder */
 /* ==========================================================================
    Visual Firewall Rule Studio, Smart Condition Inputs & Custom Rule Ordering
    ========================================================================== */
@@ -34958,6 +34969,7 @@ progress.webcare-ast-progress.is-paused::-moz-progress-bar {
   gap: 10px;
 }
 
+/* webcare-style: details */
 /* ==========================================================================
    Governed Full-Plugin MCP Console UI (Light & Dark Mode Adaptive)
    ========================================================================== */

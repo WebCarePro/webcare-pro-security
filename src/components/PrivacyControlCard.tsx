@@ -1,3 +1,4 @@
+import { __ } from '@wordpress/i18n';
 import { useState, useEffect, useCallback } from '@wordpress/element';
 import {
   ShieldCheck,
@@ -22,7 +23,7 @@ interface PrivacyChannel {
   hosts: string[];
   allow_custom_https_host: boolean;
   disclosure: string;
-  risk_level: 'low' | 'moderate' | 'elevated';
+  risk_level: 'low' | 'moderate' | 'medium' | 'elevated';
   last_contact_timestamp: number | null;
 }
 
@@ -46,6 +47,26 @@ interface PrivacyAuditReport {
   };
   channels: PrivacyChannel[];
   recent_events: PrivacyLedgerEvent[];
+}
+
+// A proxy or expired login can return a successful HTTP response without an audit.
+export function isPrivacyAuditReport(data: unknown): data is PrivacyAuditReport {
+  if (!data || typeof data !== 'object') return false;
+  const { strict_local_mode, constant_locked, storage_path, summary, channels, recent_events } = data as Partial<PrivacyAuditReport>;
+  return typeof strict_local_mode === 'boolean' && typeof constant_locked === 'boolean'
+    && typeof storage_path === 'string' && !!summary
+    && [summary.active_channels, summary.allowed_events, summary.blocked_events, summary.total_events]
+      .every(count => Number.isSafeInteger(count) && count >= 0)
+    && Array.isArray(channels) && channels.every(ch => ch
+      && typeof ch.id === 'string' && typeof ch.label === 'string' && typeof ch.setting_key === 'string'
+      && typeof ch.enabled === 'boolean' && typeof ch.opt_in_saved === 'boolean'
+      && Array.isArray(ch.hosts) && ch.hosts.every(host => typeof host === 'string')
+      && typeof ch.allow_custom_https_host === 'boolean' && typeof ch.disclosure === 'string'
+      && ['low', 'moderate', 'medium', 'elevated'].includes(ch.risk_level)
+      && (ch.last_contact_timestamp === null || Number.isSafeInteger(ch.last_contact_timestamp)))
+    && Array.isArray(recent_events) && recent_events.every(event => event
+      && Number.isSafeInteger(event.timestamp) && typeof event.channel === 'string'
+      && typeof event.host === 'string' && typeof event.allowed === 'boolean' && typeof event.reason === 'string');
 }
 
 interface PrivacyControlCardProps {
@@ -142,7 +163,7 @@ export const PrivacyControlCard = ({
   const strictLocalMode =
     settings.privacy_strict_local_mode !== undefined
       ? Boolean(settings.privacy_strict_local_mode)
-      : true;
+      : report?.strict_local_mode ?? true;
   const isConstantLocked = Boolean(report?.constant_locked);
 
   const fetchAudit = useCallback(async () => {
@@ -153,11 +174,13 @@ export const PrivacyControlCard = ({
         path: '/webcare-pro-security/v1/privacy/audit',
         method: 'GET',
       });
-      if (data && typeof data === 'object') {
-        setReport(data as PrivacyAuditReport);
+      if (!isPrivacyAuditReport(data)) {
+        throw new Error('Incomplete privacy audit');
       }
-    } catch (err: any) {
-      setError(err?.message || 'Unable to load privacy audit report.');
+      setReport(data);
+    } catch {
+      setReport(null);
+      setError(__('The privacy report is unavailable. Try again to review your settings.', 'webcare-pro-security'));
     } finally {
       setLoading(false);
     }
@@ -219,6 +242,21 @@ export const PrivacyControlCard = ({
       return String(ts);
     }
   };
+
+  if (!report) {
+    return (
+      <div className="webcare-firewall-rule-card" role="status">
+        {error ? (
+          <>
+            <p><AlertTriangle size={14} aria-hidden="true" /> {error}</p>
+            <button type="button" className="button" disabled={loading} onClick={fetchAudit}>
+              {__('Retry privacy report', 'webcare-pro-security')}
+            </button>
+          </>
+        ) : __('Loading privacy report…', 'webcare-pro-security')}
+      </div>
+    );
+  }
 
   return (
     <div className="webcare-firewall-section-group" style={{ display: 'flex', flexDirection: 'column', gap: '18px' }}>
@@ -290,12 +328,12 @@ export const PrivacyControlCard = ({
               onChange={(val) => onUpdateSetting('privacy_strict_local_mode', val)}
             />
           </div>
-          {showEnableAllButton && !isConstantLocked && (report?.channels?.length ?? 0) > 0 && (
+          {showEnableAllButton && !isConstantLocked && report.channels.length > 0 && (
             <button
               type="button"
               className="webcare-btn-micro"
               onClick={async () => {
-                const keys = (report?.channels ?? []).map((c) => c.setting_key);
+                const keys = report.channels.map((c) => c.setting_key);
                 if (onEnableAll) {
                   await onEnableAll(keys);
                 } else {
@@ -340,21 +378,12 @@ export const PrivacyControlCard = ({
         </div>
       </div>
 
-      {error && (
-        <div className="webcare-firewall-rule-card" style={{ padding: '12px 16px' }}>
-          <span className="webcare-badge-pill webcare-badge-danger">
-            <AlertTriangle size={13} style={{ marginRight: '6px' }} />
-            {error}
-          </span>
-        </div>
-      )}
-
       {/* Per-Channel Opt-In Matrix */}
       <div className="webcare-firewall-rule-card" style={{ padding: '18px' }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', gap: '12px', flexWrap: 'wrap' }}>
           <div>
             <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
-              Outbound Network Channels ({report?.summary.active_channels ?? 0} active)
+              Outbound Network Channels ({report.summary.active_channels} active)
             </h4>
             <p style={{ margin: '4px 0 0', fontSize: '12.5px', color: 'var(--webcare-text-muted)' }}>
               {strictLocalMode
@@ -369,13 +398,14 @@ export const PrivacyControlCard = ({
         </div>
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '12px' }}>
-          {(report?.channels ?? []).map((ch) => {
-            const savedVal = Boolean(settings[ch.setting_key]);
+          {report.channels.map((ch) => {
+            const savedVal = Boolean(settings[ch.setting_key] ?? ch.enabled);
+            const moderateRisk = ch.risk_level === 'moderate' || ch.risk_level === 'medium';
             const disabled = strictLocalMode || isConstantLocked;
             const riskClass =
               ch.risk_level === 'elevated'
                 ? 'webcare-badge-warning'
-                : ch.risk_level === 'moderate'
+                : moderateRisk
                 ? 'webcare-badge-info'
                 : 'webcare-badge-success';
 
@@ -417,7 +447,7 @@ export const PrivacyControlCard = ({
                   <span className={`webcare-badge-pill ${riskClass}`} style={{ fontSize: '11px' }}>
                     {ch.risk_level === 'elevated'
                       ? 'Sends Site Metadata'
-                      : ch.risk_level === 'moderate'
+                      : moderateRisk
                       ? 'Scoped API / Version'
                       : 'Public Feed'}
                   </span>
@@ -470,15 +500,15 @@ export const PrivacyControlCard = ({
           </div>
           <div style={{ display: 'flex', gap: '8px' }}>
             <span className="webcare-badge-pill webcare-badge-success" style={{ fontSize: '11.5px' }}>
-              Allowed: {report?.summary.allowed_events ?? 0}
+              Allowed: {report.summary.allowed_events}
             </span>
             <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11.5px' }}>
-              Blocked: {report?.summary.blocked_events ?? 0}
+              Blocked: {report.summary.blocked_events}
             </span>
           </div>
         </div>
 
-        {!report || report.recent_events.length === 0 ? (
+        {report.recent_events.length === 0 ? (
           <div style={{ padding: '18px', textAlign: 'center', fontSize: '13px', color: 'var(--webcare-text-muted)' }}>
             Never contacted — no outbound network attempts have been recorded.
           </div>

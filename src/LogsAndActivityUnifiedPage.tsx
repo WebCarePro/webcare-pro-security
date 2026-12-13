@@ -1,11 +1,13 @@
 import type * as React from 'react';
 import { useState, useEffect } from '@wordpress/element';
-import { WafLogsPage } from './WafLogsPage';
-import { ActivityLogsPage } from './ActivityLogs/ActivityLogsPage';
-import { ScanLogsPage } from './ScanLogsPage';
 import { ShieldAlert, Activity, History } from 'lucide-react';
 import { buildAdminUrl, navigateToRoute, parseCurrentRoute, updateDocumentTitle } from './utils/routeRegistry';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
+import { lazyPanel } from './components/ui/lazyPanel';
+
+const ActivityLogsPage = lazyPanel(async () => (await import('./ActivityLogs/ActivityLogsPage')).ActivityLogsPage);
+const ScanLogsPage = lazyPanel(async () => (await import('./ScanLogsPage')).ScanLogsPage);
+const WafLogsPage = lazyPanel(async () => (await import('./WafLogsPage')).WafLogsPage);
 
 interface LogsAndActivityUnifiedPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;

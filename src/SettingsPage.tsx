@@ -1,6 +1,4 @@
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
-import { CronManagerPage } from './CronManager/CronManagerPage';
-import { NotificationsPage } from './NotificationsPage';
 import { copyToClipboard } from './utils/clipboard';
 import {
   Settings,
@@ -51,16 +49,20 @@ import {
   Cloud,
   Stethoscope
 } from 'lucide-react';
-import { MCPAgentServiceCard } from './components/MCPAgentServiceCard';
-import { EmergencyContainmentCard } from './components/EmergencyContainmentCard';
-import { DoctorRescueCenter } from './components/DoctorRescueCenter';
-import { PluginConflictCheckerCard } from './components/PluginConflictCheckerCard';
-import { PrivacyControlCard } from './components/PrivacyControlCard';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { UnsavedChangesBar } from './components/ui/UnsavedChangesBar';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { toast } from './utils/dialog';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
+import { lazyPanel } from './components/ui/lazyPanel';
+
+const CronManagerPage = lazyPanel(async () => (await import('./CronManager/CronManagerPage')).CronManagerPage);
+const NotificationsPage = lazyPanel(async () => (await import('./NotificationsPage')).NotificationsPage);
+const MCPAgentServiceCard = lazyPanel(async () => (await import('./components/MCPAgentServiceCard')).MCPAgentServiceCard);
+const DoctorRescueCenter = lazyPanel(async () => (await import('./components/DoctorRescueCenter')).DoctorRescueCenter);
+const PluginConflictCheckerCard = lazyPanel(async () => (await import('./components/PluginConflictCheckerCard')).PluginConflictCheckerCard);
+const PrivacyControlCard = lazyPanel(async () => (await import('./components/PrivacyControlCard')).PrivacyControlCard);
+const EmergencyContainmentCard = lazyPanel(async () => (await import('./components/EmergencyContainmentCard')).EmergencyContainmentCard);
 
 interface ScannerSettings {
   confidence_threshold_filesystem?: number;

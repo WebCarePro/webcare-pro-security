@@ -39,7 +39,6 @@ import {
 import { apiRequest, type RescuePause, type RescueStatus } from '../utils/api';
 import { buildAdminUrl } from '../utils/routeRegistry';
 import { DocHelpLink } from './ui/DocHelpLink';
-import './DashboardOverview.css';
 
 export interface DashboardOverviewProps {
   currentScan: any;

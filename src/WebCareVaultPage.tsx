@@ -28,7 +28,8 @@ import DatabaseBackupVault from './components/DatabaseBackupVault';
 import { RemediationTransactionsCard } from './components/RemediationTransactionsCard';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import ServerTelemetryPage from './ServerTelemetryPage';
-import { ForensicsPage, FORENSICS_TABS, forensicsSectionId, normalizeForensicsSection, type ForensicsSubTab } from './ForensicsPage';
+import { ForensicsPage } from './ForensicsPage';
+import { FORENSICS_TABS, forensicsSectionId, normalizeForensicsSection, type ForensicsSubTab } from './utils/forensicsTabs';
 import { TabDocsBanner } from './components/ui/TabDocsBanner';
 
 export type VaultSubTab = 'quarantine' | 'database' | 'rollback' | 'secrets' | 'forensics' | 'server';

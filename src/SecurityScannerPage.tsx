@@ -58,7 +58,6 @@ import {
   History,
 } from 'lucide-react';
 
-import { ScanLogsPage } from './ScanLogsPage';
 
 import { PersistenceSentinelCard } from './components/PersistenceSentinelCard';
 import { AttackChainCard } from './components/AttackChainCard';
@@ -76,9 +75,12 @@ import {
   formatTelemetryTime,
   formatTelemetryDateFull
 } from './timeUtils';
-import type { IssueData, ScanTargetInfo } from './App';
+import type { IssueData, ScanTargetInfo, NavTab, UserRemediation, RowRemediation, CommentAction } from './App';
 import { getScanTargetInfo, getFindingDisplayTitle, canDeleteIssueFile, isUnconfirmedExtraExtensionFile, isDiffRestrictedSensitiveFile } from './App';
 import { copyToClipboard } from './utils/clipboard';
+import { lazyPanel } from './components/ui/lazyPanel';
+
+const ScanLogsPage = lazyPanel(async () => (await import('./ScanLogsPage')).ScanLogsPage);
 
 export interface SecurityScannerPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
@@ -109,7 +111,7 @@ export interface SecurityScannerPageProps {
   onStartScan: (target?: 'plugins_themes' | 'full' | 'custom', options?: Record<string, boolean>) => Promise<void>;
   onAbortScan: () => void;
   onReloadLatestScan: (scanId?: number) => Promise<void>;
-  onNavigateTab: (tab: string, subTab?: string) => void;
+  onNavigateTab: (tab: NavTab, subTab?: string) => void;
   quarantinedFiles: any[];
   scannedFiles: any[];
   issues: IssueData[];
@@ -117,14 +119,14 @@ export interface SecurityScannerPageProps {
   summary: any;
   loading: boolean;
   requestConfirmation: (config: any) => void;
-  showGlobalToast: (type: 'success' | 'error' | 'warning' | 'info', message: string) => void;
+  showGlobalToast: (type: 'success' | 'error' | 'info', message: string) => void;
   handleQuarantine: (issue: IssueData) => Promise<void>;
   handleRestoreQuarantine: (id: number) => Promise<void>;
   handleDeleteQuarantine: (record: any) => Promise<void>;
-  handleRemediateUser: (issue: IssueData, action: string, role?: string, targetAdminId?: number) => Promise<void>;
-  handleRemediateDbRow: (issue: IssueData, action: string) => Promise<void>;
+  handleRemediateUser: (issue: IssueData, action: UserRemediation, role?: string, targetAdminId?: number) => Promise<void>;
+  handleRemediateDbRow: (issue: IssueData, action: RowRemediation) => Promise<void>;
   handleDeleteCronHook: (issue: IssueData) => Promise<void>;
-  handleModerateComment: (issue: IssueData, action: string) => Promise<void>;
+  handleModerateComment: (issue: IssueData, action: CommentAction) => Promise<void>;
   handleFixPermissions: (issue: IssueData, targetPerm?: string) => Promise<void>;
   handleAutoCureIssue: (issue: IssueData) => Promise<void>;
   handleAutoCurePlugin: (issue: IssueData) => Promise<void>;

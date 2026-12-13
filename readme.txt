@@ -290,16 +290,16 @@ Strict Local Mode blocks optional outbound connections by default. To use a serv
 
 == Source Code & Build ==
 
-This plugin is open-source under GPLv2 or later. Non-minified React and JavaScript source files are included directly in the `src/` directory.
+The public repository contains the unminified TypeScript, React and CSS sources in `src/`, along with `webpack.config.js` and the build scripts. The plugin ZIP includes the compiled admin application. The plugin is licensed under GPLv2 or later.
 
-The public source repository is hosted on GitHub:
-https://github.com/webcarepro/webcare-pro-security
+https://github.com/WebCarePro/webcare-pro-security
 
-To compile the React admin application from source:
-1. Ensure Node.js 18+ and npm are installed.
-2. In the plugin root, run `npm install`.
-3. Run `npm run build` to generate the production bundle in `build/index.js`.
-4. Run `npm run package` to compile and package the release zip.
+To build the plugin from the repository, follow these steps.
+
+1. Install Node.js and npm. This build was tested with Node.js 26.14.0 and npm 11.21.3.
+2. Run `npm ci` in the repository root to install the locked dependencies.
+3. Run `npm run build` to check strict TypeScript and generate `build/admin.js`, on-demand scripts, stylesheets and WordPress asset metadata.
+4. Run `npm run package` to generate the integrity manifest and `webcare-pro-security.zip`. Deploy all files from the same package.
 
 == Changelog ==
 = 0.0.1 =

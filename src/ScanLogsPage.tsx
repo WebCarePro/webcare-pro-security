@@ -1,3 +1,4 @@
+import type { IssueData, NavTab, UserRemediation, RowRemediation, CommentAction } from './App';
 import React, { useState, useEffect, useMemo, useRef, Fragment } from 'react';
 import {
   History,
@@ -75,16 +76,16 @@ interface ScanLogsPageProps {
   loadScanLogDetail?: (id: number, updateUrl?: boolean) => Promise<void>;
   scanning?: boolean;
   targetedScanning?: any;
-  handleNavTabChange?: (tab: string, subTab?: string) => void;
+  handleNavTabChange?: (tab: NavTab, subTab?: string) => void;
   setVisualDiffModal?: (modal: { isOpen: boolean; filePath: string; issueId: number }) => void;
   handleOpenFileViewer?: (issue: any) => void;
   handleOpenChangelog?: (issue: any) => void;
   canQuarantineIssue?: (issue: any) => boolean;
   handleQuarantine?: (issue: any) => Promise<void>;
-  handleRemediateUser?: (issue: any, action: string, role?: string, targetAdminId?: number) => Promise<void>;
-  handleRemediateDbRow?: (issue: any, action: string) => Promise<void>;
+  handleRemediateUser?: (issue: IssueData, action: UserRemediation, role?: string, targetAdminId?: number) => Promise<void>;
+  handleRemediateDbRow?: (issue: IssueData, action: RowRemediation) => Promise<void>;
   handleDeleteCronHook?: (issue: any) => Promise<void>;
-  handleModerateComment?: (issue: any, action: string) => Promise<void>;
+  handleModerateComment?: (issue: IssueData, action: CommentAction) => Promise<void>;
   handleFixPermissions?: (issue: any) => Promise<void>;
   handleDisableWpDebug?: (issue: any) => Promise<void>;
   handleOpenDbInspector?: (issue: any) => void;

@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Admin;
 
 if (!defined('ABSPATH')) {
@@ -33,7 +35,7 @@ class AdminMenu {
      * @return string
      */
     public static function add_charset_to_scripts($tag, $handle) {
-        if (in_array($handle, ['webcare-pro-app', 'webcare-global-script', 'webcare-popover-dialogs'], true) && strpos($tag, 'charset=') === false) {
+        if (in_array($handle, ['webcare-pro-app', 'webcare-popover-dialogs'], true) && strpos($tag, 'charset=') === false) {
             $tag = str_replace('<script ', '<script charset="UTF-8" ', $tag);
         }
         return $tag;
@@ -217,90 +219,35 @@ class AdminMenu {
         elseif (in_array($tab_param, ['custom-waf-rules', 'custom_waf_rules', 'custom_rules', 'custom-rules', 'rule-builder', 'modular_waf'], true)) $active_tab = 'custom_rules';
         elseif ($tab_param === 'scan' || $tab_param === 'malware') $active_tab = 'scan';
 
-        $global_css_file = WEBCAREPROSCAN_PATH . 'build/global.css';
-        $global_js_file  = WEBCAREPROSCAN_PATH . 'build/global.js';
-        $global_css_ver  = file_exists($global_css_file) ? (string) filemtime($global_css_file) : WEBCAREPROSCAN_VERSION;
-        $global_js_ver   = file_exists($global_js_file) ? (string) filemtime($global_js_file) : WEBCAREPROSCAN_VERSION;
+        $bundle = RouteRegistry::resolve_bundle($current_page, $tab_param);
+        $build_dir = WEBCAREPROSCAN_PATH . 'build/';
+        if (file_exists($build_dir . 'admin.js')) {
+            $styles = include $build_dir . 'admin-styles.asset.php';
+            $previous = 'wp-components';
+            foreach ($styles as $name => $revision) {
+                // The dashboard and scanner share a workspace with in-page navigation.
+                $needed = match ($name) {
+                    'dashboard' => in_array($bundle, ['index', 'scan'], true),
+                    'forensics' => in_array($bundle, ['index', 'scan', 'fim', 'vault', 'settings'], true),
+                    'setup' => in_array($bundle, ['index', 'scan', 'wizard', 'firewall', 'custom-rules'], true),
+                    'cron' => in_array($bundle, ['index', 'scan', 'settings', 'cron-manager'], true),
+                    'builder' => in_array($bundle, ['index', 'scan', 'firewall', 'custom-rules'], true),
+                    default => true,
+                };
+                if (!$needed) {
+                    continue;
+                }
 
-        // 0. Enqueue shared Webpack runtime & splitChunks in strict load order
-        $shared_handles   = [];
-        $shared_style_deps = ['wp-components'];
+                $handle = 'webcare-pro-' . $name . '-style';
+                wp_enqueue_style($handle, WEBCAREPROSCAN_URL . "build/{$name}.css", [$previous], $revision);
+                wp_style_add_data($handle, 'rtl', 'replace');
+                $previous = $handle;
+            }
 
-        $runtime_js = WEBCAREPROSCAN_PATH . 'build/runtime.js';
-        if (file_exists($runtime_js)) {
-            $rt_asset = WEBCAREPROSCAN_PATH . 'build/runtime.asset.php';
-            $rt_meta  = file_exists($rt_asset) ? (include $rt_asset) : [];
-            $rt_deps  = is_array($rt_meta['dependencies'] ?? null) ? $rt_meta['dependencies'] : [];
-            $rt_ver   = (string) ($rt_meta['version'] ?? filemtime($runtime_js));
-            wp_enqueue_script('webcare-runtime', WEBCAREPROSCAN_URL . 'build/runtime.js', $rt_deps, $rt_ver, true);
-            $shared_handles[] = 'webcare-runtime';
-        }
-
-        $vendor_js = WEBCAREPROSCAN_PATH . 'build/webcare-vendor.js';
-        if (file_exists($vendor_js)) {
-            $v_asset = WEBCAREPROSCAN_PATH . 'build/webcare-vendor.asset.php';
-            $v_meta  = file_exists($v_asset) ? (include $v_asset) : [];
-            $v_deps  = array_values(array_unique(array_merge($shared_handles, is_array($v_meta['dependencies'] ?? null) ? $v_meta['dependencies'] : [])));
-            $v_ver   = (string) ($v_meta['version'] ?? filemtime($vendor_js));
-            wp_enqueue_script('webcare-vendor', WEBCAREPROSCAN_URL . 'build/webcare-vendor.js', $v_deps, $v_ver, true);
-            $shared_handles[] = 'webcare-vendor';
-        }
-
-        $common_js = WEBCAREPROSCAN_PATH . 'build/webcare-common.js';
-        if (file_exists($common_js)) {
-            $c_asset = WEBCAREPROSCAN_PATH . 'build/webcare-common.asset.php';
-            $c_meta  = file_exists($c_asset) ? (include $c_asset) : [];
-            $c_deps  = array_values(array_unique(array_merge($shared_handles, is_array($c_meta['dependencies'] ?? null) ? $c_meta['dependencies'] : [])));
-            $c_ver   = (string) ($c_meta['version'] ?? filemtime($common_js));
-            wp_enqueue_script('webcare-common', WEBCAREPROSCAN_URL . 'build/webcare-common.js', $c_deps, $c_ver, true);
-            $shared_handles[] = 'webcare-common';
-        }
-
-        $common_css = WEBCAREPROSCAN_PATH . 'build/webcare-common.css';
-        if (file_exists($common_css)) {
-            wp_enqueue_style('webcare-common-style', WEBCAREPROSCAN_URL . 'build/webcare-common.css', $shared_style_deps, (string) filemtime($common_css));
-            $shared_style_deps[] = 'webcare-common-style';
-        }
-
-        // 1. Enqueue Global Core Shell Assets (Design tokens, CSS variables & typography)
-        if (file_exists($global_css_file)) {
-            wp_enqueue_style('webcare-global-style', WEBCAREPROSCAN_URL . 'build/global.css', $shared_style_deps, $global_css_ver);
-        }
-        if (file_exists($global_js_file)) {
-            $g_asset = WEBCAREPROSCAN_PATH . 'build/global.asset.php';
-            $g_meta  = file_exists($g_asset) ? (include $g_asset) : [];
-            $g_deps  = array_values(array_unique(array_merge($shared_handles, ['wp-element'], is_array($g_meta['dependencies'] ?? null) ? $g_meta['dependencies'] : [])));
-            $g_ver   = (string) ($g_meta['version'] ?? $global_js_ver);
-            wp_enqueue_script('webcare-global-script', WEBCAREPROSCAN_URL . 'build/global.js', $g_deps, $g_ver, true);
-        }
-
-        // 2. Select decoupled per-page bundle (ensures individual page updates never break other pages)
-        $resolved_bundle = RouteRegistry::resolve_bundle($current_page, $tab_param);
-        $page_bundle = 'index';
-        if ($resolved_bundle !== 'index' && file_exists(WEBCAREPROSCAN_PATH . "build/{$resolved_bundle}.js")) {
-            $page_bundle = $resolved_bundle;
-        }
-
-        $js_rel = "build/{$page_bundle}.js";
-        $css_rel = file_exists(WEBCAREPROSCAN_PATH . "build/{$page_bundle}.css") ? "build/{$page_bundle}.css" : '';
-        $asset_file = WEBCAREPROSCAN_PATH . "build/{$page_bundle}.asset.php";
-
-        $deps = ['wp-element', 'wp-components', 'wp-api-fetch', 'wp-i18n'];
-        $bundle_file = WEBCAREPROSCAN_PATH . $js_rel;
-        $version = file_exists($bundle_file) ? (string) filemtime($bundle_file) : WEBCAREPROSCAN_VERSION;
-
-        if (file_exists($asset_file)) {
-            $asset = include $asset_file;
-            $deps = $asset['dependencies'] ?? $deps;
-            $version = $asset['version'] ?? $version;
-        }
-        $deps = array_values(array_unique(array_merge($shared_handles, $deps)));
-
-        $js_url = WEBCAREPROSCAN_URL . $js_rel;
-        $css_url = WEBCAREPROSCAN_URL . $css_rel;
-        $target_bundle_path = WEBCAREPROSCAN_PATH . $js_rel;
-
-        if (file_exists($target_bundle_path)) {
+            $asset = include $build_dir . 'admin.asset.php';
+            $deps = $asset['dependencies'];
+            $version = $asset['version'];
+            $js_url = WEBCAREPROSCAN_URL . 'build/admin.js';
             $server_info = [];
             try {
                 $server_info = \WebCareProScanner\System\ServerInfo::get_info(false);
@@ -337,6 +284,7 @@ class AdminMenu {
                 'nonce'           => wp_create_nonce('wp_rest'),
                 'siteUrl'         => get_site_url(),
                 'siteName'        => wp_specialchars_decode(get_bloginfo('name'), ENT_QUOTES),
+                'bundle'          => $bundle,
                 'initialTab'      => $active_tab,
                 'version'         => WEBCAREPROSCAN_VERSION,
                 'currentUserId'   => get_current_user_id(),
@@ -352,11 +300,6 @@ class AdminMenu {
                 'logo3dUrl'          => esc_url_raw(WEBCAREPROSCAN_URL . 'assets/webcare-original-logo-3d.jpg'),
                 'emblem3dUrl'        => esc_url_raw(WEBCAREPROSCAN_URL . 'assets/logo.png'),
             ]);
-        }
-
-        if (!empty($css_rel) && file_exists(WEBCAREPROSCAN_PATH . $css_rel)) {
-            $css_ver = (string) filemtime(WEBCAREPROSCAN_PATH . $css_rel);
-            wp_enqueue_style('webcare-pro-style', $css_url, ['webcare-global-style'], $css_ver);
         }
     }
 

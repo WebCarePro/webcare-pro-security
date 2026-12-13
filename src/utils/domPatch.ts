@@ -23,7 +23,8 @@ export function applyDomPatch(): void {
       }
       return child;
     }
-    return origRemoveChild.call(this, child);
+    origRemoveChild.call(this, child);
+    return child;
   };
 
   const origInsertBefore = Node.prototype.insertBefore;
@@ -34,7 +35,8 @@ export function applyDomPatch(): void {
       }
       return this.appendChild(newNode);
     }
-    return origInsertBefore.call(this, newNode, referenceNode);
+    origInsertBefore.call(this, newNode, referenceNode);
+    return newNode;
   };
 
   patchApplied = true;

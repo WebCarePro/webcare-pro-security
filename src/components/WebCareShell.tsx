@@ -969,7 +969,7 @@ export const WebCareShell = ({ activeTab, activePillarId, children }: WebCareShe
         isOpen={megaMenuOpen}
         onClose={() => setMegaMenuOpen(false)}
         onNavigate={handleMegaMenuNavigate}
-        currentTab={activeTab}
+        currentTab={activeTab ?? currentPillarId}
       />
 
       {/* Welcome Guide & Pre-Flight Readiness Modal */}

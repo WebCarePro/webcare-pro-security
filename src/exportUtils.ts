@@ -673,7 +673,7 @@ export function exportScanAsExcel(
           <td colspan="3" style="padding:10px;border:1px solid #cbd5e1;color:#dc2626;">${counts.critical}</td>
           <td colspan="3" style="padding:10px;border:1px solid #cbd5e1;color:#ea580c;">${counts.high}</td>
           <td colspan="3" style="padding:10px;border:1px solid #cbd5e1;color:#d97706;">${counts.medium}</td>
-          <td colspan="3" style="padding:10px;border:1px solid #cbd5e1;color:#16a34a;">${counts.low + counts.info}</td>
+          <td colspan="3" style="padding:10px;border:1px solid #cbd5e1;color:#16a34a;">${(counts.low ?? 0) + (counts.info ?? 0)}</td>
         </tr>
         <tr><td colspan="18" style="height:12px;"></td></tr>
 
@@ -1464,7 +1464,7 @@ export function exportScanAsPDF(
                 <div class="kpi-label">Medium</div>
               </div>
               <div class="kpi-card" style="border-top: 3px solid #10b981;">
-                <div class="kpi-count" style="color: #10b981;">${counts.low + counts.info}</div>
+                <div class="kpi-count" style="color: #10b981;">${(counts.low ?? 0) + (counts.info ?? 0)}</div>
                 <div class="kpi-label">Low / Info</div>
               </div>
             </div>

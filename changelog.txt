@@ -1,4 +1,6 @@
 v:0.0.1 - 2026-12-14
+- Keep setup available when the privacy report is incomplete. Allow a retry and show medium-risk connections correctly.
+- Load admin screens, firewall panels and setup steps on demand. Check all admin code with strict TypeScript and show a reload option if a page cannot load.
 - Check TypeScript before every production build. Repair scan comparisons, session sign-out, diagnostic links and saved firewall controls in the admin screens.
 - Reduce misleading code, URL, clipboard and payment alerts. Keep uncertain handler choices available for review and check the rest of the file for stronger evidence.
 - Group missing integrity checks, separate routine updates from risk scoring, and clarify private network, debug log and inactive plugin notices.

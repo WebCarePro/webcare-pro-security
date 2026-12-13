@@ -1,3 +1,4 @@
+import type { RowRemediation, UserRemediation } from '../App';
 import React, { useState, useEffect, Fragment } from 'react';
 import { __ } from '@wordpress/i18n';
 import { copyToClipboard } from '../utils/clipboard';
@@ -38,9 +39,9 @@ export interface FindingForensicsDrawerProps {
   onOpenChangelog?: (issue: any) => void;
   onOpenPostViewer?: (issue: any) => void;
   onOpenDbInspector?: (issue: any) => void;
-  onRemediateDbRow?: (issue: any, action: string) => void;
+  onRemediateDbRow?: (issue: any, action: RowRemediation) => void;
   onDeleteCronHook?: (issue: any) => void;
-  onRemediateUser?: (issue: any, action: string, role?: string, targetAdminId?: number) => void;
+  onRemediateUser?: (issue: any, action: UserRemediation, role?: string, targetAdminId?: number) => void;
   onDisableWpDebug?: (issue: any) => void;
   onCopyPath?: (path: string) => void;
   copiedPath?: string | null;

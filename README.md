@@ -201,7 +201,10 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 4. Click **Activate Plugin**.
 5. Access your new cyber command center by clicking **WebCare Pro** in your WordPress sidebar.
 
-### Building from Source:
+### Building from source
+
+This build was verified with Node.js 26.14.0 and npm 11.21.3. The admin entry point in `build/admin.js` loads screens and panels on demand. Deploy the complete ZIP so the scripts, stylesheets and integrity manifest stay together.
+
 ```bash
 # Clone the repository
 git clone https://github.com/WebCarePro/webcare-pro-security.git
@@ -210,7 +213,7 @@ cd webcare-pro-security
 # Install the locked dependencies
 npm ci
 
-# Check TypeScript without rebuilding the admin screens
+# Check strict TypeScript without rebuilding the admin screens
 npm run typecheck
 
 # Run the type check and compile the production React build

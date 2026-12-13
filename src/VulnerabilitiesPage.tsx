@@ -807,6 +807,7 @@ const VulnerabilitiesPage = ({ apiRequest, onInspectCve }: VulnerabilitiesPagePr
               </thead>
               <tbody>
                 {filteredComponents.map((item) => {
+                  const backup = item.file ? safeBackups[item.file] : undefined;
                   const itemKey = `${item.type}-${item.slug || item.name}`;
                   const isExpanded = !!expandedItems[itemKey];
                   const hasUnknown = !!(item.unknown_count && item.unknown_count > 0);
@@ -1048,11 +1049,11 @@ const VulnerabilitiesPage = ({ apiRequest, onInspectCve }: VulnerabilitiesPagePr
                                 </>
                               );
                             })()}
-                            {item.file && safeBackups[item.file]?.snapshot_id && (
+                            {backup?.snapshot_id && (
                               <button
                                 type="button"
-                                onClick={() => handleRollbackSafeUpdate(safeBackups[item.file].snapshot_id, item.name)}
-                                disabled={busyActionKey === `rollback-${safeBackups[item.file].snapshot_id}`}
+                                onClick={() => handleRollbackSafeUpdate(backup.snapshot_id, item.name)}
+                                disabled={busyActionKey === `rollback-${backup.snapshot_id}`}
                                 style={{
                                   display: 'inline-flex',
                                   alignItems: 'center',
@@ -1066,9 +1067,9 @@ const VulnerabilitiesPage = ({ apiRequest, onInspectCve }: VulnerabilitiesPagePr
                                   color: 'var(--webcare-status-warn)',
                                   border: '1px solid var(--webcare-status-warn-border)',
                                 }}
-                                title={`Roll back to pre-update backup v${safeBackups[item.file].previous_version}`}
+                                title={`Roll back to pre-update backup v${backup.previous_version}`}
                               >
-                                <RotateCcw size={11} /> Rollback v{safeBackups[item.file].previous_version}
+                                <RotateCcw size={11} /> Rollback v{backup.previous_version}
                               </button>
                             )}
                             <button

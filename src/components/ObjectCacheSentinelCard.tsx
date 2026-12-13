@@ -483,7 +483,7 @@ export const ObjectCacheSentinelCard = ({ apiRequest }: ObjectCacheSentinelCardP
             {report?.db_autoload_count || 0}
           </div>
           <div style={{ fontSize: '12px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '2px' }}>
-            RAM Cached: {report?.ram_options_count !== null ? report.ram_options_count : 'On-Demand'}
+            RAM Cached: {report?.ram_options_count ?? 'On-Demand'}
           </div>
         </div>
       </div>

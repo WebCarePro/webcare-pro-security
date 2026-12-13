@@ -89,37 +89,14 @@ import MegaMenuModal from './components/MegaMenuModal';
 import { RescueAssistantModal } from './components/RescueAssistantModal';
 import { ConfirmDialog } from './components/ConfirmDialog';
 import { InlineConfirmPopover } from './components/InlineConfirmPopover';
-import AboutServicesPage from './AboutServicesPage';
-import VulnerabilitiesPage from './VulnerabilitiesPage';
-import SettingsPage from './SettingsPage';
-import NotificationsPage from './NotificationsPage';
-import FirewallPage from './FirewallPage';
-import ServerTelemetryPage from './ServerTelemetryPage';
-import WafLogsPage from './WafLogsPage';
-import VirtualPatchPage from './VirtualPatchPage';
-import FileIntegrityPage from './FileIntegrityPage';
-import AuthSecurityPage from './AuthSecurityPage';
-import QuarantinePage from './QuarantinePage';
 import VisualDiffModal from './VisualDiffModal';
 import ExportResultsDropdown from './ExportResultsDropdown';
-import { FilesystemForensicsCard } from './FilesystemForensicsCard';
-import { PersistenceSentinelCard } from './components/PersistenceSentinelCard';
-import { AttackChainCard } from './components/AttackChainCard';
-import DatabaseBackupVault from './components/DatabaseBackupVault';
 import WebCareBrandLogo from './components/WebCareBrandLogo';
 import { WhitelistModal } from './components/WhitelistModal';
-import { WhitelistManagerTab } from './components/WhitelistManagerTab';
-import { BehavioralBaselineCard } from './components/BehavioralBaselineCard';
-import { RemediationTransactionsCard } from './components/RemediationTransactionsCard';
-import { WebCareVaultPage } from './WebCareVaultPage';
 import AiForensicReportView from './components/AiForensicReportView';
 import WelcomeModal from './components/WelcomeModal';
 import { CustomScanModal, CUSTOM_SCAN_OPTIONS_CATALOG } from './components/CustomScanModal';
-import { ScanLogsPage } from './ScanLogsPage';
-import { ForensicsPage, normalizeForensicsSection, type ForensicsSubTab } from './ForensicsPage';
-import { ActivityLogsPage } from './ActivityLogs/ActivityLogsPage';
-import { SecurityScannerPage } from './SecurityScannerPage';
-import { DashboardOverview } from './components/DashboardOverview';
+import { normalizeForensicsSection, type ForensicsSubTab } from './utils/forensicsTabs';
 import { useWorkspaceMode } from './hooks/useWorkspaceMode';
 import { parseWpDate, formatRelativeTime, formatTelemetryTime, formatTelemetryDateFull } from './timeUtils';
 import { ContextualSubNav } from './components/ContextualSubNav';
@@ -127,8 +104,25 @@ import { WebCareAnimatedLogo } from './components/WebCareAnimatedLogo';
 import { applyWebCareTheme, getWebCareTheme } from './utils/theme';
 import { toast } from './utils/dialog';
 import { normalizeScanLogDetail } from './utils/scanDetailHelpers';
-// Global CSS is now provided by build/global.css
-// import './index.css';
+import { lazyPanel } from './components/ui/lazyPanel';
+
+const AboutServicesPage = lazyPanel(async () => (await import('./AboutServicesPage')).default);
+const VulnerabilitiesPage = lazyPanel(async () => (await import('./VulnerabilitiesPage')).default);
+const SettingsPage = lazyPanel(async () => (await import('./SettingsPage')).default);
+const NotificationsPage = lazyPanel(async () => (await import('./NotificationsPage')).default);
+const FirewallPage = lazyPanel(async () => (await import('./FirewallPage')).default);
+const ServerTelemetryPage = lazyPanel(async () => (await import('./ServerTelemetryPage')).default);
+const WafLogsPage = lazyPanel(async () => (await import('./WafLogsPage')).default);
+const VirtualPatchPage = lazyPanel(async () => (await import('./VirtualPatchPage')).default);
+const FileIntegrityPage = lazyPanel(async () => (await import('./FileIntegrityPage')).default);
+const AuthSecurityPage = lazyPanel(async () => (await import('./AuthSecurityPage')).default);
+const FilesystemForensicsCard = lazyPanel(async () => (await import('./FilesystemForensicsCard')).FilesystemForensicsCard);
+const WebCareVaultPage = lazyPanel(async () => (await import('./WebCareVaultPage')).WebCareVaultPage);
+const ScanLogsPage = lazyPanel(async () => (await import('./ScanLogsPage')).ScanLogsPage);
+const ForensicsPage = lazyPanel(async () => (await import('./ForensicsPage')).ForensicsPage);
+const ActivityLogsPage = lazyPanel(async () => (await import('./ActivityLogs/ActivityLogsPage')).ActivityLogsPage);
+const SecurityScannerPage = lazyPanel(async () => (await import('./SecurityScannerPage')).SecurityScannerPage);
+const DashboardOverview = lazyPanel(async () => (await import('./components/DashboardOverview')).DashboardOverview);
 
 interface ScanDiagnostics {
   duration_seconds: number;
@@ -562,7 +556,11 @@ interface ServerInfoData {
   };
 }
 
-type NavTab =
+export type UserRemediation = 'assign_default_role' | 'strip_capabilities' | 'delete_user' | 'reassign_orphaned_posts';
+export type RowRemediation = 'delete_row' | 'cleanse_field';
+export type CommentAction = 'trash' | 'spam' | 'delete';
+
+export type NavTab =
   | 'dashboard'
   | 'scan'
   | 'targeted'
@@ -4422,7 +4420,7 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  const handleModerateComment = async (issue: IssueData, action: 'trash' | 'spam' | 'delete') => {
+  const handleModerateComment = async (issue: IssueData, action: CommentAction) => {
     const commentId = issue.comment_id || parseInt(issue.file_path?.replace(/^comment:(\d+).*/, '$1') || '0', 10);
     if (!commentId) {
       showGlobalToast('error', 'Could not determine comment ID for this security finding.');
@@ -4491,7 +4489,7 @@ Source Code,${escapeCsv(code)}
 
   const handleRemediateUser = async (
     issue: IssueData,
-    action: 'assign_default_role' | 'strip_capabilities' | 'delete_user' | 'reassign_orphaned_posts',
+    action: UserRemediation,
     targetRole: string = 'subscriber',
     targetUserId?: number | null
   ) => {
@@ -4699,7 +4697,7 @@ Source Code,${escapeCsv(code)}
     }
   };
 
-  const handleRemediateDbRow = async (issue: IssueData, action: 'delete_row' | 'cleanse_field') => {
+  const handleRemediateDbRow = async (issue: IssueData, action: RowRemediation) => {
     const { tableName, columnName, rowId } = parseDbFinding(issue);
 
     if (!tableName || !rowId) {
@@ -8302,7 +8300,7 @@ Source Code,${escapeCsv(code)}
               <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexShrink: 0 }}>
                 {(postViewer.data?.edit_url || postViewer.issue?.edit_url) && (
                   <a
-                    href={postViewer.data?.edit_url || postViewer.issue?.edit_url}
+                    href={postViewer.data?.edit_url || postViewer.issue?.edit_url || undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="webcare-btn webcare-btn-edit-post"
@@ -8315,7 +8313,7 @@ Source Code,${escapeCsv(code)}
 
                 {(postViewer.data?.view_url || postViewer.issue?.view_url) && (
                   <a
-                    href={postViewer.data?.view_url || postViewer.issue?.view_url}
+                    href={postViewer.data?.view_url || postViewer.issue?.view_url || undefined}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="webcare-btn"
@@ -8587,7 +8585,7 @@ Source Code,${escapeCsv(code)}
                 return (
                 <Fragment>
                   {/* Context Intelligence Advisory */}
-                  {dbInspectorModal.data.is_log_table ? (
+                  {dbInspectorModal.data?.is_log_table ? (
                     <div style={{ background: '#fff7ed', border: '1px solid #fed7aa', borderRadius: '8px', padding: '14px 18px', display: 'flex', gap: '12px', alignItems: 'flex-start' }}>
                       <AlertTriangle size={20} color="#ea580c" style={{ flexShrink: 0, marginTop: '2px' }} />
                       <div style={{ fontSize: '13px', color: '#9a3412', lineHeight: '1.5' }}>
@@ -8873,8 +8871,8 @@ Source Code,${escapeCsv(code)}
                         </div>
 
                         <div style={{ background: 'var(--webcare-bg-surface, #f8fafc)', padding: '8px 12px', borderRadius: '6px', fontSize: '12px', color: '#64748b', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                          <span><strong>Recommended Action:</strong> Upgrade {cveModal.issue.component_name || 'component'} to <strong>v{cve.fixed_in}</strong> or higher immediately.</span>
-                          {cveModal.issue.update_url && (
+                          <span><strong>Recommended Action:</strong> Upgrade {cveModal.issue?.component_name || 'component'} to <strong>v{cve.fixed_in}</strong> or higher immediately.</span>
+                          {cveModal.issue?.update_url && (
                             <a href={cveModal.issue.update_url} target="_blank" rel="noopener noreferrer" style={{ color: '#0284c7', fontWeight: 600, textDecoration: 'none' }}>
                               Go to updates &rarr;
                             </a>

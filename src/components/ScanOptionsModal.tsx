@@ -38,7 +38,7 @@ export interface ScanOptionsModalProps {
   onClose: () => void;
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
   onStartScan?: (target?: 'plugins_themes' | 'full' | 'custom', options?: Record<string, boolean>) => Promise<void>;
-  showGlobalToast?: (type: 'success' | 'error' | 'warning' | 'info', message: string) => void;
+  showGlobalToast?: (type: 'success' | 'error' | 'info', message: string) => void;
   isScanning?: boolean;
 }
 

@@ -1528,7 +1528,7 @@ ${rawPatch}
         >
           {/* Left Action Buttons (Auto-Cure) */}
           <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-            {isCleanBaseline ? (
+            {isCleanBaseline && diffData ? (
               <button
                 type="button"
                 className="webcare-btn"

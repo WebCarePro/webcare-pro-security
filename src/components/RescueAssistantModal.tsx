@@ -127,7 +127,7 @@ export const RescueAssistantModal = ({
       if (res?.success) {
         setPauseStatus(res);
         setSecondsLeft(res.seconds_remaining);
-        setFeedback({ type: 'success', text: res.message });
+        setFeedback({ type: 'success', text: res.message || 'Test mode is active.' });
         if (onPauseChange) {
           onPauseChange(res);
         }
@@ -147,7 +147,7 @@ export const RescueAssistantModal = ({
       if (res?.success) {
         setPauseStatus(res);
         setSecondsLeft(0);
-        setFeedback({ type: 'success', text: res.message });
+        setFeedback({ type: 'success', text: res.message || 'Firewall protection has resumed.' });
         if (onPauseChange) {
           onPauseChange(res);
         }

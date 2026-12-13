@@ -177,7 +177,7 @@ export const IdentityForensicsCard = ({ apiRequest, initialSubTab = 'sessions', 
     if (!confirmed) return;
 
     if (all) setRevokingAllUser(userId);
-    else setRevokingSession(verifier);
+    else if (verifier) setRevokingSession(verifier);
     try {
       const res = await apiRequest({
         path: all ? '/webcare-pro-security/v1/identity/revoke-all-sessions' : '/webcare-pro-security/v1/identity/revoke-session',
