@@ -3,12 +3,12 @@ import React, { useState } from 'react';
 const groups = [
   ['zone', 'Zone'],
   ['zone_waf', 'Zone WAF'],
-  ['transform_rules', 'Transform Rules'],
+  ['Transform Rules', 'Transform Rules'],
   ['cache_rules', 'Cache Rules'],
-  ['single_redirect', 'Single Redirect'],
+  ['Single Redirect', 'Single Redirect'],
   ['config_rules', 'Config Rules'],
   ['response_compression', 'Response Compression'],
-  ['ai_crawl_control', 'AI Crawl Control'],
+  ['AI Crawl Control', 'AI Crawl Control'],
 ] as const;
 
 export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {} }: { zoneId?: string; optionalFeatures?: Record<string, boolean> }) {
@@ -17,7 +17,7 @@ export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {}
   const zone = /^[a-f0-9]{32}$/i.test(zoneId?.trim() || '') ? zoneId!.trim() : '';
   const featurePermission: Record<string, string> = {
     cache_bypass: 'cache_rules', https_redirect: 'single_redirect', compression: 'response_compression',
-    header_cleanup: 'transform_rules', disable_rum: 'config_rules', ai_crawler_review: 'ai_crawl_control',
+    header_cleanup: 'Transform Rules', disable_rum: 'config_rules', ai_crawler_review: 'AI Crawl Control',
     leaked_credentials_review: 'zone_waf',
   };
   const selectedPermissions = new Set(Object.entries(optionalFeatures).filter(([, enabled]) => enabled).map(([key]) => featurePermission[key]));
