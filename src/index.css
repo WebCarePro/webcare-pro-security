@@ -5151,6 +5151,18 @@ input.webcare-modal-search-input,
   margin-inline: auto;
 }
 
+#wcp-capacity-group { width: auto; max-width: 100%; margin: 8px; min-height: 44px; }
+.webcare-cf-setup .wcp-cf-capacity:not(:empty) {
+  margin-block-start: 14px;
+  padding: 14px;
+  background: var(--webcare-bg-elevated);
+  border-inline-start: 3px solid var(--webcare-primary);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  #wcp-capacity-group { display: block; width: 100%; margin-inline: 0; }
+}
+
 .webcare-cf-hero,
 .webcare-cf-setup-panel.webcare-firewall-rule-card {
   padding: clamp(16px, 2.5vw, 28px);

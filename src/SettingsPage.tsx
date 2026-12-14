@@ -1,3 +1,4 @@
+import CloudflareCapacity from './components/CloudflareCapacity';
 import CloudflareTokenGenerator, { CloudflareDetails } from './components/CloudflareTokenGenerator';
 import CloudflareOptionalFeatures from './components/CloudflareOptionalFeatures';
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
@@ -315,7 +316,7 @@ const SETTINGS_TAB_DOCS: Record<SettingsSubTab, { slug: string; title: string; d
 
 
 interface SettingsPageProps {
-  apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
+  apiRequest: (options: { path: string; method?: string; data?: any; signal?: AbortSignal }) => Promise<any>;
   onNavigateToDashboard?: () => void;
   onNavigateToNotifications?: () => void;
   onNavigateToActivityLogs?: () => void;
@@ -531,7 +532,7 @@ const SETTINGS_CATEGORIES: SettingsCategoryGroup[] = [
           if (!cfStatus) return { text: 'View status', bg: 'var(--webcare-bg-panel)', color: 'var(--webcare-text-secondary)' };
           const isConnected = !!(cfStatus?.configured || (cfStatus?.zone_id && cfStatus?.zone_name));
           return isConnected
-            ? { text: 'Edge Connected', bg: '#ecfdf5', color: '#047857' }
+            ? { text: 'Token saved', bg: '#ecfdf5', color: '#047857' }
             : { text: 'Edge Setup', bg: '#ffedd5', color: '#c2410c' };
         }
       },
@@ -1110,19 +1111,24 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const [cfVerifyResult, setCfVerifyResult] = useState<any>(null);
   const [disconnectingCf, setDisconnectingCf] = useState<boolean>(false);
 
-  const cfRequest = useRef(0);
+  const cfRequest = useRef<AbortController | null>(null);
+  const [cfLoadFailed, setCfLoadFailed] = useState(false);
   const loadCloudflareData = async () => {
-    const request = ++cfRequest.current;
+    cfRequest.current?.abort();
+    const request = new AbortController();
+    cfRequest.current = request;
+    setCfLoadFailed(false);
     try {
       setLoadingCf(true);
-      const res = await apiRequest({ path: '/cloudflare/status', method: 'GET' });
+      const res = await apiRequest({ path: '/cloudflare/status?view=setup', method: 'GET', signal: request.signal });
+      if (!res?.success || !res.status) throw new Error();
       if (request === cfRequest.current && res?.status) {
         setCfStatus(res.status);
         setCfAutoSyncBans(!!res.status.configured && !!res.status.auto_sync_bans);
         setCfOptionalFeatures(res.status.optional_features || {});
       }
     } catch (err) {
-      console.error('Failed to load Cloudflare status', err);
+      if (!request.signal.aborted) setCfLoadFailed(true);
     } finally {
       if (request === cfRequest.current) setLoadingCf(false);
     }
@@ -1162,10 +1168,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         }
       });
       if (res && res.success) {
-        const resolvedZoneId = (res.zone_id || cfZoneId).trim();
-        if (resolvedZoneId) {
-          setCfZoneId(resolvedZoneId);
+        if (cfStatus?.has_token && !cfToken.trim() && !cfZoneId.trim()) {
+          setCfVerifyResult({ ...res, checkedOnly: true });
+          return;
         }
+        const resolvedZoneId = (res.zone_id || cfZoneId).trim();
         try {
           await apiRequest({
             path: '/settings',
@@ -1174,11 +1181,10 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               cloudflare_enabled: true,
               cloudflare_api_token: cfToken.trim() || undefined,
               cloudflare_zone_id: resolvedZoneId,
-              cloudflare_auto_sync_bans: cfAutoSyncBans,
-              waf_cloudflare_proxy_trust_mode: 'enabled',
             }
           });
           setCfToken('');
+          setCfZoneId('');
           setShowCfToken(false);
           setCfVerifyResult(res);
           await loadCloudflareData();
@@ -1218,6 +1224,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             setCfToken('');
             setCfZoneId('');
             setCfStatus(null);
+            setShowCfToken(false);
             setCfVerifyResult(null);
             loadCloudflareData();
             toast.success('Cloudflare disconnected successfully.');
@@ -1323,7 +1330,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     if (activeSubTab === 'headers' && !hardeningAudit) void loadHardeningAudit();
     if (activeSubTab === 'cloudflare') {
       void loadCloudflareData();
-      return () => { cfRequest.current++; };
+      return () => { cfRequest.current?.abort(); cfRequest.current = null; };
     }
   }, [activeSubTab]);
 
@@ -3430,19 +3437,20 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               <p>Link the domain you already manage in Cloudflare to review its firewall settings from WordPress.</p>
             </div>
             <p className={`webcare-badge-pill webcare-cf-status${cfStatus?.configured ? ' is-connected' : ''}`} role="status">
-            {loadingCf ? 'Checking connection…' : cfStatus?.configured
-              ? <>Connected to <strong>{cfStatus.zone_name || 'Cloudflare'}</strong>{cfStatus.plan && ` · ${cfStatus.plan} plan`}</>
+            {loadingCf ? 'Reading saved settings...' : cfLoadFailed ? 'Could not read local settings.' : cfStatus?.configured
+              ? 'Token saved on this site'
               : 'Cloudflare connection is not set up.'}
             </p>
           </header>
 
-          <div className="webcare-cf-steps">
-          <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} optionalFeatures={cfOptionalFeatures}>
-            <CloudflareOptionalFeatures
+          {cfLoadFailed && <button type="button" className="webcare-btn webcare-cf-action" onClick={() => void loadCloudflareData()}>Reload saved settings</button>}
+          {!cfLoadFailed && <div className="webcare-cf-steps">
+          <CloudflareTokenGenerator zoneId={cfZoneId} optionalFeatures={cfOptionalFeatures}>
+            {!loadingCf && <CloudflareOptionalFeatures
               values={cfOptionalFeatures}
               configured={!!cfStatus?.configured}
               onChange={setCfOptionalFeatures}
-            />
+            />}
           </CloudflareTokenGenerator>
 
           <form className="webcare-firewall-rule-card webcare-cf-setup-panel"
@@ -3482,11 +3490,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             <button type="submit" className="webcare-btn webcare-btn-primary webcare-cf-action webcare-cf-action-primary webcare-cf-save"
               disabled={cfVerifying || loadingCf || (!cfToken.trim() && !cfStatus?.has_token)}>
               {cfVerifying ? <Loader2 size={17} className="webcare-spin" aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
-              {cfVerifying ? 'Checking token…' : cfStatus?.has_token && !cfToken.trim() ? 'Check saved token' : 'Verify and save token'}
+              {cfVerifying ? 'Checking token…' : cfStatus?.has_token && !cfToken.trim() ? (cfZoneId.trim() ? 'Verify and save Zone ID' : 'Check saved token') : 'Verify and save token'}
             </button>
             {cfVerifyResult && (
               <p className={`webcare-cf-result${cfVerifyResult.success ? ' is-success' : ''}`} role={cfVerifyResult.success ? 'status' : 'alert'}>
-                {cfVerifyResult.success ? <>Token saved. Connected to <strong>{cfVerifyResult.zone_name || 'Cloudflare'}</strong>.</> : (
+                {cfVerifyResult.success ? <>{cfVerifyResult.checkedOnly ? 'Token verified.' : 'Token saved.'} Connected to <strong>{cfVerifyResult.zone_name || 'Cloudflare'}</strong>.</> : (
                   <>
                     <strong>Could not complete the request.</strong> {cfVerifyResult.message || 'Check the token permissions and try again.'}{' '}
                     {(cfVerifyResult.privacy_blocked || String(cfVerifyResult.message || '').toLowerCase().includes('strict local mode')) && (
@@ -3497,14 +3505,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               </p>
             )}
           </form>
-          </div>
+          </div>}
 
-          {cfStatus?.configured && (
+          {cfStatus?.configured && !loadingCf && !cfLoadFailed && <CloudflareCapacity />}
+          {cfStatus?.configured && !cfLoadFailed && (
             <CloudflareDetails title="Manage your connection" icon={<Sliders size={18} />}
               description="Open firewall tools, manage IP syncing, or disconnect.">
-              <p>{cfStatus.proxy_status && (cfStatus.proxy_status.is_proxied
-                ? 'Cloudflare is proxying traffic for this site.'
-                : 'Cloudflare reports DNS-only mode for this site.')}</p>
               <ToggleSwitch checked={cfAutoSyncBans} onChange={handleToggleAutoSyncBans}
                 label="Send eligible IP blocks to Cloudflare"
                 description="Requires Firewall Services Edit. Cloudflare receives the IP addresses WebCare Pro sends for blocking." />

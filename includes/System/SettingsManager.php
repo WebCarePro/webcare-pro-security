@@ -2566,16 +2566,7 @@ class SettingsManager {
                 ? $current['cloudflare_zone_id']
                 : (!empty($zone_id_val) ? \WebCareProScanner\Security\SecretVault::encrypt($zone_id_val) : '');
 
-            // Automatically enable Cloudflare proxy trust when integrating/enabling Cloudflare unless the admin explicitly set a mode in this save
-            $cf_newly_connected = !empty($clean['cloudflare_enabled'])
-                && (empty($current['cloudflare_enabled']) || (!$is_masked_token && $cf_token_val !== '') || (!$is_masked_zone && $zone_id_val !== ''));
-            if (
-                $cf_newly_connected
-                && !array_key_exists('waf_cloudflare_proxy_trust_mode', $input)
-                && ($clean['waf_cloudflare_proxy_trust_mode'] ?? 'disabled') === 'disabled'
-            ) {
-                $clean['waf_cloudflare_proxy_trust_mode'] = 'enabled';
-            }
+            // Connection credentials do not change the owner's separate proxy trust choice.
         }
 
         if (!empty($clean['cloudflare_enabled'])) {

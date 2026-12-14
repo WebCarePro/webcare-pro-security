@@ -26,8 +26,6 @@ interface Step08Props {
   setCfToken: (token: string) => void;
   cfZone: string;
   setCfZone: (zone: string) => void;
-  wafAdvanced: any;
-  setWafAdvanced: React.Dispatch<React.SetStateAction<any>>;
   onGoToPrivacyStep?: () => void;
 }
 
@@ -37,8 +35,6 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
   setCfToken,
   cfZone,
   setCfZone,
-  wafAdvanced,
-  setWafAdvanced,
   onGoToPrivacyStep,
 }) => {
   const [verifying, setVerifying] = useState(false);
@@ -72,8 +68,6 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
           cloudflare_enabled: true,
           ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
           ...(zoneToSave ? { cloudflare_zone_id: zoneToSave } : {}),
-          cloudflare_auto_sync_bans: true,
-          waf_cloudflare_proxy_trust_mode: 'enabled',
         }
       });
 
@@ -132,8 +126,6 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
             cloudflare_enabled: true,
             ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
             ...(resolvedZone ? { cloudflare_zone_id: resolvedZone } : {}),
-            cloudflare_auto_sync_bans: true,
-            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
 
@@ -225,8 +217,6 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
             cloudflare_enabled: true,
             ...(tokenToSave ? { cloudflare_api_token: tokenToSave } : {}),
             ...(zoneToSave ? { cloudflare_zone_id: zoneToSave } : {}),
-            cloudflare_auto_sync_bans: true,
-            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
         if (cfStatus) {
@@ -558,66 +548,9 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
         </div>
       </div>
 
-      {/* Developer Deep Dive: Auto-Ban Sync & DDoS Threshold */}
-      <DeveloperDeepDive
-        title="Developer Controls: 0ms Edge IP Auto-Ban Sync & L7 Circuit Breaker"
-        badge="SettingsManager::cf_settings"
-      >
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={wafAdvanced.cf_auto_ban_sync}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, cf_auto_ban_sync: e.target.checked }))}
-              style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
-            />
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Edge IP Auto-Ban Synchronization (<code>cf_auto_ban_sync</code>)
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                When repeat attackers or zero-day webshell uploaders are blocked locally, WebCare immediately pushes their IP to Cloudflare Edge IP Access Rules so repeat hits are dropped with <strong>0ms origin load</strong>.
-              </div>
-            </div>
-          </label>
-
-          <label style={{ display: 'flex', alignItems: 'flex-start', gap: '12px', cursor: 'pointer' }}>
-            <input
-              type="checkbox"
-              checked={wafAdvanced.cf_ddos_protection_enabled}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, cf_ddos_protection_enabled: e.target.checked }))}
-              style={{ marginTop: '2px', accentColor: 'var(--webcare-primary, #4f46e5)' }}
-            />
-            <div>
-              <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Origin Survival Circuit Breaker (<code>cf_ddos_protection_enabled</code>)
-              </div>
-              <div style={{ fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)', marginTop: '2px' }}>
-                Automatically enables Cloudflare "Under Attack" challenge mode when incoming request velocity exceeds origin capacity.
-              </div>
-            </div>
-          </label>
-
-          <div>
-            <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
-              <label style={{ fontSize: '12px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)' }}>
-                DDoS Trigger Velocity Threshold (<code>cf_ddos_threshold</code>):
-              </label>
-              <span style={{ fontSize: '12px', fontWeight: 700, color: 'var(--webcare-primary, #4f46e5)' }}>
-                {wafAdvanced.cf_ddos_threshold || 100} requests / min
-              </span>
-            </div>
-            <input
-              type="range"
-              min={50}
-              max={1000}
-              step={50}
-              value={wafAdvanced.cf_ddos_threshold || 100}
-              onChange={(e) => setWafAdvanced((prev: any) => ({ ...prev, cf_ddos_threshold: parseInt(e.target.value, 10) }))}
-              style={{ width: '100%', accentColor: 'var(--webcare-primary, #4f46e5)' }}
-            />
-          </div>
-        </div>
+      <DeveloperDeepDive title="Visitor addresses and IP blocking" badge="Optional">
+        <p>Connecting your account keeps your current proxy and IP sharing choices. To review whether Cloudflare receives blocked addresses, open Manage your connection in Settings.</p>
+        <a className="webcare-btn webcare-cf-action" href="admin.php?page=webcare-pro-settings&tab=cloudflare" target="_blank" rel="noopener noreferrer">Review Cloudflare settings (opens in a new tab)</a>
       </DeveloperDeepDive>
     </div>
   );

@@ -257,9 +257,6 @@ export const SetupWizard = () => {
     waf_404_exempt_patterns: '',
     waf_blocked_countries: '',
     waf_geo_block_mode: 'admin_only',
-    cf_auto_ban_sync: true,
-    cf_ddos_protection_enabled: true,
-    cf_ddos_threshold: 100,
   });
 
   // Context-Adaptive Firewall (CAF) Profile State
@@ -840,9 +837,6 @@ export const SetupWizard = () => {
       waf_woo_reg_window_hours: wafAdvanced.waf_woo_reg_window_hours || 1,
       waf_woo_scraping_max_requests: wafAdvanced.waf_woo_scraping_max_requests || 60,
       waf_woo_scraping_lockout_duration: wafAdvanced.waf_woo_scraping_lockout_duration || 15,
-      cf_auto_ban_sync: !!wafAdvanced.cf_auto_ban_sync,
-      cf_ddos_protection_enabled: !!wafAdvanced.cf_ddos_protection_enabled,
-      cf_ddos_threshold: wafAdvanced.cf_ddos_threshold || 100,
     },
     egress_settings: {
       mode: egressMode,
@@ -1279,8 +1273,6 @@ export const SetupWizard = () => {
             setCfToken={setCfToken}
             cfZone={cfZone}
             setCfZone={setCfZone}
-            wafAdvanced={wafAdvanced}
-            setWafAdvanced={setWafAdvanced}
             onGoToPrivacyStep={() => setStep(7)}
           />
         );
@@ -1658,8 +1650,6 @@ export const SetupWizard = () => {
               setCfToken={setCfToken}
               cfZone={cfZone}
               setCfZone={setCfZone}
-              wafAdvanced={wafAdvanced}
-              setWafAdvanced={setWafAdvanced}
               onGoToPrivacyStep={() => setStep(7)}
             />
           </div>

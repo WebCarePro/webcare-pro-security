@@ -868,7 +868,7 @@ export const FirewallPage = ({
   const [cfZoneId, setCfZoneId] = useState<string>('');
   const [showToken, setShowToken] = useState<boolean>(false);
   const [showZone, setShowZone] = useState<boolean>(false);
-  const [cfAutoSyncBans, setCfAutoSyncBans] = useState<boolean>(true);
+  const [cfAutoSyncBans, setCfAutoSyncBans] = useState<boolean>(false);
   const [cfVerifying, setCfVerifying] = useState<boolean>(false);
   const [cfVerifyResult, setCfVerifyResult] = useState<{ success: boolean; message?: string; zone_name?: string; plan?: string } | null>(null);
   const [cfDeploying, setCfDeploying] = useState<boolean>(false);
@@ -2138,7 +2138,6 @@ export const FirewallPage = ({
           setCfZoneId(resolvedZoneId);
         }
         // Save to WordPress settings
-        setCfAutoSyncBans(true);
         await apiRequest({
           path: '/settings',
           method: 'POST',
@@ -2146,11 +2145,8 @@ export const FirewallPage = ({
             cloudflare_enabled: true,
             cloudflare_api_token: cfToken.trim() || undefined,
             cloudflare_zone_id: resolvedZoneId,
-            cloudflare_auto_sync_bans: true,
-            waf_cloudflare_proxy_trust_mode: 'enabled',
           }
         });
-        setWafSettings(prev => ({ ...prev, waf_cloudflare_proxy_trust_mode: 'enabled' }));
         await loadCloudflareData();
       }
     } catch (err: any) {

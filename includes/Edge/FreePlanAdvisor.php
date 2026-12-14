@@ -120,7 +120,11 @@ final class FreePlanAdvisor {
             return self::unknown('site_scope');
         }
         $base = 'zones/' . $zone;
-        $info = self::read($base);
+        $reason = null;
+        $info = self::read($base, $reason);
+        if ($reason !== null) {
+            return self::unknown($reason);
+        }
         $zoneName = is_string($info['name'] ?? null) ? strtolower(rtrim($info['name'], '.')) : '';
         if (!$info || ($info['id'] ?? '') !== $zone || $zoneName === '' || !str_contains($zoneName, '.')
             || !filter_var($zoneName, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
@@ -137,11 +141,14 @@ final class FreePlanAdvisor {
             if (!self::connected($zone)) {
                 return self::unknown('permission_required');
             }
-            $set = self::read($base . '/rulesets/phases/' . $phase . '/entrypoint');
+            $set = self::read($base . '/rulesets/phases/' . $phase . '/entrypoint', $reason);
+            if ($reason !== null) {
+                return self::unknown($reason, $shared);
+            }
             $rules = $set['rules'] ?? null;
             if (($set['phase'] ?? '') !== $phase || ($set['kind'] ?? '') !== 'zone'
                 || !is_string($set['id'] ?? null) || $set['id'] === '' || !is_array($rules) || !array_is_list($rules)) {
-                return self::unknown('inventory_unavailable', $shared);
+                return self::unknown(is_array($set) && !array_key_exists('rules', $set) ? 'rules_omitted' : 'inventory_unavailable', $shared);
             }
             // Count disabled entries conservatively. Never infer spare slots from incomplete reads.
             $ids = [];
@@ -162,15 +169,25 @@ final class FreePlanAdvisor {
         ];
     }
 
-    private static function read(string $endpoint): ?array {
+    private static function read(string $endpoint, ?string &$reason): ?array {
+        $reason = null;
         try {
             $response = CloudflareService::request($endpoint, 'GET', null, null, 3);
             if (($response['success'] ?? false) !== true || ($response['http_code'] ?? 0) !== 200
                 || !is_array($response['result'] ?? null)) {
+                // Only expose fixed diagnostic codes. A missing ruleset never proves capacity.
+                $reason = match ($response['http_code'] ?? 0) {
+                    401, 403 => 'access_denied',
+                    429 => 'rate_limited',
+                    404 => str_ends_with($endpoint, '/entrypoint') && ($response['errors'][0]['code'] ?? null) === 10003
+                        ? 'no_entrypoint' : 'resource_unavailable',
+                    default => !empty($response['privacy_blocked']) ? 'permission_required' : 'read_failed',
+                };
                 return null;
             }
             return $response['result'];
         } catch (\Throwable) {
+            $reason = 'read_failed';
             return null;
         }
     }

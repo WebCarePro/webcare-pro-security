@@ -327,6 +327,8 @@ Repeated missing-path requests can trigger a temporary 404 lockout. Review the i
 
 **Cloudflare API tokens.** In Settings, Firewall or setup, enter the Zone ID before opening the token template. Review every permission against the checklist. Cloudflare can omit unsupported template fields. Limit Zone Resources to one specific zone before creating the token. The link sends the chosen permission names and valid zone ID to Cloudflare when opened. The token stays out of the link. Revoke it in Cloudflare when no longer needed.
 
+**Free plan capacity.** Settings reads saved Cloudflare preferences locally. Check the saved token to verify the domain without saving again. Choose a rule group and select **Check capacity with Cloudflare** for a read-only count. Missing rule lists and permission errors leave the count unknown.
+
 **Free planner.** The dashboard loads this panel on demand. Opening it builds a local preview using the WordPress and site addresses. When both addresses have a compatible hostname and path, the planner offers manual filters for that host. Review custom paths, other rules, and logged-in sessions before use. The planner never enables HTML caching or deploys any rule.
 
 An administrator with an enabled integration and Cloudflare consent can request one read-only inventory. The CLI equivalent is `wp webcare edge capacity <family>`. Choose `cache`, `redirect`, `configuration`, `compression`, `transform`, `custom` or `rate`. Cloudflare receives zone and phase requests. No visitor data or WordPress inventory is included. Counts include disabled entries and reserve one custom slot. Unknown counts require manual review. This operation is separate from the combined Free deployment.

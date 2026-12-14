@@ -1,3 +1,4 @@
+import { CapacityStatus, groups, useCapacity } from './CloudflareCapacity';
 import React, { useEffect, useRef, useState } from 'react';
 import { Bot, Layers, ShieldCheck } from 'lucide-react';
 import { apiRequest } from '../utils/api';
@@ -5,43 +6,36 @@ import { copyToClipboard } from '../utils/clipboard';
 
 const guides = {
   cache: {
-    label: 'Cache Rules',
     action: 'Bypass cache for private requests',
     detail: 'Place this after any broader cache eligibility rule. Review custom login, checkout, membership and download URLs too. A bypass can increase origin traffic. It only covers matching requests. Keep HTML caching off until you have tested two independent sessions.',
     doc: 'cache/how-to/cache-rules/order/',
   },
   redirect: {
-    label: 'Single Redirects',
     action: 'Redirect HTTP page visits to HTTPS',
     detail: 'Use a dynamic target, preserve the query string and start with a temporary 302. Check the certificate and existing redirects for loops first. This filter covers GET and HEAD only. Disable the rule to undo it.',
     doc: 'rules/url-forwarding/single-redirects/settings/',
   },
   compression: {
-    label: 'Compression Rules',
     action: 'Try Zstandard for styles, scripts and SVG files',
     detail: 'Choose Enable compression with browser fallback. Compare transfer sizes with the current defaults first. Compression saves bandwidth. It does not reduce PHP requests on a cache miss.',
     doc: 'rules/compression-rules/settings/',
   },
   configuration: {
-    label: 'Configuration Rules',
     action: 'Disable Cloudflare Real User Monitoring on this hostname',
     detail: 'Use Disable Real User Monitoring if Cloudflare Web Analytics is already injecting its beacon. It does not remove analytics scripts added separately in WordPress.',
     doc: 'rules/configuration-rules/settings/',
   },
   transform: {
-    label: 'Transform Rules',
     action: 'Remove the X-Powered-By response header',
     detail: 'Choose Modify Response Header and remove X-Powered-By if it is present. This is optional header cleanup. The budget is shared across URL rewrites, request headers and response headers.',
     doc: 'rules/transform/response-header-modification/',
   },
   custom: {
-    label: 'Custom WAF rules',
     action: 'Review leaked-password matches on standard WordPress sign-in',
     detail: 'Free detects a previously leaked password. A match can belong to a real customer. This optional filter targets the standard login POST. Review recovery and custom login flows before any action. Each separate rule uses a custom slot.',
     doc: 'waf/detections/leaked-credentials/',
   },
   rate: {
-    label: 'Rate limiting',
     action: 'Choose one rate limit for the entire zone',
     detail: 'Cloudflare offers a leaked-password template. It competes with the login burst rule for a single slot. Do not apply a zone-wide login limit to a shared zone. Keep local account protection and recovery enabled.',
     doc: 'waf/detections/leaked-credentials/get-started/',
@@ -59,15 +53,6 @@ interface Preview {
   };
   rules: { slot: number; name: string; action: string; expression: string; notes: string; valid: boolean }[];
   rate_limit_preview: { period_secs: number; requests_max: number; notes: string };
-}
-
-interface Inventory {
-  success: boolean;
-  family?: Family;
-  shared?: boolean | null;
-  used?: number | null;
-  available?: number | null;
-  checked_at?: number;
 }
 
 function Expression({ value, label, disabled }: { value: string; label: string; disabled: boolean }) {
@@ -92,37 +77,12 @@ function Expression({ value, label, disabled }: { value: string; label: string; 
 }
 
 function RuleGuide({ preview, family }: { preview: Preview; family: Family }) {
-  const [checking, setChecking] = useState(false);
-  const [inventory, setInventory] = useState<Inventory | null>(null);
-  const controller = useRef<AbortController | null>(null);
-  useEffect(() => () => controller.current?.abort(), []);
-
+  const capacity = useCapacity(family);
+  const { checking, check, unavailable } = capacity;
   const { advisor, rules, rate_limit_preview: rate } = preview;
   const guide = guides[family];
   const quota = advisor.families[family];
   const recipe = advisor.recipes[family];
-  const verified = inventory?.success && inventory.family === family
-    && typeof inventory.used === 'number' && typeof inventory.available === 'number';
-  const unavailable = !!verified && inventory?.available === 0;
-
-  const check = async () => {
-    if (controller.current) return;
-    const request = new AbortController();
-    controller.current = request;
-    setChecking(true);
-    setInventory(null);
-    try {
-      const result = await apiRequest<Inventory>({
-        path: '/cloudflare/free-capacity', method: 'POST', data: { family }, signal: request.signal,
-      });
-      if (!request.signal.aborted) setInventory(result || { success: false });
-    } catch {
-      if (!request.signal.aborted) setInventory({ success: false });
-    } finally {
-      controller.current = null;
-      if (!request.signal.aborted) setChecking(false);
-    }
-  };
 
   return (
     <div className="wcp-dash-cf-preview-item">
@@ -140,17 +100,7 @@ function RuleGuide({ preview, family }: { preview: Preview; family: Family }) {
           ? 'Checking reads zone details and rule lists for this group using the saved token. No changes are made.'
           : 'Offline preview. Confirm the available slots in Cloudflare before adding a rule.'}
       </p>
-      <div role="status" aria-live="polite" className="wcp-cf-capacity">
-        {checking ? 'Reading the selected rule group...' : verified && inventory ? (
-          <>
-            <strong>{inventory.used} counted · {inventory.available} available for new rules</strong>
-            {inventory.checked_at && <span> · Checked {new Date(inventory.checked_at * 1000).toLocaleTimeString()}</span>}
-            <p>Counts include disabled rules. Check rule order and conflicts before making changes.</p>
-          </>
-        ) : inventory ? <strong>Capacity unknown. Check permissions and the rule list in Cloudflare.</strong> : null}
-        {inventory?.shared && <p>Shared parent zone. Limit changes to this hostname and leave zone-wide controls unchanged.</p>}
-        {unavailable && <p>No additional slot is available for this plan. Keep the existing rules.</p>}
-      </div>
+      <CapacityStatus state={capacity} />
       <strong>{guide.action}</strong>
       <p>{guide.detail}</p>
       {recipe && (
@@ -171,7 +121,7 @@ function RuleGuide({ preview, family }: { preview: Preview; family: Family }) {
         </details>
       ))}
       <a href={'https://developers.cloudflare.com/' + guide.doc} target="_blank" rel="noopener noreferrer">
-        Cloudflare documentation for {guide.label} (opens in a new tab)
+        Cloudflare documentation for {groups[family]} (opens in a new tab)
       </a>
     </div>
   );
@@ -228,7 +178,7 @@ export default function CloudflareFreePlanner({ onClose }: { onClose: () => void
             <>
               <label className="wcp-cf-select">Explore a rule group
                 <select className="webcare-input" value={family} onChange={e => setFamily(e.target.value as Family)}>
-                  {(Object.keys(guides) as Family[]).map(key => <option key={key} value={key}>{guides[key].label}</option>)}
+                  {(Object.keys(guides) as Family[]).map(key => <option key={key} value={key}>{groups[key]}</option>)}
                 </select>
               </label>
               <RuleGuide key={family} family={family} preview={preview} />

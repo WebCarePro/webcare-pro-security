@@ -273,6 +273,21 @@ final class CloudflareController extends AbstractApiController {
     }
 
     public static function get_cloudflare_status(\WP_REST_Request $request) {
+        // Setup only needs local preferences. Never load remote rules or return credentials here.
+        if ($request->get_param('view') === 'setup') {
+            $settings = \WebCareProScanner\System\SettingsManager::get_settings();
+            $has_token = trim((string) ($settings['cloudflare_api_token'] ?? '')) !== '';
+            $has_zone = preg_match('/^[a-f0-9]{32}$/D', (string) ($settings['cloudflare_zone_id'] ?? '')) === 1;
+            return rest_ensure_response([
+                'success' => true,
+                'status' => [
+                    'configured' => !empty($settings['cloudflare_enabled']) && $has_token && $has_zone,
+                    'has_token' => $has_token,
+                    'auto_sync_bans' => !empty($settings['cloudflare_auto_sync_bans']),
+                    'optional_features' => (array) ($settings['cloudflare_optional_features'] ?? []),
+                ],
+            ]);
+        }
         if (!self::ensure_cloudflare_service()) {
             return new \WP_Error('service_unavailable', __('Cloudflare service file is missing on this installation.', 'webcare-pro-security'), ['status' => 500]);
         }
@@ -294,10 +309,31 @@ final class CloudflareController extends AbstractApiController {
             return new \WP_Error('service_unavailable', __('Cloudflare service file is missing on this installation. Please reinstall or update the plugin zip.', 'webcare-pro-security'), ['status' => 500]);
         }
         $params  = $request->get_json_params() ?: [];
+        if (!is_array($params) || !is_string($params['token'] ?? '') || !is_string($params['zone_id'] ?? '')) {
+            return new \WP_Error('invalid_credentials', __('Check the Cloudflare token and Zone ID fields.', 'webcare-pro-security'), ['status' => 400]);
+        }
         $token   = !empty($params['token']) ? trim(sanitize_text_field($params['token'])) : null;
         $zone_id = !empty($params['zone_id']) ? trim(sanitize_text_field($params['zone_id'])) : null;
 
+        if ($zone_id === null && $token === null) {
+            $saved = \WebCareProScanner\System\SettingsManager::get_settings();
+            $zone_id = (string) ($saved['cloudflare_zone_id'] ?? '');
+        }
+        if ($zone_id !== null && $zone_id !== '' && preg_match('/^[a-f0-9]{32}$/D', $zone_id) !== 1) {
+            return new \WP_Error('invalid_zone', __('Enter the 32-character Zone ID from Cloudflare.', 'webcare-pro-security'), ['status' => 400]);
+        }
         $result = \WebCareProScanner\Cloudflare\CloudflareService::verify_zone($zone_id, $token);
+        if (!empty($result['success'])) {
+            $host = strtolower(rtrim((string) wp_parse_url(home_url('/'), PHP_URL_HOST), '.'));
+            $name = is_string($result['zone_name'] ?? null) ? strtolower(rtrim($result['zone_name'], '.')) : '';
+            $id = $result['zone_id'] ?? null;
+            if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)
+                || ($zone_id !== null && $zone_id !== '' && $id !== $zone_id)
+                || !str_contains($name, '.') || !filter_var($name, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
+                || ($host !== $name && !str_ends_with($host, '.' . $name))) {
+                return new \WP_Error('zone_mismatch', __('The returned zone does not match this website. Check the domain and Zone ID.', 'webcare-pro-security'), ['status' => 400]);
+            }
+        }
         return rest_ensure_response($result);
     }
 

@@ -1283,7 +1283,6 @@ final class SystemController extends AbstractApiController {
                     'waf_affiliate_cookie_stuffing_armor', 'waf_affiliate_enum_protection',
                     'waf_affiliate_self_referral_guard', 'waf_affiliate_payout_abuse_guard',
                     'waf_affiliate_allow_dynamic_conversion_amount',
-                    'cf_auto_ban_sync', 'cf_ddos_protection_enabled',
                 ];
                 foreach ($bool_waf_keys as $k) {
                     if (isset($fs[$k])) {
@@ -1308,7 +1307,6 @@ final class SystemController extends AbstractApiController {
                     'waf_nextgen_graphql_max_batch'      => [1, 50],
                     'waf_affiliate_max_clicks_min'       => [3, 300],
                     'waf_affiliate_enum_max_ids_min'     => [3, 50],
-                    'cf_ddos_threshold'                  => [20, 5000],
                 ];
                 foreach ($int_waf_keys as $k => $bounds) {
                     if (isset($fs[$k])) {
@@ -1493,14 +1491,10 @@ final class SystemController extends AbstractApiController {
                     $firewall_payload['cloudflare_enabled']              = true;
                     $firewall_payload['cloudflare_api_token']            = $cf_token;
                     $firewall_payload['cloudflare_zone_id']              = $cf_zone;
-                    $firewall_payload['cloudflare_auto_sync_bans']       = true;
-                    $firewall_payload['waf_cloudflare_proxy_trust_mode'] = 'enabled';
                 }
             } elseif (!empty($params['cloudflare']['zone_id'])) {
                 $firewall_payload['cloudflare_enabled']              = true;
                 $firewall_payload['cloudflare_zone_id']              = sanitize_text_field($params['cloudflare']['zone_id']);
-                $firewall_payload['cloudflare_auto_sync_bans']       = true;
-                $firewall_payload['waf_cloudflare_proxy_trust_mode'] = 'enabled';
             }
 
             // 6. Scheduled Scan Frequency & Advanced Engine Settings
