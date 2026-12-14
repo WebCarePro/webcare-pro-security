@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-14T05:23:05.268Z",
+  "generated_at": "2026-12-14T16:22:45.151Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -809,8 +809,8 @@
       "size": 6500
     },
     "includes/Core/RuntimeConfigCache.php": {
-      "sha256": "81dcb7124bd02d34c44a56eb6e200e4bc617a626ab7d5455c3ec7729ff13f17f",
-      "size": 11514
+      "sha256": "0035329e8b8c0f19795392c3cf3d5d3df9ac903900f2b26af718534ff8b9d966",
+      "size": 15858
     },
     "includes/Core/StreamIoHelper.php": {
       "sha256": "238e6a479f566cbb132d2afd430240a63db2dbab9ef94381ea419110d84d1ee3",
@@ -1049,8 +1049,8 @@
       "size": 8792
     },
     "includes/Firewall/Core/RequestPipeline.php": {
-      "sha256": "5f3f0b58221cf6094ee6df2822ad9e613272fa877b33e27dae163c3d3dc65940",
-      "size": 42797
+      "sha256": "564dd953a3c2179e9b8f25730b97ccc9aec7715b1be587d9c0a84af32a221831",
+      "size": 42914
     },
     "includes/Firewall/Core/SubnetSwarmGuard.php": {
       "sha256": "2fb9fd37db99edb4bdb5a79287d04e14093866bba41e69401980aebf32ab3cee",
@@ -1165,8 +1165,8 @@
       "size": 28836
     },
     "includes/Firewall/LearningModeEngine.php": {
-      "sha256": "681b060f7083f8879646ecf04918c7ef8627ac0312fdfa9acb96881457eb51ba",
-      "size": 30823
+      "sha256": "9c0af89e7a32ef68db64d3e31aea4c5ba70da81aaae451621939ced571d44f1b",
+      "size": 32439
     },
     "includes/Firewall/MicroWafCompiler.php": {
       "sha256": "1bb8c75e4db83821a1ae7a0d1fbb6d9207e57137610a7105de95c42ed74643cc",
@@ -1725,8 +1725,8 @@
       "size": 10744
     },
     "includes/System/ServerInfo.php": {
-      "sha256": "07b3cfc12878ec9b4561ff46cb2a596fb717d03186bcb54a7b1c680a237f4513",
-      "size": 24916
+      "sha256": "0acaa3c4625ab5c7f4fcfc8d078ef16fcad0d70e99893a20dbc9a51b66ed5a09",
+      "size": 20659
     },
     "includes/System/SettingsManager.php": {
       "sha256": "78e52571b3f6168eab65572ae8799ab11ae4421232249ff1565492835defa191",
@@ -1761,8 +1761,8 @@
       "size": 15223
     },
     "includes/Vault/NdjsonFallbackStore.php": {
-      "sha256": "9167bf4066b197ae89213ca2c955ae2cc7960eb662ce9a0858a547f771096564",
-      "size": 18674
+      "sha256": "a92129d05faab6e8ef8914fbff49d3a343ed94df1a82d3b93f076f183952da5b",
+      "size": 18598
     },
     "includes/Vault/PrivateJobState.php": {
       "sha256": "5c500c179f4701f0212a42d81b7f95e8c82a14b050976201bbbd4e589f8028f7",

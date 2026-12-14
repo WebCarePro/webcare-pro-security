@@ -199,7 +199,7 @@ class LearningModeEngine {
             $profiles = [];
         }
 
-        $threshold = $settings['graduation_threshold'] ?? self::DEFAULT_GRADUATION_THRESHOLD;
+        $threshold = max(1, (int) ($settings['graduation_threshold'] ?? self::DEFAULT_GRADUATION_THRESHOLD));
 
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         $get_keys = array_keys($_GET);
@@ -221,48 +221,45 @@ class LearningModeEngine {
             return;
         }
 
-        if (!isset($profiles[$route_key])) {
-            $profiles[$route_key] = [
-                'route_key'        => $route_key,
-                'request_count'    => 1,
-                'benign_count'     => 1,
-                'threat_count'     => 0,
-                'learned_params'   => $observed_params,
-                'confidence'       => min(100, intval((1 / $threshold) * 100)),
-                'status'           => 'learning',
-                'forced_status'    => null,
-                'first_seen'       => current_time('mysql'),
-                'last_seen'        => current_time('mysql'),
-            ];
-            $should_save = true;
-        } else {
-            $p = &$profiles[$route_key];
-            $prev_status = $p['status'] ?? 'learning';
-            $prev_param_count = count($p['learned_params'] ?? []);
-
-            $p['request_count'] = max((int) $p['request_count'], $progress);
-            $p['benign_count'] = max((int) $p['benign_count'], $progress);
-            $p['last_seen'] = current_time('mysql');
-
-            // Merge newly observed parameters
-            $p['learned_params'] = array_slice(array_values(array_unique(array_merge($p['learned_params'] ?? [], $observed_params))), 0, 64);
-
-            // Recalculate confidence
-            $p['confidence'] = min(100, intval(($p['benign_count'] / $threshold) * 100));
-
-            // Auto-graduate when threshold met
-            if (!empty($settings['auto_graduate_mature']) && $p['confidence'] >= 100 && $p['status'] !== 'graduated') {
-                $p['status'] = 'graduated';
-                AuditLogger::log(
-                    'route_graduated',
-                    sprintf('Adaptive Learning Mode: Route "%s" met the learning threshold (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
-                );
+        $new = !isset($profiles[$route_key]);
+        if ($new) {
+            // The ordinary public route has no new schema to persist. Keep its
+            // first observations in the existing site-local atomic counter.
+            if ($route_key === 'frontend:public' && !$observed_params
+                && $progress > 0 && $progress < min(20, $threshold)) {
+                return;
             }
-            // Only flag option updates if new params were discovered or graduation status shifted
-            $params_changed = count($p['learned_params']) > $prev_param_count;
-            $status_changed = ($p['status'] !== $prev_status);
-            $should_save = $params_changed || $status_changed || ($progress > 0 && $progress % 20 === 0);
+            $profiles[$route_key] = self::new_profile($route_key, max(1, $progress), $threshold);
+            if ($progress > 1) {
+                $profiles[$route_key]['first_seen'] = '';
+            }
         }
+        $p = &$profiles[$route_key];
+        $prev_status = $p['status'] ?? 'learning';
+        $prev_param_count = count($p['learned_params'] ?? []);
+
+        $p['request_count'] = max((int) $p['request_count'], $progress);
+        $p['benign_count'] = max((int) $p['benign_count'], $progress);
+        $p['last_seen'] = current_time('mysql');
+
+        // Merge newly observed parameters
+        $p['learned_params'] = array_slice(array_values(array_unique(array_merge($p['learned_params'] ?? [], $observed_params))), 0, 64);
+
+        // Recalculate confidence
+        $p['confidence'] = min(100, intval(($p['benign_count'] / $threshold) * 100));
+
+        // Auto-graduate when threshold met
+        if (!empty($settings['auto_graduate_mature']) && $p['confidence'] >= 100 && $p['status'] !== 'graduated') {
+            $p['status'] = 'graduated';
+            AuditLogger::log(
+                'route_graduated',
+                sprintf('Adaptive Learning Mode: Route "%s" met the learning threshold (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
+            );
+        }
+        // Only flag option updates if new params were discovered or graduation status shifted
+        $params_changed = count($p['learned_params']) > $prev_param_count;
+        $status_changed = ($p['status'] !== $prev_status);
+        $should_save = $new || $params_changed || $status_changed || ($progress > 0 && $progress % 20 === 0);
 
         if (!$should_save) {
             return;
@@ -277,6 +274,41 @@ class LearningModeEngine {
         RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
     }
 
+    private static function new_profile(string $route, int $count, int $threshold): array {
+        $now = current_time('mysql');
+        return [
+            'route_key'      => $route,
+            'request_count'  => $count,
+            'benign_count'   => $count,
+            'threat_count'   => 0,
+            'learned_params' => [],
+            'confidence'     => min(100, (int) (($count / max(1, $threshold)) * 100)),
+            'status'         => 'learning',
+            'forced_status'  => null,
+            'first_seen'     => $now,
+            'last_seen'      => $now,
+        ];
+    }
+
+    /** Include pending public observations when reviewing or editing a route. */
+    private static function with_pending_count(array $profiles): array {
+        $key = 'frontend:public';
+        if (!isset($profiles[$key])) {
+            try {
+                $count = (int) \WebCareProScanner\Vault\FastStateStore::get(self::COUNTER_NAMESPACE, $key, 0);
+            } catch (\RuntimeException) {
+                return $profiles;
+            }
+            if ($count > 0) {
+                $profiles[$key] = self::new_profile($key, $count, (int) self::get_settings()['graduation_threshold']);
+                // Counter-only observations do not contain precise timestamps.
+                $profiles[$key]['first_seen'] = '';
+                $profiles[$key]['last_seen'] = '';
+            }
+        }
+        return $profiles;
+    }
+
     /**
      * Record a threat violation encountered on a route.
      *
@@ -285,6 +317,9 @@ class LearningModeEngine {
      */
     public static function record_threat_encountered(string $route_key): void {
         $profiles = get_option(self::OPTION_PROFILES, []);
+        if ($route_key === 'frontend:public') {
+            $profiles = self::with_pending_count((array) $profiles);
+        }
         if (isset($profiles[$route_key])) {
             $profiles[$route_key]['request_count']++;
             $profiles[$route_key]['threat_count']++;
@@ -304,6 +339,7 @@ class LearningModeEngine {
             return [];
         }
 
+        $profiles = self::with_pending_count($profiles);
         foreach ($profiles as &$profile) {
             if (($profile['forced_status'] ?? '') === 'learning' && !self::is_forced_learning_active($profile)) {
                 $profile['forced_status'] = 'enforcing';
@@ -338,6 +374,9 @@ class LearningModeEngine {
             return ['success' => true, 'message' => "Route profile for '{$route_key}' was reset."];
         }
 
+        if ($route_key === 'frontend:public') {
+            $profiles = self::with_pending_count((array) $profiles);
+        }
         if (!isset($profiles[$route_key])) {
             $profiles[$route_key] = [
                 'route_key'      => $route_key,

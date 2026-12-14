@@ -55,19 +55,19 @@ final class NdjsonFallbackStore {
                 return 0;
             }
 
-            if ($maxRows > 0) {
-                $rows = self::readRowsUnlocked($dataPath);
-                $rows = self::replaceOrAppendById($rows, $record);
-                if (count($rows) > $maxRows) {
-                    $rows = array_slice($rows, -$maxRows);
+            if ($maxRows > 0 || $explicitId > 0) {
+                $existingCount = 0;
+                $replaceIndex = null;
+                foreach (self::iterateRowsUnlocked($dataPath) as $row) {
+                    if ($explicitId > 0 && $replaceIndex === null && (int) ($row['id'] ?? 0) === $explicitId) {
+                        $replaceIndex = $existingCount;
+                    }
+                    ++$existingCount;
                 }
-                return self::writeRowsUnlocked($dataPath, $rows) ? $id : 0;
-            }
-
-            if ($explicitId > 0 && is_file($dataPath)) {
-                $rows = self::readRowsUnlocked($dataPath);
-                $rows = self::replaceOrAppendById($rows, $record);
-                return self::writeRowsUnlocked($dataPath, $rows) ? $id : 0;
+                if ($replaceIndex !== null || ($maxRows > 0 && $existingCount >= $maxRows)) {
+                    $rows = self::latestBatchRows($dataPath, [$record], $existingCount, $maxRows, $replaceIndex);
+                    return self::writeRowsUnlocked($dataPath, $rows) ? $id : 0;
+                }
             }
 
             return self::writeRowsUnlocked($dataPath, [$record], true) ? $id : 0;
@@ -90,12 +90,12 @@ final class NdjsonFallbackStore {
 
         return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($records, $maxRows, $batchId): int {
             $existingCount = 0;
-            if ($batchId !== null) {
+            if ($maxRows > 0 || $batchId !== null) {
                 if ($maxRows <= 0) {
                     return 0;
                 }
                 foreach (self::iterateRowsUnlocked($dataPath) as $row) {
-                    if (($row['storage_batch_id'] ?? null) === $batchId) {
+                    if ($batchId !== null && ($row['storage_batch_id'] ?? null) === $batchId) {
                         return count($records);
                     }
                     $existingCount++;
@@ -105,7 +105,7 @@ final class NdjsonFallbackStore {
             $prepared = [];
             foreach ($records as $record) {
                 if (!is_array($record)) {
-                    continue;
+                    return 0;
                 }
                 $explicitId = isset($record['id']) && is_numeric($record['id']) && (int) $record['id'] > 0
                     ? (int) $record['id']
@@ -124,24 +124,12 @@ final class NdjsonFallbackStore {
                 $prepared[]   = $record;
             }
 
-            if (empty($prepared)) {
-                return 0;
-            }
-
             if (!self::writeCheckpoint($seqPath, $seq)) {
                 return 0;
             }
 
-            if ($batchId !== null) {
+            if ($maxRows > 0 && $existingCount + count($prepared) > $maxRows) {
                 $rows = self::latestBatchRows($dataPath, $prepared, $existingCount, $maxRows);
-                return self::writeRowsUnlocked($dataPath, $rows) ? count($prepared) : 0;
-            }
-
-            if ($maxRows > 0) {
-                $rows = array_merge(self::readRowsUnlocked($dataPath), $prepared);
-                if (count($rows) > $maxRows) {
-                    $rows = array_slice($rows, -$maxRows);
-                }
                 return self::writeRowsUnlocked($dataPath, $rows) ? count($prepared) : 0;
             }
 
@@ -162,6 +150,21 @@ final class NdjsonFallbackStore {
         }
     }
 
+    /** @param resource $handle */
+    private static function acquireLock($handle, int $mode): bool {
+        $deadline = hrtime(true) + 500_000_000;
+        do {
+            if (@flock($handle, $mode | LOCK_NB, $busy)) {
+                return true;
+            }
+            if (!$busy) {
+                return false;
+            }
+            usleep(5_000);
+        } while (hrtime(true) < $deadline);
+        return false;
+    }
+
     /** @return \Generator<int, array<string, mixed>> */
     public static function iterate(string $collection): \Generator {
         $safe = self::sanitizeCollection($collection);
@@ -179,12 +182,12 @@ final class NdjsonFallbackStore {
             throw new \UnexpectedValueException('Could not open the private collection lock.');
         }
         try {
-            if (!@flock($lock, LOCK_SH)) {
+            if (!self::acquireLock($lock, LOCK_SH)) {
                 throw new \UnexpectedValueException('Could not lock the private collection.');
             }
             if (self::hasPendingAppend($dataPath)) {
                 // Release before acquiring an exclusive lock so two readers can never deadlock upgrading.
-                if (!@flock($lock, LOCK_UN) || !@flock($lock, LOCK_EX)) {
+                if (!@flock($lock, LOCK_UN) || !self::acquireLock($lock, LOCK_EX)) {
                     throw new \UnexpectedValueException('Could not lock the private collection for recovery.');
                 }
                 self::recoverPendingAppend($dataPath);
@@ -196,17 +199,26 @@ final class NdjsonFallbackStore {
     }
 
     /** @return \Generator<int, array<string, mixed>> */
-    private static function latestBatchRows(string $path, array $prepared, int $existingCount, int $maxRows): \Generator {
-        $discard = max(0, $existingCount + count($prepared) - $maxRows);
-        foreach (self::iterateRowsUnlocked($path) as $row) {
-            if ($discard > 0) {
-                $discard--;
-            } else {
-                yield $row;
+    private static function latestBatchRows(
+        string $path,
+        array $prepared,
+        int $existingCount,
+        int $maxRows,
+        ?int $replaceIndex = null
+    ): \Generator {
+        $total = $existingCount + ($replaceIndex === null ? count($prepared) : 0);
+        $discard = $maxRows > 0 ? max(0, $total - $maxRows) : 0;
+        foreach (self::iterateRowsUnlocked($path) as $index => $row) {
+            if ($index >= $discard) {
+                yield $index === $replaceIndex ? $prepared[0] : $row;
             }
         }
-        foreach (array_slice($prepared, $discard) as $row) {
-            yield $row;
+        if ($replaceIndex === null) {
+            foreach ($prepared as $index => $row) {
+                if ($index + $existingCount >= $discard) {
+                    yield $row;
+                }
+            }
         }
     }
 
@@ -265,7 +277,7 @@ final class NdjsonFallbackStore {
         }
 
         try {
-            if (!@flock($fp, LOCK_EX)) {
+            if (!self::acquireLock($fp, LOCK_EX)) {
                 return $fallback;
             }
             @chmod($lockPath, 0600);
@@ -434,25 +446,6 @@ final class NdjsonFallbackStore {
                 @unlink($temporary);
             }
         }
-    }
-
-    /**
-     * @param array<int, array<string, mixed>> $rows
-     * @param array<string, mixed>             $record
-     * @return array<int, array<string, mixed>>
-     */
-    private static function replaceOrAppendById(array $rows, array $record): array {
-        $id = (int) ($record['id'] ?? 0);
-        if ($id > 0) {
-            foreach ($rows as $idx => $existing) {
-                if ((int) ($existing['id'] ?? 0) === $id) {
-                    $rows[$idx] = $record;
-                    return $rows;
-                }
-            }
-        }
-        $rows[] = $record;
-        return $rows;
     }
 
     private static function readCheckpoint(string $path): int {

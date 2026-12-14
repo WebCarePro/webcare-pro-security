@@ -196,11 +196,11 @@ ON CONFLICT(canonical_id) DO UPDATE SET
     active_installs = MAX(packages.active_installs, excluded.active_installs),
     updated_at_utc  = excluded.updated_at_utc
 SQL);
-    $stmtFindPkg = $pdo->prepare('SELECT package_id FROM packages WHERE canonical_id = :canon');
-    $stmtFindVer = $pdo->prepare('SELECT slot_index FROM package_versions WHERE package_id = :pid AND version_norm = :ver');
+    $stmtFindPkg = $pdo->prepare('SELECT package_id, source_origin FROM packages WHERE canonical_id = :canon');
+    $stmtFindVer = $pdo->prepare('SELECT slot_index, zip_sha256, total_files FROM package_versions WHERE package_id = :pid AND version_norm = :ver');
     $stmtMaxSlot = $pdo->prepare('SELECT COALESCE(MAX(slot_index), -1) FROM package_versions WHERE package_id = :pid');
     $stmtInsVer  = $pdo->prepare(<<<'SQL'
-INSERT OR REPLACE INTO package_versions (package_id, version_norm, slot_index, zip_sha256, total_files, exec_files, ingested_at_utc)
+INSERT INTO package_versions (package_id, version_norm, slot_index, zip_sha256, total_files, exec_files, ingested_at_utc)
 VALUES (:pid, :ver, :slot, :zsha, :total, :exec, :ts)
 SQL);
     $stmtUpsertFile = $pdo->prepare(<<<'SQL'
@@ -255,11 +255,17 @@ foreach ($waves as $waveIdx => $waveJobs) {
         }
     }
 
+    $workerFailure = count($procs) !== count(array_filter($shards));
     foreach ($procs as $w => $p) {
         $rc = proc_close($p['proc']);
         if ($rc !== 0) {
+            $workerFailure = true;
             fwrite(STDERR, "[wcp-50k-harvester] Wave " . ($waveIdx + 1) . " worker {$w} exited with status {$rc}\n");
         }
+    }
+
+    if ($workerFailure) {
+        throw new RuntimeException('Inventory worker failed. No memberships from this wave were imported.');
     }
 
     if ($featuresOnly) {
@@ -307,7 +313,7 @@ foreach ($waves as $waveIdx => $waveJobs) {
                     }
                     $rec = json_decode($line, true);
                     if (!is_array($rec) || empty($rec['slug']) || empty($rec['version'])) {
-                        continue;
+                        throw new RuntimeException('Invalid worker inventory. Rebuild the affected snapshot.');
                     }
                     $ctype  = ($rec['type'] === 'theme') ? 'theme' : 'plugin';
                     $slug   = strtolower((string) $rec['slug']);
@@ -326,26 +332,35 @@ foreach ($waves as $waveIdx => $waveJobs) {
                         ':ts'       => $now,
                     ]);
                     $stmtFindPkg->execute([':canon' => $canon]);
-                    $pid = (int) $stmtFindPkg->fetchColumn();
-                    if ($pid <= 0) {
-                        continue;
+                    $package = $stmtFindPkg->fetch(PDO::FETCH_ASSOC);
+                    $pid = (int) ($package['package_id'] ?? 0);
+                    if ($pid <= 0 || $package['source_origin'] !== (string) ($rec['source'] ?? 'wporg')) {
+                        throw new RuntimeException('Conflicting catalog origin. Isolate the input and review its provenance.');
                     }
 
                     $verNorm = ltrim(trim((string) $rec['version']), 'vV');
                     $stmtFindVer->execute([':pid' => $pid, ':ver' => $verNorm]);
-                    $existingSlot = $stmtFindVer->fetchColumn();
-                    if ($existingSlot !== false) {
-                        $slot = (int) $existingSlot;
-                    } else {
-                        $stmtMaxSlot->execute([':pid' => $pid]);
-                        $nextSlot = ((int) $stmtMaxSlot->fetchColumn()) + 1;
-                        if ($nextSlot > 15) {
-                            continue;
-                        }
-                        $slot = $nextSlot;
+                    $existing = $stmtFindVer->fetch(PDO::FETCH_ASSOC);
+                    $digest = (string) ($rec['zip_sha256'] ?? '');
+                    if (!preg_match('/^[a-f0-9]{64}$/D', $digest) || trim($digest, '0') === ''
+                        || !is_array($rec['files'] ?? null) || count($rec['files']) !== ($rec['total_files'] ?? null)) {
+                        throw new RuntimeException('Incomplete catalog version. Stop before merging any memberships.');
                     }
-
-                    $zipShaBin = hex2bin((string) ($rec['zip_sha256'] ?? str_repeat('00', 32))) ?: str_repeat("\0", 32);
+                    $zipShaBin = hex2bin($digest);
+                    if ($existing !== false) {
+                        // A version slot is immutable. OR-ing different inventories into it retains stale files.
+                        if (!hash_equals((string) $existing['zip_sha256'], $zipShaBin)
+                            || (int) $existing['total_files'] !== $rec['total_files']) {
+                            throw new RuntimeException('Conflicting content for an existing release. Reconcile it in a separate snapshot.');
+                        }
+                        ++$skippedExisting;
+                        continue;
+                    }
+                    $stmtMaxSlot->execute([':pid' => $pid]);
+                    $slot = ((int) $stmtMaxSlot->fetchColumn()) + 1;
+                    if ($slot > 15) {
+                        throw new RuntimeException('No free version slot. Start a separate snapshot.');
+                    }
                     $stmtInsVer->execute([
                         ':pid'   => $pid,
                         ':ver'   => $verNorm,
@@ -357,12 +372,16 @@ foreach ($waves as $waveIdx => $waveJobs) {
                     ]);
 
                     $maskBit = 1 << $slot;
-                    foreach (($rec['files'] ?? []) as $fe) {
-                        $ph64  = hex2bin((string) $fe['ph64']) ?: '';
-                        $ch128 = hex2bin((string) $fe['ch128']) ?: '';
-                        if (strlen($ph64) !== 8 || strlen($ch128) !== 16) {
-                            continue;
+                    $seenPaths = [];
+                    foreach ($rec['files'] as $fe) {
+                        $rel = (string) ($fe['rel'] ?? '');
+                        if ($rel === '' || isset($seenPaths[$rel]) || !preg_match('/^[a-f0-9]{32}$/D', (string) ($fe['ch128'] ?? ''))
+                            || ($fe['ph64'] ?? '') !== substr(hash('sha256', strtolower($rel)), 0, 16)) {
+                            throw new RuntimeException('Duplicate or invalid file identity. Review the source listing.');
                         }
+                        $seenPaths[$rel] = true;
+                        $ph64 = hex2bin($fe['ph64']);
+                        $ch128 = hex2bin($fe['ch128']);
                         $skel = (!empty($fe['skel']) && is_string($fe['skel'])) ? (hex2bin($fe['skel']) ?: null) : null;
                         $stmtUpsertFile->execute([
                             ':pid'   => $pid,
@@ -376,6 +395,7 @@ foreach ($waves as $waveIdx => $waveJobs) {
                         $ingestedFiles++;
                     }
 
+                    unset($seenPaths);
                     $ingestedPkgs++;
                     $waveIngested++;
                     $batchCounter++;
@@ -485,7 +505,11 @@ function runHarvestWorker(string $jobFile, string $outFile, string $featFile, bo
         }
 
         if (!$featuresOnly && is_resource($outFp) && is_array($res) && !empty($res['files'])) {
-            fwrite($outFp, json_encode($res, JSON_UNESCAPED_SLASHES) . "\n");
+            $line = json_encode($res, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) . "\n";
+            if (fwrite($outFp, $line) !== strlen($line)) {
+                return 1;
+            }
+            unset($line);
         }
     }
 
@@ -517,7 +541,6 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false, 
     $totalFiles = 0;
     $execFiles  = 0;
     $family     = WcpLabCommon::normalizeFamilySlug($slug);
-    $hashCtx    = hash_init('sha256');
     $sampled    = 0;
 
     try {
@@ -572,7 +595,7 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false, 
                                 'label'   => 0,
                                 'family'  => $family,
                                 'slug'    => $slug,
-                                'rel'     => $relLower,
+                                'rel'     => $rel,
                                 'ch128'   => bin2hex($h['hash128']),
                                 'vector'  => $extRes['vector'],
                             ], JSON_UNESCAPED_SLASHES) . "\n");
@@ -585,13 +608,12 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false, 
             }
 
             $files[] = [
-                'rel'   => $relLower,
+                'rel'   => $rel,
                 'ph64'  => bin2hex($ph64),
                 'ch128' => bin2hex($h['hash128']),
                 'flags' => $h['flags'],
                 'skel'  => $skelHex,
             ];
-            hash_update($hashCtx, $relLower . $h['hash128']);
             $totalFiles++;
             if ($h['is_exec']) {
                 $execFiles++;
@@ -599,6 +621,13 @@ function processLocalDirectory(array $job, $featFp, bool $featuresOnly = false, 
         }
     } catch (\Throwable $e) {
         return null;
+    }
+
+    // Directory identity is case-sensitive and independent of filesystem enumeration order.
+    usort($files, static fn(array $a, array $b): int => strcmp($a['rel'], $b['rel']));
+    $hashCtx = hash_init('sha256');
+    foreach ($files as $file) {
+        hash_update($hashCtx, pack('N', strlen($file['rel'])) . $file['rel'] . hex2bin($file['ch128']));
     }
 
     return [
@@ -766,7 +795,7 @@ function processZipArchive(string $zipPath, array $job, $featFp, bool $featuresO
                             'label'  => 0,
                             'family' => $family,
                             'slug'   => $slug,
-                            'rel'    => $relLower,
+                            'rel'    => $rel,
                             'ch128'  => bin2hex($h['hash128']),
                             'vector' => $extRes['vector'],
                         ], JSON_UNESCAPED_SLASHES) . "\n");
@@ -779,7 +808,7 @@ function processZipArchive(string $zipPath, array $job, $featFp, bool $featuresO
         }
 
         $files[] = [
-            'rel'   => $relLower,
+            'rel'   => $rel,
             'ph64'  => bin2hex($ph64),
             'ch128' => bin2hex($h['hash128']),
             'flags' => $h['flags'],

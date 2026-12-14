@@ -1,4 +1,6 @@
 v:0.0.1 - 2026-12-14
+- Read small firewall settings together on public visits and use local network interfaces for server addresses. Keep early visits to ordinary public pages in a local learning counter until a checkpoint or a change.
+- Stream capped file storage when adding or replacing records. Limit time spent waiting for a busy collection and preserve the previous data if a write cannot proceed.
 - Group common settings reads on public pages without a persistent object cache. Keep the current protection profile and dormant plugin and theme settings consistent in the firewall and its recommendations.
 - Keep basic homepage health checks from receiving a browser challenge solely because the client sends no browser identifier.
 - Move optional early firewall checks to a host-managed launcher. WordPress saves signed data, confirms when the policy runs and leaves server startup settings unchanged.

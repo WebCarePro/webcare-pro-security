@@ -125,6 +125,7 @@ final class RequestPipeline {
             // 1. Evaluate Always-On Core & Conditional Pipeline via RequestContext
             if (class_exists(RequestContext::class) && class_exists(SettingsManager::class)) {
                 $ctx = RequestContext::from_globals();
+                \WebCareProScanner\Core\RuntimeConfigCache::prime_firewall_options($ctx->effectiveMethod, $ctx->ip);
                 $settings = SettingsManager::get_settings();
 
                 $verdict = self::evaluate_pipeline($ctx, $settings);

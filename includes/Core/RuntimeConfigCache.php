@@ -77,6 +77,94 @@ final class RuntimeConfigCache {
     }
 
     /**
+     * Prime the request's firewall reads only after client resolution. Unlike the
+     * fixed flags, some rule options can be large. Leave values above 64 KiB
+     * to their normal readers. No per-client data enters a persistent cache.
+     */
+    public static function prime_firewall_options(string $method, string $ip): void {
+        global $wpdb;
+        if (!in_array($method, ['GET', 'HEAD'], true) || is_admin()
+            || (defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON)
+            || wp_using_ext_object_cache() || wp_installing() || empty($wpdb->options)
+            || !empty($wpdb->last_error) || !filter_var($ip, FILTER_VALIDATE_IP)
+            || MemoryGuard::get_remaining_budget_bytes(0.60) < 4 * 1024 * 1024) {
+            return;
+        }
+
+        $digest = md5($ip);
+        $keys = [
+            'webcareproscan_custom_waf_rules',
+            'webcareproscan_virtual_patches',
+            'webcareproscan_synthesized_virtual_patches',
+            'webcareproscan_pow_enforced_ips',
+            'webcareproscan_custom_crawlers',
+            'webcareproscan_learning_route_profiles',
+            'webcare_atomic_upgrade_lock',
+        ];
+        foreach ([
+            'webcareproscan_temp_allow_' . $digest,
+            'webcareproscan_404_lock_' . $digest,
+            'webcareproscan_tscore_' . substr($digest, 0, 16),
+        ] as $key) {
+            $keys[] = '_transient_timeout_' . $key;
+            $keys[] = '_transient_' . $key;
+        }
+
+        try {
+            $autoloaded = wp_load_alloptions();
+            $cached = wp_cache_get_multiple($keys, 'options');
+            $missing = wp_cache_get('notoptions', 'options');
+            $wanted = [];
+            foreach ($keys as $key) {
+                if (!isset($autoloaded[$key]) && !isset($missing[$key]) && ($cached[$key] ?? false) === false) {
+                    $wanted[$key] = true;
+                }
+            }
+            if (count($wanted) < 2) {
+                return;
+            }
+            // A LEFT JOIN returns one empty row even when no option exists. A
+            // failed or short-circuited query must never populate notoptions.
+            // phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- One size-limited read for uncached options only.
+            $rows = \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
+                static fn() => $wpdb->get_results(
+                    $wpdb->prepare(
+                        sprintf(
+                            'SELECT o.option_name, CASE WHEN OCTET_LENGTH(o.option_value) <= 65536 THEN o.option_value ELSE NULL END AS option_value
+                             FROM (SELECT 1) AS request_lookup LEFT JOIN %%i AS o ON o.option_name IN (%s)',
+                            implode(', ', array_fill(0, count($wanted), '%s'))
+                        ),
+                        array_merge([$wpdb->options], array_keys($wanted))
+                    )
+                )
+            );
+            // phpcs:enable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+            if (!is_array($rows) || !$rows || !empty($wpdb->last_error) || wp_using_ext_object_cache()) {
+                return;
+            }
+            if (count($rows) === 1 && (array) $rows[0] === ['option_name' => null, 'option_value' => null]) {
+                $rows = [];
+            }
+            foreach ($rows as $row) {
+                if (!isset($row->option_name) || !isset($wanted[$row->option_name]) || !property_exists($row, 'option_value')) {
+                    return;
+                }
+                unset($wanted[$row->option_name]);
+                if (is_string($row->option_value)) {
+                    // Cache raw bytes. get_option() still handles filters and deserialization.
+                    wp_cache_add($row->option_name, $row->option_value, 'options');
+                }
+            }
+            if ($wanted) {
+                $missing = wp_cache_get('notoptions', 'options');
+                wp_cache_set('notoptions', $wanted + (is_array($missing) ? $missing : []), 'options');
+            }
+        } catch (\Throwable) {
+            // Normal option and transient readers still run on every cache miss.
+        }
+    }
+
+    /**
      * Optional override file path for deterministic unit tests.
      */
     public static ?string $custom_cache_path = null;
