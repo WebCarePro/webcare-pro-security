@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-14T17:43:16.378Z",
+  "generated_at": "2026-12-14T17:56:35.212Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "f526a4875ed99e684b670f8c4dbd733d97d93a3102c5fc1646f2a6578b72517a",
+      "sha256": "bca9dc0ba23b7db1ebd322352f98afb245b2fd9d09212599970da1822b8a2ed0",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "fc2de7dd142883ff22725b11c4773c3a0812898305d493fad5115f67296c8fa7",
+      "sha256": "429638a568d1b24c963f48b66adec27e91ecb233f912c155a6ad3e29db2d4c4f",
       "size": 8393
     },
     "build/base-rtl.css": {
@@ -140,9 +140,9 @@
       "sha256": "1c088e21fde7ed72066972e21e0b9d6b2aa7e86a564bdec759a75a0a7f1737fe",
       "size": 116661
     },
-    "build/part-1246.40ebf2c5ba.js": {
-      "sha256": "a29923f174e3a58e1e5383ca8b354129fce9c0884d08ee6bb7c71b8f45feab74",
-      "size": 207103
+    "build/part-1246.31a62583d8.js": {
+      "sha256": "63704141f9f5530af7b829a9f72ba2d84423589b1b5182ad62f6b807f363e11d",
+      "size": 207385
     },
     "build/part-1435.0a0d6d5e64.js": {
       "sha256": "19960b6be4bb56fb5c645953230979748835a68f14af53a55c8711cdafc10f1a",

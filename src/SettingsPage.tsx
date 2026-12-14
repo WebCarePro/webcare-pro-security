@@ -1111,6 +1111,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const [cfVerifyResult, setCfVerifyResult] = useState<any>(null);
   const [disconnectingCf, setDisconnectingCf] = useState<boolean>(false);
 
+  const cfBusy = loadingCf || cfVerifying || disconnectingCf;
   const cfRequest = useRef<AbortController | null>(null);
   const [cfLoadFailed, setCfLoadFailed] = useState(false);
   const loadCloudflareData = async () => {
@@ -1126,6 +1127,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         setCfStatus(res.status);
         setCfAutoSyncBans(!!res.status.configured && !!res.status.auto_sync_bans);
         setCfOptionalFeatures(res.status.optional_features || {});
+        return res.status;
       }
     } catch (err) {
       if (!request.signal.aborted) setCfLoadFailed(true);
@@ -1209,9 +1211,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
   const handleDisconnectCloudflare = async () => {
     requestSettingsConfirm({
-      title: 'Disconnect Cloudflare Integration',
-      message: 'Are you sure you want to disconnect Cloudflare? This will completely remove your Cloudflare API Token and Zone ID from the website database.',
-      confirmLabel: 'Disconnect Cloudflare',
+      title: 'Remove Cloudflare connection?',
+      message: 'This removes the saved token and Zone ID from this site and turns off IP syncing and Cloudflare proxy trust. Your token and rules stay active in Cloudflare. You can reconnect by saving a token again.',
+      confirmLabel: 'Yes, remove connection',
       variant: 'danger',
       onConfirm: async () => {
         try {
@@ -1223,11 +1225,14 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           if (res && res.success) {
             setCfToken('');
             setCfZoneId('');
-            setCfStatus(null);
             setShowCfToken(false);
             setCfVerifyResult(null);
-            loadCloudflareData();
-            toast.success('Cloudflare disconnected successfully.');
+            const status = await loadCloudflareData();
+            if (status?.has_token === false && !status.configured) {
+              toast.success('Cloudflare connection removed from this site.');
+            } else {
+              toast.error('Could not confirm removal. Reload Cloudflare settings to check the connection.');
+            }
           } else {
             toast.error(res?.message || 'Failed to disconnect Cloudflare.');
           }
@@ -3454,9 +3459,9 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           </CloudflareTokenGenerator>
 
           <form className="webcare-firewall-rule-card webcare-cf-setup-panel"
-            aria-busy={cfVerifying} onSubmit={event => {
+            aria-busy={cfBusy} onSubmit={event => {
               event.preventDefault();
-              if (!cfVerifying && (cfToken.trim() || cfStatus?.has_token)) void handleVerifyCloudflare();
+              if (!cfBusy && (cfToken.trim() || cfStatus?.has_token)) void handleVerifyCloudflare();
             }}>
             <h3 className="webcare-cf-step"><span className="webcare-cf-icon" aria-hidden="true"><Lock size={20} /></span>2. Paste and save your token</h3>
             <p>Paste the private code Cloudflare gave you. WebCare Pro checks it with Cloudflare and stores it encrypted on this site.</p>
@@ -3469,14 +3474,25 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                 autoComplete="new-password"
                 spellCheck={false}
                 value={cfToken}
-                onChange={event => setCfToken(event.target.value)}
+                onChange={event => {
+                  setCfToken(event.target.value);
+                  if (!event.target.value) setShowCfToken(false);
+                }}
                 placeholder={cfStatus?.has_token ? 'Token already saved' : 'Paste the token here'}
-                disabled={cfVerifying}
+                disabled={cfBusy}
               />
-              <button type="button" className="webcare-btn webcare-cf-action" onClick={() => setShowCfToken(value => !value)}>
-                {showCfToken ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
-                {showCfToken ? 'Hide token' : 'Show token'}
-              </button>
+              {(!cfStatus?.has_token || cfToken) && (
+                <button type="button" className="webcare-btn webcare-cf-action" disabled={cfBusy} onClick={() => setShowCfToken(value => !value)}>
+                  {showCfToken ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                  {showCfToken ? 'Hide token' : 'Show token'}
+                </button>
+              )}
+              {cfStatus?.has_token && (
+                <button type="button" className="webcare-btn webcare-cf-action webcare-cf-action-danger" disabled={cfBusy} onClick={handleDisconnectCloudflare}>
+                  <Trash2 size={17} aria-hidden="true" />
+                  {disconnectingCf ? 'Disconnecting…' : 'Remove connection'}
+                </button>
+              )}
             </div>
             <p><small>Use the token created above. Keep your Global API Key private.</small></p>
             <CloudflareDetails title="Find your domain manually (optional)" icon={<Globe size={18} />}
@@ -3484,11 +3500,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               <p>WebCare Pro normally finds the domain automatically. If verification cannot find it, open your domain’s Overview in Cloudflare and copy its Zone ID here.</p>
               <label htmlFor="wcp-cloudflare-zone">Zone ID</label>{' '}
               <input id="wcp-cloudflare-zone" className="webcare-input" value={cfZoneId}
-                disabled={cfVerifying} autoComplete="off" spellCheck={false}
+                disabled={cfBusy} autoComplete="off" spellCheck={false}
                 onChange={event => setCfZoneId(event.target.value)} placeholder="Leave blank to auto-detect" />
             </CloudflareDetails>
             <button type="submit" className="webcare-btn webcare-btn-primary webcare-cf-action webcare-cf-action-primary webcare-cf-save"
-              disabled={cfVerifying || loadingCf || (!cfToken.trim() && !cfStatus?.has_token)}>
+              disabled={cfBusy || (!cfToken.trim() && !cfStatus?.has_token)}>
               {cfVerifying ? <Loader2 size={17} className="webcare-spin" aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
               {cfVerifying ? 'Checking token…' : cfStatus?.has_token && !cfToken.trim() ? (cfZoneId.trim() ? 'Verify and save Zone ID' : 'Check saved token') : 'Verify and save token'}
             </button>
@@ -3510,16 +3526,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           {cfStatus?.configured && !loadingCf && !cfLoadFailed && <CloudflareCapacity />}
           {cfStatus?.configured && !cfLoadFailed && (
             <CloudflareDetails title="Manage your connection" icon={<Sliders size={18} />}
-              description="Open firewall tools, manage IP syncing, or disconnect.">
+              description="Open firewall tools or manage IP syncing.">
               <ToggleSwitch checked={cfAutoSyncBans} onChange={handleToggleAutoSyncBans}
                 label="Send eligible IP blocks to Cloudflare"
                 description="Requires Firewall Services Edit. Cloudflare receives the IP addresses WebCare Pro sends for blocking." />
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
                 <a className="webcare-btn webcare-cf-action" href="admin.php?page=webcare-pro-firewall&tab=cloudflare"><Shield size={17} aria-hidden="true" />Open Cloudflare firewall tools</a>
-                <button type="button" className="webcare-btn webcare-cf-action webcare-cf-action-danger" disabled={disconnectingCf} onClick={handleDisconnectCloudflare}>
-                  <Trash2 size={17} aria-hidden="true" />
-                  {disconnectingCf ? 'Disconnecting…' : 'Disconnect Cloudflare'}
-                </button>
               </div>
             </CloudflareDetails>
           )}

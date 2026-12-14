@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-14
+- Show Remove connection beside a saved Cloudflare token. Confirm what changes on this site and check that the connection was removed.
 - Keep Cloudflare settings local when opening the tab. Restore saved feature switches, verify the domain without changing proxy trust or automatic IP sharing and explain unavailable rule counts.
 - Check more PHP files on small hosts by measuring parser memory, sharing compact token records and retrying a constrained file once in a fresh batch. Show incomplete checks when the file still cannot fit.
 - Load background tools when needed and shorten pauses on quiet servers. Keep visitor, processor and memory limits in place.
