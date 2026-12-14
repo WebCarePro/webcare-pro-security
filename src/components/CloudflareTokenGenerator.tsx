@@ -35,6 +35,7 @@ export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {}
     permissionGroupKeys: JSON.stringify(scopes.map(({ key, type }) => ({ key, type }))),
     accountId: '*', zoneId: zone || 'all',
   });
+  const tokenUrl = 'https://dash.cloudflare.com/profile/api-tokens?' + params.toString();
   return (
     <div className="webcare-firewall-rule-card" style={{ padding: 16, marginBlock: 16 }}>
       <strong>Cloudflare API token permissions</strong>
@@ -54,8 +55,8 @@ export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {}
       </ul>
       <p>Check each Zone permission above and add any missing entries. Under Zone Resources select <strong>Include &gt; Specific zone</strong>.
         {zone ? ' Confirm the selected zone matches the Zone ID.' : ' The form defaults to all zones. Narrow it before creating the token, or enter your Zone ID below first.'}</p>
-      <a className="button button-primary" target="_blank" rel="noopener noreferrer"
-        href={'https://dash.cloudflare.com/profile/api-tokens?' + params.toString()}>
+      <a key={tokenUrl} className="button button-primary" target="_blank" rel="noopener noreferrer"
+        href={tokenUrl}>
         Create Cloudflare API token &nearr;
       </a>
       <p>Review and create the token in Cloudflare, then paste it below. Keep your Global API Key private.</p>

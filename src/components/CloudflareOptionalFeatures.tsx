@@ -15,23 +15,20 @@ const FEATURES: Feature[] = [
 export default function CloudflareOptionalFeatures({ initial = {}, configured, onChange }: { initial?: Record<string, boolean>; configured: boolean; onChange?: (values: Record<string, boolean>) => void }) {
   const [values, setValues] = useState<Record<string, boolean>>(initial);
   const [busy, setBusy] = useState('');
-  const [message, setMessage] = useState('');
   const toggle = async (feature: Feature) => {
     const next = !values[feature.key];
     const previous = values;
     const updated = { ...values, [feature.key]: next };
-    setValues(updated); onChange?.(updated); setBusy(feature.key); setMessage('');
+    setValues(updated); onChange?.(updated); setBusy(feature.key);
     try {
       await apiRequest({ path: '/settings', method: 'POST', data: { cloudflare_optional_features: { ...values, [feature.key]: next } } });
-      setMessage(`${feature.label} ${next ? 'enabled' : 'disabled'}.`);
-    } catch (error: any) {
-      setValues(previous); onChange?.(previous); setMessage(error?.message || 'Could not save this Cloudflare feature.');
+    } catch {
+      setValues(previous); onChange?.(previous);
     } finally { setBusy(''); }
   };
   return <section className="webcare-firewall-rule-card" aria-labelledby="wcp-cf-optional-title" style={{ padding: 16, marginBlock: 16 }}>
     <h3 id="wcp-cf-optional-title" style={{ marginTop: 0 }}>Optional Cloudflare Features</h3>
     <p>These switches save local preferences. They never publish a Cloudflare change by themselves. Review the planner and approve each provider change separately.</p>
-    <div role="status" aria-live="polite">{message}</div>
     {!configured && <p><strong>Connect a zone to check or apply these features.</strong> The switches remain available for local planning.</p>}
     <div style={{ display: 'grid', gap: 10 }}>
       {FEATURES.map(feature => <div key={feature.key} style={{ display: 'grid', gridTemplateColumns: '52px 1fr auto', gap: 10, alignItems: 'start' }}>
