@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-14T00:46:49.170Z",
+  "generated_at": "2026-12-14T00:53:49.875Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "adb5cf51d47d5b00084cacf263d2ac480ee942825e383e5cbb7548f3f0c7e0b1",
+      "sha256": "66da601e4275363cdc34974deb9b3c9e2ab7862d0d49047dd9a913db643eb8e4",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "5164693590ee4d3ab2f50649849a5392c052bc684fdb16ac0c9cfd7ef8cfd9a0",
+      "sha256": "6685179f6603d882c755fcc93b6d280c00261ef054ab3d8fd75959f39134c042",
       "size": 8393
     },
     "build/base-rtl.css": {
@@ -160,9 +160,9 @@
       "sha256": "6153ecd8e5e511b4b16b3e7a7969fc0728c52ba004b430c21117b77148981700",
       "size": 131968
     },
-    "build/part-2025.6ac180dc47.js": {
-      "sha256": "e2bacee480287e0529ef19b18d2a7180758856e830b58985916b42d00846318a",
-      "size": 20609
+    "build/part-2025.b7fecb6b6f.js": {
+      "sha256": "b71a89173c53bba2130109c538f8fd981c8f990b74192e87085b77b5df578825",
+      "size": 20649
     },
     "build/part-2059.1c47a4f496.js": {
       "sha256": "1fe5fa3384709ef6889e257f3f61f1942f04fc5104e6c018403fb87dd76e4929",
@@ -348,9 +348,9 @@
       "sha256": "adfbb6bda4b2a70e41ae05ece4a0cc2c459934e1c94df4bd66ca885d209ad80e",
       "size": 10422
     },
-    "build/part-6305.fb3703f9a0.js": {
-      "sha256": "82632b7f2d15e15362549be5c68f1d9894aceb9250ecde14170f1e7064044d34",
-      "size": 47687
+    "build/part-6305.3bbd21e230.js": {
+      "sha256": "409c9f80a16fe40b1f01889f07ae2b9dcfc7b46a506d52833498535475ff5cbe",
+      "size": 47727
     },
     "build/part-6499.44a8007a4a.js": {
       "sha256": "8856909efe4ab4d75c4c938d31667509f267be31f3f838db53d2270bbaae9a7d",
@@ -420,9 +420,9 @@
       "sha256": "3a1b72e1033be1ed474e20335afc5f753917b924c15273097ecd6bcc12238e70",
       "size": 58708
     },
-    "build/part-8434.10c23d23ff.js": {
-      "sha256": "b8ad5647e14c36c5b57cf3aa63583ac09e22f8969a2c2f9da96359b59a574e38",
-      "size": 9339
+    "build/part-8434.623545e421.js": {
+      "sha256": "e99631506a594fa9038f98a8d56067a12c69861ca290429c722c4aceddfd8403",
+      "size": 9379
     },
     "build/part-8999.84548b79d6.js": {
       "sha256": "9a68c2e86ca9a41e3bdad7eacfc0f07441f9a69cf41ea127fb398896a5388e6d",

@@ -8,6 +8,7 @@ const groups = [
   ['single_redirect', 'Single Redirect'],
   ['config_rules', 'Config Rules'],
   ['response_compression', 'Response Compression'],
+  ['ai_crawl_control', 'AI Crawl Control'],
 ] as const;
 
 export default function CloudflareTokenGenerator({ zoneId }: { zoneId?: string }) {
