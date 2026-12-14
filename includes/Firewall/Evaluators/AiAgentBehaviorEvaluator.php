@@ -70,7 +70,7 @@ final readonly class AiAgentBehaviorEvaluator implements WafEvaluatorInterface {
     }
 
     /**
-     * Stateless rules compilable into micro-waf-compiled.php.
+     * Stateless rules compilable into micro-waf-policy.dat.
      *
      * @return array<string, mixed>
      */

@@ -383,7 +383,9 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
                         && empty($ctx->queryParams)
                         && in_array($empty_ua_path, ['/robots.txt', '/.well-known/security.txt'], true);
 
-                    if (!$is_loopback && !$is_cli_or_cron && !$is_commerce_safe && !$is_form_safe && !$is_robots_txt) {
+                    // Skip only this weak signal. The rest of the evaluation and pipeline still run.
+                    if (!$is_loopback && !$is_cli_or_cron && !$is_commerce_safe && !$is_form_safe && !$is_robots_txt
+                        && !self::is_passive_home_check($ctx)) {
                         $is_sensitive_empty_ua_probe = str_starts_with($empty_ua_path, '/wp-admin/')
                             || $empty_ua_path === '/wp-admin'
                             || str_starts_with($empty_ua_path, '/wp-includes/')
@@ -859,6 +861,20 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     private static function is_account_portal_request(RequestContext $ctx, string $decoded_uri): bool {
         $action = sanitize_text_field((string) ($ctx->queryParams['action'] ?? ($ctx->formParams['action'] ?? '')));
         return AdaptiveRateLimiter::is_account_portal_path($decoded_uri, $action);
+    }
+
+    /** A public home check has no client state, payload or requested operation. */
+    private static function is_passive_home_check(RequestContext $ctx): bool {
+        return $ctx->uri === '/' && $ctx->query === '' && empty($ctx->server['QUERY_STRING'])
+            && in_array($ctx->method, ['GET', 'HEAD'], true) && $ctx->effectiveMethod === $ctx->method
+            && !$ctx->isLoggedIn && !$ctx->cookies && $ctx->cookieHeader === ''
+            && !$ctx->params && !$ctx->queryParams && !$ctx->formParams && !$ctx->jsonParams && !$ctx->files
+            && $ctx->ajaxAction === '' && $ctx->restRoute === ''
+            && empty($ctx->rawBodyMetadata['bytes_read']) && empty($ctx->rawBodyMetadata['truncated'])
+            && empty($ctx->server['CONTENT_LENGTH']) && empty($ctx->headers['content-length'])
+            && !isset($ctx->server['HTTP_TRANSFER_ENCODING']) && !isset($ctx->headers['transfer-encoding'])
+            && !isset($ctx->server['HTTP_AUTHORIZATION']) && !isset($ctx->headers['authorization'])
+            && !isset($ctx->server['PHP_AUTH_USER']);
     }
 
     /**

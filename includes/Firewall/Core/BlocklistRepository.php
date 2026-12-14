@@ -394,9 +394,7 @@ final class BlocklistRepository {
             SettingsManager::$suppress_firewall_ruleset_log = false;
             if (
                 class_exists(MicroWafCompiler::class)
-                && (MicroWafCompiler::is_directive_installed()
-                    || MicroWafCompiler::is_active_in_runtime()
-                    || (file_exists(MicroWafCompiler::get_compiled_file_path()) && !MicroWafCompiler::is_noop_stub()))
+                && MicroWafCompiler::has_policy()
             ) {
                 MicroWafCompiler::compile_script();
             }
@@ -493,9 +491,7 @@ final class BlocklistRepository {
         // 8. Recompile Micro-WAF script so preload drops all bans immediately
         if (
             class_exists(MicroWafCompiler::class)
-            && (MicroWafCompiler::is_directive_installed()
-                || MicroWafCompiler::is_active_in_runtime()
-                || (file_exists(MicroWafCompiler::get_compiled_file_path()) && !MicroWafCompiler::is_noop_stub()))
+                && MicroWafCompiler::has_policy()
         ) {
             MicroWafCompiler::compile_script();
         }

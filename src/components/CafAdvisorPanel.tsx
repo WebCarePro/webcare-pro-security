@@ -229,12 +229,12 @@ export const CafAdvisorPanel: React.FC<CafAdvisorPanelProps> = ({ apiRequest, on
             type="button"
             className={`webcare-btn ${isKilled ? 'webcare-btn-danger' : 'webcare-btn-secondary'}`}
             onClick={handleToggleKillswitch}
-            disabled={togglingKillswitch}
-            title={isKilled ? 'Preload WAF is bypassed. Click to reactivate.' : 'Emergency Killswitch: Bypass preload WAF instantly.'}
+            disabled={togglingKillswitch || (!data?.has_policy && !isKilled)}
+            title={isKilled ? 'Remove the local pause for future requests.' : 'Pause early filtering while keeping WordPress firewall settings unchanged.'}
             style={{ fontSize: '12px', padding: '6px 12px', display: 'flex', alignItems: 'center', gap: '6px' }}
           >
             <Power size={14} />
-            {isKilled ? 'Preload Bypassed (Click to Enable)' : 'Preload Active'}
+            {isKilled ? 'Remove preload pause' : data?.has_policy ? 'Pause early filtering' : 'No preload policy'}
           </button>
         </div>
       </div>

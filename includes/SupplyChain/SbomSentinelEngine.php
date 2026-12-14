@@ -254,7 +254,7 @@ class SbomSentinelEngine {
 
         $norm = wp_normalize_path($target_path);
         $basename = basename($norm);
-        $exists = file_exists($target_path);
+        $exists = str_starts_with($target_path, '/') && is_file($target_path) && is_readable($target_path);
         $sha256 = $exists ? hash_file('sha256', $target_path) : null;
 
         // 1. Check calibrated baseline
@@ -287,7 +287,7 @@ class SbomSentinelEngine {
         }
 
         // 2. WebCare Micro-WAF Preload
-        if ($basename === 'micro-waf-compiled.php' || str_contains($norm, 'webcare-pro-security') || str_contains($norm, 'webcare-micro-waf.php')) {
+        if (\WebCareProScanner\Firewall\PreloadPolicy::matches_launcher($target_path)) {
             return [
                 'is_recognized' => true,
                 'is_trusted'    => true,

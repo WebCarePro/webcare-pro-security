@@ -238,15 +238,14 @@ final class AdaptiveFirewallAdvisor {
 		$snapshot = $this->get_stack_snapshot();
 		$matrix   = $this->get_recommendations_matrix( $snapshot );
 
-		$upload_dir = function_exists( 'wp_upload_dir' ) ? wp_upload_dir() : [];
-		$killswitch_file = ! empty( $upload_dir['basedir'] ) ? ( rtrim( $upload_dir['basedir'], '/\\' ) . '/webcare-pro-security/.killswitch' ) : '';
-		$is_killed = ( defined( 'WEBCARE_CAF_DISABLE_PRELOAD' ) && WEBCARE_CAF_DISABLE_PRELOAD ) || ( $killswitch_file && file_exists( $killswitch_file ) );
+		$is_killed = \WebCareProScanner\Firewall\PreloadPolicy::is_paused();
 
 		return [
 			'success'              => true,
 			'snapshot'             => $snapshot->to_array(),
 			'recommendations'      => $matrix,
 			'is_killswitch_active' => $is_killed,
+			'has_policy'           => MicroWafCompiler::has_policy(),
 			'active_profile'       => $matrix['current_profile'] ?? self::PROFILE_BALANCED,
 			'residual_risk_score'  => $matrix['residual_risk_score'] ?? 10,
 		];
@@ -840,13 +839,7 @@ final class AdaptiveFirewallAdvisor {
 				$advisor = new self();
 				$advisor->capture_stack_snapshot();
 				if ( class_exists( MicroWafCompiler::class ) ) {
-					$compiled_path = MicroWafCompiler::get_compiled_file_path();
-					$should_compile = MicroWafCompiler::is_directive_installed()
-						|| MicroWafCompiler::is_active_in_runtime()
-						|| ( file_exists( $compiled_path ) && ! MicroWafCompiler::is_noop_stub( $compiled_path ) );
-					if ( $should_compile ) {
-						MicroWafCompiler::refresh_if_installed();
-					}
+					MicroWafCompiler::refresh_if_installed();
 				}
 				self::schedule_edge_auto_sync();
 			} catch ( \Throwable $e ) {

@@ -268,7 +268,7 @@ Open phpMyAdmin or your MySQL client, navigate to your site's `wp_options` table
 
 WebCare Pro Security & Firewall is strictly developed in adherence to the **WordPress.org Plugin Guidelines**:
 - **Recovery guidance.** WebCare Pro leaves managed code in place. Use WordPress Updates or your trusted package publisher for reinstalls.
-- **Protected file storage.** Scan queues, manifests, and quarantine require verified private storage. Place them outside the document root or configure and verify server-side HTTP denial. Database backups have their own storage guard. The preload script uses restricted permissions and includes a deactivation path for its PHP bootstrap.
+- **Protected file storage.** Scan queues, manifests, and quarantine require verified private storage. Place them outside the document root or configure and verify server-side HTTP denial. Database backups have their own storage guard. Optional early filtering uses a [separately provisioned host launcher](scripts/host/README.md) and a signed private policy. The plugin leaves PHP startup settings unchanged.
 - **Directory Traversal Defense**: All quarantine, file inspection, and backup operations enforce strict path normalization and trailing-slash boundary checks against `ABSPATH`.
 - **Transparent Third-Party Services**: External API calls (official WordPress.org Checksum API, community threat feeds, and optional AI providers) are fully documented with explicit triggers, payload descriptions, and links to Terms of Service and Privacy Policies.
 

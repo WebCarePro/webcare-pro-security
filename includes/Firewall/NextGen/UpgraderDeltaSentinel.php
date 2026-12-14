@@ -304,7 +304,7 @@ class UpgraderDeltaSentinel implements SecurityModuleInterface {
                 ModularFirewallSynthesizer::save_rules($existing);
             }
         } elseif (class_exists(MicroWafCompiler::class)) {
-            MicroWafCompiler::compile();
+            MicroWafCompiler::refresh_if_installed();
         }
 
         $report = [

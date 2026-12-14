@@ -136,7 +136,7 @@ final readonly class PluginConflictChecker {
 
         // 5. Check PHP auto_prepend_file ownership for Preload Micro-WAF
         $auto_prepend = (string) ini_get('auto_prepend_file');
-        if ($auto_prepend !== '' && !str_contains($auto_prepend, 'micro-waf-compiled.php')) {
+        if ($auto_prepend !== '' && !MicroWafCompiler::is_active_in_runtime()) {
             $conflicts[] = [
                 'id'                 => 'env_auto_prepend_other',
                 'severity'           => 'attention',
@@ -254,14 +254,7 @@ final readonly class PluginConflictChecker {
         }
 
         if ($action === 'enable_cloudflare_proxy_trust' && class_exists(MicroWafCompiler::class)) {
-            $compiled_path = MicroWafCompiler::get_compiled_file_path();
-            if (
-                MicroWafCompiler::is_directive_installed()
-                || MicroWafCompiler::is_active_in_runtime()
-                || (file_exists($compiled_path) && !MicroWafCompiler::is_noop_stub($compiled_path))
-            ) {
-                MicroWafCompiler::compile();
-            }
+            MicroWafCompiler::refresh_if_installed();
         }
 
         $success_msg = match ($action) {

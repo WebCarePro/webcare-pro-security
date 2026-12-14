@@ -329,12 +329,6 @@ final class FirewallController extends AbstractApiController {
             'permission_callback' => $permission,
         ]);
 
-        register_rest_route($namespace, '/firewall/micro-waf/install', [
-            'methods'             => 'POST',
-            'callback'            => [self::class, 'install_micro_waf_preload'],
-            'permission_callback' => $permission,
-        ]);
-
         register_rest_route($namespace, '/firewall/micro-waf/uninstall', [
             'methods'             => 'POST',
             'callback'            => [self::class, 'uninstall_micro_waf_preload'],
@@ -1897,28 +1891,6 @@ final class FirewallController extends AbstractApiController {
         }
     }
 
-    public static function install_micro_waf_preload(\WP_REST_Request $request) {
-        if (is_multisite() && !current_user_can('manage_network')) {
-            return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
-        }
-        try {
-            if (!class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-                $f = WEBCAREPROSCAN_PATH . 'includes/Firewall/MicroWafCompiler.php';
-                if (file_exists($f)) {
-                    require_once $f;
-                }
-            }
-            $result = \WebCareProScanner\Firewall\MicroWafCompiler::install_preload();
-            return rest_ensure_response($result);
-        } catch (\Throwable $e) {
-            return new \WP_REST_Response([
-                'success' => false,
-                'code'    => 'micro_waf_install_exception',
-                'message' => $e->getMessage() ?: __('Unexpected server error while installing Micro-WAF.', 'webcare-pro-security'),
-            ], 500);
-        }
-    }
-
     public static function uninstall_micro_waf_preload(\WP_REST_Request $request) {
         if (is_multisite() && !current_user_can('manage_network')) {
             return new \WP_Error('rest_forbidden', __('Multisite network administrator privileges required.', 'webcare-pro-security'), ['status' => 403]);
@@ -2050,15 +2022,14 @@ final class FirewallController extends AbstractApiController {
         $matrix   = $advisor->get_recommendations_matrix($snapshot);
 
         // Preload status
-        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        $killswitch_file = !empty($upload_dir['basedir']) ? (rtrim($upload_dir['basedir'], '/\\') . '/webcare-pro-security/.killswitch') : '';
-        $is_killed = (defined('WEBCARE_CAF_DISABLE_PRELOAD') && WEBCARE_CAF_DISABLE_PRELOAD) || ($killswitch_file && file_exists($killswitch_file));
+        $is_killed = \WebCareProScanner\Firewall\PreloadPolicy::is_paused();
 
         return rest_ensure_response([
             'success'              => true,
             'snapshot'             => $snapshot->to_array(),
             'recommendations'      => $matrix,
             'is_killswitch_active' => $is_killed,
+            'has_policy'           => \WebCareProScanner\Firewall\MicroWafCompiler::has_policy(),
             'active_profile'       => $matrix['current_profile'],
             'residual_risk_score'  => $matrix['residual_risk_score'],
         ]);
@@ -2119,34 +2090,21 @@ final class FirewallController extends AbstractApiController {
      * Toggle the emergency preload killswitch.
      */
     public static function toggle_caf_killswitch(\WP_REST_Request $request) {
-        $params = $request->get_json_params() ?: [];
-        $enable_killswitch = !empty($params['killswitch']);
-
-        $upload_dir = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        if (empty($upload_dir['basedir'])) {
-            return new \WP_REST_Response(['success' => false, 'message' => __('Uploads directory unavailable.', 'webcare-pro-security')], 500);
+        $params = $request->get_json_params();
+        if (!is_bool($params['killswitch'] ?? null)) {
+            return new \WP_Error('webcare_invalid_pause', __('Choose pause or resume.', 'webcare-pro-security'), ['status' => 400]);
         }
-        $vault_dir = rtrim($upload_dir['basedir'], '/\\') . '/webcare-pro-security';
-        if (!is_dir($vault_dir)) {
-            wp_mkdir_p($vault_dir);
-        }
-
-        $killswitch_file = $vault_dir . '/.killswitch';
-
-        if ($enable_killswitch) {
-            file_put_contents($killswitch_file, '1');
-            $active = true;
-        } else {
-            if (file_exists($killswitch_file)) {
-                wp_delete_file($killswitch_file);
-            }
-            $active = false;
+        $active = $params['killswitch'];
+        if (!\WebCareProScanner\Firewall\PreloadPolicy::set_paused($active)) {
+            return new \WP_Error('webcare_pause_failed', __('Check the private policy folder and try again.', 'webcare-pro-security'), ['status' => 409]);
         }
 
         return rest_ensure_response([
             'success'              => true,
             'is_killswitch_active' => $active,
-            'message'              => $active ? 'Emergency Killswitch activated. Preload WAF bypassed.' : 'Emergency Killswitch deactivated. Preload WAF active.',
+            'message'              => $active
+                ? __('Early filtering paused. WordPress firewall settings are unchanged.', 'webcare-pro-security')
+                : __('Pause removed. Check the next request to confirm early filtering.', 'webcare-pro-security'),
         ]);
     }
 

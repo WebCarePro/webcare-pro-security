@@ -459,8 +459,7 @@ class AdminMenu {
             \WebCareProScanner\Core\CompiledStackManifest::compile();
         }
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-            $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
-            if (!\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path)) {
+            if (\WebCareProScanner\Firewall\MicroWafCompiler::has_policy()) {
                 \WebCareProScanner\Firewall\MicroWafCompiler::compile();
             } else {
                 delete_option('webcareproscan_preload_stale');

@@ -566,7 +566,7 @@ final class WafVaultManager {
             ];
         } else {
             $preload_targets = [
-                $waf_base_dir . '/micro-waf-compiled.php',
+                $waf_base_dir . '/micro-waf-policy.dat',
                 $waf_base_dir . '/webcare-caf-compiled-rules.json',
                 $waf_base_dir . '/webcare-caf-compiled-rules.sig',
             ];

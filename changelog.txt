@@ -1,4 +1,7 @@
 v:0.0.1 - 2026-12-14
+- Keep basic homepage health checks from receiving a browser challenge solely because the client sends no browser identifier.
+- Move optional early firewall checks to a host-managed launcher. WordPress saves signed data, confirms when the policy runs and leaves server startup settings unchanged.
+- Keep early filtering separate from the WordPress firewall when paused. Omit query strings, referrers and browser identifiers from early block logs.
 - Keep first-run setup from interrupting WP-CLI plugin commands, background work and direct links to admin pages.
 - Report fully checked, skipped, partial, failed and reused files separately. Preserve the scan journal when a report cannot be saved and distinguish signed advisory freshness from other updates.
 - Share the resumable scan queue across scheduled and manual scans, limit batch time and CPU, and stream findings when calculating risk and alert totals.

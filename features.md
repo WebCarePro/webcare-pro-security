@@ -584,16 +584,11 @@ Use a rule-scoped allowlist to correct a specific false positive. Review the mat
 
 ## 32. Preload Micro-WAF & Early Execution Engine (Linux Fail2ban & CrowdSec Syslog)
 
-### 💡 Plain-English Overview (For Everyone & Non-Tech Users)
-The optional Preload Micro-WAF inspects eligible requests before WordPress loads. It needs a server that supports PHP auto_prepend_file. Confirm the existing server configuration, keep independent recovery access and test the site after installation. Early filtering still uses PHP resources.
+Early filtering is optional. WordPress can run the application firewall on its own. A hosting administrator can use the [host setup and recovery guide](scripts/host/README.md) to add checks before WordPress starts.
 
-### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Zero-Dependency Standalone Runtime (`MicroWafCompiler.php`):** Compiles WAF rules to OPcache-shared static PHP arrays (`micro-waf-compiled.php`), intercepting malicious requests in PHP's early request lifecycle via `auto_prepend_file` before WordPress core boots or database connections initialize.
-- **Host integration.** The compiler can provide a local Fail2ban-compatible log for owner-managed host tooling. Verify log location, scope, and authentication before using it for enforcement.
-- **Automatic Environment Detection & Safe Installer:** Detects server environment (PHP-FPM `.user.ini` vs Apache/LiteSpeed `.htaccess`) and safely injects/uninstalls `auto_prepend_file` directives with delimited marker comments.
-- **Preload Micro-WAF Host Prepend Chaining:** Automatically detects pre-existing `auto_prepend_file` scripts (e.g. Wordfence or hosting runtime scripts) and chains execution so third-party tools are not clobbered or disabled.
-- **Fail-Safe Architecture:** Features emergency query bypass tokens (`webcare_waf_bypass`) and `WEBCARE_DISABLE_MICRO_WAF` constant support to prevent lockout scenarios.
-- **Dedicated Preload Micro-WAF UI Cockpit:** High-contrast telemetry card in the Server Security tab (`ServerSecurityTab.tsx`) for 1-click Micro-WAF compilation, installation, detachment, OPcache memory status, and an interactive Linux Fail2ban / CrowdSec live syslog viewer.
+- **Private data.** The plugin prepares a signed policy outside the public root and uploads. The launcher verifies the signature against a public key pinned by the host. A saved policy and confirmed execution have separate states.
+- **Recovery.** The site owner can pause early checks or remove the policy. The hosting administrator controls the startup script, any previous script and a separate emergency pause. Keep the launcher readable until the previous server configuration has taken effect.
+- **Local logs.** Early blocks can be written to a private rotating log for host tools such as Fail2ban. Their request paths omit query strings. Review retention and restrict access because the log contains addresses.
 
 ---
 

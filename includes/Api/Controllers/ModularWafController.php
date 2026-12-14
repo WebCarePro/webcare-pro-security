@@ -533,7 +533,7 @@ final class ModularWafController extends AbstractApiController {
             ], 200);
         }
         $ctx            = self::build_modular_dossier_context(false);
-        $preload_active = defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE;
+        $preload_active = \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed();
         $autopilot      = class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\ModularFirewallSynthesizer')
             && \WebCareProScanner\Firewall\CustomRules\ModularFirewallSynthesizer::is_autopilot_enabled();
 
@@ -875,8 +875,8 @@ final class ModularWafController extends AbstractApiController {
         $file_hash_index      = self::build_file_hash_index($rules_list, $findings);
         $log_analysis_context = self::build_modular_log_analysis_context();
 
-        // Collect compiled 0ms Pre-Boot Micro-WAF snapshot
-        $preload_active = defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE;
+        // Collect compiled signed preload policy snapshot
+        $preload_active = \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed();
         $compiled_file  = class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
             ? \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path()
             : '';
@@ -1764,7 +1764,7 @@ final class ModularWafController extends AbstractApiController {
 
         $active_theme   = wp_get_theme();
         $site_host      = wp_parse_url(get_site_url(), PHP_URL_HOST) ?: 'localhost';
-        $preload_active = defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE;
+        $preload_active = \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed();
 
         $payload = [
             'success'               => true,

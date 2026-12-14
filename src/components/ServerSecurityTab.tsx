@@ -130,7 +130,6 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
   const [microWafGeneratingBypass, setMicroWafGeneratingBypass] = useState<boolean>(false);
   const [microWafRotatingSecrets, setMicroWafRotatingSecrets] = useState<boolean>(false);
   const [ephemeralBypass, setEphemeralBypass] = useState<{ signed_token: string; bypass_url: string; header_name: string; bound_ip: string; expires_in: number; expires_at: string } | null>(null);
-  const [showStorageHardening, setShowStorageHardening] = useState<boolean>(false);
   const [showLogModal, setShowLogModal] = useState<boolean>(false);
 
   // Real-time generator for Nginx server {} configuration (never places limit_req_zone inside server {})
@@ -508,7 +507,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
         data: {}
       });
       if (res?.success) {
-        setFeedback({ type: 'success', message: res.message || 'Micro-WAF compiled successfully into OPcache memory.' });
+        setFeedback({ type: 'success', message: res.message || 'Signed policy saved. Refresh status to check the host.' });
         if (res.status) {
           setMicroWafStatus(res.status);
         } else {
@@ -524,49 +523,11 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
     }
   };
 
-  const handleInstallMicroWaf = async () => {
-    const confirmed = await showConfirm({
-      title: 'Install Preload Micro-WAF',
-      message: 'Install Preload Micro-WAF via auto_prepend_file in your server configuration (.user.ini / .htaccess)? This will intercept hostile requests before WordPress core boots.',
-      confirmLabel: 'Install Micro-WAF',
-      variant: 'primary',
-    });
-    if (!confirmed) {
-      return;
-    }
-    setMicroWafInstalling(true);
-    setFeedback(null);
-    try {
-      const res = await apiRequest({
-        path: '/firewall/micro-waf/install',
-        method: 'POST',
-        data: {}
-      });
-      if (res?.success) {
-        setFeedback({ type: 'success', message: res.message || 'Micro-WAF auto_prepend_file directive activated successfully.' });
-        if (res.status) {
-          setMicroWafStatus(res.status);
-        } else {
-          await fetchMicroWafStatus();
-        }
-      } else {
-        if (res?.status) {
-          setMicroWafStatus(res.status);
-        }
-        setFeedback({ type: 'error', message: res?.message || 'Failed to activate auto_prepend_file.' });
-      }
-    } catch (err: any) {
-      setFeedback({ type: 'error', message: err?.message || err?.data?.message || 'Server error while activating Micro-WAF.' });
-    } finally {
-      setMicroWafInstalling(false);
-    }
-  };
-
   const handleUninstallMicroWaf = async () => {
     const confirmed = await showConfirm({
-      title: 'Detach Preload Micro-WAF',
-      message: 'Detach Preload Micro-WAF from auto_prepend_file? WordPress will return to normal standard-hook filtering.',
-      confirmLabel: 'Detach Micro-WAF',
+      title: 'Remove early filtering policy?',
+      message: 'Early filtering will stop. The WordPress firewall and server configuration stay in place.',
+      confirmLabel: 'Remove policy',
       variant: 'warning',
     });
     if (!confirmed) {
@@ -581,14 +542,15 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
         data: {}
       });
       if (res?.success) {
-        setFeedback({ type: 'success', message: res.message || 'Micro-WAF auto_prepend_file directive removed.' });
+        setEphemeralBypass(null);
+        setFeedback({ type: 'success', message: res.message || 'Early filtering policy removed.' });
         if (res.status) {
           setMicroWafStatus(res.status);
         } else {
           await fetchMicroWafStatus();
         }
       } else {
-        setFeedback({ type: 'error', message: res?.message || 'Failed to remove auto_prepend_file.' });
+        setFeedback({ type: 'error', message: res?.message || 'Could not remove the policy.' });
       }
     } catch (err: any) {
       setFeedback({ type: 'error', message: err?.message || 'Server error while removing Micro-WAF.' });
@@ -629,7 +591,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
   const handleRotateMicroWafSecrets = async () => {
     const confirmed = await showConfirm({
       title: 'Rotate Preload & Bypass Secrets',
-      message: 'This immediately invalidates all previously issued emergency bypass URLs, preload auth cookies, and compiled secrets, then recompiles micro-waf-compiled.php. Continue?',
+      message: 'This immediately invalidates all previously issued emergency bypass URLs, preload auth cookies, and compiled secrets, then refreshes the signed policy. Continue?',
       confirmLabel: 'Rotate Secrets',
       variant: 'warning',
     });
@@ -829,174 +791,45 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
         </div>
       )}
 
-      {/* Zero-Latency Preload Micro-WAF Cockpit */}
+      {/* Host-managed early request filtering */}
       {(() => {
         const isCompiled = Boolean(microWafStatus?.compiled_exists ?? microWafStatus?.is_compiled);
-        const isInstalled = Boolean(microWafStatus?.installed ?? microWafStatus?.is_active);
-        const targetMethod = microWafStatus?.method || microWafStatus?.target_info?.target || 'user_ini';
-        const isOpcache = Boolean(microWafStatus?.opcache_enabled);
-        const totalIps = microWafStatus?.stats?.total_ips ?? microWafStatus?.saved_status?.blocked_ips_count ?? 0;
-        const totalPatterns = microWafStatus?.stats?.total_patterns ?? microWafStatus?.saved_status?.signatures_count ?? (isCompiled ? 4 : 0);
-        const compiledSize = microWafStatus?.compiled_size ?? microWafStatus?.file_size_bytes ?? 0;
-        const rawCompiledTime = microWafStatus?.compiled_time ?? (microWafStatus?.saved_status?.compiled_at ? microWafStatus.saved_status.compiled_at * 1000 : null);
-        const formattedCompiledTime = rawCompiledTime
-          ? new Date(typeof rawCompiledTime === 'number' && rawCompiledTime < 1e11 ? rawCompiledTime * 1000 : rawCompiledTime).toLocaleString()
-          : null;
         const fail2banLogObj = typeof microWafStatus?.fail2ban_log === 'object' && microWafStatus?.fail2ban_log !== null ? microWafStatus.fail2ban_log : null;
-        const fail2banDrops = fail2banLogObj?.recent_drops ?? microWafStatus?.recent_drop_count ?? 0;
         const fail2banSize = fail2banLogObj?.size ?? 0;
-        const fail2banPath = fail2banLogObj?.path || (typeof microWafStatus?.fail2ban_log === 'string' ? microWafStatus.fail2ban_log : 'waf-compiled/fail2ban.log');
-        const fail2banLines: string[] = fail2banLogObj?.recent_lines || microWafStatus?.recent_drops || [];
-        const targetInfo = microWafStatus?.target_info || {};
-        const isNginxServer = Boolean(microWafStatus?.is_nginx ?? targetInfo.is_nginx ?? isAutoNginx);
-        const isRuntimeActive = Boolean(microWafStatus?.is_active);
-        const userIniEnabled = targetInfo.user_ini_enabled !== undefined ? Boolean(targetInfo.user_ini_enabled) : true;
-        const nginxFastcgiSnippet = microWafStatus?.nginx_fastcgi_snippet || targetInfo.nginx_fastcgi_snippet || '';
-        const nginxSecuritySnippet = microWafStatus?.nginx_security_snippet || targetInfo.nginx_security_snippet || '';
-
+        const fail2banPath = fail2banLogObj?.path || 'Unavailable';
+        const fail2banLines: string[] = fail2banLogObj?.recent_lines || [];
+        const active = !!microWafStatus?.is_active;
+        const busy = microWafLoading || microWafCompiling || microWafInstalling || microWafRotatingSecrets || microWafGeneratingBypass;
         return (
-          <div className="webcare-microwaf-card">
-            <div className="webcare-microwaf-header">
-              <div className="webcare-microwaf-header-info">
-                <div className="webcare-microwaf-icon-box">
-                  <Zap size={22} />
-                </div>
-                <div>
-                  <div className="webcare-microwaf-title-row">
-                    Preload Micro-WAF (auto_prepend_file)
-                    <div className="webcare-microwaf-status-badges">
-                      {isInstalled ? (
-                        <span className="webcare-telemetry-badge webcare-badge-success">
-                          <CheckCircle2 size={12} />
-                          {isRuntimeActive
-                            ? `Preload Active (${isNginxServer && targetMethod === 'user_ini' ? 'Nginx / PHP-FPM' : (targetMethod === 'user_ini' ? '.user.ini' : '.htaccess')})`
-                            : `Directive Wired (${targetMethod === 'user_ini' ? '.user.ini' : '.htaccess'})`}
-                        </span>
-                      ) : isCompiled ? (
-                        <span className="webcare-telemetry-badge webcare-badge-warning">
-                          <AlertTriangle size={12} />
-                          Compiled (Preload Inactive)
-                        </span>
-                      ) : (
-                        <span className="webcare-telemetry-badge webcare-badge-neutral">
-                          <XCircle size={12} />
-                          Not Compiled
-                        </span>
-                      )}
-
-                      <span className={`webcare-telemetry-badge ${isOpcache ? 'webcare-badge-info' : 'webcare-badge-neutral'}`}>
-                        <Cpu size={12} />
-                        OPcache: {isOpcache ? 'Accelerated (0ms Memory)' : 'Standard'}
-                      </span>
-                    </div>
-                  </div>
-                  <p className="webcare-microwaf-desc">
-                    Compiles static threat intelligence IP blocklists, query injection patterns, and scanner signatures directly into OPcache memory.
-                    Requests are intercepted at PHP initialization before WordPress core or database boots, terminating hostile probes with zero database overhead.
-                  </p>
-                </div>
-              </div>
-            </div>
-
-            {/* Status & Telemetry Grid */}
-            <div className="webcare-microwaf-grid">
-              <div className="webcare-microwaf-metric-tile">
-                <span className="webcare-microwaf-metric-label">Interception Layer</span>
-                <div className="webcare-microwaf-metric-val">
-                  {isRuntimeActive ? (
-                    <>
-                      <ShieldCheck size={16} color="#16a34a" />
-                      <span>Pre-Core (0ms)</span>
-                    </>
-                  ) : isInstalled ? (
-                    <>
-                      <Shield size={16} color="#4f46e5" />
-                      <span>Directive Wired</span>
-                    </>
-                  ) : (
-                    <>
-                      <Shield size={16} color="#d97706" />
-                      <span>WP Hook (Post-Boot)</span>
-                    </>
-                  )}
-                </div>
-                <span className="webcare-microwaf-metric-sub">
-                  {isRuntimeActive
-                    ? `Active via ${isNginxServer ? 'Nginx / PHP-FPM (auto_prepend_file)' : (targetMethod === 'user_ini' ? '.user.ini (PHP FastCGI)' : '.htaccess (Apache/LiteSpeed)')}`
-                    : isInstalled
-                    ? `Written to ${targetMethod === 'user_ini' ? '.user.ini (refreshes after cache_ttl or PHP-FPM reload)' : '.htaccess'}`
-                    : 'Install preload directive for early pre-core execution'}
-                </span>
-              </div>
-
-              <div className="webcare-microwaf-metric-tile">
-                <span className="webcare-microwaf-metric-label">Compiled Blocklists</span>
-                <div className="webcare-microwaf-metric-val">
-                  <span>{totalIps} IPs / Subnets</span>
-                </div>
-                <span className="webcare-microwaf-metric-sub">
-                  {totalPatterns} Query &amp; Exploit Filter Signatures
-                </span>
-              </div>
-
-              <div className="webcare-microwaf-metric-tile">
-                <span className="webcare-microwaf-metric-label">Binary Artifact</span>
-                <div className="webcare-microwaf-metric-val">
-                  <span>{isCompiled ? `${Math.round((compiledSize || 0) / 1024)} KB` : 'Pending Generation'}</span>
-                </div>
-                <span className="webcare-microwaf-metric-sub">
-                  {formattedCompiledTime ? `Last compiled: ${formattedCompiledTime}` : 'Compile to build static OPcache binary'}
-                </span>
-              </div>
-
-              <div className="webcare-microwaf-metric-tile">
-                <span className="webcare-microwaf-metric-label">Linux Fail2ban / CrowdSec Log</span>
-                <div className="webcare-microwaf-metric-val">
-                  <span>{fail2banDrops} Drops Logged</span>
-                </div>
-                <span className="webcare-microwaf-metric-sub">
-                  Direct syslog stream for OS kernel iptables bans
-                </span>
-              </div>
-            </div>
-
-            {/* Actions Toolbar */}
-            <div className="webcare-microwaf-actions-bar">
+          <div className="webcare-firewall-rule-card" style={{ padding: '20px', overflowWrap: 'anywhere' }}>
+            <h3>Preload Micro-WAF (optional)</h3>
+            <p role="status"><strong>{!microWafStatus ? (microWafLoading ? 'Checking status...' : 'Status unavailable')
+              : microWafStatus.is_paused ? 'Early filtering paused. Check the firewall advisor or ask your host.'
+              : microWafStatus.preload_stale ? 'Policy needs a refresh'
+              : active ? 'Current policy loaded on this request'
+              : isCompiled ? 'Policy saved. Waiting for confirmation from your host.' : 'No policy saved'}</strong></p>
+            <p>WebCare Pro can check requests before WordPress starts if your host supports a separate launcher.
+              You can keep using the WordPress firewall without this step.</p>
+            <details className="webcare-waf-forensic-accordion">
+              <summary>Setup and recovery for your hosting administrator</summary>
+              <p>Set <code>WEBCARE_WAF_STORAGE_DIR</code> to a private folder outside the website. Prepare the signed policy here, then
+                follow the <a href="https://github.com/WebCarePro/webcare-pro-security/tree/main/scripts/host" target="_blank" rel="noopener noreferrer">host setup guide</a>.
+                Keep the launcher outside WordPress and preserve any existing startup script.</p>
+              {isCompiled && microWafStatus?.public_key && <>
+                <p>Policy path <code>{microWafStatus.compiled_file}</code></p>
+                <p>Public verification key <code>{microWafStatus.public_key}</code></p>
+                <p>Keep the policy file private. Refresh status after setup to confirm that the host loaded it.</p>
+              </>}
+              <p>To pause early filtering, create a file named <code>.killswitch</code> beside the policy. Removing the policy here leaves the host launcher in place.</p>
+            </details>
+            <div className="webcare-microwaf-actions">
               <div className="webcare-microwaf-actions-left">
-                <button
-                  type="button"
-                  className="webcare-btn webcare-btn-primary"
-                  style={{ fontSize: '12.5px', padding: '7px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px' }}
-                  onClick={handleCompileMicroWaf}
-                  disabled={microWafCompiling}
-                >
-                  <RefreshCw size={14} className={microWafCompiling ? 'webcare-spin' : ''} />
-                  <span>{microWafCompiling ? 'Compiling Signatures...' : 'Recompile Micro-WAF'}</span>
+                <button type="button" className="webcare-btn" onClick={handleCompileMicroWaf} disabled={busy || !microWafStatus}>
+                  {microWafCompiling ? 'Saving...' : isCompiled ? 'Refresh signed policy' : 'Prepare signed policy'}
                 </button>
-
-                {isInstalled ? (
-                  <button
-                    type="button"
-                    className="webcare-btn"
-                    style={{ fontSize: '12.5px', padding: '7px 14px', display: 'inline-flex', alignItems: 'center', gap: '6px', borderColor: '#dc2626', color: '#dc2626' }}
-                    onClick={handleUninstallMicroWaf}
-                    disabled={microWafInstalling}
-                  >
-                    <XCircle size={14} />
-                    <span>{microWafInstalling ? 'Detaching...' : 'Detach Preload (auto_prepend_file)'}</span>
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    className="webcare-btn"
-                    style={{ fontSize: '12.5px', padding: '7px 16px', display: 'inline-flex', alignItems: 'center', gap: '6px', background: '#10b981', color: '#fff', border: 'none' }}
-                    onClick={handleInstallMicroWaf}
-                    disabled={microWafInstalling || !isCompiled}
-                  >
-                    <ShieldCheck size={14} />
-                    <span>{microWafInstalling ? 'Installing...' : '1-Click Install to Server Preload'}</span>
-                  </button>
-                )}
+                {isCompiled && <button type="button" className="webcare-btn" onClick={handleUninstallMicroWaf} disabled={busy}>
+                  {microWafInstalling ? 'Removing...' : 'Remove policy'}
+                </button>}
               </div>
 
               <div className="webcare-microwaf-actions-right">
@@ -1005,7 +838,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                   className="webcare-btn"
                   style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                   onClick={handleGenerateMicroWafBypass}
-                  disabled={microWafGeneratingBypass || !isCompiled}
+                  disabled={busy || !active}
                   title="Mint a signed 15-minute emergency bypass link bound to your IP"
                 >
                   <Shield size={13} />
@@ -1017,22 +850,11 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                   className="webcare-btn"
                   style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
                   onClick={handleRotateMicroWafSecrets}
-                  disabled={microWafRotatingSecrets}
+                  disabled={busy}
                   title="Invalidate all old bypass tokens and preload cookies immediately"
                 >
                   <RefreshCw size={13} className={microWafRotatingSecrets ? 'webcare-spin' : ''} />
                   <span>{microWafRotatingSecrets ? 'Rotating...' : 'Rotate Secrets'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  className="webcare-btn"
-                  style={{ fontSize: '12px', padding: '6px 11px', display: 'inline-flex', alignItems: 'center', gap: '5px' }}
-                  onClick={() => setShowStorageHardening(prev => !prev)}
-                  title="Configure above-docroot WEBCARE_WAF_STORAGE_DIR isolation"
-                >
-                  <Server size={13} />
-                  <span>{microWafStatus?.storage_outside_docroot ? 'Isolated' : 'Storage Guide'}</span>
                 </button>
 
                 <button
@@ -1051,7 +873,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                   style={{ fontSize: '12px', padding: '6px 10px', display: 'inline-flex', alignItems: 'center' }}
                   title="Refresh Micro-WAF Status"
                   onClick={fetchMicroWafStatus}
-                  disabled={microWafLoading}
+                  disabled={busy}
                 >
                   <RefreshCw size={13} className={microWafLoading ? 'webcare-spin' : ''} />
                 </button>
@@ -1106,93 +928,6 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                     {copiedKey === 'mw_bypass_hdr' ? <Check size={12} /> : <Copy size={12} />}
                   </button>
                 </div>
-              </div>
-            )}
-
-            {showStorageHardening && (
-              <div
-                className="webcare-firewall-rule-card"
-                style={{
-                  marginTop: '12px',
-                  padding: '12px 14px',
-                  borderRadius: '8px',
-                  border: '1px solid var(--webcare-border-subtle, #e2e8f0)',
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px', marginBottom: '6px' }}>
-                  <strong style={{ fontSize: '12.5px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                    Storage Isolation: {microWafStatus?.storage_outside_docroot ? 'Above Public Document Root (Hardened)' : 'Inside Public Document Root (Compilation Blocked Until Isolated)'}
-                  </strong>
-                  <span className={`webcare-telemetry-badge ${microWafStatus?.storage_outside_docroot ? 'webcare-badge-success' : 'webcare-badge-danger'}`}>
-                    {microWafStatus?.storage_outside_docroot ? 'Zero Web Exposure' : 'Private Storage Required'}
-                  </span>
-                </div>
-                <p style={{ margin: '0 0 8px', fontSize: '12px', color: 'var(--webcare-text-secondary, #475569)' }}>
-                  {microWafStatus?.storage_outside_docroot
-                    ? <>Compiled artifacts are stored outside your public document root with <code>0600</code> permissions.</>
-                    : <>Preload Micro-WAF compilation requires a private directory outside <code>ABSPATH</code> and <code>DOCUMENT_ROOT</code>. Define <code>WEBCARE_WAF_STORAGE_DIR</code> in <code>wp-config.php</code> before compiling:</>
-                  }
-                </p>
-                {microWafStatus?.above_docroot_wp_config_snippet && (
-                  <div className="webcare-include-box">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <span className="webcare-include-label">wp-config.php Hardening Constant:</span>
-                      <button
-                        type="button"
-                        className="webcare-mini-copy-btn"
-                        onClick={() => handleCopy(microWafStatus.above_docroot_wp_config_snippet, 'mw_storage_dir')}
-                      >
-                        {copiedKey === 'mw_storage_dir' ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                    <code className="webcare-include-code" style={{ whiteSpace: 'pre-wrap' }}>{microWafStatus.above_docroot_wp_config_snippet}</code>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {isNginxServer && (nginxFastcgiSnippet || nginxSecuritySnippet) && (
-              <div className="webcare-nginx-guide-card" style={{ marginTop: '14px' }}>
-                <div className="webcare-nginx-guide-header">
-                  <Server size={15} />
-                  <strong>Nginx + PHP-FPM Preload Directives</strong>
-                  <span style={{ marginLeft: 'auto', fontSize: '11px', opacity: 0.85 }}>
-                    .user.ini: {userIniEnabled ? (targetInfo.is_writable === false ? 'Read-Only' : 'Enabled') : 'Disabled'}
-                  </span>
-                </div>
-                <p className="webcare-nginx-guide-text">
-                  On Nginx + PHP-FPM, add <code>fastcgi_param PHP_VALUE</code> inside your PHP handler block for instant activation, and ensure <code>.user.ini</code> plus <code>/wp-content/webcare-waf/</code> are denied at Nginx level:
-                </p>
-                {nginxFastcgiSnippet && (
-                  <div className="webcare-include-box">
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <span className="webcare-include-label">Nginx PHP Location Directive:</span>
-                      <button
-                        type="button"
-                        className="webcare-mini-copy-btn"
-                        onClick={() => handleCopy(nginxFastcgiSnippet, 'mw_nginx_fcgi')}
-                      >
-                        {copiedKey === 'mw_nginx_fcgi' ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                    <code className="webcare-include-code" style={{ whiteSpace: 'pre-wrap' }}>{nginxFastcgiSnippet}</code>
-                  </div>
-                )}
-                {nginxSecuritySnippet && (
-                  <div className="webcare-filepath-box" style={{ flexDirection: 'column', alignItems: 'stretch' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
-                      <span className="webcare-filepath-label">Required Nginx HTTP Access Guard:</span>
-                      <button
-                        type="button"
-                        className="webcare-mini-copy-btn"
-                        onClick={() => handleCopy(nginxSecuritySnippet, 'mw_nginx_guard')}
-                      >
-                        {copiedKey === 'mw_nginx_guard' ? <Check size={12} /> : <Copy size={12} />}
-                      </button>
-                    </div>
-                    <code className="webcare-filepath-code" style={{ whiteSpace: 'pre-wrap' }}>{nginxSecuritySnippet}</code>
-                  </div>
-                )}
               </div>
             )}
 

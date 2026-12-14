@@ -157,7 +157,7 @@ final class SystemDoctor {
                 \WebCareProScanner\Firewall\MicroWafCompiler::get_caf_compiled_sig_path(),
             ]
             : [
-                $waf_parent_dir . '/micro-waf-compiled.php',
+                $waf_parent_dir . '/micro-waf-policy.dat',
                 $waf_parent_dir . '/webcare-caf-compiled-rules.json',
                 $waf_parent_dir . '/webcare-caf-compiled-rules.sig',
             ];
@@ -648,10 +648,8 @@ final class SystemDoctor {
         // 19. Preload Micro-WAF Artifact HTTP Exposure & Secret Isolation Check
         $compiled_waf_path = class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
             ? \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path()
-            : $waf_parent_dir . '/micro-waf-compiled.php';
-        $is_compiled_waf_active_file = file_exists($compiled_waf_path)
-            && !(class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-                && \WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_waf_path));
+            : $waf_parent_dir . '/micro-waf-policy.dat';
+        $is_compiled_waf_active_file = is_file($compiled_waf_path);
         $waf_outside_docroot = class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
             ? \WebCareProScanner\Firewall\MicroWafCompiler::is_storage_outside_docroot()
             : $is_outside_webroot;
@@ -661,19 +659,17 @@ final class SystemDoctor {
 
         $mw_exp_status   = 'pass';
         $mw_exp_severity = 'info';
-        $mw_exp_message  = __('Preload Micro-WAF artifact is not actively compiled on disk; zero secret exposure surface.', 'webcare-pro-security');
-        $mw_exp_current  = __('Not Active / Stub', 'webcare-pro-security');
+        $mw_exp_message  = __('No signed preload policy was found.', 'webcare-pro-security');
+        $mw_exp_current  = __('No policy', 'webcare-pro-security');
         $mw_exp_fix      = '';
         $mw_exp_label    = '';
         $mw_exp_snippet  = '';
 
         $docroot_waf_dir = wp_normalize_path(WP_CONTENT_DIR . '/webcare-waf');
-        $legacy_docroot_waf_path = $docroot_waf_dir . '/micro-waf-compiled.php';
+        $legacy_docroot_waf_path = $docroot_waf_dir . '/micro-waf-policy.dat';
         $has_legacy_docroot_waf  = $waf_outside_docroot
             && wp_normalize_path($compiled_waf_path) !== $legacy_docroot_waf_path
-            && file_exists($legacy_docroot_waf_path)
-            && !(class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-                && \WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($legacy_docroot_waf_path));
+            && is_file($legacy_docroot_waf_path);
 
         if ($has_legacy_docroot_waf) {
             $compiled_waf_path           = $legacy_docroot_waf_path;
@@ -683,7 +679,7 @@ final class SystemDoctor {
 
         if ($waf_outside_docroot) {
             $mw_exp_status  = 'pass';
-            $mw_exp_message = __('Preload Micro-WAF artifacts are isolated outside the public document root via WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security');
+            $mw_exp_message = __('The policy is stored outside the detected document root.', 'webcare-pro-security');
             $mw_exp_current = __('Outside Document Root (Isolated)', 'webcare-pro-security');
         } elseif ($is_compiled_waf_active_file) {
             $compiled_norm = wp_normalize_path(@realpath($compiled_waf_path) ?: $compiled_waf_path);
@@ -718,7 +714,7 @@ final class SystemDoctor {
             if ($probe_http_code === 200) {
                 $mw_exp_status   = 'fail';
                 $mw_exp_severity = 'critical';
-                $mw_exp_message  = __('CRITICAL: Compiled Micro-WAF script responded with HTTP 200 over public web request! Deny access to /wp-content/webcare-waf/ in Nginx/Apache or move WEBCARE_WAF_STORAGE_DIR above document root, then rotate preload secrets.', 'webcare-pro-security');
+                $mw_exp_message  = __('CRITICAL: Signed preload policy responded with HTTP 200 over public web request! Deny access to /wp-content/webcare-waf/ in Nginx/Apache or move WEBCARE_WAF_STORAGE_DIR above document root, then rotate preload secrets.', 'webcare-pro-security');
                 $mw_exp_current  = __('Exposed over HTTP (HTTP 200)', 'webcare-pro-security');
                 $mw_exp_fix      = 'rotate_micro_waf_secrets';
                 $mw_exp_label    = __('Rotate Bypass & Preload Secrets', 'webcare-pro-security');
@@ -728,13 +724,13 @@ final class SystemDoctor {
             } elseif ($probe_http_code !== null && in_array($probe_http_code, [401, 403, 404], true)) {
                 $mw_exp_status  = 'pass';
                 /* translators: %d: HTTP denial status code */
-                $mw_exp_message = sprintf(__('Compiled Micro-WAF HTTP denial verified (HTTP %d) with 0600 file isolation. Defining WEBCARE_WAF_STORAGE_DIR above webroot adds further defense-in-depth.', 'webcare-pro-security'), $probe_http_code);
+                $mw_exp_message = sprintf(__('Preload policy HTTP denial verified (HTTP %d) with 0600 file isolation. Defining WEBCARE_WAF_STORAGE_DIR above webroot adds further defense-in-depth.', 'webcare-pro-security'), $probe_http_code);
                 $mw_exp_current = sprintf('Denied Over HTTP (HTTP %d) / 0600', $probe_http_code);
                 $mw_exp_snippet = $recommended_waf_snippet;
             } elseif ($is_nginx || $is_caddy) {
                 $mw_exp_status   = 'warn';
                 $mw_exp_severity = 'high';
-                $mw_exp_message  = __('Compiled Micro-WAF resides inside webroot on Nginx/Caddy (.htaccess ignored). Add an explicit Nginx deny rule for /wp-content/webcare-waf/ or relocate storage above webroot via WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security');
+                $mw_exp_message  = __('Preload policy resides inside webroot on Nginx/Caddy (.htaccess ignored). Add an explicit Nginx deny rule for /wp-content/webcare-waf/ or relocate storage above webroot via WEBCARE_WAF_STORAGE_DIR.', 'webcare-pro-security');
                 $mw_exp_current  = __('Inside Webroot on Nginx/Caddy (Verify Deny Rule)', 'webcare-pro-security');
                 $mw_exp_snippet  = "location ^~ /wp-content/webcare-waf/ {\n    deny all;\n    return 403;\n}\n\n# Or in wp-config.php:\n" . $recommended_waf_snippet;
             } else {
@@ -742,8 +738,8 @@ final class SystemDoctor {
                 $mw_exp_status   = $waf_ht ? 'pass' : 'warn';
                 $mw_exp_severity = $waf_ht ? 'info' : 'high';
                 $mw_exp_message  = $waf_ht
-                    ? __('Compiled Micro-WAF protected by .htaccess denial and 0600 permissions. Defining WEBCARE_WAF_STORAGE_DIR above webroot is recommended for maximum isolation.', 'webcare-pro-security')
-                    : __('Compiled Micro-WAF .htaccess guard missing inside webroot. Repair guards or relocate storage above webroot.', 'webcare-pro-security');
+                    ? __('Preload policy protected by .htaccess denial and 0600 permissions. Defining WEBCARE_WAF_STORAGE_DIR above webroot is recommended for maximum isolation.', 'webcare-pro-security')
+                    : __('Preload policy .htaccess guard missing inside webroot. Repair guards or relocate storage above webroot.', 'webcare-pro-security');
                 $mw_exp_current  = $waf_ht ? __('Protected (.htaccess + 0600)', 'webcare-pro-security') : __('Missing Directory Guard', 'webcare-pro-security');
                 $mw_exp_snippet  = $recommended_waf_snippet;
             }
@@ -1008,14 +1004,7 @@ final class SystemDoctor {
                     CompiledStackManifest::compile();
                 }
                 if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-                    $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
-                    if (
-                        \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed()
-                        || \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime()
-                        || (file_exists($compiled_path) && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path))
-                    ) {
-                        \WebCareProScanner\Firewall\MicroWafCompiler::compile();
-                    }
+                    \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
                 }
                 $msg = __('Cleared degraded Custom Rules signal and refreshed firewall manifests.', 'webcare-pro-security');
                 break;
@@ -1053,8 +1042,7 @@ final class SystemDoctor {
                     }
                 }
                 if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-                    $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
-                    if (!\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path)) {
+                    if (\WebCareProScanner\Firewall\MicroWafCompiler::has_policy()) {
                         $mw_res = \WebCareProScanner\Firewall\MicroWafCompiler::compile();
                         if (empty($mw_res['success'])) {
                             return [
@@ -1068,7 +1056,7 @@ final class SystemDoctor {
                         delete_option('webcareproscan_preload_stale');
                     }
                 }
-                $msg = __('Stack Manifest and Preload Micro-WAF recompiled cleanly.', 'webcare-pro-security');
+                $msg = __('Stack manifest refreshed. Any existing preload policy was refreshed.', 'webcare-pro-security');
                 break;
 
             case 'trigger_cron_recovery':

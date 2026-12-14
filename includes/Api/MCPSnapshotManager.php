@@ -229,7 +229,7 @@ class MCPSnapshotManager {
         $list[$target_idx]['restored_at'] = time();
         update_option(self::OPTION_KEY, $list, false);
 
-        // Recompile standalone Preload Micro-WAF so undo immediately synchronizes micro-waf-compiled.php on disk
+        // Recompile standalone Preload Micro-WAF so undo immediately synchronizes micro-waf-policy.dat on disk
         if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
             \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
         }

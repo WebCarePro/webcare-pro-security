@@ -48,7 +48,7 @@ interface WafEvaluatorInterface {
     public function get_failure_policy(): EvaluatorFailurePolicy;
 
     /**
-     * Export stateless rules compilable into micro-waf-compiled.php for pre-boot execution.
+     * Export stateless rules compilable into micro-waf-policy.dat for pre-boot execution.
      *
      * @return array<string, mixed>
      */

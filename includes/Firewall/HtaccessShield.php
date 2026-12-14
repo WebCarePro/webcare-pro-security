@@ -346,8 +346,8 @@ final class HtaccessShield {
                 $directive_name = $prep_match[1];
                 $target_path    = $prep_match[2];
 
-                // Whitelist WebCare's own compiled micro-waf file
-                if (!str_contains($target_path, 'micro-waf-compiled.php') && !str_contains($target_path, 'wordfence-waf.php')) {
+                // Match the host launcher by content only on prepend directives.
+                if (!($directive_name === 'auto_prepend_file' && \WebCareProScanner\Firewall\PreloadPolicy::matches_launcher($target_path)) && !str_contains($target_path, 'wordfence-waf.php')) {
                     $score        = 95;
                     $total_score += $score;
                     $findings[]   = [

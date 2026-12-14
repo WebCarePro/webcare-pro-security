@@ -241,16 +241,6 @@ class FileScanner {
                     } else {
                         if (preg_match_all('/^\s*auto_(?:prepend|append)_file\s*=\s*([^\r\n;]+)/mi', $cfg_body, $im, PREG_SET_ORDER)) {
                             $allowed_preload_paths = [];
-                            if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler') && method_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler', 'get_compiled_file_path')) {
-                                $compiled_path = (string) \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
-                                if ($compiled_path !== '') {
-                                    $allowed_preload_paths[] = str_replace('\\', '/', $compiled_path);
-                                    $compiled_real = realpath($compiled_path);
-                                    if (is_string($compiled_real) && $compiled_real !== '') {
-                                        $allowed_preload_paths[] = str_replace('\\', '/', $compiled_real);
-                                    }
-                                }
-                            }
                             if (defined('ABSPATH')) {
                                 $wf_root = rtrim(str_replace('\\', '/', (string) ABSPATH), '/') . '/wordfence-waf.php';
                                 $allowed_preload_paths[] = $wf_root;
@@ -269,7 +259,9 @@ class FileScanner {
                                 $target_norm = str_replace('\\', '/', $target_prep);
                                 $target_real = realpath($target_prep);
                                 $target_real_norm = is_string($target_real) ? str_replace('\\', '/', $target_real) : '';
-                                $is_canonical_allowed = in_array($target_norm, $allowed_preload_paths, true)
+                                $is_canonical_allowed = (str_starts_with(strtolower(trim($directive_match[0])), 'auto_prepend_file')
+                                    && \WebCareProScanner\Firewall\PreloadPolicy::matches_launcher($target_norm))
+                                    || in_array($target_norm, $allowed_preload_paths, true)
                                     || ($target_real_norm !== '' && in_array($target_real_norm, $allowed_preload_paths, true));
 
                                 if (!$is_canonical_allowed) {

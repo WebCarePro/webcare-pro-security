@@ -733,7 +733,7 @@ final class SystemController extends AbstractApiController {
 
         // Check Preload Micro-WAF status
         $preload_waf_status = [
-            'is_active'        => defined('WEBCAREPRO_PRELOAD_WAF_ACTIVE') && WEBCAREPRO_PRELOAD_WAF_ACTIVE,
+            'is_active'        => false,
             'is_installed'     => false,
             'is_compiled'      => false,
             'auto_prepend_ini' => (string) ini_get('auto_prepend_file'),
@@ -744,7 +744,7 @@ final class SystemController extends AbstractApiController {
             $mw_stat = \WebCareProScanner\Firewall\MicroWafCompiler::get_status();
             $preload_waf_status['is_compiled']      = !empty($mw_stat['is_compiled']);
             $preload_waf_status['is_installed']     = !empty($mw_stat['installed']);
-            $preload_waf_status['is_active']        = !empty($mw_stat['is_active']) || $preload_waf_status['is_active'];
+            $preload_waf_status['is_active']        = !empty($mw_stat['is_active']);
             $preload_waf_status['compiled_file']    = (string) ($mw_stat['compiled_file'] ?? '');
             $preload_waf_status['target_info']      = $mw_stat['target_info'] ?? null;
             $preload_waf_status['auto_prepend_ini'] = $mw_stat['auto_prepend_ini'] ?? $preload_waf_status['auto_prepend_ini'];
@@ -1770,14 +1770,7 @@ final class SystemController extends AbstractApiController {
                 \WebCareProScanner\Core\CompiledStackManifest::compile();
             }
             if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
-                $compiled_path = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
-                if (
-                    \WebCareProScanner\Firewall\MicroWafCompiler::is_directive_installed()
-                    || \WebCareProScanner\Firewall\MicroWafCompiler::is_active_in_runtime()
-                    || (file_exists($compiled_path) && !\WebCareProScanner\Firewall\MicroWafCompiler::is_noop_stub($compiled_path))
-                ) {
-                    \WebCareProScanner\Firewall\MicroWafCompiler::compile();
-                }
+                \WebCareProScanner\Firewall\MicroWafCompiler::refresh_if_installed();
             }
 
             // 9. Save Step Progress & Completion Status

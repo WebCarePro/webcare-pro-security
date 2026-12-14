@@ -97,10 +97,24 @@ register_deactivation_hook(__FILE__, static function (): void {
     $micro_cleaned = false;
     if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
         try {
-            \WebCareProScanner\Firewall\MicroWafCompiler::uninstall_preload();
-            $micro_cleaned = true;
+            $result = \WebCareProScanner\Firewall\MicroWafCompiler::uninstall_preload();
+            $micro_cleaned = !empty($result['success']);
         } catch (\Throwable $e) {
             // Fall through to zero-dependency cleanup
+        }
+    }
+
+    // A downgraded runtime may not load the compiler. Remove only our signed data at its recorded private path.
+    if (!$micro_cleaned && !class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler') && function_exists('get_option')) {
+        $policy_status = get_option('webcareproscan_micro_waf_status', []);
+        $policy_file = (string) ($policy_status['file_path'] ?? '');
+        $site_root = rtrim(str_replace('\\', '/', ABSPATH), '/');
+        $policy_dir = defined('WEBCARE_WAF_STORAGE_DIR') ? WEBCARE_WAF_STORAGE_DIR : dirname($site_root) . '/webcare-waf-' . substr(hash('sha256', $site_root), 0, 16);
+        if ($policy_file !== '' && $policy_file === rtrim($policy_dir, '/\\') . '/micro-waf-policy.dat'
+            && is_file($policy_file) && realpath($policy_file) === $policy_file && is_readable($policy_file)
+            && filesize($policy_file) <= 1048576 && !empty($policy_status['artifact_digest'])
+            && hash_equals((string) $policy_status['artifact_digest'], (string) hash_file('sha256', $policy_file))) {
+            wp_delete_file($policy_file);
         }
     }
 
@@ -115,40 +129,15 @@ register_deactivation_hook(__FILE__, static function (): void {
     }
 
     // Zero-dependency fallback cleanup (runs on downgraded PHP or if class loading failed)
-    if ((!$micro_cleaned || !$server_cleaned) && defined('ABSPATH')) {
+    if (!$server_cleaned && defined('ABSPATH')) {
         $root_dir = rtrim(str_replace('\\', '/', ABSPATH), '/') . '/';
         $htaccess = $root_dir . '.htaccess';
-        $raw_chained_file = function_exists('get_option') ? trim((string) get_option('webcareproscan_micro_waf_chained_file', '')) : '';
-        $chained_real = ($raw_chained_file !== '' && is_file($raw_chained_file)) ? realpath($raw_chained_file) : false;
-        $chained_file = is_string($chained_real) ? str_replace('\\', '/', $chained_real) : '';
-        $has_valid_chained = (
-            $chained_file !== ''
-            && str_ends_with(strtolower($chained_file), '.php')
-            && preg_match('/[\r\n\'";\x00-\x1F\x7F]/', $chained_file) !== 1
-        );
-
-        $candidate_preload_paths = [];
-        if (defined('WEBCARE_WAF_STORAGE_DIR')) {
-            $candidate_preload_paths[] = rtrim(str_replace('\\', '/', (string) WEBCARE_WAF_STORAGE_DIR), '/') . '/micro-waf-compiled.php';
-        }
-        if (defined('WP_CONTENT_DIR')) {
-            $candidate_preload_paths[] = rtrim(str_replace('\\', '/', (string) WP_CONTENT_DIR), '/') . '/webcare-waf/micro-waf-compiled.php';
-        }
-
-        // Neutralize compiled preload file on disk before removing directives
-        foreach (array_unique($candidate_preload_paths) as $preload_path) {
-            if (is_file($preload_path) && wp_is_writable($preload_path)) {
-                // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                @file_put_contents($preload_path, "<?php // WebCare Pro Micro-WAF deactivated.\n");
-            }
-        }
 
         if (is_file($htaccess) && is_readable($htaccess)) {
             $ht_content = (string) @file_get_contents($htaccess);
             $ht_updated = $ht_content;
             $ht_updated = (string) preg_replace('/#\s*BEGIN\s+WebCare\s+Pro\b.*?#\s*END\s+WebCare\s+Pro[^\r\n]*\s*/is', '', $ht_updated);
             $ht_updated = (string) preg_replace('/#\s*BEGIN\s+WEBCARE_SECURITY_SERVER_RULES.*?#\s*END\s+WEBCARE_SECURITY_SERVER_RULES\s*/is', '', $ht_updated);
-            $ht_updated = (string) preg_replace('/###\s*BEGIN\s+WEBCARE_MICRO_WAF.*?###\s*END\s+WEBCARE_MICRO_WAF\s*/is', '', $ht_updated);
             if ($ht_updated !== $ht_content) {
                 if (!wp_is_writable($htaccess)) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
@@ -157,42 +146,6 @@ register_deactivation_hook(__FILE__, static function (): void {
                 if (wp_is_writable($htaccess)) {
                     // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
                     @file_put_contents($htaccess, $ht_updated);
-                }
-            }
-        }
-
-        $exact_preload_regex = '/^\s*(?:php_value\s+)?auto_prepend_file\s*[=\s][^\r\n]*(?:webcare-micro-waf-preload\.php|micro-waf-compiled\.php)[^\r\n]*(?:\r?\n)?/mi';
-        foreach ([$root_dir . '.user.ini', $root_dir . 'php.ini'] as $ini_file) {
-            if (!is_file($ini_file) || !is_readable($ini_file)) {
-                continue;
-            }
-            $ini_content = (string) @file_get_contents($ini_file);
-            if (preg_match_all('/^\s*auto_prepend_file\s*=\s*[\'"]?([^\r\n\'"]+)/mi', $ini_content, $pm)) {
-                foreach ($pm[1] as $matched_path) {
-                    $matched_norm = str_replace('\\', '/', trim($matched_path));
-                    if (
-                        (str_ends_with($matched_norm, 'webcare-micro-waf-preload.php') || str_ends_with($matched_norm, 'micro-waf-compiled.php'))
-                        && is_file($matched_norm)
-                        && wp_is_writable($matched_norm)
-                    ) {
-                        // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                        @file_put_contents($matched_norm, "<?php // WebCare Pro Micro-WAF deactivated.\n");
-                    }
-                }
-            }
-            $ini_updated = (string) preg_replace('/###\s*BEGIN\s+WEBCARE_MICRO_WAF.*?###\s*END\s+WEBCARE_MICRO_WAF\s*/is', '', $ini_content);
-            $ini_updated = (string) preg_replace($exact_preload_regex, '', $ini_updated);
-            if ($has_valid_chained && str_ends_with(strtolower($ini_file), '.user.ini') && !str_contains($ini_updated, 'auto_prepend_file')) {
-                $ini_updated = trim($ini_updated) . "\nauto_prepend_file = '{$chained_file}'\n";
-            }
-            if ($ini_updated !== $ini_content) {
-                if (!wp_is_writable($ini_file)) {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                    @chmod($ini_file, 0644);
-                }
-                if (wp_is_writable($ini_file)) {
-                    // phpcs:ignore PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected, WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-                    @file_put_contents($ini_file, $ini_updated);
                 }
             }
         }

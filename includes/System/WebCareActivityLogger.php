@@ -738,7 +738,6 @@ class WebCareActivityLogger {
             'webcareproscan_remediation_backups',
             'webcareproscan_vault_salt',
             'webcareproscan_micro_waf_bypass_token',
-            'webcareproscan_micro_waf_chained_file',
             'webcareproscan_ephemeral_admin_history',
             'webcareproscan_dismissed_backups',
             'webcareproscan_welcome_dismissed',

@@ -25,7 +25,7 @@ Key features
 
 Optional server integration
 
-Installing the Preload Micro-WAF creates a PHP launcher outside uploads and can change the server's auto_prepend_file setting. It runs before WordPress. Check with your host, back up the server configuration and keep independent access before enabling it. Disconnect it before deleting files. A temporary pass-through launcher can remain while PHP refreshes its cached configuration. Ordinary activation does not install the launcher.
+The WordPress firewall works without a PHP startup script. Optional early filtering requires a separate, host-managed launcher and private storage outside the web root. WordPress prepares signed data and leaves PHP startup settings unchanged. If a trial build already manages a startup script, disconnect it before replacing that installation. Keep the host launcher in place until your hosting administrator has restored the previous configuration, refreshed PHP and checked that the site loads.
 
 == Screenshots ==
 

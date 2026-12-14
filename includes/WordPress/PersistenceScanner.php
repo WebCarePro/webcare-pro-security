@@ -326,14 +326,13 @@ class PersistenceScanner {
         // 1. auto_prepend_file & auto_append_file from INI
         $auto_prepend = ini_get('auto_prepend_file');
         if (!empty($auto_prepend)) {
-            $norm = wp_normalize_path($auto_prepend);
             // Verify if official security tool or baseline
             $verification = class_exists('\\WebCareProScanner\\SupplyChain\\SbomSentinelEngine')
                 ? \WebCareProScanner\SupplyChain\SbomSentinelEngine::verify_prepend_target($auto_prepend)
                 : ['is_recognized' => false, 'is_trusted' => false, 'provider' => '', 'label' => '', 'risk_level' => 'high'];
 
-            $is_webcare = str_contains($norm, 'micro-waf-compiled.php') || str_contains($norm, 'webcare-pro-security');
-            $is_trusted = $is_webcare || !empty($verification['is_trusted']);
+            $is_webcare = ($verification['provider'] ?? '') === 'WebCare Pro Security';
+            $is_trusted = !empty($verification['is_trusted']);
             $exists = file_exists($auto_prepend);
 
             $findings[] = [
@@ -387,14 +386,12 @@ class PersistenceScanner {
                 foreach ($matches as $m) {
                     $directive = $m[1];
                     $target = trim($m[2]);
-                    $norm = wp_normalize_path($target);
-                    $is_webcare = str_contains($norm, 'micro-waf-compiled.php') || str_contains($norm, 'webcare-pro-security');
 
                     $verification = class_exists('\\WebCareProScanner\\SupplyChain\\SbomSentinelEngine')
                         ? \WebCareProScanner\SupplyChain\SbomSentinelEngine::verify_prepend_target($target)
                         : ['is_recognized' => false, 'is_trusted' => false, 'provider' => '', 'label' => ''];
 
-                    $is_trusted = ($directive === 'auto_prepend_file') && ($is_webcare || !empty($verification['is_trusted']));
+                    $is_trusted = ($directive === 'auto_prepend_file') && (!empty($verification['is_trusted']));
 
                     if (!$is_trusted) {
                         $findings[] = [
@@ -424,14 +421,12 @@ class PersistenceScanner {
                 foreach ($matches as $m) {
                     $directive = $m[1];
                     $target = trim($m[2]);
-                    $norm = wp_normalize_path($target);
-                    $is_webcare = str_contains($norm, 'micro-waf-compiled.php') || str_contains($norm, 'webcare-pro-security');
 
                     $verification = class_exists('\\WebCareProScanner\\SupplyChain\\SbomSentinelEngine')
                         ? \WebCareProScanner\SupplyChain\SbomSentinelEngine::verify_prepend_target($target)
                         : ['is_recognized' => false, 'is_trusted' => false, 'provider' => '', 'label' => ''];
 
-                    $is_trusted = ($directive === 'auto_prepend_file') && ($is_webcare || !empty($verification['is_trusted']));
+                    $is_trusted = ($directive === 'auto_prepend_file') && (!empty($verification['is_trusted']));
 
                     if (!$is_trusted) {
                         $findings[] = [

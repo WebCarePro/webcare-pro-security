@@ -1842,7 +1842,7 @@ export default function InspectionRules({
               { num: 17, key: 'waf_disallow_filemanager_plugins', label: 'Disallow File Manager Plugins', desc: 'Prohibits installing or activating any File Manager or explorer plugins (e.g. WP File Manager, Filester, FileOrganizer).' },
               { num: 18, key: 'waf_disallow_phpmyadmin_uploads', label: 'Block phpMyAdmin & DB Script Uploads', desc: 'Blocks uploads of standalone database scripts (pma.php, adminer.php, SQL dumpers) in media, themes, or archives.' },
               { num: 19, key: 'waf_disallow_filemanager_uploads', label: 'Block File Manager & Web Shell Uploads', desc: 'Blocks uploads of standalone file managers and webshells (tinyfilemanager.php, elFinder, c99, WSO, Alfa).' },
-              { num: 20, key: 'waf_block_empty_user_agent', label: 'Block Blank / Missing User-Agent', desc: 'Immediately drops unauthenticated guest requests (GET, POST, HEAD) missing a User-Agent header (neutralizes automated vulnerability scanners, raw socket probes, and headless scripts on hit #1).' },
+              { num: 20, key: 'waf_block_empty_user_agent', label: 'Block Blank / Missing User-Agent', desc: 'Checks requests with a missing browser identifier. A simple homepage health check can continue without a browser challenge. Other firewall checks still apply.' },
             ].map((rule) => {
               const isChecked = !!(wafSettings as any)[rule.key];
               const isSaving = savingSingleRuleKey === rule.key;

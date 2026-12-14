@@ -177,7 +177,6 @@ if (function_exists('wp_cache_delete')) {
 }
 
 $webcareproscan_settings = get_option('webcareproscan_settings', []);
-$webcareproscan_waf_status_before_purge = get_option('webcareproscan_micro_waf_status', []);
 $webcareproscan_bootstrap_before_purge  = get_option('webcareproscan_bootstrap', []);
 $webcareproscan_delete_data = false; // Default to false (KEEP ALL DATA) unless explicitly opted-in under Data & Purge
 
@@ -269,7 +268,7 @@ if ($webcareproscan_delete_data) {
     // 6. Remove all plugin-created files in uploads and isolated webcare-waf storage across single-site and multisite
     if ($webcareproscan_delete_uploads) {
         $webcareproscan_purge_dir = static function (string $target_dir, array $preserve_filenames = []): void {
-            if ($target_dir === '' || !is_dir($target_dir)) {
+            if ($target_dir === '' || !is_dir($target_dir) || is_link($target_dir)) {
                 return;
             }
             if (empty($preserve_filenames)) {
@@ -298,7 +297,7 @@ if ($webcareproscan_delete_data) {
                         continue;
                     }
                     $path = $target_dir . DIRECTORY_SEPARATOR . $item;
-                    if (is_dir($path)) {
+                    if (is_dir($path) && !is_link($path)) {
                         $del_recursive = static function (string $dir) use (&$del_recursive): void {
                             if (!is_dir($dir)) {
                                 return;
@@ -310,7 +309,7 @@ if ($webcareproscan_delete_data) {
                                         continue;
                                     }
                                     $cpath = $dir . DIRECTORY_SEPARATOR . $child;
-                                    if (is_dir($cpath)) {
+                                    if (is_dir($cpath) && !is_link($cpath)) {
                                         $del_recursive($cpath);
                                     } else {
                                         wp_delete_file($cpath);
@@ -364,42 +363,12 @@ if ($webcareproscan_delete_data) {
             }
         }
 
-        // Preserve ONLY the neutralized no-op micro-waf-compiled.php stub (and hardened directory guard)
-        // whenever auto_prepend_file may still be cached via .user.ini TTL or set in Nginx/PHP-FPM server config.
-        $webcareproscan_active_prepend = (string) ini_get('auto_prepend_file');
-        $webcareproscan_server_sw      = isset($_SERVER['SERVER_SOFTWARE']) ? strtolower(sanitize_text_field(wp_unslash((string) $_SERVER['SERVER_SOFTWARE']))) : '';
-        $webcareproscan_compiled_name  = class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-            ? \WebCareProScanner\Firewall\MicroWafCompiler::COMPILED_FILE_NAME
-            : 'micro-waf-compiled.php';
-        $webcareproscan_compiled_path  = class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-            ? \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path()
-            : '';
-
-        $webcareproscan_has_grace_stub = (
-            $webcareproscan_compiled_path !== ''
-            && class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')
-            && method_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler', 'has_active_prepend_grace')
-            && \WebCareProScanner\Firewall\MicroWafCompiler::has_active_prepend_grace($webcareproscan_compiled_path)
-        );
-        $webcareproscan_runtime_observed = is_array($webcareproscan_waf_status_before_purge) && !empty($webcareproscan_waf_status_before_purge['runtime_observed']);
-
-        $webcareproscan_keep_prepend_stub = (
-            str_contains($webcareproscan_active_prepend, $webcareproscan_compiled_name)
-            || !empty($webcareproscan_preload_uninstall['was_configured'])
-            || !empty($webcareproscan_preload_uninstall['runtime_still_active'])
-            || !empty($webcareproscan_preload_uninstall['user_ini_cleaned'])
-            || !empty($webcareproscan_preload_uninstall['has_prepend_grace'])
-            || $webcareproscan_has_grace_stub
-            || $webcareproscan_runtime_observed
-        );
-
         $webcareproscan_waf_dirs = [];
         $webcareproscan_content_dir = WP_CONTENT_DIR;
         $webcareproscan_waf_dirs[] = rtrim((string) $webcareproscan_content_dir, '/\\') . '/webcare-waf';
         $webcareproscan_abspath_clean = defined('ABSPATH') ? rtrim(str_replace('\\', '/', (string) ABSPATH), '/') : '';
         $webcareproscan_parent_dir    = $webcareproscan_abspath_clean !== '' ? str_replace('\\', '/', dirname($webcareproscan_abspath_clean)) : '';
         if ($webcareproscan_parent_dir !== '' && $webcareproscan_parent_dir !== '.' && $webcareproscan_parent_dir !== '/') {
-            $webcareproscan_waf_dirs[] = rtrim($webcareproscan_parent_dir, '/') . '/webcare-waf';
             $webcareproscan_abs_real   = @realpath((string) ABSPATH);
             $webcareproscan_abs_hash   = substr(hash('sha256', is_string($webcareproscan_abs_real) && $webcareproscan_abs_real !== '' ? rtrim(str_replace('\\', '/', $webcareproscan_abs_real), '/') : $webcareproscan_abspath_clean), 0, 16);
             $webcareproscan_waf_dirs[] = rtrim($webcareproscan_parent_dir, '/') . '/.webcare-vault-' . $webcareproscan_abs_hash;
@@ -407,19 +376,25 @@ if ($webcareproscan_delete_data) {
         if (is_array($webcareproscan_bootstrap_before_purge) && !empty($webcareproscan_bootstrap_before_purge['vault_token']) && is_string($webcareproscan_bootstrap_before_purge['vault_token']) && preg_match('/^[a-f0-9]{32}$/', $webcareproscan_bootstrap_before_purge['vault_token'])) {
             $webcareproscan_waf_dirs[] = rtrim((string) $webcareproscan_content_dir, '/\\') . '/webcare-vault-' . $webcareproscan_bootstrap_before_purge['vault_token'];
         }
-        if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && WEBCARE_WAF_STORAGE_DIR !== '') {
-            $webcareproscan_waf_dirs[] = untrailingslashit(WEBCARE_WAF_STORAGE_DIR);
+        // The host may share the storage parent with unrelated files. Never recursively remove that parent.
+        if (class_exists('\\WebCareProScanner\\Firewall\\MicroWafCompiler')) {
+            $webcareproscan_policy_root = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_dir();
+            if (realpath($webcareproscan_policy_root) === $webcareproscan_policy_root
+                && \WebCareProScanner\Firewall\MicroWafCompiler::is_storage_outside_docroot($webcareproscan_policy_root)) {
+                foreach (['webcare-caf-compiled-rules.json', 'webcare-caf-compiled-rules.sig', 'waf-logs/fail2ban.log', 'waf-logs/fail2ban.log.1'] as $webcareproscan_owned_name) {
+                    $webcareproscan_owned_path = $webcareproscan_policy_root . '/' . $webcareproscan_owned_name;
+                    if (is_file($webcareproscan_owned_path) && realpath($webcareproscan_owned_path) === $webcareproscan_owned_path) {
+                        wp_delete_file($webcareproscan_owned_path);
+                    }
+                }
+            }
         }
 
         foreach (array_values(array_unique($webcareproscan_waf_dirs)) as $webcareproscan_waf_dir) {
             if (!is_dir($webcareproscan_waf_dir)) {
                 continue;
             }
-            $webcareproscan_preserve_files = [];
-            if ($webcareproscan_keep_prepend_stub && file_exists($webcareproscan_waf_dir . '/' . $webcareproscan_compiled_name)) {
-                $webcareproscan_preserve_files = [$webcareproscan_compiled_name, '.htaccess', 'index.php'];
-            }
-            $webcareproscan_purge_dir($webcareproscan_waf_dir, $webcareproscan_preserve_files);
+            $webcareproscan_purge_dir($webcareproscan_waf_dir, []);
         }
     }
 
