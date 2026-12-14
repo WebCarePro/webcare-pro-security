@@ -1117,6 +1117,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const [showCfToken, setShowCfToken] = useState<boolean>(false);
   const [showCfZone, setShowCfZone] = useState<boolean>(false);
   const [cfAutoSyncBans, setCfAutoSyncBans] = useState<boolean>(true);
+  const [cfOptionalFeatures, setCfOptionalFeatures] = useState<Record<string, boolean>>({});
   const [cfVerifying, setCfVerifying] = useState<boolean>(false);
   const [cfVerifyResult, setCfVerifyResult] = useState<any>(null);
   const [disconnectingCf, setDisconnectingCf] = useState<boolean>(false);
@@ -1130,6 +1131,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         if (res.status.configured) {
           setCfAutoSyncBans(!!res.status.auto_sync_bans);
         }
+        setCfOptionalFeatures(res.status.optional_features || {});
       }
     } catch (err) {
       console.error('Failed to load Cloudflare status', err);
@@ -3554,10 +3556,11 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             </div>
 
             {/* Token Scope Guidance Banner */}
-            <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} />
+            <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} optionalFeatures={cfOptionalFeatures} />
             <CloudflareOptionalFeatures
-              initial={cfStatus?.optional_features || {}}
+              initial={cfOptionalFeatures}
               configured={!!cfStatus?.configured}
+              onChange={setCfOptionalFeatures}
             />
 
             {/* Inputs: Token & Zone ID */}

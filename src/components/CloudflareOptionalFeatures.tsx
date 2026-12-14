@@ -12,19 +12,20 @@ const FEATURES: Feature[] = [
   { key: 'leaked_credentials_review', label: 'Review leaked-password detections', detail: 'Keeps review available for the standard login path. A match never creates a permanent ban automatically.', permission: 'Zone WAF · Read for review or Edit to publish' },
 ];
 
-export default function CloudflareOptionalFeatures({ initial = {}, configured }: { initial?: Record<string, boolean>; configured: boolean }) {
+export default function CloudflareOptionalFeatures({ initial = {}, configured, onChange }: { initial?: Record<string, boolean>; configured: boolean; onChange?: (values: Record<string, boolean>) => void }) {
   const [values, setValues] = useState<Record<string, boolean>>(initial);
   const [busy, setBusy] = useState('');
   const [message, setMessage] = useState('');
   const toggle = async (feature: Feature) => {
     const next = !values[feature.key];
     const previous = values;
-    setValues({ ...values, [feature.key]: next }); setBusy(feature.key); setMessage('');
+    const updated = { ...values, [feature.key]: next };
+    setValues(updated); onChange?.(updated); setBusy(feature.key); setMessage('');
     try {
       await apiRequest({ path: '/settings', method: 'POST', data: { cloudflare_optional_features: { ...values, [feature.key]: next } } });
       setMessage(`${feature.label} ${next ? 'enabled' : 'disabled'}.`);
     } catch (error: any) {
-      setValues(previous); setMessage(error?.message || 'Could not save this Cloudflare feature.');
+      setValues(previous); onChange?.(previous); setMessage(error?.message || 'Could not save this Cloudflare feature.');
     } finally { setBusy(''); }
   };
   return <section className="webcare-firewall-rule-card" aria-labelledby="wcp-cf-optional-title" style={{ padding: 16, marginBlock: 16 }}>
@@ -33,11 +34,13 @@ export default function CloudflareOptionalFeatures({ initial = {}, configured }:
     <div role="status" aria-live="polite">{message}</div>
     {!configured && <p><strong>Connect a zone to check or apply these features.</strong> The switches remain available for local planning.</p>}
     <div style={{ display: 'grid', gap: 10 }}>
-      {FEATURES.map(feature => <label key={feature.key} style={{ display: 'grid', gridTemplateColumns: 'auto 1fr auto', gap: 10, alignItems: 'start' }}>
-        <input type="checkbox" checked={!!values[feature.key]} disabled={busy !== ''} onChange={() => toggle(feature)} aria-label={feature.label} />
+      {FEATURES.map(feature => <div key={feature.key} style={{ display: 'grid', gridTemplateColumns: '52px 1fr auto', gap: 10, alignItems: 'start' }}>
+        <button type="button" role="switch" aria-checked={!!values[feature.key]} aria-label={feature.label} disabled={busy !== ''} onClick={() => toggle(feature)} style={{ width: 48, height: 26, border: 0, borderRadius: 999, padding: 3, cursor: busy === '' ? 'pointer' : 'wait', background: values[feature.key] ? 'linear-gradient(135deg,#4285f4,#34a853)' : 'var(--webcare-border-strong,#94a3b8)', transition: 'background .2s ease' }}>
+          <span aria-hidden="true" style={{ display: 'block', width: 20, height: 20, borderRadius: '50%', background: '#fff', transform: values[feature.key] ? 'translateX(22px)' : 'translateX(0)', transition: 'transform .2s ease', boxShadow: '0 1px 3px rgba(0,0,0,.25)' }} />
+        </button>
         <span><strong>{feature.label}</strong><br /><small>{feature.detail}<br /><em>{feature.permission}</em></small></span>
         {busy === feature.key && <span role="status">Saving…</span>}
-      </label>)}
+      </div>)}
     </div>
   </section>;
 }

@@ -11,12 +11,18 @@ const groups = [
   ['ai_crawl_control', 'AI Crawl Control'],
 ] as const;
 
-export default function CloudflareTokenGenerator({ zoneId }: { zoneId?: string }) {
+export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {} }: { zoneId?: string; optionalFeatures?: Record<string, boolean> }) {
   const [deploy, setDeploy] = useState(false);
   const [extras, setExtras] = useState(false);
   const zone = /^[a-f0-9]{32}$/i.test(zoneId?.trim() || '') ? zoneId!.trim() : '';
+  const featurePermission: Record<string, string> = {
+    cache_bypass: 'cache_rules', https_redirect: 'single_redirect', compression: 'response_compression',
+    header_cleanup: 'transform_rules', disable_rum: 'config_rules', ai_crawler_review: 'ai_crawl_control',
+    leaked_credentials_review: 'zone_waf',
+  };
+  const selectedPermissions = new Set(Object.entries(optionalFeatures).filter(([, enabled]) => enabled).map(([key]) => featurePermission[key]));
   const permissions = groups.map(([key, label]) => ({
-    key, label, type: deploy && (key === 'zone_waf' || key === 'transform_rules') ? 'edit' : 'read',
+    key, label, type: deploy || selectedPermissions.has(key) ? 'edit' : 'read',
   }));
   const scopes: Array<{ key: string; label: string; type: string }> = [...permissions];
   if (extras) scopes.push(

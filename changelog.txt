@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-14
+- Sync Optional Cloudflare Features switches with the one-click token URL and replace checkboxes with accessible gradient switch controls.
 - Include AI Crawl Control Read in the optional-feature token template, with Write only when deployment mode is selected.
 - Add Optional Cloudflare Features switches for cache bypass, HTTPS redirects, compression, header cleanup, RUM, AI crawler review and leaked-password review. Switches are local preferences and never publish provider changes automatically.
 - Create a scoped Cloudflare token from Settings, Firewall or setup with a permission checklist and a read-only default.
