@@ -1,3 +1,4 @@
+import CloudflareTokenGenerator from './components/CloudflareTokenGenerator';
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
 import {
@@ -3528,13 +3529,13 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               <div>
                 <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Zone Name</span>
                 <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  {cfStatus?.zone_name || cfStatus?.site_root_domain || 'Auto-detection'}
+                  {cfStatus?.zone_name || 'Not verified'}
                 </span>
               </div>
               <div>
                 <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Plan</span>
                 <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  {cfStatus?.plan || 'Free / Pro'}
+                  {cfStatus?.plan || 'Not verified'}
                 </span>
               </div>
               <div>
@@ -3552,28 +3553,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
             </div>
 
             {/* Token Scope Guidance Banner */}
-            <div style={{
-              marginTop: '16px',
-              padding: '12px 16px',
-              background: 'rgba(2, 132, 199, 0.05)',
-              border: '1px solid rgba(2, 132, 199, 0.2)',
-              borderRadius: '8px',
-              fontSize: '12px'
-            }}>
-              <strong style={{ color: 'var(--webcare-text-primary, #0f172a)', display: 'block', marginBottom: '6px' }}>
-                Required Cloudflare API Token Scopes:
-              </strong>
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-                <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Zone: Read</span>
-                <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Zone WAF: Edit</span>
-                <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Firewall Services: Edit</span>
-                <span style={{ background: '#ecfdf5', color: '#047857', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Analytics: Read</span>
-                <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Cache Purge: Purge</span>
-              </div>
-              <p style={{ margin: '8px 0 0 0', color: '#64748b', fontSize: '11.5px', lineHeight: 1.5 }}>
-                Under <strong>Zone Resources</strong> in Cloudflare, choose <code>Specific zone &gt; {cfStatus?.site_root_domain || cfStatus?.zone_name || 'your-domain.com'}</code>.
-              </p>
-            </div>
+            <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} />
 
             {/* Inputs: Token & Zone ID */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginTop: '16px', marginBottom: '16px' }}>
@@ -3641,7 +3621,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
                     autoComplete="off"
                     value={cfZoneId}
                     onChange={(e) => setCfZoneId(e.target.value)}
-                    placeholder={cfStatus?.configured && cfStatus.zone_id ? `Saved: ${cfStatus.zone_id}` : `Leave blank to auto-detect for ${cfStatus?.site_root_domain || 'site domain'}`}
+                    placeholder={cfStatus?.configured && cfStatus.zone_id ? `Saved: ${cfStatus.zone_id}` : `Leave blank to detect from the site domain`}
                     className="webcare-input"
                     style={{ width: '100%', padding: '9px 12px', fontFamily: 'monospace', fontSize: '13px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}
                   />

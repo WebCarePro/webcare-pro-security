@@ -1,3 +1,4 @@
+import CloudflareTokenGenerator from '../../CloudflareTokenGenerator';
 ﻿import React, { useState } from 'react';
 import {
   Globe,
@@ -153,7 +154,7 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
           });
         }
       } else {
-        const msgText = res?.message || 'Could not verify token. Ensure permissions: "Zone:Read" & "Zone WAF:Edit".';
+        const msgText = res?.message || 'Could not verify token. Check Zone Read access and the selected zone.';
         setVerifyMsg({
           type: 'error',
           text: msgText,
@@ -290,20 +291,13 @@ export const Step08CloudflareEdge: React.FC<Step08Props> = ({
           <div style={{ fontSize: '14px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
             Cloudflare API Authentication
           </div>
-          <a
-            href="https://dash.cloudflare.com/profile/api-tokens?name=WebCare%20Security%20Scanner&permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone_waf%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22firewall_services%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22cache%22%2C%22type%22%3A%22purge%22%7D%5D&accountId=*&zoneId=all"
-            target="_blank"
-            rel="noopener noreferrer"
-            style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-primary, #4f46e5)', textDecoration: 'none' }}
-          >
-            Create API Token ↗
-          </a>
         </div>
+        <CloudflareTokenGenerator zoneId={cfZone || cfStatus?.zone_id} />
 
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: '14px', marginBottom: '16px' }}>
           <div>
             <label style={{ display: 'block', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-text-title, #0f172a)', marginBottom: '4px' }}>
-              API Token (Requires Zone:Read &amp; Zone WAF:Edit):
+              Cloudflare API Token:
             </label>
             <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
               <input

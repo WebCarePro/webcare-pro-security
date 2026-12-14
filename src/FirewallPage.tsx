@@ -1,3 +1,4 @@
+import CloudflareTokenGenerator from './components/CloudflareTokenGenerator';
 import type { FirewallSettings, LockedIpItem, WhitelistedIpItem, FirewallRuleCatalogItem } from './components/firewall/types';
 import { Fragment, useState, useEffect, useRef, useMemo } from '@wordpress/element';
 import { copyToClipboard as copyTextToClipboard } from './utils/clipboard';
@@ -4311,35 +4312,8 @@ export const FirewallPage = ({
                   <Key size={17} color="#ea580c" />
                   <span>Cloudflare API Authentication</span>
                 </h4>
-                <a
-                  href="https://dash.cloudflare.com/profile/api-tokens?name=WebCare%20Security%20Scanner&permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22zone_waf%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22firewall_services%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22analytics%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22cache%22%2C%22type%22%3A%22purge%22%7D%5D&accountId=*&zoneId=all"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  style={{ display: 'inline-flex', alignItems: 'center', gap: '4px', fontSize: '12px', fontWeight: 600, color: 'var(--webcare-primary, #4f46e5)', textDecoration: 'none' }}
-                >
-                  Create API Token in Cloudflare Dashboard ↗
-                </a>
               </div>
-
-              <div style={{
-                marginBottom: '16px',
-                padding: '12px 16px',
-                background: 'rgba(2, 132, 199, 0.05)',
-                border: '1px solid rgba(2, 132, 199, 0.2)',
-                borderRadius: '8px',
-                fontSize: '12px'
-              }}>
-                <strong style={{ color: 'var(--webcare-text-primary, #0f172a)', display: 'block', marginBottom: '6px' }}>
-                  Required Cloudflare API Token Scopes:
-                </strong>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-                  <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Zone: Read</span>
-                  <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Zone WAF: Edit</span>
-                  <span style={{ background: '#fef3c7', color: '#92400e', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Firewall Services: Edit</span>
-                  <span style={{ background: '#ecfdf5', color: '#047857', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Analytics: Read</span>
-                  <span style={{ background: '#e0f2fe', color: '#0369a1', padding: '2px 8px', borderRadius: '4px', fontWeight: 600 }}>Zone.Cache Purge: Purge</span>
-                </div>
-              </div>
+              <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} />
 
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginBottom: '16px' }}>
                 <div>
