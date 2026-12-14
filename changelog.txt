@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-14
+- Add Optional Cloudflare Features switches for cache bypass, HTTPS redirects, compression, header cleanup, RUM, AI crawler review and leaked-password review. Switches are local preferences and never publish provider changes automatically.
 - Create a scoped Cloudflare token from Settings, Firewall or setup with a permission checklist and a read-only default.
 - Fix activation on WordPress 7.0 and use the same minimum version in setup and health checks.
 - Explore seven Cloudflare Free rule groups in the dashboard. Preview site-specific filters locally and check one rule group's capacity on request. The planner never changes Cloudflare settings.

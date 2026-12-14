@@ -834,6 +834,8 @@ final class CloudflareController extends AbstractApiController {
             'configured'              => $configured,
             'enabled'                 => $enabled,
             'auto_sync_bans'          => !empty($settings['cloudflare_auto_sync_bans']),
+            'optional_features'       => is_array($settings['cloudflare_optional_features'] ?? null)
+                ? $settings['cloudflare_optional_features'] : [],
             'pending_unban_count'     => $pending_unban_count,
             'active_edge_bans'        => $active_edge_count,
             'confirmed_at'            => $confirmed_at,

@@ -1397,6 +1397,11 @@ class SettingsManager {
             'cloudflare_api_token'               => '',
             'cloudflare_zone_id'                 => '',
             'cloudflare_auto_sync_bans'          => false,
+            'cloudflare_optional_features'       => [
+                'cache_bypass' => false, 'https_redirect' => false, 'compression' => false,
+                'header_cleanup' => false, 'disable_rum' => false, 'ai_crawler_review' => false,
+                'leaked_credentials_review' => false,
+            ],
 
             // 13. False-Positive Tuning & Confidence Thresholds
             'confidence_threshold_filesystem'    => 50,
@@ -2583,6 +2588,14 @@ class SettingsManager {
             }
         } else {
             $clean['cloudflare_auto_sync_bans'] = false;
+        }
+
+        $feature_defaults = (array) ($defaults['cloudflare_optional_features'] ?? []);
+        $feature_input = is_array($input['cloudflare_optional_features'] ?? null)
+            ? $input['cloudflare_optional_features'] : (array) ($merged['cloudflare_optional_features'] ?? []);
+        $clean['cloudflare_optional_features'] = [];
+        foreach ($feature_defaults as $feature => $default) {
+            $clean['cloudflare_optional_features'][$feature] = !empty($feature_input[$feature]);
         }
 
         // 13. False-Positive Tuning & Confidence Thresholds

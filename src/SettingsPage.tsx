@@ -1,4 +1,5 @@
 import CloudflareTokenGenerator from './components/CloudflareTokenGenerator';
+import CloudflareOptionalFeatures from './components/CloudflareOptionalFeatures';
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
 import {
@@ -3554,6 +3555,10 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
             {/* Token Scope Guidance Banner */}
             <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} />
+            <CloudflareOptionalFeatures
+              initial={cfStatus?.optional_features || {}}
+              configured={!!cfStatus?.configured}
+            />
 
             {/* Inputs: Token & Zone ID */}
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginTop: '16px', marginBottom: '16px' }}>
