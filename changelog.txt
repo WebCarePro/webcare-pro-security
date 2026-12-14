@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-14
+- Fix activation on WordPress 7.0 and use the same minimum version in setup and health checks.
 - Explore seven Cloudflare Free rule groups in the dashboard. Preview site-specific filters locally and check one rule group's capacity on request. The planner never changes Cloudflare settings.
 - Check Cloudflare Free capacity and zone scope before combined deployment. Verify each change, retry rollback safely and preserve edits made by the site owner.
 - Queue webhook summaries in encrypted private storage. Recheck permissions and destinations before delivery, retry temporary failures and keep test URLs out of saved settings.

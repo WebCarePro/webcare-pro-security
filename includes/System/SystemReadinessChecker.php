@@ -21,8 +21,9 @@ class SystemReadinessChecker {
 
     public const string MIN_PHP_VERSION       = '8.3.0';
     public const string RECOMMENDED_PHP       = '8.4.0';
-    public const string MIN_WP_VERSION        = '7.0.0';
-    public const string RECOMMENDED_WP        = '7.1.0';
+    // WordPress reports major releases as 7.0 and 7.1. PHP orders 7.0 before 7.0.0.
+    public const string MIN_WP_VERSION        = '7.0';
+    public const string RECOMMENDED_WP        = '7.1';
     public const int    MIN_OPENSSL_VERSION   = 0x30000000;
     public const int    MIN_MEMORY_LIMIT_MB   = 128;
     public const int    RECOMMENDED_MEMORY_MB = 256;

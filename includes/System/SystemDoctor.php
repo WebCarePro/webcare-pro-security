@@ -68,7 +68,7 @@ final class SystemDoctor {
         // 2. WordPress 7.0+ Core Version
         global $wp_version;
         $core_ver = (string) ($wp_version ?? '0.0.0');
-        $wp_pass = version_compare($core_ver, '7.0.0', '>=');
+        $wp_pass = version_compare($core_ver, SystemReadinessChecker::MIN_WP_VERSION, '>=');
         $checks['wordpress_core'] = [
             'id'          => 'wordpress_core',
             'title'       => __('WordPress Core Compatibility', 'webcare-pro-security'),
@@ -79,9 +79,9 @@ final class SystemDoctor {
                 /* translators: %s: Current WordPress core version */
                 ? sprintf(__('WordPress %s detected with modern HTML Tag Processor & Script Module APIs.', 'webcare-pro-security'), $core_ver)
                 /* translators: %s: Current WordPress core version */
-                : sprintf(__('WordPress %s detected. WordPress 7.0+ recommended for complete Abilities & Interactivity support.', 'webcare-pro-security'), $core_ver),
+                : sprintf(__('WordPress %s detected. WebCare Pro requires WordPress 7.0 or newer.', 'webcare-pro-security'), $core_ver),
             'current'     => $core_ver,
-            'required'    => '>= 7.0.0 (Recommended)',
+            'required'    => '>= ' . SystemReadinessChecker::MIN_WP_VERSION,
         ];
 
         // 2b. Database Options Table Storage Engine (InnoDB Requirement)
