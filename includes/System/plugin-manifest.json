@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-14T02:37:28.174Z",
+  "generated_at": "2026-12-14T02:43:59.464Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "54ad1f3522efe7845c013b7599c77fdca274214f18d3d27664b01783afd4cc42",
+      "sha256": "6ded0233f0b5768e7ac2ea33a1db1b266ec3e9b691f2f857cb40ff2d1de49038",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "82eb7926ab19182c8d600a538099cf1e4788d77ab33a28972e21b6898222dcaf",
+      "sha256": "0effbd4dd3005eaae650a6abb346eccf5d5567fbbb9242b7319acec9279cbaf1",
       "size": 8393
     },
     "build/base-rtl.css": {
@@ -160,8 +160,8 @@
       "sha256": "6153ecd8e5e511b4b16b3e7a7969fc0728c52ba004b430c21117b77148981700",
       "size": 131968
     },
-    "build/part-2025.16158f8a58.js": {
-      "sha256": "03b0933dd2fe714864527209e9f73c731e8f776c3b3bfa87b8ea5929a33c8b21",
+    "build/part-2025.a722b91a47.js": {
+      "sha256": "abe045cdc56659caa4995f335e5bf6363fba1e106bef6544251819de3761060e",
       "size": 23134
     },
     "build/part-2059.1c47a4f496.js": {
@@ -348,8 +348,8 @@
       "sha256": "adfbb6bda4b2a70e41ae05ece4a0cc2c459934e1c94df4bd66ca885d209ad80e",
       "size": 10422
     },
-    "build/part-6305.74cea19a0d.js": {
-      "sha256": "f9d5d2891e5a419afe3ed8f3da3f20ff5e427b2a98dd2d813e9b67bdd2840343",
+    "build/part-6305.48f64a4d80.js": {
+      "sha256": "22778cc92c5e75779c4076c02257093cfb97bf29721b1055141ef3d7a4d9103f",
       "size": 50212
     },
     "build/part-6499.44a8007a4a.js": {
@@ -420,8 +420,8 @@
       "sha256": "3a1b72e1033be1ed474e20335afc5f753917b924c15273097ecd6bcc12238e70",
       "size": 58708
     },
-    "build/part-8434.87a5978520.js": {
-      "sha256": "daecd7786b182920b2588dc6e9f69755ce8e9d722e4c562cf16cc694c0e4c96c",
+    "build/part-8434.9764b8719e.js": {
+      "sha256": "bea202158a9799d1344847704ef1926871be53a899052e1c19aa74bae4187be9",
       "size": 12193
     },
     "build/part-8999.84548b79d6.js": {

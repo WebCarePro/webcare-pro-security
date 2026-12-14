@@ -31,7 +31,8 @@ const accountRead = new Map([
 export default function CloudflareTokenGenerator({ zoneId, optionalFeatures = {} }: { zoneId?: string; optionalFeatures?: Record<string, boolean> }) {
   const [deploy, setDeploy] = useState(false);
   const [extras, setExtras] = useState(false);
-  const [accountMode, setAccountMode] = useState(true);
+  // Personal user tokens are the least-privilege, portable default.
+  const [accountMode, setAccountMode] = useState(false);
   const [accountId, setAccountId] = useState('');
   const zone = /^[a-f0-9]{32}$/i.test(zoneId?.trim() || '') ? zoneId!.trim() : '';
   const featurePermission: Record<string, string> = {
