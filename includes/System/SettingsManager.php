@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System;
 
 if (!defined('ABSPATH')) {
@@ -67,12 +69,12 @@ class SettingsManager {
     private static array $options_table_engine_cache = [];
 
     /**
-     * Per-request memoized decrypted settings cache keyed by "<blog_id>:<md5_of_raw_options>".
+     * Cache the merged result only while both raw options and the blog are unchanged.
      *
      * @var array<string, mixed>|null
      */
     private static ?array $request_settings_cache = null;
-    private static ?string $request_settings_cache_key = null;
+    private static ?array $request_settings_cache_key = null;
 
     /**
      * Tracks option writes staged inside the currently open fenced transaction for post-commit notifications.
@@ -1909,7 +1911,8 @@ class SettingsManager {
         $act_settings = is_array($act_settings) ? $act_settings : [];
 
         $blog_id   = function_exists('get_current_blog_id') ? (int) get_current_blog_id() : 1;
-        $cache_key = $blog_id . ':' . md5(serialize([$saved, $act_settings]));
+        // PHP shares the raw arrays until a write. Keep filters and deadlines live on every hit.
+        $cache_key = [$blog_id, $saved, $act_settings];
         if (self::$request_settings_cache !== null && self::$request_settings_cache_key === $cache_key) {
             $merged = self::$request_settings_cache;
             if (function_exists('apply_filters')) {

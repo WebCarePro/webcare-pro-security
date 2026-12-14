@@ -4,6 +4,8 @@ declare(strict_types=1);
 namespace WebCareProScanner\Core;
 
 use WebCareProScanner\System\SettingsManager;
+use WebCareProScanner\Vault\PrivateJobState;
+use WebCareProScanner\Vault\VaultLocator;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -37,7 +39,6 @@ final readonly class PrivacyGate {
     public const string CHANNEL_EMAIL                = 'email';
 
     private const int MAX_LEDGER_ENTRIES = 100;
-    private const string LEDGER_FILENAME = 'privacy-outbound-ledger.json';
 
     /**
      * Canonical metadata and host allowlists for every outbound channel.
@@ -345,11 +346,6 @@ final readonly class PrivacyGate {
         $host   = strtolower((string) $parsed['host']);
         $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
 
-        // Pure same-origin loopback is always permitted without opening external channels.
-        if (self::is_same_origin_loopback($url)) {
-            return true;
-        }
-
         if (!self::is_channel_allowed($channel, $settings)) {
             $reason = self::is_strict_local_mode($settings) ? 'strict_local_mode' : 'channel_disabled';
             self::record_outbound_event($channel, $host, false, $reason);
@@ -363,15 +359,14 @@ final readonly class PrivacyGate {
             return false;
         }
 
-        $host_allowed = false;
-        if ($meta['allow_custom_https_host']) {
-            // Owner-configured webhooks must strictly use HTTPS.
-            $host_allowed = ($scheme === 'https');
-        } else {
-            $host_allowed = in_array($host, $meta['hosts'], true);
+        if ($scheme !== 'https' || isset($parsed['user']) || isset($parsed['pass'])) {
+            self::record_outbound_event($channel, $host, false, 'invalid_destination');
+            return false;
         }
 
-        if (function_exists('apply_filters')) {
+        $host_allowed = $meta['allow_custom_https_host'] || in_array($host, $meta['hosts'], true);
+        // A host filter may veto an approved destination, never add one.
+        if ($host_allowed && function_exists('apply_filters')) {
             $host_allowed = (bool) apply_filters(
                 'webcareproscan_privacy_allow_outbound_host',
                 $host_allowed,
@@ -391,7 +386,7 @@ final readonly class PrivacyGate {
     }
 
     /**
-     * Verify that $url targets only the site's own host (or loopback alias matching the site host),
+     * Verify that $url targets a configured WordPress origin including its scheme and port,
      * preventing same-origin health/self-probe helpers from being redirected to third-party domains.
      */
     public static function is_same_origin_loopback(string $url): bool {
@@ -415,38 +410,24 @@ final readonly class PrivacyGate {
             return false;
         }
 
-        $allowed_hosts = [];
-
-        if (function_exists('home_url')) {
-            $home_host = wp_parse_url(home_url('/'), PHP_URL_HOST);
-            if (is_string($home_host) && $home_host !== '') {
-                $allowed_hosts[] = strtolower(trim($home_host, '[]'));
+        if (isset($parsed['user']) || isset($parsed['pass'])) {
+            return false;
+        }
+        $port = $parsed['port'] ?? ($scheme === 'https' ? 443 : 80);
+        foreach (['home_url', 'site_url'] as $source) {
+            if (!function_exists($source)) {
+                continue;
+            }
+            $origin = wp_parse_url($source('/'));
+            if (!is_array($origin) || strtolower((string) ($origin['scheme'] ?? '')) !== $scheme
+                || ($origin['port'] ?? ($scheme === 'https' ? 443 : 80)) !== $port) {
+                continue;
+            }
+            $canonical = strtolower(trim((string) ($origin['host'] ?? ''), '[]'));
+            if ($target_host === $canonical) {
+                return true;
             }
         }
-
-        if (function_exists('site_url')) {
-            $site_host = wp_parse_url(site_url('/'), PHP_URL_HOST);
-            if (is_string($site_host) && $site_host !== '') {
-                $allowed_hosts[] = strtolower(trim($site_host, '[]'));
-            }
-        }
-
-        // Security invariant: NEVER trust spoofable $_SERVER['HTTP_HOST'] here — only canonical home_url()/site_url().
-        $allowed_hosts = array_values(array_unique($allowed_hosts));
-        if (in_array($target_host, $allowed_hosts, true)) {
-            return true;
-        }
-
-        // Allow loopback aliases (localhost, 127.0.0.1, ::1) only when the site itself runs on loopback.
-        $loopback_aliases = ['localhost', '127.0.0.1', '::1'];
-        if (in_array($target_host, $loopback_aliases, true)) {
-            foreach ($allowed_hosts as $site_h) {
-                if (in_array($site_h, $loopback_aliases, true)) {
-                    return true;
-                }
-            }
-        }
-
         return false;
     }
 
@@ -508,15 +489,10 @@ final readonly class PrivacyGate {
      * Never writes to wp_options or $wpdb, and never stores URL paths, query strings, or secrets.
      */
     public static function record_outbound_event(string $channel, string $host, bool $allowed, string $reason = ''): void {
-        $ledger_path = self::get_ledger_file_path();
-        if ($ledger_path === '') {
-            return;
-        }
-
         $clean_host = strtolower(trim($host));
         // Strip any accidental scheme/path/query fragments.
-        if (str_contains($clean_host, '://')) {
-            $parsed     = wp_parse_url($clean_host);
+        if (strpbrk($clean_host, '/?#@') !== false) {
+            $parsed = wp_parse_url(str_contains($clean_host, '://') ? $clean_host : 'https://' . ltrim($clean_host, '/'));
             $clean_host = (is_array($parsed) && !empty($parsed['host'])) ? strtolower((string) $parsed['host']) : 'invalid-host';
         }
         $clean_host = preg_replace('/[^a-z0-9.\-:]/', '', $clean_host) ?: 'unknown';
@@ -526,57 +502,18 @@ final readonly class PrivacyGate {
 
         $entry = [
             'timestamp' => time(),
-            'channel'   => $clean_channel,
-            'host'      => $clean_host,
+            'channel'   => substr($clean_channel, 0, 80),
+            'host'      => substr($clean_host, 0, 253),
             'allowed'   => $allowed,
-            'reason'    => $clean_reason,
+            'reason'    => substr($clean_reason, 0, 100),
         ];
 
-        $dir = dirname($ledger_path);
-        if (!is_dir($dir)) {
-            self::ensure_state_directory($dir);
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $fh = @fopen($ledger_path, 'c+b');
-        if (!is_resource($fh)) {
-            return;
-        }
-
-        try {
-            if (@flock($fh, LOCK_EX)) {
-                $raw = stream_get_contents($fh);
-                $entries = [];
-                if (is_string($raw) && $raw !== '' && json_validate($raw)) {
-                    $decoded = json_decode($raw, true);
-                    if (is_array($decoded)) {
-                        $entries = $decoded;
-                    }
-                }
-
-                $entries[] = $entry;
-                if (count($entries) > self::MAX_LEDGER_ENTRIES) {
-                    $entries = array_slice($entries, -self::MAX_LEDGER_ENTRIES);
-                }
-
-                $encoded = json_encode($entries, JSON_UNESCAPED_SLASHES);
-                if (is_string($encoded)) {
-                    rewind($fh);
-                    ftruncate($fh, 0);
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                    fwrite($fh, $encoded);
-                    fflush($fh);
-                }
-
-                @flock($fh, LOCK_UN);
-            }
-        } finally {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            fclose($fh);
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($ledger_path, 0600);
+        // A busy or unavailable private vault must never delay the request or
+        // cause a write to an alternative location. The ledger is best effort.
+        PrivateJobState::locked(PrivateJobState::PRIVACY, static function (PrivateJobState $job, array $events) use ($entry): bool {
+            $events[] = $entry;
+            return $job->save(array_slice($events, -self::MAX_LEDGER_ENTRIES));
+        });
     }
 
     /**
@@ -589,7 +526,8 @@ final readonly class PrivacyGate {
         $resolved      = $settings ?? self::load_settings();
         $strict_local  = self::is_strict_local_mode($resolved);
         $constant_lock = defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY;
-        $ledger        = self::read_ledger_entries();
+        $events = PrivateJobState::locked(PrivateJobState::PRIVACY, static fn(PrivateJobState $job, array $saved): array => $saved);
+        $ledger = is_array($events) ? $events : [];
         $catalog       = self::get_channel_catalog();
 
         $last_by_channel = [];
@@ -631,7 +569,8 @@ final readonly class PrivacyGate {
         return [
             'strict_local_mode' => $strict_local,
             'constant_locked'   => $constant_lock,
-            'storage_path'      => self::get_ledger_file_path(),
+            'storage_path'      => PrivateJobState::PRIVACY,
+            'ledger_available'  => is_array($events),
             'summary'           => [
                 'total_events'   => count($ledger),
                 'allowed_events' => $allowed_count,
@@ -647,12 +586,16 @@ final readonly class PrivacyGate {
      * Resolve the isolated vault ledger file path, respecting WEBCARE_WAF_STORAGE_DIR.
      */
     public static function get_ledger_file_path(): string {
-        $base = self::resolve_storage_root();
-        if ($base === '') {
+        try {
+            $root = VaultLocator::resolveRoot();
+            if (is_link($root) || !VaultLocator::isOutsideDocroot($root)) {
+                return '';
+            }
+            $dir = VaultLocator::getStateDir();
+            return !is_link($dir) && VaultLocator::isOutsideDocroot($dir) ? $dir . '/' . PrivateJobState::PRIVACY : '';
+        } catch (\RuntimeException) {
             return '';
         }
-
-        return $base . '/state/' . self::LEDGER_FILENAME;
     }
 
     /**
@@ -671,7 +614,7 @@ final readonly class PrivacyGate {
     }
 
     /**
-     * Resolve the isolated uploads storage vault root for plugin state and ledger files.
+     * Resolve the uploads storage root for non-sensitive plugin state.
      */
     public static function resolve_storage_root(bool $create = true): string {
         if (defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR) && trim(WEBCARE_WAF_STORAGE_DIR) !== '') {
@@ -755,34 +698,6 @@ final readonly class PrivacyGate {
             @chmod($index_html, 0600);
         }
         // phpcs:enable
-    }
-
-    /**
-     * Read all recorded events from the vault ledger.
-     *
-     * @return list<array<string, mixed>>
-     */
-    private static function read_ledger_entries(): array {
-        $path = self::get_ledger_file_path();
-        if ($path === '' || !is_readable($path)) {
-            return [];
-        }
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($path);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
-            return [];
-        }
-
-        $decoded = json_decode($raw, true);
-        return is_array($decoded) ? array_values($decoded) : [];
-    }
-
-    /**
-     * Create the state directory with restrictive permissions and web-access guards.
-     */
-    private static function ensure_state_directory(string $dir): void {
-        self::ensure_protected_dir($dir);
     }
 
     /**
@@ -973,7 +888,7 @@ final readonly class PrivacyGate {
      * @param string               $url
      * @param array<string, mixed> $args
      * @param string|null          $channel                    Privacy channel identifier (when not a same-origin loopback probe).
-     * @param bool                 $allow_same_origin_loopback Permit verified same-origin loopback probes even under Strict Local Mode.
+     * @param bool                 $allow_same_origin_loopback Permit verified same-origin loopback probes when Strict Local Mode is off.
      * @return array<string, mixed>|\WP_Error
      */
     public static function http_request(

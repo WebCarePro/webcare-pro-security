@@ -1,3 +1,8 @@
+v:0.0.1 - 2026-12-15
+- Keep browser challenges off downloads, background requests and HEAD checks. Allow simple product link checks without a browser name while keeping other firewall checks active.
+- Tighten outbound consent and destination checks. Encrypt the latest 100 privacy decisions in the private vault and show when history is unavailable.
+- Reduce repeated settings processing and memory use for single-hit addresses in firewall log reports.
+
 v:0.0.1 - 2026-12-14
 - Show Remove connection beside a saved Cloudflare token. Confirm what changes on this site and check that the connection was removed.
 - Keep Cloudflare settings local when opening the tab. Restore saved feature switches, verify the domain without changing proxy trust or automatic IP sharing and explain unavailable rule counts.

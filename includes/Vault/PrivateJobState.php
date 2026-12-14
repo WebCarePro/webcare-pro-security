@@ -14,13 +14,14 @@ final readonly class PrivateJobState {
     public const string EDGE = 'edge-journal';
     public const string EDGE_REQUEST = 'edge-request';
     public const string ALERTS = 'webhook-outbox';
+    public const string PRIVACY = 'privacy-ledger';
     private const int MAX_BYTES = 196608;
 
     private function __construct(private string $path, private string $name) {}
 
     /** Null indicates unavailable storage, contention or an unreadable checkpoint. */
     public static function locked(string $name, callable $operation): mixed {
-        if (!in_array($name, [self::EDGE, self::EDGE_REQUEST, self::ALERTS], true)) {
+        if (!in_array($name, [self::EDGE, self::EDGE_REQUEST, self::ALERTS, self::PRIVACY], true)) {
             return null;
         }
         try {

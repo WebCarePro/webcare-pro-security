@@ -88,12 +88,33 @@ final class WafLogQuery {
         if ($ip === '') {
             return;
         }
-        $stats = &$this->stats[$ip];
-        $stats['hits'] = ($stats['hits'] ?? 0) + 1;
-        $stats['first'] = min($stats['first'] ?? $ts, $ts);
-        $stats['last'] = max($stats['last'] ?? $ts, $ts);
-        $path = (string) wp_parse_url((string) ($row['request_uri'] ?? ''), PHP_URL_PATH);
+        $uri = (string) ($row['request_uri'] ?? '');
+        $path = str_starts_with($uri, '/') && !str_starts_with($uri, '//')
+            && !preg_match('/[\x00-\x1F\x7F]/', $uri)
+            ? substr($uri, 0, strcspn($uri, '?#'))
+            : (string) wp_parse_url($uri, PHP_URL_PATH);
         $category = (string) ($row['rule_category'] ?? '');
+
+        // A single hit needs no sets. Promote only repeated addresses to
+        // full aggregates, including the first path and category exactly once.
+        if (!isset($this->stats[$ip])) {
+            $this->stats[$ip] = [$ts, $path, $category];
+            return;
+        }
+        $stats = &$this->stats[$ip];
+        if (isset($stats[0])) {
+            [$first, $first_path, $first_category] = $stats;
+            $stats = ['hits' => 1, 'first' => $first, 'last' => $first];
+            if ($first_path !== '') {
+                $stats['paths'][$first_path] = true;
+            }
+            if ($first_category !== '') {
+                $stats['categories'][$first_category] = true;
+            }
+        }
+        ++$stats['hits'];
+        $stats['first'] = min($stats['first'], $ts);
+        $stats['last'] = max($stats['last'], $ts);
         if ($path !== '') {
             $stats['paths'][$path] = true;
         }
@@ -131,6 +152,20 @@ final class WafLogQuery {
 
     private function summarize(string $ip): array {
         $stats = &$this->stats[$ip];
+        if (isset($stats[0])) {
+            // A single-hit summary is used just once, even across export pages.
+            [$time, $path, $category] = $stats;
+            unset($this->stats[$ip]);
+            return [
+                'ip_total_hits' => 1,
+                'ip_first_seen' => $time,
+                'ip_last_seen' => $time,
+                'ip_distinct_targets_count' => (int) ($path !== ''),
+                'ip_distinct_vectors_count' => (int) ($category !== ''),
+                'ip_distinct_targets' => $path !== '' ? [EvidenceRedactor::request_path($path)] : [],
+                'ip_distinct_vectors' => $category !== '' ? [$category] : [],
+            ];
+        }
         if (!isset($stats['summary'])) {
             $paths = $stats['paths'] ?? [];
             $categories = $stats['categories'] ?? [];

@@ -170,7 +170,7 @@ final class PrivacyGateway {
             if (self::isBlockedSsrfHost($host)) {
                 return new \WP_Error('webcare_ssrf_blocked', __('Outbound request to private, loopback, or obfuscated IP host blocked.', 'webcare-pro-security'));
             }
-            if ($channel !== '' && !PrivacyGate::is_host_allowed($cleanUrl, $channel)) {
+            if ($channel === '' || !PrivacyGate::is_host_allowed($cleanUrl, $channel)) {
                 return new \WP_Error('webcare_privacy_blocked', __('Outbound HTTP request skipped by WebCare Pro Strict Local Mode.', 'webcare-pro-security'));
             }
         }

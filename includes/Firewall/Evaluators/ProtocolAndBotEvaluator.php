@@ -385,7 +385,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
 
                     // Skip only this weak signal. The rest of the evaluation and pipeline still run.
                     if (!$is_loopback && !$is_cli_or_cron && !$is_commerce_safe && !$is_form_safe && !$is_robots_txt
-                        && !self::is_passive_home_check($ctx)) {
+                        && !self::is_passive_public_check($ctx)) {
                         $is_sensitive_empty_ua_probe = str_starts_with($empty_ua_path, '/wp-admin/')
                             || $empty_ua_path === '/wp-admin'
                             || str_starts_with($empty_ua_path, '/wp-includes/')
@@ -819,11 +819,45 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         );
     }
 
-    public static function is_interactive_challenge_excluded(RequestContext $ctx): bool {
-        if (!in_array(strtoupper($ctx->method), ['GET', 'HEAD'], true)) {
+    private static function is_background_or_download_request(RequestContext $ctx): bool {
+        // WooCommerce and EDD stream purchases from ordinary WordPress URLs.
+        foreach (['download_file', 'eddfile'] as $key) {
+            $value = $ctx->queryParams[$key] ?? null;
+            if (is_string($value) && $value !== '') {
+                return true;
+            }
+        }
+
+        $destination = strtolower(trim(self::get_ctx_header($ctx, 'Sec-Fetch-Dest')));
+        if (($destination !== '' && $destination !== 'document')
+            || str_contains(strtolower(self::get_ctx_header($ctx, 'Sec-Purpose')), 'prefetch')
+            || strcasecmp(trim(self::get_ctx_header($ctx, 'Purpose')), 'prefetch') === 0
+            || strcasecmp(trim(self::get_ctx_header($ctx, 'X-Requested-With')), 'XMLHttpRequest') === 0
+            || str_starts_with(strtolower(trim(self::get_ctx_header($ctx, 'Range'))), 'bytes=')) {
             return true;
         }
-        if (self::is_static_asset_path($ctx->uri)) {
+
+        // Omitted and wildcard Accept are common on direct visits. Only suppress
+        // the interstitial when an explicit list rules out an HTML response.
+        $accept = trim(self::get_ctx_header($ctx, 'Accept'));
+        if ($accept === '' || strlen($accept) > 4096) {
+            return false;
+        }
+        foreach (explode(',', strtolower($accept)) as $item) {
+            $type = trim(explode(';', $item, 2)[0]);
+            if (in_array($type, ['text/html', 'application/xhtml+xml', '*/*', 'text/*', 'application/*'], true)
+                && !preg_match('/;\s*q\s*=\s*0(?:\.0*)?\s*(?:;|$)/', $item)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    public static function is_interactive_challenge_excluded(RequestContext $ctx): bool {
+        // This selects a response format only. It never grants trust or bypasses inspection.
+        if ($ctx->method !== 'GET' || $ctx->effectiveMethod !== 'GET'
+            || self::is_static_asset_path($ctx->uri)
+            || self::is_background_or_download_request($ctx)) {
             return true;
         }
         $route = RouteClassifier::classify(['REQUEST_URI' => $ctx->uri, 'REQUEST_METHOD' => $ctx->method]);
@@ -864,8 +898,11 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
     }
 
     /** A public home check has no client state, payload or requested operation. */
-    private static function is_passive_home_check(RequestContext $ctx): bool {
-        return $ctx->uri === '/' && $ctx->query === '' && empty($ctx->server['QUERY_STRING'])
+    private static function is_passive_public_check(RequestContext $ctx): bool {
+        // Store preview links and uptime checks can send a bodyless HEAD without a browser identity.
+        $public_path = $ctx->uri === '/' || ($ctx->method === 'HEAD'
+            && preg_match('~^/(?:shop|product|product-category)(?:/[a-z0-9_-]+)*/?$~iD', $ctx->uri));
+        return $public_path && $ctx->query === '' && empty($ctx->server['QUERY_STRING'])
             && in_array($ctx->method, ['GET', 'HEAD'], true) && $ctx->effectiveMethod === $ctx->method
             && !$ctx->isLoggedIn && !$ctx->cookies && $ctx->cookieHeader === ''
             && !$ctx->params && !$ctx->queryParams && !$ctx->formParams && !$ctx->jsonParams && !$ctx->files

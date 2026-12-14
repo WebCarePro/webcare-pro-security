@@ -39,6 +39,7 @@ interface PrivacyAuditReport {
   strict_local_mode: boolean;
   constant_locked: boolean;
   storage_path: string;
+  ledger_available: boolean;
   summary: {
     total_events: number;
     allowed_events: number;
@@ -52,9 +53,9 @@ interface PrivacyAuditReport {
 // A proxy or expired login can return a successful HTTP response without an audit.
 export function isPrivacyAuditReport(data: unknown): data is PrivacyAuditReport {
   if (!data || typeof data !== 'object') return false;
-  const { strict_local_mode, constant_locked, storage_path, summary, channels, recent_events } = data as Partial<PrivacyAuditReport>;
+  const { strict_local_mode, constant_locked, storage_path, ledger_available, summary, channels, recent_events } = data as Partial<PrivacyAuditReport>;
   return typeof strict_local_mode === 'boolean' && typeof constant_locked === 'boolean'
-    && typeof storage_path === 'string' && !!summary
+    && typeof ledger_available === 'boolean' && typeof storage_path === 'string' && !!summary
     && [summary.active_channels, summary.allowed_events, summary.blocked_events, summary.total_events]
       .every(count => Number.isSafeInteger(count) && count >= 0)
     && Array.isArray(channels) && channels.every(ch => ch
@@ -235,7 +236,7 @@ export const PrivacyControlCard = ({
   };
 
   const formatTimestamp = (ts: number | null): string => {
-    if (!ts) return 'Never contacted';
+    if (!ts) return 'No record';
     try {
       return new Date(ts * 1000).toLocaleString();
     } catch {
@@ -427,7 +428,7 @@ export const PrivacyControlCard = ({
                       {ch.label}
                     </div>
                     <div style={{ fontSize: '11.5px', color: 'var(--webcare-text-muted)', marginTop: '2px' }}>
-                      Last contact: <strong>{formatTimestamp(ch.last_contact_timestamp)}</strong>
+                      Last allowed request <strong>{formatTimestamp(ch.last_contact_timestamp)}</strong>
                     </div>
                   </div>
                   <PrivacyTogglePill
@@ -492,25 +493,27 @@ export const PrivacyControlCard = ({
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '12px', flexWrap: 'wrap', gap: '8px' }}>
           <div>
             <h4 style={{ margin: 0, fontSize: '15px', fontWeight: 700, color: 'var(--webcare-text-main)' }}>
-              Outbound Privacy Audit Ledger (Vault-Only, Zero DB Writes)
+              Outbound privacy log
             </h4>
             <p style={{ margin: '4px 0 0', fontSize: '12px', color: 'var(--webcare-text-muted)' }}>
-              Records the last 100 outbound gate decisions (allowed and blocked) with hostnames only — never URLs, tokens, or plugin lists.
+              Stores up to 100 recent decisions in encrypted private storage. A decision to allow a request does not confirm delivery.
             </p>
           </div>
-          <div style={{ display: 'flex', gap: '8px' }}>
+          {report.ledger_available && <div style={{ display: 'flex', gap: '8px' }}>
             <span className="webcare-badge-pill webcare-badge-success" style={{ fontSize: '11.5px' }}>
               Allowed: {report.summary.allowed_events}
             </span>
             <span className="webcare-badge-pill webcare-badge-neutral" style={{ fontSize: '11.5px' }}>
               Blocked: {report.summary.blocked_events}
             </span>
-          </div>
+          </div>}
         </div>
 
-        {report.recent_events.length === 0 ? (
+        {!report.ledger_available ? (
+          <p role="status">History unavailable. Retry when storage is free. If this continues, check the private vault in System Doctor. Privacy controls still apply.</p>
+        ) : report.recent_events.length === 0 ? (
           <div style={{ padding: '18px', textAlign: 'center', fontSize: '13px', color: 'var(--webcare-text-muted)' }}>
-            Never contacted — no outbound network attempts have been recorded.
+            No saved decisions to display.
           </div>
         ) : (
           <div style={{ overflowX: 'auto' }}>
