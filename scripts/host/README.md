@@ -6,7 +6,7 @@ The WordPress firewall runs independently. Early filtering needs an administrato
 
 1. Keep a copy of the previous PHP pool configuration and startup script. Test on a disposable site. If a trial build already manages a PHP prepend directive, disconnect it with that build while its files are still in place. Verify the refreshed pool before replacing or deleting the trial installation.
 2. Give this site its own private, writable directory outside all document roots and uploads. Set `WEBCARE_WAF_STORAGE_DIR` to that canonical absolute directory in the site configuration. The site account must own it. Use mode 0750 or stricter. Keep the launcher and any earlier startup script in a separate host-managed directory.
-3. In **Firewall ? Server Security**, choose **Prepare signed policy**. Record the displayed policy path and public verification key through an authenticated admin session. Keep the policy private. It includes derived authentication material and local rule data. Do not send the file to support.
+3. Open **Firewall**, select **Server Security** and choose **Prepare signed policy**. Record the displayed policy path and public verification key through an authenticated admin session. Keep the policy private. It includes derived authentication material and local rule data. Do not send the file to support.
 4. From the same reviewed source revision as the plugin, install a fixed copy of `scripts/host/webcare-preload.php` outside the web root, WordPress and every writable plugin directory. Verify the file against the reviewed source. Restrict writes to the hosting administrator, including writes to its parent directories. The PHP process needs read access. The WordPress ZIP excludes this host tool.
 
 ## Configure the site pool

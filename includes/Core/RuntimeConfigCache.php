@@ -13,9 +13,8 @@ if (!defined('ABSPATH')) {
  * RuntimeConfigCache
  *
  * Cached, secret-free JSON configuration snapshot (`runtime-config.json`)
- * stored in the private vault directory (`0600`). Eliminates non-autoloaded
- * MySQL `wp_options` SELECT queries on uncached public frontend requests while
- * keeping secrets, API keys, and tokens completely outside the compiled file.
+ * stored in the private vault directory (`0600`). Keeps the routing flags
+ * separate from the full settings. The compiled file excludes credentials and private keys.
  *
  * Author: Mir Alamin (WebCare Pro)
  */
@@ -23,6 +22,59 @@ final class RuntimeConfigCache {
 
     public const string FILENAME = 'runtime-config.json';
     private const int SCHEMA_VERSION = 1;
+
+    /**
+     * Fixed settings used on ordinary public reads. Keep large rule sets,
+     * inventories, visitor state and credentials out of this batch.
+     */
+    private const array PUBLIC_OPTIONS = [
+        'webcareproscan_activity_log_settings',
+        'webcareproscan_honeytoken_settings',
+        'webcareproscan_manifest_hmac',
+        'webcareproscan_containment_active',
+        'webcareproscan_egress_settings',
+        'webcareproscan_ghost_trap_settings',
+        'webcareproscan_cf_cidr_cache',
+        'webcareproscan_trusted_proxies',
+        'webcareproscan_behavioral_vault_folder',
+        'webcareproscan_rate_limiter_settings',
+        'webcareproscan_caf_lock_dormant_surface',
+        'webcareproscan_learning_settings',
+        'webcareproscan_canary_admin_planted',
+        'webcareproscan_canary_db_planted',
+    ];
+
+    /**
+     * Batch uncached reads only in WordPress's request-local object cache.
+     * Consumers still use get_option() with normal filters and invalidation.
+     */
+    public static function prime_public_options(string $method): void {
+        global $wpdb;
+
+        if (!in_array($method, ['GET', 'HEAD'], true)
+            || wp_using_ext_object_cache()
+            || wp_installing()
+            || !empty($wpdb->last_error)
+            || MemoryGuard::get_remaining_budget_bytes(0.60) < 2 * 1024 * 1024) {
+            return;
+        }
+
+        try {
+            wp_prime_option_caches(self::PUBLIC_OPTIONS);
+            if (empty($wpdb->last_error)) {
+                return;
+            }
+        } catch (\Throwable) {
+            // Optional priming must never prevent the ordinary policy reads below.
+        }
+
+        // A failed bulk SELECT can leave every requested key marked absent.
+        // Let WordPress retry these options individually, preserving other misses.
+        $missing = wp_cache_get('notoptions', 'options');
+        if (is_array($missing)) {
+            wp_cache_set('notoptions', array_diff_key($missing, array_flip(self::PUBLIC_OPTIONS)), 'options');
+        }
+    }
 
     /**
      * Optional override file path for deterministic unit tests.

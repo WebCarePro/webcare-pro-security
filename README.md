@@ -243,7 +243,7 @@ define('WEBCAREPROSCAN_OVERRIDE_WHITELIST_IP', '203.0.113.1');
 > [!TIP]
 > You can also specify multiple comma-separated IP addresses or CIDR subnets:
 > `define('WEBCAREPROSCAN_OVERRIDE_WHITELIST_IP', '203.0.113.1, 198.51.100.0/24');`  
-> This override executes with zero database dependencies and grants an instantaneous, zero-delay bypass across all WAF rules and login hardening checks.
+> Keep this temporary exception as narrow as possible. Confirm access from a separate session and remove the override after recovery. An independent host firewall may still apply its own rules.
 
 ### Method 2: Emergency Firewall Bypass Constant
 If you need to temporarily disable all WAF inspection rules without deactivating or deleting the plugin:

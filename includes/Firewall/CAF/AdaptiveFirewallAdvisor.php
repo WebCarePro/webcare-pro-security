@@ -127,9 +127,6 @@ final class AdaptiveFirewallAdvisor {
 		if ( self::$runtime_profile_rules === null ) {
 			$profile_id = (string) get_option( self::OPTION_ACTIVE_PROFILE, '' );
 			if ( $profile_id === '' ) {
-				$profile_id = (string) get_option( 'webcare_caf_active_profile', '' );
-			}
-			if ( $profile_id === '' ) {
 				$profile_id = self::has_ecosystem( 'woocommerce' ) ? self::PROFILE_ECOMMERCE_HARDENED : self::PROFILE_BALANCED;
 			}
 			$profile = ProfileManager::get_profile( $profile_id );
@@ -544,9 +541,9 @@ final class AdaptiveFirewallAdvisor {
 		$recommended_profile = $this->recommend_profile( $snapshot );
 		$current_profile = (string) get_option( self::OPTION_ACTIVE_PROFILE, '' );
 		if ( '' === $current_profile ) {
-			$current_profile = (string) get_option( 'webcare_caf_active_profile', $recommended_profile );
+			$current_profile = $recommended_profile;
 		}
-		$lock_dormant = (bool) get_option( self::OPTION_DORMANT_LOCK, get_option( 'webcare_caf_lock_dormant_surface', true ) );
+		$lock_dormant = (bool) get_option( self::OPTION_DORMANT_LOCK, true );
 
 		// 1. Conflict avoidance exemptions
 		$conflict_engine = new ConflictAvoidanceEngine();

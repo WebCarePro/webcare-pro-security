@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-14
+- Group common settings reads on public pages without a persistent object cache. Keep the current protection profile and dormant plugin and theme settings consistent in the firewall and its recommendations.
 - Keep basic homepage health checks from receiving a browser challenge solely because the client sends no browser identifier.
 - Move optional early firewall checks to a host-managed launcher. WordPress saves signed data, confirms when the policy runs and leaves server startup settings unchanged.
 - Keep early filtering separate from the WordPress firewall when paused. Omit query strings, referrers and browser identifiers from early block logs.

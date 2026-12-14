@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-14T05:09:24.310Z",
+  "generated_at": "2026-12-14T05:23:05.268Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -809,8 +809,8 @@
       "size": 6500
     },
     "includes/Core/RuntimeConfigCache.php": {
-      "sha256": "390a2373b1ae05a12601ff94464de650112fbf0dcfaa83536a3cdd168f59f54b",
-      "size": 9530
+      "sha256": "81dcb7124bd02d34c44a56eb6e200e4bc617a626ab7d5455c3ec7729ff13f17f",
+      "size": 11514
     },
     "includes/Core/StreamIoHelper.php": {
       "sha256": "238e6a479f566cbb132d2afd430240a63db2dbab9ef94381ea419110d84d1ee3",
@@ -941,8 +941,8 @@
       "size": 93134
     },
     "includes/Firewall/CAF/AdaptiveFirewallAdvisor.php": {
-      "sha256": "d6c25094b17e177bdeb2a1fa883eb61832ba6439b2948a6f390ec93c9264eecb",
-      "size": 37932
+      "sha256": "cc67c0f56c5000e6af2c86c3db1c286e1e9089477234a9a1813d6bc75c64303d",
+      "size": 37718
     },
     "includes/Firewall/CAF/BehaviorPackReader.php": {
       "sha256": "acab8e6fad455a02de653b21c5569fc69aed335cb36102b42f99c341f1d47370",
@@ -1129,8 +1129,8 @@
       "size": 9193
     },
     "includes/Firewall/Evaluators/ProtocolAndBotEvaluator.php": {
-      "sha256": "c65bf5d3228b0741cedbfe968dfe5c5e6b159a9c35e5777c551e6f68069fbf4b",
-      "size": 63268
+      "sha256": "409afa300a3cd86916e993722c86b17108ee2bea219f85006a7c9e5233c86bf3",
+      "size": 63220
     },
     "includes/Firewall/Evaluators/WordPress72SurfaceEvaluator.php": {
       "sha256": "90b839cdebe49c9a8c8d4874973011566bc5c1fe8317000fa9e0f09e15dece87",
@@ -1441,8 +1441,8 @@
       "size": 13822
     },
     "includes/Plugin.php": {
-      "sha256": "cfbc77324138ea773f704be2256cd7eed82549b2603a438454d8b91984601b47",
-      "size": 71057
+      "sha256": "00660e4f1eafcfe45c20b7ad5f2065d01876c2f794aa6e95c0a07213d3b6f712",
+      "size": 71221
     },
     "includes/Quarantine/CoreRepairManager.php": {
       "sha256": "6c0931959007096774b00a3101a283bf39f1f94f20e6eb02720bfe8764159c0c",

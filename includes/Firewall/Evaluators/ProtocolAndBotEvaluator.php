@@ -264,7 +264,7 @@ final readonly class ProtocolAndBotEvaluator implements WafEvaluatorInterface {
         }
 
         // 5. Context-Adaptive Firewall (CAF): Dormant Attack Surface Lockdown
-        $lock_dormant = (bool) get_option('webcareproscan_caf_lock_dormant_surface', get_option('webcare_caf_lock_dormant_surface', true));
+        $lock_dormant = (bool) get_option('webcareproscan_caf_lock_dormant_surface', true);
         if ($lock_dormant) {
             $raw_dormant_path = (string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: $request_uri);
             $decoded_check_uri = class_exists('\\WebCareProScanner\\Core\\CanonicalRouteParser')

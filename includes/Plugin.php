@@ -211,7 +211,11 @@ class Plugin {
         foreach (['activated_plugin', 'deactivated_plugin', 'deleted_plugin', 'delete_theme', 'switch_theme', 'upgrader_process_complete'] as $hook) {
             add_action($hook, $refresh_selective_intel, 5, 0);
         }
+        $req_method  = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_METHOD']))) : 'GET';
         if (class_exists(\WebCareProScanner\Core\RuntimeConfigCache::class)) {
+            if (!$is_admin && !$is_cron && !$is_cli) {
+                \WebCareProScanner\Core\RuntimeConfigCache::prime_public_options($req_method);
+            }
             \WebCareProScanner\Core\RuntimeConfigCache::register_invalidation_hooks();
             $rt_cfg = \WebCareProScanner\Core\RuntimeConfigCache::load_for_request();
             if ($rt_cfg === null && ($is_admin || $is_cron || $is_cli) && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
@@ -260,7 +264,6 @@ class Plugin {
         $req_uri_val = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI'])) : '';
         $uri_lower   = strtolower($req_uri_val);
         $is_xmlrpc   = str_contains($uri_lower, 'xmlrpc.php');
-        $req_method  = isset($_SERVER['REQUEST_METHOD']) ? strtoupper(sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_METHOD']))) : 'GET';
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Route detection only; non-mutating check for custom login pages
         $has_login_post = ($req_method === 'POST') && (isset($_POST['log']) || isset($_POST['user_login']) || isset($_POST['pwd']) || isset($_POST['webcareproscan_2fa_code']));
         $hints_custom_login = str_contains($uri_lower, 'login')

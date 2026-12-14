@@ -280,7 +280,7 @@ Sometimes attackers secretly add a brand-new administrator account directly into
 A Web Application Firewall (WAF) is like a digital security guard standing at your website's front door. Before any visitor or automated bot is allowed to view your pages, the firewall inspects what they are sending. If someone tries to inject malicious computer code, steal your database, or break into your files, the firewall blocks them immediately with a "403 Forbidden" screen, keeping your site safe.
 
 ### ⚙️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Real-Time Request Filtering:** Inspects incoming HTTP payloads at `plugins_loaded` (priority 0) with sub-millisecond evaluation before core WordPress queries execute.
+- **Request filtering.** The firewall checks requests while WordPress loads. On public GET and HEAD requests with the default WordPress object cache, WebCare Pro groups common settings reads into a single lookup for uncached values. Other WordPress and plugin queries still run.
 - **Attack Vector Shields:** Blocks SQL Injections (`UNION SELECT`, `information_schema`, `benchmark`), Cross-Site Scripting (XSS scripts/handlers), Path Traversal & LFI (`/etc/passwd`, `php://filter`), PHP code tag injections (`<?php`, `eval`, `base64_decode`, `system`), and XML-RPC exploitation.
 - **Smart Shields & Verified Integrations Control Center:**
   - *Dedicated Reactive Whitelist Controls:* All smart rules are default **OFF** (zero unnecessary bypass surface). Automatically fingerprints active environments and renders intelligent recommendation banners.
@@ -569,7 +569,7 @@ Sometimes a custom script that you or your developer wrote gets flagged by the s
 Use a rule-scoped allowlist to correct a specific false positive. Review the matched rule and route first, then choose the smallest exception that lets the legitimate request complete.
 
 ### 🛠️ Deep Technical Details & Architecture (For Developers & Engineers)
-- **Zero-Trust Principle of Least Privilege:** Completely replaces blunt, binary IP bypasses with granular, multi-tiered exemption scopes evaluated at sub-millisecond speeds in memory (FirewallEngine.php):
+- **Scoped exceptions.** Select the narrowest exception that allows the intended request. Review which checks remain active for the chosen scope.
   - **Tier 1 (Single Rule Exemption - Safest):** Exemption is scoped strictly to a single rule identifier (e.g. WAF-XMLRPC-DISABLED, WAF-SQLI-DETECTED, or WAF-REST-POST-MATRIX). All other firewall rules and inspection categories remain fully armed against the client IP.
   - **Tier 2 (Rule Category Group Exemption):** Exemption applies to all rules within a specific security domain category (e.g. Identity Defense & Honeypot Trap, Injection Armor, DoS & Resource Shield, WooCommerce Behavioral, or RASP Runtime Hooks).
   - **Tier 3 (Global Full Bypass - High Trust):** Standard blanket bypass for verified static development workstations or corporate office VPN gateways, complete with prominent warning indicators.
