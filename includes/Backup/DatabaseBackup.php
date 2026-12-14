@@ -10,7 +10,7 @@ if (!defined('ABSPATH')) {
 class DatabaseBackup {
 
     const OPTION_ACTIVE_SESSION = 'webcareproscan_active_backup_session';
-    const CRON_STEP_HOOK = 'webcareproscan_backup_step_worker';
+    const CRON_STEP_HOOK = \WebCareProScanner\System\Scheduler::BACKUP_STEP_HOOK;
 
     private $backup_dir;
 
@@ -24,16 +24,6 @@ class DatabaseBackup {
 
     private static function quote_identifier(string $identifier): string {
         return '`' . str_replace('`', '``', $identifier) . '`';
-    }
-
-    public static function init() {
-        if (class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')) {
-            add_action(self::CRON_STEP_HOOK, static function () {
-                \WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler(self::CRON_STEP_HOOK, 'wp_cron');
-            });
-            return;
-        }
-        add_action(self::CRON_STEP_HOOK, [__CLASS__, 'run_background_step']);
     }
 
     public function __construct() {

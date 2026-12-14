@@ -955,7 +955,7 @@ final class ScanBackgroundWorker {
                 $request->set_param('lease_token', $lease_token);
                 $request->set_param('batch_size', $batch_size);
 
-                $batch_res = ScanController::process_batch($request);
+                $batch_res = ScanController::process_batch($request, $total_processed_in_tick > 0);
                 if (is_wp_error($batch_res)) {
                     $err_code = $batch_res->get_error_code();
                     if ($err_code === 'scan_lock_conflict') {
@@ -1024,6 +1024,10 @@ final class ScanBackgroundWorker {
                 $total_processed_in_tick += $processed;
                 if ($processed > 0) {
                     delete_transient("webcareproscan_bg_conflict_retries_{$locked_id}");
+                }
+
+                if (!empty($data['retry_with_fresh_memory'])) {
+                    break;
                 }
 
                 if (!empty($data['is_finished'])) {

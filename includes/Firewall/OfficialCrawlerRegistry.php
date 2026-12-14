@@ -34,7 +34,7 @@ if (!defined('ABSPATH')) {
 final class OfficialCrawlerRegistry {
 
     public const OPTION_CACHE_KEY = 'webcareproscan_crawler_cidr_cache';
-    public const CRON_HOOK        = 'webcareproscan_sync_crawler_feeds';
+    public const CRON_HOOK        = \WebCareProScanner\System\Scheduler::CRAWLER_FEEDS_HOOK;
 
     private const MAX_RESPONSE_SIZE = 524288; // 512 KB
     private const HTTP_TIMEOUT       = 5;      // 5 seconds
@@ -363,16 +363,6 @@ final class OfficialCrawlerRegistry {
      * @var array<string, array<string>>|null
      */
     private static ?array $runtime_cidr_cache = null;
-
-    /**
-     * Initialize background cron registration if scheduled.
-     */
-    public static function init(): void {
-        if (!wp_next_scheduled(self::CRON_HOOK)) {
-            wp_schedule_event(time() + 3600, 'daily', self::CRON_HOOK);
-        }
-        add_action(self::CRON_HOOK, [self::class, 'sync_all_feeds_background']);
-    }
 
     /**
      * Check if a client IP is an officially verified crawler for the claimed bot key or user agent.

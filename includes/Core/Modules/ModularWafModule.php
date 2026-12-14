@@ -63,7 +63,9 @@ class ModularWafModule implements SecurityModuleInterface, WafEvaluatorInterface
     }
 
     public function is_applicable(): bool {
-        return class_exists(ModularFirewallSynthesizer::class);
+        // Boot registers no callbacks. Autoload the compiler only when a rule needs it.
+        return class_exists(ModularFirewallSynthesizer::class, false)
+            || is_file(dirname(__DIR__, 2) . '/Firewall/CustomRules/ModularFirewallSynthesizer.php');
     }
 
     public function boot(): void {

@@ -58,7 +58,6 @@ class ResourceMonitor {
      */
     private function evaluate_environment() {
         $mem_percent = $this->get_memory_usage_percent();
-        $free_mem_mb = $this->get_free_memory_mb();
 
         // 1. Check active real-time visitor traffic (radar)
         $this->visitor_hits_active = (int) get_transient('webcareproscan_active_visitor_traffic_15s');
@@ -83,19 +82,23 @@ class ResourceMonitor {
         } elseif ($mem_percent >= $this->max_memory_percent || $os_low_ram) {
             $this->throttle_delay_us = 60000; // 60ms pause per file
             $this->last_status_reason = 'Visitor RAM Protection: Approaching memory safe ceiling (' . round($mem_percent, 1) . '%)';
-        } elseif ($mem_percent >= ($this->max_memory_percent - 15)) {
-            $this->throttle_delay_us = 20000; // 20ms pause per file
-            $this->last_status_reason = 'Adaptive Throttle: Pacing batch to preserve visitor headroom (' . round($mem_percent, 1) . '%)';
         } else {
             // Check CPU load against available CPU cores
             if (function_exists('sys_getloadavg')) {
                 $load = @sys_getloadavg();
-                $cores = $this->get_cpu_cores();
+                $cores = is_array($load) && ($load[0] ?? 0) > 1.2 ? $this->get_cpu_cores() : 1;
                 if (is_array($load) && isset($load[0]) && $cores > 0 && ($load[0] / $cores) > 1.2) {
                     $this->throttle_delay_us = 30000;
                     $this->last_status_reason = 'Visitor CPU Shield: High server load detected, pacing execution';
                     return;
                 }
+            }
+            // Batch size and projected allocations already respond to memory
+            // pressure. Keep a short courtesy pause on otherwise idle hosts.
+            if ($mem_percent >= ($this->max_memory_percent - 15)) {
+                $this->throttle_delay_us = 1000;
+                $this->last_status_reason = 'Smaller batches to preserve memory for visitors';
+                return;
             }
             $this->throttle_delay_us = 0;
             $this->last_status_reason = 'Turbo Throughput: Spacious memory & CPU headroom (' . round($mem_percent, 1) . '%)';

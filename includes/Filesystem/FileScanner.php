@@ -304,7 +304,7 @@ class FileScanner {
         $parsed_ctx = null;
         $is_php_like_ext = in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif', 'inc', 'module', 'suspected', 'shtml'], true);
         if (!$skip_deep_malware_heuristics && $is_php_like_ext && ($do_backdoors || $do_urls) && class_exists(\WebCareProScanner\Scanner\ParsedFileContext::class)) {
-            $parsed_ctx = \WebCareProScanner\Scanner\ParsedFileContext::fromFile($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES);
+            $parsed_ctx = \WebCareProScanner\Scanner\ParsedFileContext::fromFile($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES, measureBudget: true);
         }
 
         try {

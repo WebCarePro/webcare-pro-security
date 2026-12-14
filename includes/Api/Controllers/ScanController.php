@@ -531,7 +531,7 @@ final class ScanController extends AbstractApiController {
         return 'clean';
     }
 
-    public static function process_batch(\WP_REST_Request $request) {
+    public static function process_batch(\WP_REST_Request $request, bool $continuing_worker = false) {
         global $wpdb;
 
         $scan_id = (int) $request->get_param('scan_id');
@@ -803,6 +803,7 @@ final class ScanController extends AbstractApiController {
                 }
             };
 
+            $retry_with_fresh_memory = false;
             foreach ($files_to_process as $idx => $filepath) {
                 // Even the first file must leave space for processing and a checkpoint.
                 $size = @filesize($filepath);
@@ -931,6 +932,26 @@ final class ScanController extends AbstractApiController {
                             }
                         }
                     }
+                }
+
+                // Retry a memory-limited file once at the front of a fresh
+                // batch, before recording results or advancing its offset.
+                // Keep findings and accept a partial result on the first file of a new request.
+                if (($processed_count > 0 || $continuing_worker) && $coverage_status === 'partial' && !$findings
+                    && ($scan_coverage['reason'] ?? '') === 'token_memory_budget'
+                    && ($cand['action'] ?? '') !== 'timestomp_tamper') {
+                    $retry_with_fresh_memory = true;
+                    if ($processed_count === 0) {
+                        // Previous slices in this process already checkpointed.
+                        // The first slice of a new request cannot defer again.
+                        return rest_ensure_response([
+                            'success' => true, 'is_finished' => false,
+                            'processed' => 0, 'retry_with_fresh_memory' => true,
+                        ]);
+                    }
+                    $in_progress_filepath = '';
+                    $in_progress_bytes = 0;
+                    break;
                 }
 
                 $rel_path = ltrim(str_replace(wp_normalize_path(ABSPATH), '', wp_normalize_path($filepath)), '/');
@@ -1176,7 +1197,8 @@ final class ScanController extends AbstractApiController {
                 'scanned_files'  => $scanned_so_far,
                 'total_files'    => $scan_total,
                 'issues_found'   => $current_issues_total,
-                'last_file'      => basename(end($files_to_process)),
+                'last_file'      => basename($files_to_process[$processed_count - 1] ?? ''),
+                'retry_with_fresh_memory' => $retry_with_fresh_memory,
                 'telemetry'      => $telemetry,
             ]);
         } finally {

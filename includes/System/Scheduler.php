@@ -15,7 +15,26 @@ class Scheduler {
     const DIGEST_HOOK        = 'webcareproscan_weekly_digest_event';
     const CANARY_HOOK        = 'webcareproscan_redirect_canary_event';
     const CVE_AUDIT_HOOK     = 'webcareproscan_daily_cve_audit';
+    public const string CRAWLER_FEEDS_HOOK = 'webcareproscan_sync_crawler_feeds';
+    public const string BACKUP_STEP_HOOK = 'webcareproscan_backup_step_worker';
+    public const string CLOUDFLARE_SYNC_HOOK = 'webcare_cloudflare_ip_sync_cron';
+    public const string BEHAVIOR_STEP_HOOK = 'webcareproscan_custom_rules_ast_step';
     const VAULT_COMPACT_HOOK = 'webcareproscan_vault_compact_rings';
+
+    /**
+     * Dispatch through the cron controller without loading an entire worker
+     * just to bind its hook. Preserve the normal task and scheduling checks.
+     */
+    public static function register_managed_task(string $hook, int $delay = 0, string $interval = ''): void {
+        add_action($hook, static function () use ($hook): void {
+            \WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler($hook, 'wp_cron');
+        });
+        if ($interval !== '') {
+            add_action('init', static function () use ($hook, $delay, $interval): void {
+                \WebCareProScanner\System\Cron\CronControlCenter::ensure_scheduled($hook, $delay, $interval);
+            }, 20);
+        }
+    }
 
     public static function register() {
         add_filter('cron_schedules', static function (array $schedules): array {
@@ -53,9 +72,7 @@ class Scheduler {
                 \WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler(self::CVE_AUDIT_HOOK, 'wp_cron');
             });
 
-            if (class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\SiteBehavioralAnalyzer')) {
-                \WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::register_cron_hook();
-            }
+            self::register_managed_task(self::BEHAVIOR_STEP_HOOK);
 
             if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
                 \WebCareProScanner\Scan\ScanBackgroundWorker::register();
@@ -73,9 +90,7 @@ class Scheduler {
         add_action(self::DIGEST_HOOK, [__CLASS__, 'run_weekly_digest']);
         add_action(self::CANARY_HOOK, ['\\WebCareProScanner\\Firewall\\RedirectCanaryEngine', 'run_scheduled_canary']);
         add_action(self::CVE_AUDIT_HOOK, ['\\WebCareProScanner\\Firewall\\CVEIntelligenceService', 'run_daily_cve_audit']);
-        if (class_exists('\\WebCareProScanner\\Firewall\\CustomRules\\SiteBehavioralAnalyzer')) {
-            \WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::register_cron_hook();
-        }
+        add_action(self::BEHAVIOR_STEP_HOOK, [\WebCareProScanner\Firewall\CustomRules\SiteBehavioralAnalyzer::class, 'run_background_cron_step']);
         if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
             \WebCareProScanner\Scan\ScanBackgroundWorker::register();
         }

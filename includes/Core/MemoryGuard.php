@@ -129,6 +129,60 @@ final readonly class MemoryGuard {
     }
 
     /**
+     * Retry conservative size rejections only during an explicit file scan.
+     * Measure PHP's real allocation with successively longer prefixes. The
+     * next probe budgets a token slot for every additional byte. Never join
+     * independently parsed fragments or return tokens for a prefix.
+     *
+     * @return list<\PhpToken>
+     */
+    public static function tokenize_scan_source(string $source): array {
+        $length = strlen($source);
+        if ($length === 0 || $length > self::MAX_TOKENIZE_BYTES) {
+            return [];
+        }
+
+        $reserve = 524288 + 3 * $length;
+        $tested = 0;
+        $work = 0;
+        for ($probe = 0; $probe < 48; ++$probe) {
+            // Sample while the previous token array is still live. Only
+            // release it once the next allocation has a bounded growth plan.
+            $headroom = self::get_remaining_budget_bytes(self::DEFAULT_CEILING_RATIO) - $reserve;
+            $step = intdiv(max(0, $headroom), self::TOKEN_SLOT_BYTES);
+            unset($tokens);
+            if ($step < min(1024, $length - $tested)) {
+                return [];
+            }
+            $tested = min($length, $tested + min(65536, $step));
+            $work += $tested;
+            if ($work > 8 * 1024 * 1024) {
+                return [];
+            }
+
+            $tokens = \PhpToken::tokenize($tested === $length ? $source : substr($source, 0, $tested));
+            if (count($tokens) > 65536) {
+                return [];
+            }
+            if ($tested === $length) {
+                // Account for comment masking, callable scope indexes and
+                // checkpoint work before handing the result to the scanner.
+                foreach ($tokens as $token) {
+                    // Allow space for a compact taint record and its list slot.
+                    if (!$token->is([T_COMMENT, T_DOC_COMMENT, T_WHITESPACE])) {
+                        $reserve += 176;
+                    }
+                    if ($token->id === T_FUNCTION || $token->id === T_FN) {
+                        $reserve += 1536;
+                    }
+                }
+                return self::get_remaining_budget_bytes(self::DEFAULT_CEILING_RATIO) > $reserve ? $tokens : [];
+            }
+        }
+        return [];
+    }
+
+    /**
      * Read up to $max_bytes from a file safely if memory budget allows; returns null if unreadable or over budget.
      */
     public static function assert_safe_file_read(string $path, int $max_bytes = self::MAX_TOKENIZE_BYTES): ?string {

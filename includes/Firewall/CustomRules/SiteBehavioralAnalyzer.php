@@ -28,7 +28,7 @@ if (!defined('ABSPATH')) {
 class SiteBehavioralAnalyzer {
 
     const OPTION_STATE          = 'webcareproscan_custom_rules_scan_state';
-    const CRON_STEP_HOOK        = 'webcareproscan_custom_rules_ast_step';
+    const CRON_STEP_HOOK        = \WebCareProScanner\System\Scheduler::BEHAVIOR_STEP_HOOK;
     const MAX_FILE_SIZE    = 2097152; // 2MB
     const BATCH_TIME_LIMIT = 2.8;     // 2.8 seconds per batch to maximize throughput safely under proxy/FPM timeouts
 
@@ -320,19 +320,6 @@ class SiteBehavioralAnalyzer {
 
             return self::format_progress_response($state);
         }, true);
-    }
-
-    /**
-     * Register background WP-Cron handler so scans continue smoothly if the admin closes their browser.
-     */
-    public static function register_cron_hook(): void {
-        if (class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')) {
-            add_action(self::CRON_STEP_HOOK, static function () {
-                \WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler(self::CRON_STEP_HOOK, 'wp_cron');
-            });
-            return;
-        }
-        add_action(self::CRON_STEP_HOOK, [__CLASS__, 'run_background_cron_step']);
     }
 
     /**

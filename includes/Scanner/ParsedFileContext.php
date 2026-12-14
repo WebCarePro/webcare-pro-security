@@ -12,7 +12,7 @@ if (!defined('ABSPATH')) {
 /**
  * ParsedFileContext
  *
- * Immutable single-read, single-hash, single-\PhpToken::tokenize() container for PHP and
+ * Immutable single-read, shared token and hash container for PHP and
  * text source files (<= 512 KB). Eliminates redundant disk reads and repeated tokenization
  * across Obfuscation, Deobfuscation, Webshell, AST Taint, Skeleton, and Quorum stages while
  * enforcing strict Scope #0 (top-level) vs Scope #1..K (callable) guard isolation and
@@ -25,7 +25,7 @@ final readonly class ParsedFileContext {
     public const int DEFAULT_MAX_BYTES = 524288; // 512 KB
 
     /**
-     * PHP-like extensions eligible for single-pass \PhpToken::tokenize().
+     * PHP-like extensions eligible for PHP tokenization.
      *
      * @var list<string>
      */
@@ -258,7 +258,7 @@ final readonly class ParsedFileContext {
      * Read and construct a ParsedFileContext once for a file <= $maxBytes.
      * Returns null when unreadable, empty, or larger than $maxBytes (caller should stream-scan).
      */
-    public static function fromFile(string $filePath, int $maxBytes = self::DEFAULT_MAX_BYTES): ?self {
+    public static function fromFile(string $filePath, int $maxBytes = self::DEFAULT_MAX_BYTES, bool $measureBudget = false): ?self {
         if (!is_file($filePath) || !is_readable($filePath)) {
             return null;
         }
@@ -272,13 +272,13 @@ final readonly class ParsedFileContext {
         if (!is_string($raw) || $raw === '') {
             return null;
         }
-        return self::fromContent($filePath, $raw);
+        return self::fromContent($filePath, $raw, $measureBudget);
     }
 
     /**
-     * Construct a ParsedFileContext directly from an in-memory content buffer (single tokenize pass).
+     * Construct a ParsedFileContext directly from an in-memory content buffer.
      */
-    public static function fromContent(string $filePath, string $rawContent): self {
+    public static function fromContent(string $filePath, string $rawContent, bool $measureBudget = false): self {
         $normPath  = str_replace('\\', '/', $filePath);
         $normLower = strtolower($normPath);
         $ext       = strtolower((string) pathinfo($normLower, PATHINFO_EXTENSION));
@@ -299,8 +299,7 @@ final readonly class ParsedFileContext {
         $isVendor   = !$isHighRisk && self::matchesAny($normLower, self::VENDOR_BUILDER_MARKERS);
 
         $shouldTokenize = self::isPhpExtension($normLower, $ext)
-            && str_contains($parseContent, '<?')
-            && (!class_exists(MemoryGuard::class) || MemoryGuard::can_safely_tokenize_content($parseContent));
+            && str_contains($parseContent, '<?');
 
         $tokens              = [];
         $commentStrippedCode = $parseContent;
@@ -327,7 +326,13 @@ final readonly class ParsedFileContext {
         $oopMethodRatio      = 0.0;
 
         if ($shouldTokenize) {
-            $tokens              = \PhpToken::tokenize($parseContent);
+            if (!class_exists(MemoryGuard::class) || MemoryGuard::can_safely_tokenize_content($parseContent)) {
+                $tokens = \PhpToken::tokenize($parseContent);
+            } elseif ($measureBudget) {
+                $tokens = MemoryGuard::tokenize_scan_source($parseContent);
+            }
+        }
+        if ($tokens !== []) {
             $parsed              = self::singlePassTokenIndex($tokens, $parseContent);
             $commentStrippedCode = $parsed['comment_stripped'];
             $scopeGuards         = $parsed['scope_guards'];

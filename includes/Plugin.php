@@ -5,6 +5,7 @@ namespace WebCareProScanner;
 
 use WebCareProScanner\Admin\AdminMenu;
 use WebCareProScanner\Api\ScannerRoutes;
+use WebCareProScanner\System\Scheduler;
 
 if (!defined('ABSPATH')) {
     exit;
@@ -22,6 +23,13 @@ class Plugin {
 
     private function __construct() {
         $this->init();
+    }
+
+    private static function register_cloudflare_queue(): void {
+        Scheduler::register_managed_task(Scheduler::CLOUDFLARE_SYNC_HOOK, 300, 'webcare_every_five_minutes');
+        $handler = [\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::class, 'handle_loopback_flush'];
+        add_action('wp_ajax_nopriv_webcare_flush_cf_ban_queue', $handler);
+        add_action('wp_ajax_webcare_flush_cf_ban_queue', $handler);
     }
 
     private function init(): void {
@@ -234,9 +242,11 @@ class Plugin {
             if (class_exists(\WebCareProScanner\Firewall\WafFileLogger::class)) {
                 \WebCareProScanner\Firewall\WafFileLogger::init();
             }
-            if (class_exists(\WebCareProScanner\Firewall\OfficialCrawlerRegistry::class)) {
-                \WebCareProScanner\Firewall\OfficialCrawlerRegistry::init();
+            $crawler_hook = Scheduler::CRAWLER_FEEDS_HOOK;
+            if (!wp_next_scheduled($crawler_hook)) {
+                wp_schedule_event(time() + 3600, 'daily', $crawler_hook);
             }
+            add_action($crawler_hook, [\WebCareProScanner\Firewall\OfficialCrawlerRegistry::class, 'sync_all_feeds_background']);
             if (class_exists(\WebCareProScanner\Firewall\CustomCrawlerRegistry::class)) {
                 \WebCareProScanner\Firewall\CustomCrawlerRegistry::init();
             }
@@ -394,7 +404,7 @@ class Plugin {
         // 3. REST API Routes & Path-Scoped MCP OAuth 2.1 Discovery (Zero-Waste route gating)
         if (
             $route_class === \WebCareProScanner\Contracts\RouteClass::RestApi
-            || (class_exists(\WebCareProScanner\Api\McpOAuthServer::class)
+            || ($req_uri_val !== '' && $req_uri_val !== '/' && class_exists(\WebCareProScanner\Api\McpOAuthServer::class)
                 && \WebCareProScanner\Api\McpOAuthServer::is_mcp_or_oauth_request_path($req_uri_val))
         ) {
             if (class_exists(\WebCareProScanner\Api\McpOAuthServer::class)) {
@@ -435,7 +445,7 @@ class Plugin {
             \WebCareProScanner\Scan\ScanVaultManager::register();
             AdminMenu::register();
             \WebCareProScanner\System\Scheduler::register();
-            \WebCareProScanner\Backup\DatabaseBackup::init();
+            Scheduler::register_managed_task(Scheduler::BACKUP_STEP_HOOK);
             \WebCareProScanner\WordPress\UserRemediationManager::init();
             \WebCareProScanner\System\WebCareActivityLogger::init();
             (new \WebCareProScanner\System\AuditLogger())->init();
@@ -447,7 +457,7 @@ class Plugin {
             \WebCareProScanner\Quarantine\ReinfectionWatchdog::init();
             \WebCareProScanner\Firewall\DomainReputationMonitor::init();
             \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor::register_lifecycle_hooks();
-            \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
+            self::register_cloudflare_queue();
 
             if (function_exists('is_multisite') && is_multisite()) {
                 add_action('wp_delete_site', [self::class, 'cleanup_deleted_multisite_blog'], 10, 1);
@@ -457,10 +467,10 @@ class Plugin {
             add_action('wp_loaded', static function (): void {
                 if (defined('DOING_CRON') && DOING_CRON) {
                     \WebCareProScanner\System\Scheduler::register();
-                    \WebCareProScanner\Backup\DatabaseBackup::init();
+                    Scheduler::register_managed_task(Scheduler::BACKUP_STEP_HOOK);
                     \WebCareProScanner\Quarantine\ReinfectionWatchdog::init();
                     \WebCareProScanner\Firewall\DomainReputationMonitor::init();
-                    \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::register_cron();
+                    self::register_cloudflare_queue();
                 }
             }, 5);
         }
