@@ -359,8 +359,10 @@ register_activation_hook(__FILE__, function ($network_wide = false) {
         \WebCareProScanner\Firewall\HtaccessVaultManager::snapshot_current_if_clean('plugin_activation');
     }
 
-    // 5. Queue First-Time Onboarding Wizard Redirect
-    if (!get_option('webcareproscan_wizard_completed', false)) {
+    // 5. Only a single interactive activation has a browser waiting for onboarding.
+    if (!(defined('WP_CLI') && WP_CLI) && is_admin() && !wp_doing_ajax()
+        && !(defined('DOING_CRON') && DOING_CRON) && !(defined('REST_REQUEST') && REST_REQUEST)
+        && !get_option('webcareproscan_wizard_completed', false)) {
         add_option('webcareproscan_activation_redirect_wizard', true);
     }
 });

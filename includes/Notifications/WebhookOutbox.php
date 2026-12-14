@@ -93,10 +93,13 @@ final class WebhookOutbox {
     }
 
     public static function status(): array {
-        return PrivateJobState::locked(PrivateJobState::ALERTS, static function (PrivateJobState $file, array $state): array {
+        $status = PrivateJobState::locked(PrivateJobState::ALERTS, static function (PrivateJobState $file, array $state): array {
             $counts = array_intersect_key($state, array_flip(['full', 'sent', 'revoked', 'failed', 'retry', 'expired']));
             return ['available' => true, 'pending' => count($state['jobs'] ?? [])] + $counts;
         }) ?? ['available' => false];
+        // WordPress cron filters may call other services. Release the queue lock before invoking them.
+        $status['scheduled'] = wp_next_scheduled(WebhookService::CRON_HOOK_DISPATCH_QUEUE) !== false;
+        return $status;
     }
 
     public static function schedule(int $delay): bool {

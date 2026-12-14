@@ -18,6 +18,8 @@ class ResourceMonitor {
     private int $max_memory_percent;
     private int $memory_limit;
     private int $batch_cap;
+    private float $cpu_start;
+    private float $cpu_budget;
 
     /**
      * Maximum allowed execution time in seconds per batch.
@@ -42,7 +44,11 @@ class ResourceMonitor {
         $ceiling = (int) (100 * MemoryGuard::DEFAULT_CEILING_RATIO);
         $this->max_memory_percent = min((int) $max_memory_percent, $this->mode === 'strict' ? 60 : $ceiling);
         $this->memory_limit = MemoryGuard::get_memory_limit_bytes();
-        $this->max_time_seconds = $max_time_seconds;
+        $this->max_time_seconds = min((float) $max_time_seconds, match ($this->mode) {
+            'strict' => 2, 'performance' => 6, default => 4,
+        });
+        $this->cpu_start = self::cpu_seconds();
+        $this->cpu_budget = $this->max_time_seconds / 2;
         $this->start_time         = microtime(true);
         $this->evaluate_environment();
     }
@@ -189,6 +195,11 @@ class ResourceMonitor {
             return true;
         }
 
+        if (self::cpu_seconds() - $this->cpu_start >= $this->cpu_budget) {
+            $this->last_status_reason = 'Yielding at the batch CPU budget';
+            return true;
+        }
+
         if ($this->get_execution_time() >= $this->max_time_seconds) {
             $this->last_status_reason = 'Yielding: Reached batch execution time budget (' . $this->max_time_seconds . 's)';
             return true;
@@ -220,6 +231,8 @@ class ResourceMonitor {
             'memory_free_mb'       => round($this->get_free_memory_mb(), 1),
             'throttle_delay_ms'    => round($this->throttle_delay_us / 1000, 1),
             'execution_time_sec'   => round($this->get_execution_time(), 2),
+            'cpu_budget_sec'       => $this->cpu_budget,
+            'wall_budget_sec'      => $this->max_time_seconds,
         ];
     }
 
@@ -229,6 +242,15 @@ class ResourceMonitor {
 
     public function get_free_memory_mb(): float {
         return max(0.0, ($this->memory_limit - MemoryGuard::get_current_usage_bytes()) / 1048576);
+    }
+
+    private static function cpu_seconds(): float {
+        $usage = function_exists('getrusage') ? getrusage() : false;
+        if (!$usage) {
+            return 0.0;
+        }
+        return ($usage['ru_utime.tv_sec'] ?? 0) + ($usage['ru_stime.tv_sec'] ?? 0)
+            + (($usage['ru_utime.tv_usec'] ?? 0) + ($usage['ru_stime.tv_usec'] ?? 0)) / 1000000;
     }
 
     private function get_execution_time() {

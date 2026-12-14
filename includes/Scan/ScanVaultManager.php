@@ -325,7 +325,7 @@ class ScanVaultManager {
                 }
 
                 $ext = strtolower(pathinfo($full_path, PATHINFO_EXTENSION));
-                $status = !empty($rec['status']) ? $rec['status'] : 'clean';
+                $status = !empty($rec['status']) ? $rec['status'] : 'engine_error';
                 $threat_count = isset($rec['threat_count']) ? (int) $rec['threat_count'] : ($status === 'threat' ? 1 : 0);
 
                 $entry = [
@@ -346,7 +346,11 @@ class ScanVaultManager {
                     'audited_at'     => $now_iso,
                 ];
 
-                $lines .= wp_json_encode($entry, JSON_UNESCAPED_SLASHES) . "\n";
+                $encoded = wp_json_encode($entry, JSON_UNESCAPED_SLASHES);
+                if ($encoded === false || strlen($encoded) >= self::MAX_RECORD_BYTES) {
+                    return false;
+                }
+                $lines .= $encoded . "\n";
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Hold an exclusive append lock through failure recovery.
@@ -357,7 +361,7 @@ class ScanVaultManager {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Private manifest contains filesystem inventory.
             @chmod($temp_file, 0600);
             try {
-                if (!flock($stream, LOCK_EX) || fseek($stream, 0, SEEK_END) !== 0) {
+                if (!flock($stream, LOCK_EX | LOCK_NB) || fseek($stream, 0, SEEK_END) !== 0) {
                     return false;
                 }
                 $offset = ftell($stream);
@@ -379,6 +383,20 @@ class ScanVaultManager {
         }
     }
 
+    private const int MAX_RECORD_BYTES = 65536;
+    private const array COVERAGE_COUNTS = [
+        'complete_files' => 0, 'partial_files' => 0, 'skipped_files' => 0,
+        'error_files' => 0, 'reused_metadata' => 0, 'reused_verified_bytes' => 0,
+    ];
+
+    /** Fail the entire publication on a short write. The source journal remains available for retry. */
+    private static function write_manifest_chunk($stream, string $bytes): void {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Bounded streaming write to a private staging file.
+        if (@fwrite($stream, $bytes) !== strlen($bytes)) {
+            throw new \RuntimeException('Incomplete scan manifest write.');
+        }
+    }
+
     /**
      * Finalize the temporary work buffer into the canonical JSON manifest file
      *
@@ -391,22 +409,34 @@ class ScanVaultManager {
             return '';
         }
 
+        $out_fp = $in_fp = null;
+        $staging = '';
         try {
             $dir = self::get_vault_dir();
             $temp_file = self::get_temp_file_path($scan_id);
+            if (is_file($temp_file)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Lock the private journal until the manifest is published.
+                $in_fp = @fopen($temp_file, 'rb');
+                if (!$in_fp || !flock($in_fp, LOCK_EX | LOCK_NB)) {
+                    return '';
+                }
+            } elseif ((int) ($scan_summary['total_files'] ?? 0) > 0 || (int) ($scan_summary['scanned_files'] ?? 0) > 0) {
+                return '';
+            }
 
             $datetime_str = gmdate('Y-m-d_H-i-s');
             $filename = self::get_manifest_filename($scan_id, $datetime_str);
             $final_file = rtrim($dir, '/\\') . '/' . $filename;
-            $tmp_final = $final_file . '.building.tmp';
+            $tmp_final = $final_file . '.' . bin2hex(random_bytes(8)) . '.building.tmp';
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-            $out_fp = @fopen($tmp_final, 'w');
-            if (is_resource($out_fp)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Preserve restricted mode after atomic rename.
-                @chmod($tmp_final, 0600);
-            }
+            $out_fp = @fopen($tmp_final, 'xb');
             if (!$out_fp) {
+                return '';
+            }
+            $staging = $tmp_final;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict the file before writing inventory.
+            if (!@chmod($tmp_final, 0600)) {
                 return '';
             }
 
@@ -438,53 +468,62 @@ class ScanVaultManager {
                 'scan_meta'    => $scan_meta,
             ];
 
-            // Write header and opening of files array
-            $header_json = (string) wp_json_encode($header, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
-            $header_slice = rtrim($header_json, "\r\n }");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out_fp, $header_slice . ",\n  \"files\": [\n");
+            $header_json = wp_json_encode($header, JSON_UNESCAPED_SLASHES);
+            if ($header_json === false) {
+                return '';
+            }
+            // Remove only the outer brace, preserving the closing brace of scan_meta.
+            self::write_manifest_chunk($out_fp, substr($header_json, 0, -1) . ",\n  \"files\": [\n");
 
-            $file_count = 0;
-            $threat_count = 0;
-            $is_first = true;
-
-            // Stream lines from temp work buffer if it exists
-            if (file_exists($temp_file)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-                $in_fp = @fopen($temp_file, 'r');
-                if ($in_fp) {
-                    while (($line = fgets($in_fp)) !== false) {
-                        $line = trim($line);
-                        if (empty($line)) {
-                            continue;
-                        }
-
-                        $decoded = json_decode($line, true);
-                        if (!is_array($decoded)) {
-                            continue;
-                        }
-
-                        $file_count++;
-                        if (($decoded['status'] ?? '') === 'threat') {
-                            $threat_count++;
-                        }
-
-                        $prefix = $is_first ? "    " : ",\n    ";
-                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                        fwrite($out_fp, $prefix . wp_json_encode($decoded, JSON_UNESCAPED_SLASHES));
-                        $is_first = false;
+            $counts = self::COVERAGE_COUNTS;
+            $file_count = $threat_count = 0;
+            if (is_resource($in_fp)) {
+                while (($line = fgets($in_fp, self::MAX_RECORD_BYTES + 1)) !== false) {
+                    if (!str_ends_with($line, "\n")) {
+                        return '';
                     }
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    @fclose($in_fp);
+                    $record = json_decode($line, true, 8, JSON_THROW_ON_ERROR);
+                    if (!is_array($record) || !is_string($record['path'] ?? null)) {
+                        return '';
+                    }
+                    $bucket = match ($record['coverage_status'] ?? null) {
+                        'complete' => 'complete_files',
+                        'partial' => 'partial_files',
+                        'skipped_by_policy' => 'skipped_files',
+                        'reused_metadata' => 'reused_metadata',
+                        'reused_verified_bytes' => 'reused_verified_bytes',
+                        default => 'error_files',
+                    };
+                    $counts[$bucket]++;
+                    if (($record['status'] ?? '') === 'threat') {
+                        $threat_count++;
+                    }
+                    self::write_manifest_chunk($out_fp, ($file_count === 0 ? '    ' : ",\n    ") . rtrim($line));
+                    $file_count++;
+                }
+                if (!feof($in_fp)) {
+                    return '';
                 }
             }
 
-            // Close files array and document
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out_fp, "\n  ],\n  \"files_count\": {$file_count},\n  \"threats_detected_in_files\": {$threat_count}\n}\n");
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($out_fp);
-
+            $incomplete_engines = 0;
+            foreach ($scan_meta['engine_diagnostics'] ?? [] as $engine) {
+                if (($engine['status'] ?? '') !== 'completed') {
+                    $incomplete_engines++;
+                }
+            }
+            $coverage = wp_json_encode($counts + ['scan_id' => $scan_id, 'incomplete_engines' => $incomplete_engines]);
+            if ($coverage === false) {
+                return '';
+            }
+            self::write_manifest_chunk($out_fp, "\n  ],\n  \"files_count\": {$file_count},\n  \"threats_detected_in_files\": {$threat_count},\n  \"coverage\": {$coverage}\n}\n");
+            if (!@fflush($out_fp)) {
+                return '';
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the complete file before publication.
+            if (!@fclose($out_fp)) {
+                return '';
+            }
             // Move the completed manifest into place through WordPress filesystem handling.
             global $wp_filesystem;
             if (empty($wp_filesystem) && file_exists(ABSPATH . 'wp-admin/includes/file.php')) {
@@ -503,12 +542,10 @@ class ScanVaultManager {
             }
 
             if ($moved) {
-                // Remove temp buffer(s) across any salt rotation
+                $staging = '';
+                // Retire only the journal we actually consumed.
                 if (file_exists($temp_file)) {
                     self::delete_vault_file($temp_file);
-                }
-                foreach (glob(rtrim($dir, '/\\') . "/scan_{$scan_id}_*.temp.jsonl") ?: [] as $stale_tmp) {
-                    self::delete_vault_file($stale_tmp);
                 }
                 delete_option(self::OPTION_TEMP_PREFIX . $scan_id);
 
@@ -524,13 +561,23 @@ class ScanVaultManager {
             return '';
         } catch (\Throwable $e) {
             return '';
+        } finally {
+            foreach ([$in_fp, $out_fp] as $stream) {
+                if (is_resource($stream)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release journal and staging handles on every exit.
+                    fclose($stream);
+                }
+            }
+            if ($staging !== '') {
+                self::delete_vault_file($staging);
+            }
         }
     }
 
     /**
      * Retrieve manifest summary metadata without parsing the entire file into memory
      */
-    public static function get_manifest_summary(int $scan_id): ?array {
+    public static function get_manifest_summary(int $scan_id, bool $count_pending = true): ?array {
         $file = self::find_manifest_file($scan_id);
         if (!$file || !file_exists($file)) {
             return null;
@@ -547,33 +594,28 @@ class ScanVaultManager {
                 'filename'     => $filename,
                 'file_path'    => $file,
                 'file_size'    => $filesize,
-                'files_count'  => self::count_temp_lines($file),
+                'files_count'  => $count_pending ? self::count_temp_lines($file) : null,
                 'generated_at' => date_i18n('Y-m-d H:i:s', @filemtime($file)),
             ];
         }
 
-        // Read first 2KB of finalized JSON to extract header
-        $head_bytes = @file_get_contents($file, false, null, 0, 2048);
-        $scan_meta = [];
-        if ($head_bytes) {
-            if (preg_match('/"scan_meta"\s*:\s*(\{.+?\})/s', $head_bytes, $m)) {
-                $decoded = json_decode($m[1], true);
-                if (is_array($decoded)) {
-                    $scan_meta = $decoded;
-                }
-            }
+        // Read only the metadata line and a bounded footer, even for a multi-gigabyte inventory.
+        $head = (string) @file_get_contents($file, false, null, 0, 32768);
+        $boundary = strpos($head, ",\n  \"files\": [");
+        $header = json_decode($boundary === false ? $head : substr($head, 0, $boundary) . '}', true);
+        $scan_meta = is_array($header['scan_meta'] ?? null) ? $header['scan_meta'] : [];
+        $tail = (string) @file_get_contents($file, false, null, max(0, $filesize - 1024), 1024);
+        $footer = strrpos($tail, "\n  ],\n  \"files_count\":");
+        $data = $footer === false ? [] : json_decode('{' . substr($tail, $footer + 5), true);
+        $files_count = (int) ($data['files_count'] ?? $header['files_count'] ?? 0);
+        $coverage = $data['coverage'] ?? [];
+        $valid = is_array($coverage) && ($coverage['scan_id'] ?? null) === $scan_id
+            && ($scan_meta['scan_id'] ?? null) === $scan_id && ($scan_meta['status'] ?? '') === 'completed'
+            && is_int($data['files_count'] ?? null) && $files_count > 0;
+        foreach (self::COVERAGE_COUNTS + ['incomplete_engines' => 0] as $key => $zero) {
+            $valid = $valid && is_int($coverage[$key] ?? null) && $coverage[$key] >= $zero;
         }
-
-        $files_count = (int) ($scan_meta['scanned_files'] ?? ($scan_meta['total_files'] ?? 0));
-        if ($files_count === 0 && $filesize > 0) {
-            // Read tail 1KB to extract exact "files_count": N
-            $tail_offset = max(0, $filesize - 1024);
-            $tail_bytes = @file_get_contents($file, false, null, $tail_offset, 1024);
-            if ($tail_bytes && preg_match('/"files_count"\s*:\s*(\d+)/', $tail_bytes, $tm)) {
-                $files_count = (int) $tm[1];
-            }
-        }
-
+        $valid = $valid && array_sum(array_intersect_key($coverage, self::COVERAGE_COUNTS)) === $files_count;
         return [
             'exists'          => true,
             'is_finalized'    => true,
@@ -582,6 +624,7 @@ class ScanVaultManager {
             'file_size'       => $filesize,
             'file_size_human' => size_format($filesize, 1),
             'files_count'     => $files_count,
+            'coverage'        => $valid ? $coverage : null,
             'scan_meta'       => $scan_meta,
             'generated_at'    => date_i18n('Y-m-d H:i:s', @filemtime($file)),
         ];

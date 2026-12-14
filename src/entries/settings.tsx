@@ -2,7 +2,7 @@ import { Component, createRoot, render } from '@wordpress/element';
 import { SettingsPage } from '../SettingsPage';
 import { WebCareShell } from '../components/WebCareShell';
 import { apiRequest } from '../utils/api';
-import { PILLAR_MAP } from '../utils/routeRegistry';
+import { parseCurrentRoute } from '../utils/routeRegistry';
 
 class SettingsErrorBoundary extends Component<{ children: any }, { hasError: boolean; error: Error | null }> {
   constructor(props: { children: any }) {
@@ -67,9 +67,7 @@ function mountSettings() {
   const container = document.getElementById('webcare-scanner-root') || document.getElementById('webcare-pro-root');
   if (!container) return;
 
-  const urlParams = new URLSearchParams(window.location.search);
-  const defaultTab = PILLAR_MAP['webcare-pro-settings']?.default_tab || 'doctor';
-  const tabParam = (urlParams.get('tab') as any) || defaultTab;
+  const { tab: tabParam } = parseCurrentRoute();
 
   const app = (
     <SettingsErrorBoundary>

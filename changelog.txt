@@ -1,9 +1,20 @@
 v:0.0.1 - 2026-12-14
+- Keep first-run setup from interrupting WP-CLI plugin commands, background work and direct links to admin pages.
+- Report fully checked, skipped, partial, failed and reused files separately. Preserve the scan journal when a report cannot be saved and distinguish signed advisory freshness from other updates.
+- Share the resumable scan queue across scheduled and manual scans, limit batch time and CPU, and stream findings when calculating risk and alert totals.
+- Use smaller overlapping reads when a full PHP parse would exceed the memory budget. Show these files as partially checked.
+- Replace sample scanner readings with measured values, show webhook delivery counts in Notifications and load settings checks only for the tab in use.
+- Keep every Settings tab shareable on reload, including Activity Logs, Email, and existing links that use older tab names.
+- Preserve the Cloudflare Settings tab on reload and keep its privacy-settings link shareable.
+- Show the full permission list directly in Cloudflare setup and update it as token options change.
+- Make Cloudflare setup easier to scan with responsive steps, prominent permission and help cards, and clearer token actions.
+- Guide website owners through creating, copying, verifying and saving a Cloudflare token. Preselect permissions for approved rule publishing, IP blocks, analytics and cache clearing, with controls to reduce access.
+- Make personal user-token mode the default while retaining optional account-token mode.
 - Add account-token mode using canonical Cloudflare permission-group IDs for reliable optional-feature links.
 - Sync Optional Cloudflare Features switches with the one-click token URL and replace checkboxes with accessible gradient switch controls.
 - Include AI Crawl Control Read in the optional-feature token template, with Write only when deployment mode is selected.
 - Add Optional Cloudflare Features switches for cache bypass, HTTPS redirects, compression, header cleanup, RUM, AI crawler review and leaked-password review. Switches are local preferences and never publish provider changes automatically.
-- Create a scoped Cloudflare token from Settings, Firewall or setup with a permission checklist and a read-only default.
+- Create a scoped Cloudflare token from Settings, Firewall or setup with a permission checklist and a read-only option.
 - Fix activation on WordPress 7.0 and use the same minimum version in setup and health checks.
 - Explore seven Cloudflare Free rule groups in the dashboard. Preview site-specific filters locally and check one rule group's capacity on request. The planner never changes Cloudflare settings.
 - Check Cloudflare Free capacity and zone scope before combined deployment. Verify each change, retry rollback safely and preserve edits made by the site owner.
@@ -241,4 +252,3 @@ v:0.0.1 - 2026-12-03
   * Added an activation guard in `register_activation_hook` (`$network_wide = false`) that deactivates the plugin and calls `wp_die()` on WordPress Multisite or network-wide activation.
   * Added a fail-closed runtime gate right after the PHP 8.3+ / WordPress 7.0+ compatibility check (before autoloading, REST routes, WAF hooks, or crons) that registers capability-gated `admin_notices` and `network_admin_notices` errors and returns immediately on Multisite.
 - Version 0.0.2 release baseline.
-- Make personal user-token mode the default while retaining optional account-token mode.

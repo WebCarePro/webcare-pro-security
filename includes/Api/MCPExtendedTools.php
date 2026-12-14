@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Api;
 
 use WebCareProScanner\Cloudflare\CloudflareService;
@@ -451,15 +453,7 @@ class MCPExtendedTools {
         if (!in_array($scan_type, $valid, true)) {
             return self::error(__('Invalid scan_type. Choose plugins_themes, full, core_integrity, or suspicious_uploads.', 'webcare-pro-security'));
         }
-        $settings = SettingsManager::get_settings();
-        $prev_type = $settings['schedule_scan_type'] ?? 'plugins_themes';
-        if ($prev_type !== $scan_type) {
-            SettingsManager::save_settings(['schedule_scan_type' => $scan_type]);
-        }
-        $scan_id = Scheduler::run_scheduled_scan(true);
-        if ($prev_type !== $scan_type) {
-            SettingsManager::save_settings(['schedule_scan_type' => $prev_type]);
-        }
+        $scan_id = Scheduler::run_scheduled_scan(true, $scan_type);
         if (empty($scan_id)) {
             return self::error(__('A security scan could not start right now (another scan lock may already be active).', 'webcare-pro-security'));
         }

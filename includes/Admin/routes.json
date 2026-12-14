@@ -390,10 +390,17 @@
         },
         {
           "id": "alerts",
-          "label": "Email & Alerts",
+          "label": "Notification Center",
           "mode": "all",
           "group": "Alerts & Automation",
           "description": "Security email notifications, threat alert thresholds, and recipient settings."
+        },
+        {
+          "id": "email",
+          "label": "Email Notifications",
+          "mode": "all",
+          "group": "Alerts & Automation",
+          "description": "Configure email delivery and recipients."
         },
         {
           "id": "schedules",
@@ -419,7 +426,7 @@
         {
           "id": "cron",
           "label": "Scheduled Tasks (Cron)",
-          "mode": "developer",
+          "mode": "all",
           "group": "Alerts & Automation",
           "description": "WordPress cron schedules, background worker status, and scheduled task runner."
         },
@@ -429,6 +436,20 @@
           "mode": "developer",
           "group": "Hardening & AI",
           "description": "HTTP security headers: CSP, HSTS, X-Frame-Options, Permissions-Policy."
+        },
+        {
+          "id": "cloudflare",
+          "label": "Cloudflare Connection",
+          "mode": "all",
+          "group": "Hardening & AI",
+          "description": "Create, verify, and save a scoped Cloudflare API token."
+        },
+        {
+          "id": "privacy",
+          "label": "Privacy & Outbound Gate",
+          "mode": "all",
+          "group": "System & Data",
+          "description": "Review Strict Local Mode and optional outbound connections."
         },
         {
           "id": "ai",
@@ -459,11 +480,11 @@
           "description": "Export plugin configuration to encrypted JSON or import policy templates."
         },
         {
-          "id": "updates",
-          "label": "Updates & Rollback",
-          "mode": "all",
-          "group": "System & Data",
-          "description": "In-plugin 1-click GitHub releases, automatic update settings, and version control."
+          "id": "activity_logs",
+          "label": "Plugin Activity & Audit Logs",
+          "mode": "developer",
+          "group": "Logs & Activity",
+          "description": "Review the audit ledger and configure activity retention."
         },
         {
           "id": "data",

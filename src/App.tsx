@@ -6184,10 +6184,9 @@ Source Code,${escapeCsv(code)}
               </div>
 
               {targetedResult.issues.length === 0 ? (
-                <div style={{ padding: '36px', textAlign: 'center', color: '#10b981' }}>
-                  <CheckCircle size={40} style={{ margin: '0 auto 8px auto' }} />
-                  <div style={{ fontWeight: 600, fontSize: '16px', color: 'var(--webcare-text-primary, #0f172a)' }}>Audit Passed Cleanly</div>
-                  <div style={{ fontSize: '13px', color: 'var(--webcare-text-muted, #64748b)' }}>No threats or anomalies detected for this targeted profile.</div>
+                <div style={{ padding: '36px', textAlign: 'center' }}>
+                  <div style={{ fontWeight: 600, fontSize: '16px', color: 'var(--webcare-text-primary)' }}>No findings reported</div>
+                  <div style={{ fontSize: '13px', color: 'var(--webcare-text-secondary)' }}>This result covers only the checks that finished for the selected target.</div>
                 </div>
               ) : (
                 <Fragment>

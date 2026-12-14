@@ -1,7 +1,8 @@
-import CloudflareTokenGenerator from './components/CloudflareTokenGenerator';
+import CloudflareTokenGenerator, { CloudflareDetails } from './components/CloudflareTokenGenerator';
 import CloudflareOptionalFeatures from './components/CloudflareOptionalFeatures';
 import { useState, useEffect, useMemo, useId, useRef } from '@wordpress/element';
 import { copyToClipboard } from './utils/clipboard';
+import { resolveCanonicalTabId } from './utils/routeRegistry';
 import {
   Settings,
   Calendar,
@@ -319,7 +320,7 @@ interface SettingsPageProps {
   onNavigateToNotifications?: () => void;
   onNavigateToActivityLogs?: () => void;
   onNavigateToCronManager?: () => void;
-  initialSubTab?: SettingsSubTab;
+  initialSubTab?: string;
 }
 
 // Reusable Modern Toggle Switch Component
@@ -527,6 +528,7 @@ const SETTINGS_CATEGORIES: SettingsCategoryGroup[] = [
         shortDesc: 'Edge synchronization status & jump to WAF',
         icon: Cloud,
         getBadge: (_s, _audit, cfStatus) => {
+          if (!cfStatus) return { text: 'View status', bg: 'var(--webcare-bg-panel)', color: 'var(--webcare-text-secondary)' };
           const isConnected = !!(cfStatus?.configured || (cfStatus?.zone_id && cfStatus?.zone_name));
           return isConnected
             ? { text: 'Edge Connected', bg: '#ecfdf5', color: '#047857' }
@@ -623,21 +625,14 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const normalizeSubTab = (tab: string | null): SettingsSubTab | null => {
     if (!tab) return null;
     const tabMap: Record<string, SettingsSubTab> = {
-      health: 'troubleshooter',
-      troubleshooter: 'troubleshooter',
       doctor: 'troubleshooter',
-      emergency: 'containment',
-      containment: 'containment',
+      lockdown: 'containment',
       cron: 'cron',
-      'cron-manager': 'cron',
       schedules: 'schedule',
-      schedule: 'schedule',
       alerts: 'alerts',
-      notifications: 'alerts',
       email: 'email',
       webhooks: 'webhooks',
       threat_intel: 'threat_intel',
-      'threat-intel': 'threat_intel',
       cloudflare: 'cloudflare',
       headers: 'headers',
       ai: 'ai',
@@ -645,14 +640,12 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
       performance: 'performance',
       privacy: 'privacy',
       'import-export': 'import_export',
-      import_export: 'import_export',
       data: 'cleanup',
-      cleanup: 'cleanup',
       activity_logs: 'activity_logs',
-      about: 'support',
       support: 'support',
     };
-    return tabMap[tab] || null;
+    const canonical = resolveCanonicalTabId('webcare-pro-settings', tab);
+    return Object.prototype.hasOwnProperty.call(tabMap, canonical) ? tabMap[canonical] : null;
   };
 
   const getStartingSubTab = (): SettingsSubTab => {
@@ -754,7 +747,21 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
     }
   };
 
+  const activateTab = (newTab: SettingsSubTab) => {
+    setActiveSubTab(newTab);
+    const url = new URL(window.location.href);
+    const canonical = toCanonicalTabSlug(newTab);
+    url.searchParams.set('tab', canonical);
+    url.searchParams.delete('subtab');
+    url.searchParams.delete('section');
+    if (url.href !== window.location.href) {
+      window.history.pushState({ tab: canonical }, '', url.href);
+      window.dispatchEvent(new Event('webcare:route-change'));
+    }
+  };
+
   const handleTabChange = (newTab: SettingsSubTab) => {
+    if (newTab === activeSubTab) return;
     if (isDirty) {
       requestSettingsConfirm({
         title: 'Discard unsaved changes?',
@@ -763,29 +770,13 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         variant: 'warning',
         onConfirm: () => {
           handleDiscardChanges();
-          setActiveSubTab(newTab);
-          try {
-            const url = new URL(window.location.href);
-            const canonical = toCanonicalTabSlug(newTab);
-            url.searchParams.set('tab', canonical);
-            url.searchParams.delete('subtab');
-            url.searchParams.delete('section');
-            window.history.pushState({ tab: canonical }, '', url.toString());
-          } catch (e) {}
+          activateTab(newTab);
         },
       });
       return;
     }
 
-    setActiveSubTab(newTab);
-    try {
-      const url = new URL(window.location.href);
-      const canonical = toCanonicalTabSlug(newTab);
-      url.searchParams.set('tab', canonical);
-      url.searchParams.delete('subtab');
-      url.searchParams.delete('section');
-      window.history.pushState({ tab: canonical }, '', url.toString());
-    } catch (e) {}
+    activateTab(newTab);
   };
 
   // Auto-switch to Developer Mode on explicit deep link to an engineer tab, or fallback to 'troubleshooter' if switched manually to Simple Mode
@@ -819,7 +810,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const handleCopyDirectLink = () => {
     try {
       const url = new URL(window.location.href);
-      url.searchParams.set('tab', activeSubTab);
+      url.searchParams.set('tab', toCanonicalTabSlug(activeSubTab));
       url.searchParams.delete('subtab');
       void copyToClipboard(url.toString()).then((copied) => {
         if (copied) {
@@ -845,9 +836,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
         const urlParams = new URLSearchParams(window.location.search);
         const sub = urlParams.get('tab') || urlParams.get('subtab');
         const normalized = normalizeSubTab(sub);
-        if (normalized) {
-          setActiveSubTab(normalized);
-        }
+        setActiveSubTab(normalized ?? 'troubleshooter');
       } catch (e) {}
     };
     window.addEventListener('popstate', handleSync);
@@ -1115,28 +1104,27 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
   const [cfToken, setCfToken] = useState<string>('');
   const [cfZoneId, setCfZoneId] = useState<string>('');
   const [showCfToken, setShowCfToken] = useState<boolean>(false);
-  const [showCfZone, setShowCfZone] = useState<boolean>(false);
-  const [cfAutoSyncBans, setCfAutoSyncBans] = useState<boolean>(true);
+  const [cfAutoSyncBans, setCfAutoSyncBans] = useState<boolean>(false);
   const [cfOptionalFeatures, setCfOptionalFeatures] = useState<Record<string, boolean>>({});
   const [cfVerifying, setCfVerifying] = useState<boolean>(false);
   const [cfVerifyResult, setCfVerifyResult] = useState<any>(null);
   const [disconnectingCf, setDisconnectingCf] = useState<boolean>(false);
 
+  const cfRequest = useRef(0);
   const loadCloudflareData = async () => {
+    const request = ++cfRequest.current;
     try {
       setLoadingCf(true);
       const res = await apiRequest({ path: '/cloudflare/status', method: 'GET' });
-      if (res && res.status) {
+      if (request === cfRequest.current && res?.status) {
         setCfStatus(res.status);
-        if (res.status.configured) {
-          setCfAutoSyncBans(!!res.status.auto_sync_bans);
-        }
+        setCfAutoSyncBans(!!res.status.configured && !!res.status.auto_sync_bans);
         setCfOptionalFeatures(res.status.optional_features || {});
       }
     } catch (err) {
       console.error('Failed to load Cloudflare status', err);
     } finally {
-      setLoadingCf(false);
+      if (request === cfRequest.current) setLoadingCf(false);
     }
   };
 
@@ -1190,6 +1178,8 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               waf_cloudflare_proxy_trust_mode: 'enabled',
             }
           });
+          setCfToken('');
+          setShowCfToken(false);
           setCfVerifyResult(res);
           await loadCloudflareData();
         } catch (saveErr: any) {
@@ -1326,14 +1316,14 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
 
   useEffect(() => {
     loadSettings();
-    loadModelsCatalog();
-    loadHardeningAudit();
-    loadCloudflareData();
   }, []);
 
   useEffect(() => {
+    if (activeSubTab === 'ai' && !modelCatalog) void loadModelsCatalog();
+    if (activeSubTab === 'headers' && !hardeningAudit) void loadHardeningAudit();
     if (activeSubTab === 'cloudflare') {
-      loadCloudflareData();
+      void loadCloudflareData();
+      return () => { cfRequest.current++; };
     }
   }, [activeSubTab]);
 
@@ -1849,6 +1839,7 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
               'schedule',
               'cron',
               'cloudflare',
+              'privacy',
               'cleanup',
               'support',
             ];
@@ -3431,307 +3422,102 @@ export const SettingsPage = ({ apiRequest, onNavigateToDashboard, onNavigateToNo
           TAB: CLOUDFLARE EDGE DEFENSE STATUS & 1-CLICK JUMP
           ========================================================================= */}
       {activeSubTab === 'cloudflare' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: '20px' }}>
-          {/* Compact Cloudflare Edge Status Card */}
-          <div className="webcare-card" style={{ background: 'var(--webcare-bg-card, #ffffff)', borderRadius: '12px', border: '1px solid var(--webcare-border, #e2e8f0)', padding: '24px' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '16px', marginBottom: '20px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
-                <div style={{
-                  width: '48px',
-                  height: '48px',
-                  borderRadius: '12px',
-                  background: 'linear-gradient(135deg, #f97316 0%, #ea580c 100%)',
-                  color: '#fff',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  boxShadow: '0 4px 12px rgba(234, 88, 12, 0.25)'
-                }}>
-                  <Cloud size={28} />
-                </div>
-                <div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                    <h3 style={{ margin: 0, fontSize: '18px', color: 'var(--webcare-text-primary, #0f172a)' }}>Cloudflare Edge Defense</h3>
-                    <span style={{
-                      fontSize: '11px',
-                      fontWeight: 700,
-                      textTransform: 'uppercase',
-                      padding: '2px 8px',
-                      borderRadius: '999px',
-                      background: cfStatus?.configured ? '#dcfce7' : '#f1f5f9',
-                      color: cfStatus?.configured ? '#166534' : '#64748b'
-                    }}>
-                      {cfStatus?.configured ? 'Connected' : 'Not Configured'}
-                    </span>
-                    {cfStatus?.proxy_status && (
-                      <span style={{
-                        fontSize: '11px',
-                        fontWeight: 700,
-                        textTransform: 'uppercase',
-                        padding: '2px 8px',
-                        borderRadius: '999px',
-                        background: cfStatus.proxy_status.is_proxied ? '#ffedd5' : '#fee2e2',
-                        color: cfStatus.proxy_status.is_proxied ? '#c2410c' : '#991b1b',
-                        border: cfStatus.proxy_status.is_proxied ? '1px solid #fdba74' : '1px solid #fecaca',
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '4px'
-                      }}>
-                        <span style={{
-                          width: '7px',
-                          height: '7px',
-                          borderRadius: '50%',
-                          background: cfStatus.proxy_status.is_proxied ? '#ea580c' : '#dc2626',
-                          display: 'inline-block'
-                        }} />
-                        {cfStatus.proxy_status.is_proxied ? 'Proxy: Orange Cloud ☁ (Active)' : 'Proxy: Grey Cloud (DNS Only ⚠️)'}
-                      </span>
-                    )}
-                  </div>
-                  <p style={{ margin: '4px 0 0 0', fontSize: '13px', color: '#64748b' }}>
-                    All Cloudflare API tokens, Edge WAF rulesets, IP Access Rules, and live Edge logs are managed centrally under Firewall &amp; WAF.
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="webcare-btn"
-                onClick={() => { window.location.href = 'admin.php?page=webcare-pro-firewall&tab=cloudflare'; }}
-                style={{
-                  background: 'linear-gradient(135deg, #f97316 0%, #ea580c 100%)',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '9px 18px',
-                  borderRadius: '8px',
-                  fontWeight: 600,
-                  fontSize: '13px',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  boxShadow: '0 2px 6px rgba(234, 88, 12, 0.25)'
-                }}
-              >
-                <Cloud size={16} />
-                <span>Open Firewall → Cloudflare Edge →</span>
-              </button>
+        <section className="webcare-cf-setup">
+          <header className="webcare-cf-hero">
+            <span className="webcare-cf-icon" aria-hidden="true"><Cloud size={28} /></span>
+            <div>
+              <h2>Connect your website to Cloudflare</h2>
+              <p>Link the domain you already manage in Cloudflare to review its firewall settings from WordPress.</p>
             </div>
+            <p className={`webcare-badge-pill webcare-cf-status${cfStatus?.configured ? ' is-connected' : ''}`} role="status">
+            {loadingCf ? 'Checking connection…' : cfStatus?.configured
+              ? <>Connected to <strong>{cfStatus.zone_name || 'Cloudflare'}</strong>{cfStatus.plan && ` · ${cfStatus.plan} plan`}</>
+              : 'Cloudflare connection is not set up.'}
+            </p>
+          </header>
 
-            {/* Connection Telemetry Details */}
-            <div style={{
-              display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
-              gap: '12px',
-              padding: '16px',
-              borderRadius: '8px',
-              background: 'var(--webcare-bg-surface, #f8fafc)',
-              border: '1px solid var(--webcare-border, #e2e8f0)',
-              fontSize: '12.5px'
-            }}>
-              <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Zone Name</span>
-                <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  {cfStatus?.zone_name || 'Not verified'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Plan</span>
-                <span style={{ fontWeight: 600, color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  {cfStatus?.plan || 'Not verified'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Token Status</span>
-                <span style={{ fontWeight: 600, color: cfStatus?.has_token ? '#059669' : '#d97706' }}>
-                  {cfStatus?.has_token ? '✓ Sealed in Vault' : 'Not Configured'}
-                </span>
-              </div>
-              <div>
-                <span style={{ color: '#64748b', display: 'block', fontSize: '11px', fontWeight: 600, textTransform: 'uppercase' }}>Auto-Ban Sync</span>
-                <span style={{ fontWeight: 600, color: !cfStatus?.configured ? '#64748b' : (cfAutoSyncBans ? '#059669' : '#64748b') }}>
-                  {!cfStatus?.configured ? 'Pending Connection' : (cfAutoSyncBans ? 'Active Edge Sync' : 'Disabled')}
-                </span>
-              </div>
-            </div>
-
-            {/* Token Scope Guidance Banner */}
-            <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} optionalFeatures={cfOptionalFeatures} />
+          <div className="webcare-cf-steps">
+          <CloudflareTokenGenerator zoneId={cfZoneId || cfStatus?.zone_id} optionalFeatures={cfOptionalFeatures}>
             <CloudflareOptionalFeatures
-              initial={cfOptionalFeatures}
+              values={cfOptionalFeatures}
               configured={!!cfStatus?.configured}
               onChange={setCfOptionalFeatures}
             />
+          </CloudflareTokenGenerator>
 
-            {/* Inputs: Token & Zone ID */}
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))', gap: '16px', marginTop: '16px', marginBottom: '16px' }}>
-              <div>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  <span>Cloudflare API Token:</span>
-                  {cfStatus?.has_token && (
-                    <span style={{ fontSize: '11px', color: '#059669', background: '#ecfdf5', padding: '1px 6px', borderRadius: '4px', fontWeight: 600 }}>
-                      ✓ Encrypted in Vault
-                    </span>
-                  )}
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type={showCfToken ? 'text' : 'password'}
-                    autoComplete="new-password"
-                    value={cfToken}
-                    onChange={(e) => setCfToken(e.target.value)}
-                    placeholder={cfStatus?.configured ? '••••••••••••••••••••••••••••' : 'Enter Cloudflare API Bearer Token'}
-                    className="webcare-input"
-                    style={{ width: '100%', padding: '9px 36px 9px 12px', fontFamily: 'monospace', fontSize: '13px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowCfToken(!showCfToken)}
-                    title={showCfToken ? 'Hide token' : 'Show token'}
-                    style={{ position: 'absolute', right: '10px', top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', padding: 0, display: 'flex', alignItems: 'center' }}
-                  >
-                    {showCfToken ? <EyeOff size={16} /> : <Eye size={16} />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '12px', fontWeight: 600, marginBottom: '6px', color: 'var(--webcare-text-primary, #0f172a)' }}>
-                  <span>Zone ID (Leave blank to auto-detect):</span>
-                  {cfStatus?.zone_name && (
-                    <span style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
-                      <span style={{ color: '#0369a1', fontWeight: 600, fontSize: '11px', background: '#e0f2fe', padding: '1px 8px', borderRadius: '4px' }}>
-                        Zone: {cfStatus.zone_name}
-                      </span>
-                      {cfZoneId && (
-                        <button
-                          type="button"
-                          onClick={() => setCfZoneId('')}
-                          style={{
-                            background: 'none',
-                            border: 'none',
-                            color: '#0284c7',
-                            fontSize: '11px',
-                            cursor: 'pointer',
-                            textDecoration: 'underline',
-                            padding: 0
-                          }}
-                        >
-                          Clear to Auto-detect
-                        </button>
-                      )}
-                    </span>
-                  )}
-                </label>
-                <div style={{ position: 'relative' }}>
-                  <input
-                    type="text"
-                    autoComplete="off"
-                    value={cfZoneId}
-                    onChange={(e) => setCfZoneId(e.target.value)}
-                    placeholder={cfStatus?.configured && cfStatus.zone_id ? `Saved: ${cfStatus.zone_id}` : `Leave blank to detect from the site domain`}
-                    className="webcare-input"
-                    style={{ width: '100%', padding: '9px 12px', fontFamily: 'monospace', fontSize: '13px', borderRadius: '8px', border: '1px solid var(--webcare-border, #cbd5e1)' }}
-                  />
-                </div>
-              </div>
-            </div>
-
-            {/* Auto-Sync Bans Toggle */}
-            <div style={{ marginBottom: '16px', padding: '12px 16px', background: 'var(--webcare-bg-surface, #f8fafc)', borderRadius: '8px', border: '1px solid var(--webcare-border, #e2e8f0)' }}>
-              <ToggleSwitch
-                checked={cfAutoSyncBans}
-                onChange={handleToggleAutoSyncBans}
-                label="Real-time WAF Auto-Ban Sync to Cloudflare Edge"
-                description="When WebCare Origin WAF intercepts brute-force attacks or malicious exploit attempts, automatically ban the offending IP at the Cloudflare Global Anycast Edge via IP Access Rules."
-                badge={cfAutoSyncBans ? (
-                  <span style={{ fontSize: '11px', background: '#ecfdf5', color: '#059669', padding: '2px 8px', borderRadius: '10px', fontWeight: 600 }}>Active</span>
-                ) : (
-                  <span style={{ fontSize: '11px', background: '#f1f5f9', color: '#64748b', padding: '2px 8px', borderRadius: '10px', fontWeight: 500 }}>Disabled</span>
-                )}
-                activeColor="#10b981"
+          <form className="webcare-firewall-rule-card webcare-cf-setup-panel"
+            aria-busy={cfVerifying} onSubmit={event => {
+              event.preventDefault();
+              if (!cfVerifying && (cfToken.trim() || cfStatus?.has_token)) void handleVerifyCloudflare();
+            }}>
+            <h3 className="webcare-cf-step"><span className="webcare-cf-icon" aria-hidden="true"><Lock size={20} /></span>2. Paste and save your token</h3>
+            <p>Paste the private code Cloudflare gave you. WebCare Pro checks it with Cloudflare and stores it encrypted on this site.</p>
+            <label htmlFor="wcp-cloudflare-token"><strong>Cloudflare API token</strong></label>
+            <div className="webcare-cf-token-field">
+              <input
+                id="wcp-cloudflare-token"
+                className="webcare-input"
+                type={showCfToken ? 'text' : 'password'}
+                autoComplete="new-password"
+                spellCheck={false}
+                value={cfToken}
+                onChange={event => setCfToken(event.target.value)}
+                placeholder={cfStatus?.has_token ? 'Token already saved' : 'Paste the token here'}
+                disabled={cfVerifying}
               />
+              <button type="button" className="webcare-btn webcare-cf-action" onClick={() => setShowCfToken(value => !value)}>
+                {showCfToken ? <EyeOff size={17} aria-hidden="true" /> : <Eye size={17} aria-hidden="true" />}
+                {showCfToken ? 'Hide token' : 'Show token'}
+              </button>
             </div>
-
-            {/* Action Buttons & Status Result */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
-                <button
-                  type="button"
-                  className="webcare-btn"
-                  style={{
-                    background: '#ea580c',
-                    color: '#fff',
-                    border: 'none',
-                    padding: '9px 18px',
-                    fontWeight: 600,
-                    fontSize: '13px',
-                    borderRadius: '8px',
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: '6px',
-                    boxShadow: '0 2px 4px rgba(234, 88, 12, 0.2)',
-                    cursor: cfVerifying ? 'not-allowed' : 'pointer'
-                  }}
-                  disabled={cfVerifying}
-                  onClick={handleVerifyCloudflare}
-                >
-                  {cfVerifying ? <Loader2 size={15} className="webcare-spin" /> : <CheckCircle2 size={15} />}
-                  <span>{cfStatus?.configured ? 'Re-verify & Update Credentials' : 'Verify & Save Credentials'}</span>
-                </button>
-
-                {cfStatus?.configured && (
-                  <button
-                    type="button"
-                    className="webcare-btn"
-                    style={{
-                      background: 'var(--webcare-bg-card, #ffffff)',
-                      color: '#dc2626',
-                      border: '1px solid #fecaca',
-                      padding: '9px 14px',
-                      fontWeight: 600,
-                      fontSize: '12px',
-                      borderRadius: '8px',
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: '6px',
-                      cursor: disconnectingCf ? 'not-allowed' : 'pointer'
-                    }}
-                    disabled={disconnectingCf}
-                    onClick={handleDisconnectCloudflare}
-                  >
-                    {disconnectingCf ? <Loader2 size={14} className="webcare-spin" /> : <Trash2 size={14} />}
-                    <span>Disconnect Cloudflare</span>
-                  </button>
+            <p><small>Use the token created above. Keep your Global API Key private.</small></p>
+            <CloudflareDetails title="Find your domain manually (optional)" icon={<Globe size={18} />}
+              description="Enter a Zone ID if automatic detection fails.">
+              <p>WebCare Pro normally finds the domain automatically. If verification cannot find it, open your domain’s Overview in Cloudflare and copy its Zone ID here.</p>
+              <label htmlFor="wcp-cloudflare-zone">Zone ID</label>{' '}
+              <input id="wcp-cloudflare-zone" className="webcare-input" value={cfZoneId}
+                disabled={cfVerifying} autoComplete="off" spellCheck={false}
+                onChange={event => setCfZoneId(event.target.value)} placeholder="Leave blank to auto-detect" />
+            </CloudflareDetails>
+            <button type="submit" className="webcare-btn webcare-btn-primary webcare-cf-action webcare-cf-action-primary webcare-cf-save"
+              disabled={cfVerifying || loadingCf || (!cfToken.trim() && !cfStatus?.has_token)}>
+              {cfVerifying ? <Loader2 size={17} className="webcare-spin" aria-hidden="true" /> : <ShieldCheck size={17} aria-hidden="true" />}
+              {cfVerifying ? 'Checking token…' : cfStatus?.has_token && !cfToken.trim() ? 'Check saved token' : 'Verify and save token'}
+            </button>
+            {cfVerifyResult && (
+              <p className={`webcare-cf-result${cfVerifyResult.success ? ' is-success' : ''}`} role={cfVerifyResult.success ? 'status' : 'alert'}>
+                {cfVerifyResult.success ? <>Token saved. Connected to <strong>{cfVerifyResult.zone_name || 'Cloudflare'}</strong>.</> : (
+                  <>
+                    <strong>Could not complete the request.</strong> {cfVerifyResult.message || 'Check the token permissions and try again.'}{' '}
+                    {(cfVerifyResult.privacy_blocked || String(cfVerifyResult.message || '').toLowerCase().includes('strict local mode')) && (
+                      <a href="admin.php?page=webcare-pro-settings&tab=privacy">Open privacy settings</a>
+                    )}
+                  </>
                 )}
-              </div>
-
-              {cfVerifyResult ? (
-                <div style={{ fontSize: '13px', fontWeight: 600, color: cfVerifyResult.success ? 'var(--webcare-status-clean, #059669)' : 'var(--webcare-status-critical, #dc2626)' }}>
-                  {cfVerifyResult.success ? (
-                    `✓ Connected to ${cfVerifyResult.zone_name} (${cfVerifyResult.plan} Plan)`
-                  ) : (
-                    <>
-                      <span>✗ {cfVerifyResult.message}</span>
-                      {(cfVerifyResult.privacy_blocked || String(cfVerifyResult.message || '').toLowerCase().includes('strict local mode')) && (
-                        <a
-                          href="/wp-admin/admin.php?page=webcare-pro-settings&tab=privacy"
-                          style={{ marginLeft: '8px', textDecoration: 'underline', color: 'var(--webcare-primary, #4f46e5)', fontWeight: 700 }}
-                        >
-                          Open Privacy &amp; Outbound Channels →
-                        </a>
-                      )}
-                    </>
-                  )}
-                </div>
-              ) : cfStatus?.configured ? (
-                <div style={{ fontSize: '13px', fontWeight: 600, color: 'var(--webcare-status-clean, #059669)' }}>
-                  ✓ Connected to <strong>{cfStatus.zone_name}</strong> ({cfStatus.plan} Plan)
-                </div>
-              ) : null}
-            </div>
+              </p>
+            )}
+          </form>
           </div>
-        </div>
+
+          {cfStatus?.configured && (
+            <CloudflareDetails title="Manage your connection" icon={<Sliders size={18} />}
+              description="Open firewall tools, manage IP syncing, or disconnect.">
+              <p>{cfStatus.proxy_status && (cfStatus.proxy_status.is_proxied
+                ? 'Cloudflare is proxying traffic for this site.'
+                : 'Cloudflare reports DNS-only mode for this site.')}</p>
+              <ToggleSwitch checked={cfAutoSyncBans} onChange={handleToggleAutoSyncBans}
+                label="Send eligible IP blocks to Cloudflare"
+                description="Requires Firewall Services Edit. Cloudflare receives the IP addresses WebCare Pro sends for blocking." />
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 12 }}>
+                <a className="webcare-btn webcare-cf-action" href="admin.php?page=webcare-pro-firewall&tab=cloudflare"><Shield size={17} aria-hidden="true" />Open Cloudflare firewall tools</a>
+                <button type="button" className="webcare-btn webcare-cf-action webcare-cf-action-danger" disabled={disconnectingCf} onClick={handleDisconnectCloudflare}>
+                  <Trash2 size={17} aria-hidden="true" />
+                  {disconnectingCf ? 'Disconnecting…' : 'Disconnect Cloudflare'}
+                </button>
+              </div>
+            </CloudflareDetails>
+          )}
+        </section>
       )}
 
       {/* =========================================================================

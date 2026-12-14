@@ -1094,20 +1094,16 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     ? 'Critical Visitor Protection'
                     : scanTelemetry?.governor?.status === 'throttled_safe'
                     ? 'Adaptive Visitor Throttle'
-                    : '+ TURBO HEADROOM'}
+                    : 'Scan resources'}
                 </span>
                 <span style={{ color: 'var(--webcare-text-primary, #0f172a)', fontWeight: 600 }}>
-                  {scanTelemetry?.governor?.reason || (
-                    scanTelemetry?.memory_percent !== undefined
-                      ? `Turbo Throughput: Spacious memory & CPU headroom (${scanTelemetry.memory_percent}%)`
-                      : 'Turbo Throughput: Spacious memory & CPU headroom (14.8%)'
-                  )}
+                  {scanTelemetry?.governor?.reason || 'Waiting for batch measurements…'}
                 </span>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--webcare-text-muted, #64748b)' }}>
-                <span>Safety Envelope: <strong>{scanTelemetry?.governor?.max_safe_percent || 70}% max</strong></span>
+                <span>Pause threshold <strong>{scanTelemetry?.governor?.max_safe_percent ?? '—'}%</strong></span>
                 <span>•</span>
-                <span>Headroom: <strong style={{ color: '#10b981' }}>{scanTelemetry?.governor?.memory_free_mb || scanTelemetry?.memory_free_mb || 870} MB Free</strong></span>
+                <span>PHP memory remaining <strong>{scanTelemetry?.governor?.memory_free_mb ?? scanTelemetry?.memory_free_mb ?? '—'} MB</strong></span>
                 {scanTelemetry?.governor?.throttle_delay_ms ? (
                   <>
                     <span>•</span>
@@ -1228,20 +1224,15 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   <span>Real-Time Audit Telemetry &amp; Resource Consumption</span>
                 </div>
                 <div className="webcare-scan-hud-specs">
-                  <span>PHP {scanTelemetry?.php_version || '8.3.36'}</span>
+                  <span>PHP {scanTelemetry?.php_version || '—'}</span>
                   <span>•</span>
-                  <span>Limit: {scanTelemetry?.memory_limit_raw || '1024M'}</span>
+                  <span>Limit: {scanTelemetry?.memory_limit_raw || '—'}</span>
                   {scanTelemetry?.cpu_cores ? (
                     <>
                       <span>•</span>
                       <span>{scanTelemetry.cpu_cores} Cores</span>
                     </>
-                  ) : (
-                    <>
-                      <span>•</span>
-                      <span>4 Cores</span>
-                    </>
-                  )}
+                  ) : null}
                   <span>•</span>
                   Local scanning
                 </div>
@@ -1261,7 +1252,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     {(() => {
                       const eta = scanTelemetry?.eta_seconds;
                       if (eta === null || eta === undefined || eta <= 0 || !isFinite(eta)) {
-                        return scanElapsed < 10 ? '~10m 37s remaining' : 'Estimating...';
+                        return 'Estimating…';
                       }
                       if (eta < 60) {
                         return `~${Math.round(eta)}s remaining`;
@@ -1278,16 +1269,17 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                       <Cpu size={12} color="#8b5cf6" />
                       <span>PHP Memory</span>
                     </div>
-                    <span className={`webcare-scan-hud-pill ${(scanTelemetry?.memory_percent ?? 15) > 80 ? 'webcare-pill-danger' : (scanTelemetry?.memory_percent ?? 15) > 60 ? 'webcare-pill-warn' : 'webcare-pill-safe'}`}>
-                      {scanTelemetry?.memory_percent !== undefined ? scanTelemetry.memory_percent : 15}%
-                    </span>
+                    {scanTelemetry?.memory_percent != null && (
+                      <span className={`webcare-scan-hud-pill ${scanTelemetry.memory_percent >= 70 ? 'webcare-pill-danger' : scanTelemetry.memory_percent >= 60 ? 'webcare-pill-warn' : 'webcare-pill-safe'}`}>
+                        {scanTelemetry.memory_percent}%
+                      </span>
+                    )}
                   </div>
                   <div className="webcare-scan-hud-card-value">
-                    {scanTelemetry?.memory_mb !== undefined ? `${scanTelemetry.memory_mb} MB` : '154 MB'}
+                    {scanTelemetry?.memory_mb != null ? `${scanTelemetry.memory_mb} MB` : '—'}
                   </div>
                   <div className="webcare-scan-hud-card-sub">
-                    Peak: <strong>{scanTelemetry?.memory_peak_mb || 154} MB</strong>
-                    <span> • <span className="webcare-scan-hud-sub-green">{scanTelemetry?.memory_free_mb || 870} MB safe</span></span>
+                    Peak: <strong>{scanTelemetry?.memory_peak_mb ?? '—'} MB</strong>
                   </div>
                 </div>
 
@@ -1300,13 +1292,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   <div className="webcare-scan-hud-card-value">
                     {scanTelemetry?.cpu_percent != null
                       ? `${scanTelemetry.cpu_percent}% CPU`
-                      : '93.4% CPU'}
+                      : '—'}
                   </div>
                   <div className="webcare-scan-hud-card-sub">
                     {scanTelemetry?.cpu_load?.['1m'] !== undefined ? (
                       <span>Load 1m: <strong>{scanTelemetry.cpu_load['1m']}</strong></span>
                     ) : (
-                      <span>Load 1m: <strong>0.42</strong></span>
+                      <span>Load unavailable</span>
                     )}
                   </div>
                 </div>
@@ -1322,13 +1314,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                       ? `${scanTelemetry.files_per_sec} f/s`
                       : scanElapsed > 0 && scanTelemetry?.scanned_files
                       ? `${Math.round(scanTelemetry.scanned_files / Math.max(1, scanElapsed))} f/s`
-                      : '51.4 f/s'}
+                      : '—'}
                   </div>
                   <div className="webcare-scan-hud-card-sub">
                     {scanTelemetry?.total_files ? (
                       <span>{scanTelemetry.scanned_files || 0} / {scanTelemetry.total_files} files</span>
                     ) : (
-                      <span>360 / 33081 files</span>
+                      <span>Waiting for file counts</span>
                     )}
                   </div>
                 </div>
@@ -1337,13 +1329,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                 <div className="webcare-scan-hud-card">
                   <div className="webcare-scan-hud-card-label">
                     <ShieldAlert size={12} color={scanTelemetry?.issues_found ? '#ef4444' : '#10b981'} />
-                    <span>Threats Flagged</span>
+                    <span>Findings so far</span>
                   </div>
-                  <div className={`webcare-scan-hud-card-value ${scanTelemetry?.issues_found ? 'webcare-value-danger' : 'webcare-value-clean'}`}>
-                    {scanTelemetry?.issues_found !== undefined ? `${scanTelemetry.issues_found} Threats` : '0 Threats'}
+                  <div className="webcare-scan-hud-card-value">
+                    {scanTelemetry?.issues_found ?? '—'}
                   </div>
-                  <div className={`webcare-scan-hud-card-sub ${scanTelemetry?.issues_found ? 'webcare-scan-hud-sub-red' : 'webcare-scan-hud-sub-green'}`}>
-                    {scanTelemetry?.issues_found ? 'Quarantine queued' : 'Zero High-Risk'}
+                  <div className="webcare-scan-hud-card-sub">
+                    {scanTelemetry?.issues_found ? 'Review after the scan' : 'Scan in progress'}
                   </div>
                 </div>
               </div>
@@ -1628,7 +1620,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   }}
                 >
                   <AlertTriangle size={11} />
-                  {currentScan.diagnostics.degraded_engines.length} Engine{currentScan.diagnostics.degraded_engines.length === 1 ? '' : 's'} Degraded
+                  {currentScan.diagnostics.degraded_engines.length} checks skipped or incomplete
                 </span>
               ) : (
                 <span className="webcare-ribbon-engines-pill" style={{
@@ -1637,13 +1629,12 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                   gap: '5px',
                   padding: '3px 10px',
                   borderRadius: '6px',
-                  background: 'rgba(16, 185, 129, 0.08)',
-                  color: '#059669',
-                  border: '1px solid rgba(16, 185, 129, 0.2)',
+                  background: 'var(--webcare-bg-panel)',
+                  color: 'var(--webcare-text-secondary)',
+                  border: '1px solid var(--webcare-border)',
                   fontWeight: 600
                 }}>
-                  <ShieldCheck size={11} color="#10b981" />
-                  {currentScan.diagnostics?.engines_active || 24} Engines Active
+                  {currentScan.diagnostics?.engines_active ? `${currentScan.diagnostics.engines_active} checks completed` : 'No engine counts reported'}
                 </span>
               )}
 

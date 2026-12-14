@@ -622,10 +622,6 @@ final class SqliteVault {
      * @param array<int, array<string, mixed>> $rows
      */
     public static function bulkInsertFindings(int $scanId, array $rows): int {
-        if (empty($rows)) {
-            return 0;
-        }
-
         $normalized = [];
         foreach ($rows as $row) {
             if (is_object($row) && method_exists($row, 'to_array')) {
@@ -756,6 +752,28 @@ final class SqliteVault {
             }
         }
         return null;
+    }
+
+    /** Stream the complete scan in storage order without retaining evidence for every finding. */
+    public static function iterateScanFindings(int $scanId): \Generator {
+        $pdo = self::getConnection();
+        if ($pdo instanceof \PDO) {
+            $stmt = $pdo->prepare('SELECT * FROM findings WHERE scan_id = :scan_id ORDER BY id ASC');
+            $stmt->execute(['scan_id' => $scanId]);
+            try {
+                while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
+                    yield self::castFindingRow($row);
+                }
+            } finally {
+                $stmt->closeCursor();
+            }
+            return;
+        }
+        foreach (NdjsonFallbackStore::iterate('findings') as $row) {
+            if ((int) ($row['scan_id'] ?? 0) === $scanId) {
+                yield self::castFindingRow($row);
+            }
+        }
     }
 
     /**

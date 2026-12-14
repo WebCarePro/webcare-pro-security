@@ -656,18 +656,16 @@ class CronControlCenter {
             static function (...$cb_args) use ($hook, $trigger_source) {
                 switch ($hook) {
                     case 'webcareproscan_scheduled_scan_event':
-                        $before_ts = time();
-                        Scheduler::run_scheduled_scan(true);
-                        $latest = \WebCareProScanner\Vault\SqliteVault::getLatestScan(null, null, null, 'scheduled');
-                        if (is_array($latest)) {
-                            return [
-                                'status'  => ($latest['status'] ?? '') === 'interrupted' ? 'failed' : 'success',
-                                /* translators: 1: scan ID, 2: file count, 3: findings count */
-                                'summary' => sprintf(__('Scan #%1$d (%2$d files inspected, %3$d open finding(s)).', 'webcare-pro-security'), (int) $latest['id'], (int) $latest['scanned_files'], (int) $latest['issues_found']),
-                                'metrics' => $latest,
-                            ];
+                        $scan_id = Scheduler::run_scheduled_scan(true);
+                        if (!$scan_id) {
+                            return ['status' => 'failed', 'summary' => __('No scan was queued. Check for an active scan and verify private storage.', 'webcare-pro-security')];
                         }
-                        return ['status' => 'success', 'summary' => __('Scheduled malware audit executed.', 'webcare-pro-security')];
+                        return [
+                            'status'  => 'success',
+                            /* translators: %d: scan ID. */
+                            'summary' => sprintf(__('Scan #%d queued for background processing.', 'webcare-pro-security'), $scan_id),
+                            'metrics' => ['scan_id' => $scan_id],
+                        ];
 
                     case 'webcareproscan_custom_rules_ast_step':
                         $state = get_option('webcareproscan_custom_rules_scan_state', []);

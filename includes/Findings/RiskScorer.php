@@ -11,7 +11,7 @@ class RiskScorer {
     /**
      * Compute risk score (0-100), risk level, and count breakdown from a list of findings.
      *
-     * @param Finding[]|array $findings
+     * @param iterable<Finding|array> $findings
      * @return array
      */
     public function calculate($findings) {
@@ -26,9 +26,10 @@ class RiskScorer {
         $raw_score = 0;
         $coverage = $maintenance = $reviews = 0;
         $review_score = 0.0;
-        $open_count = 0;
+        $open_count = $all_count = 0;
 
         foreach ($findings as $finding) {
+            ++$all_count;
             $f_data = is_array($finding) ? $finding : (method_exists($finding, 'to_array') ? $finding->to_array() : (array) $finding);
             $status = strtolower($f_data['status'] ?? 'open');
 
@@ -117,7 +118,7 @@ class RiskScorer {
             'level'       => $level,
             'counts'      => $counts,
             'total'       => $open_count,
-            'all_total'   => count($findings),
+            'all_total'   => $all_count,
         ];
     }
 

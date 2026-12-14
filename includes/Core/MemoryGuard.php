@@ -19,7 +19,8 @@ final readonly class MemoryGuard {
 
     public const float DEFAULT_CEILING_RATIO  = 0.65;      // Soft yield threshold (below 70% hard limit)
     public const float HARD_CEILING_RATIO     = 0.70;      // Hard stop / skip-deep-parse threshold
-    public const int   TOKEN_EXPANSION_FACTOR = 12;        // PHP token_get_all() worst-case RAM multiplier
+    public const int   TOKEN_EXPANSION_FACTOR = 96;        // Reserve space for tokens, indexes and temporary strings.
+    private const int  TOKEN_SLOT_BYTES       = 384;       // Dense input can produce a distinct token for each byte.
     public const int   MAX_TOKENIZE_BYTES     = 524288;    // 512 KB cap for full AST/token_get_all()
     public const int   DEFAULT_CHUNK_BYTES    = 65536;     // 64 KB streaming chunk size
     public const int   CHUNK_OVERLAP_BYTES    = 4096;      // 4 KB overlap so signatures spanning boundaries match
@@ -90,8 +91,7 @@ final readonly class MemoryGuard {
     }
 
     /**
-     * Determine whether $file_path can safely be loaded and passed to PHP's token_get_all()
-     * without risking an OOM crash (accounting for the 12x token expansion multiplier).
+     * Preflight the file before reading. Check actual content density again before tokenizing.
      */
     public static function can_safely_tokenize_file(string $file_path, int $max_bytes = self::MAX_TOKENIZE_BYTES): bool {
         if ($file_path === '' || !is_file($file_path) || !is_readable($file_path)) {
@@ -103,7 +103,7 @@ final readonly class MemoryGuard {
             return false;
         }
 
-        return ($size * self::TOKEN_EXPANSION_FACTOR) < self::get_remaining_budget_bytes(self::HARD_CEILING_RATIO);
+        return ($size * self::TOKEN_EXPANSION_FACTOR) < self::get_remaining_budget_bytes(self::DEFAULT_CEILING_RATIO);
     }
 
     /**
@@ -115,7 +115,17 @@ final readonly class MemoryGuard {
             return false;
         }
 
-        return ($len * self::TOKEN_EXPANSION_FACTOR) < self::get_remaining_budget_bytes(self::HARD_CEILING_RATIO);
+        $available = self::get_remaining_budget_bytes(self::DEFAULT_CEILING_RATIO);
+        if ($len * self::TOKEN_EXPANSION_FACTOR >= $available) {
+            return false;
+        }
+        if ($len * self::TOKEN_SLOT_BYTES < $available) {
+            return true;
+        }
+
+        // Count runs without allocating a matches array. Treat punctuation as individual tokens.
+        $slots = preg_match_all('/[a-zA-Z_]+|[0-9]+|\s+|./s', $content);
+        return $slots !== false && $slots * self::TOKEN_SLOT_BYTES < $available;
     }
 
     /**

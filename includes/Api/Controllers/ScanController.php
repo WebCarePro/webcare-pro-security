@@ -284,19 +284,21 @@ final class ScanController extends AbstractApiController {
     }
 
     public static function start_scan(\WP_REST_Request $request) {
-        global $wpdb;
+        return self::queue_scan($request, false);
+    }
 
+    /** Scheduled origin is server-selected and cannot be set through a REST parameter. */
+    public static function start_scheduled_scan(string $target) {
+        $request = new \WP_REST_Request('POST', '/webcare-pro-security/v1/scan/start');
+        $request->set_param('target', $target);
+        return self::queue_scan($request, true);
+    }
+
+    private static function queue_scan(\WP_REST_Request $request, bool $scheduled) {
         if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
             if (function_exists('ignore_user_abort')) {
                 // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
                 @ignore_user_abort(true);
-            }
-            if (function_exists('set_time_limit')) {
-                // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-                @set_time_limit(180);
-            }
-            if (function_exists('wp_raise_memory_limit')) {
-                @wp_raise_memory_limit('admin');
             }
         }
 
@@ -386,7 +388,7 @@ final class ScanController extends AbstractApiController {
             'status'           => 'running',
             'generation_token' => $generation_token,
             'scan_target'      => $target,
-            'trigger_type'     => 'manual',
+            'trigger_type'     => $scheduled ? 'scheduled' : 'manual',
             'scanned_files'    => 0,
             'total_files'      => 0,
             'issues_found'     => 0,
@@ -443,6 +445,9 @@ final class ScanController extends AbstractApiController {
             \WebCareProScanner\Scan\ScanVaultManager::get_vault_dir();
             if (!empty($paths)) {
                 $total_files = \WebCareProScanner\Scan\ScanQueueManager::init_queue($scan_id, $paths, $file_limit);
+            } else {
+                // Targeted audits have no filesystem queue. A worker must be able to resume them directly.
+                set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
             }
         } catch (\RuntimeException $e) {
             \WebCareProScanner\Scan\ScanLock::release($scan_id, $lease_token);
@@ -468,7 +473,7 @@ final class ScanController extends AbstractApiController {
         // Schedule background continuation worker so the scan continues autonomously if the user navigates away
         // or if a reverse-proxy/CDN times out the /scan/start HTTP response on large (100k+ file) sites.
         $strategy = (string) \WebCareProScanner\System\SettingsManager::get('scan_execution_strategy', 'ajax_client');
-        if ($strategy === 'ajax_client') {
+        if (!$scheduled && $strategy === 'ajax_client') {
             set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
         }
         if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
@@ -482,7 +487,16 @@ final class ScanController extends AbstractApiController {
         }
         if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
             \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(5);
-            \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
+            if ($scheduled && !wp_next_scheduled(\WebCareProScanner\Scan\ScanBackgroundWorker::CRON_HOOK)) {
+                \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned($scan_id, $lease_token, ['status' => 'interrupted']);
+                ScanLock::release($scan_id, $lease_token);
+                \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
+                delete_transient("webcareproscan_file_phase_done_{$scan_id}");
+                return new \WP_Error('scan_worker_unavailable', __('Enable the scan continuation task before scheduling a scan.', 'webcare-pro-security'), ['status' => 503]);
+            }
+            if (!$scheduled) {
+                \WebCareProScanner\Scan\ScanBackgroundWorker::dispatch_deferred_tick($scan_id);
+            }
         }
 
         return rest_ensure_response([
@@ -519,14 +533,6 @@ final class ScanController extends AbstractApiController {
 
     public static function process_batch(\WP_REST_Request $request) {
         global $wpdb;
-
-        if (function_exists('set_time_limit')) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-            @set_time_limit(60);
-        }
-        if (function_exists('wp_raise_memory_limit')) {
-            @wp_raise_memory_limit('admin');
-        }
 
         $scan_id = (int) $request->get_param('scan_id');
         $lease_token = sanitize_text_field((string) ($request->get_param('lease_token') ?? ''));
@@ -684,7 +690,7 @@ final class ScanController extends AbstractApiController {
 
             // Initialize Dynamic Resource Governor with host timeout/RAM-safe ceilings
             $max_exec_time = (int) ini_get('max_execution_time');
-            $batch_time_budget = ($max_exec_time > 0 && $max_exec_time < 30) ? max(8, $max_exec_time - 6) : 14;
+            $batch_time_budget = $max_exec_time > 0 ? max(1, min(6, $max_exec_time - 5)) : 6;
             $governor = new \WebCareProScanner\Resource\ResourceMonitor(65, $batch_time_budget, 'balanced');
             $effective_batch_size = $governor->get_adaptive_batch_size($batch_size);
             if (MemoryGuard::get_memory_limit_bytes() <= 128 * 1048576) {
@@ -800,7 +806,9 @@ final class ScanController extends AbstractApiController {
             foreach ($files_to_process as $idx => $filepath) {
                 // Even the first file must leave space for processing and a checkpoint.
                 $size = @filesize($filepath);
-                $reserve = 1048576 + min((int) $size, MemoryGuard::MAX_TOKENIZE_BYTES) * MemoryGuard::TOKEN_EXPANSION_FACTOR;
+                // Reserve the bounded read and checkpoint here. The parser independently checks
+                // token density and can use overlapping windows even on the first file of a batch.
+                $reserve = 1048576 + min((int) $size, MemoryGuard::MAX_TOKENIZE_BYTES) * 12;
                 if ($governor->is_nearing_limits($reserve) || ($processed_count > 0 && $governor->throttle_and_check())) {
                     if ($processed_count === 0) {
                         $batch_finished_cleanly = true;
@@ -1103,22 +1111,7 @@ final class ScanController extends AbstractApiController {
 
             $scan_row     = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
             $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
-            if (!$scan_row && !$is_cancelled) {
-                // Self-healing: recreate running scan row only if missing and NOT aborted/cancelled
-                \WebCareProScanner\Vault\SqliteVault::insertScan([
-                    'id'               => (int) $scan_id,
-                    'status'           => 'running',
-                    'generation_token' => $lease_token,
-                    'scan_target'      => 'full',
-                    'scanned_files'    => 0,
-                    'total_files'      => max(1, $remaining),
-                    'issues_found'     => 0,
-                    'risk_score'       => 0,
-                    'created_at'       => current_time('mysql'),
-                    'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
-                ]);
-                $scan_row = ['total_files' => max(1, $remaining), 'status' => 'running'];
-            } elseif (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
+            if (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
                 $batch_finished_cleanly = true;
                 return new \WP_Error('scan_aborted', __('Scan was aborted or completed. Stopping progress update.', 'webcare-pro-security'), ['status' => 409]);
             }
@@ -1202,15 +1195,6 @@ final class ScanController extends AbstractApiController {
     public static function run_deep_audit(\WP_REST_Request $request) {
         global $wpdb;
 
-        // Ensure sufficient execution time and memory for deep forensic correlation
-        if (function_exists('set_time_limit')) {
-            // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
-            @set_time_limit(180);
-        }
-        if (function_exists('wp_raise_memory_limit')) {
-            @wp_raise_memory_limit('admin');
-        }
-
         $scan_id = (int) $request->get_param('scan_id');
         $lease_token = sanitize_text_field((string) ($request->get_param('lease_token') ?? ''));
         if (empty($lease_token)) {
@@ -1236,14 +1220,14 @@ final class ScanController extends AbstractApiController {
         // Return saved results for a reconnect that still holds the valid scan lease.
         $scan_row = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
         if ($scan_row && $scan_row['status'] === 'completed') {
-            $all_scan_issues = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan_id, 0, 0, false, 'ASC');
+            $all_scan_issues = \WebCareProScanner\Vault\SqliteVault::iterateScanFindings($scan_id);
             $scorer = new RiskScorer();
             $summary = $scorer->calculate($all_scan_issues);
             $diagnostics = self::build_scan_diagnostics($scan_row);
             return rest_ensure_response([
                 'success'     => true,
                 'summary'     => $summary,
-                'issues'      => self::enrich_issues($all_scan_issues),
+                'issues'      => self::enrich_issues(\WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 500, 0, true, 'ASC')),
                 'diagnostics' => $diagnostics,
                 'status'      => 'completed'
             ]);
@@ -1512,10 +1496,21 @@ final class ScanController extends AbstractApiController {
             self::prune_duplicate_issues($scan_id);
 
             // Calculate final risk score across scan findings stored in Zero-MySQL SqliteVault
-            $all_scan_issues   = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan((int) $scan_id, 0, 0, false, 'ASC');
-            $scorer            = new RiskScorer();
-            $summary           = $scorer->calculate($all_scan_issues);
-            $open_issues_count = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
+            $alerts = ['count' => 0, 'sample' => []];
+            $findings = static function () use ($scan_id, &$alerts): \Generator {
+                foreach (\WebCareProScanner\Vault\SqliteVault::iterateScanFindings($scan_id) as $issue) {
+                    if (($issue['status'] ?? 'open') === 'open' && empty($issue['is_whitelisted'])
+                        && in_array($issue['severity'] ?? '', ['critical', 'high'], true)) {
+                        ++$alerts['count'];
+                        if (count($alerts['sample']) < 3) {
+                            $alerts['sample'][] = (string) ($issue['description'] ?? '');
+                        }
+                    }
+                    yield $issue;
+                }
+            };
+            $summary = (new RiskScorer())->calculate($findings());
+            $open_issues_count = $summary['total'];
 
             // Calculate duration accurately with millisecond precision
             $scan_row = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
@@ -1585,47 +1580,15 @@ final class ScanController extends AbstractApiController {
             $started_at_db = !empty($scan_row['started_at']) ? $scan_row['started_at'] : ($scan_row['created_at'] ?? $completed_at_exact);
 
             $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
-            if (!$scan_row && !$is_cancelled) {
-                // Self-healing: recreate missing scan record so results are guaranteed to persist ONLY if not aborted
-                \WebCareProScanner\Vault\SqliteVault::insertScan([
-                    'id'               => (int) $scan_id,
-                    'status'           => 'completed',
-                    'generation_token' => $lease_token,
-                    'scan_target'      => $target ?: 'full',
-                    'trigger_type'     => 'manual',
-                    'scanned_files'    => count($all_scan_issues),
-                    'total_files'      => count($all_scan_issues),
-                    'issues_found'     => $open_issues_count,
-                    'risk_score'       => $summary['score'],
-                    'duration'         => $duration_sec,
-                    'duration_ms'      => $duration_ms,
-                    'created_at'       => current_time('mysql'),
-                    'created_at_gmt'   => gmdate('Y-m-d H:i:s'),
-                    'started_at'       => $started_at_db,
-                    'completed_at'     => $completed_at_exact,
-                ]);
-            } elseif (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
+            if (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
                 ScanLock::release($scan_id, $lease_token);
                 return new \WP_Error('scan_aborted', __('Scan was cancelled or aborted before finalization.', 'webcare-pro-security'), ['status' => 409]);
-            } else {
-                // Conditional finalization update: WHERE id = %d AND status = 'running' AND generation_token = %s
-                $rows_affected = \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
-                    'status'       => 'completed',
-                    'issues_found' => $open_issues_count,
-                    'risk_score'   => $summary['score'],
-                    'duration'     => $duration_sec,
-                    'duration_ms'  => $duration_ms,
-                    'started_at'   => $started_at_db,
-                    'completed_at' => $completed_at_exact,
-                ], 'running');
-                if ($rows_affected === 0) {
-                    ScanLock::release($scan_id, $lease_token);
-                    return new \WP_Error('scan_ownership_lost', __('Scan finalization rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
-                }
             }
 
             $completed_scan_row = [
                 'id'                 => $scan_id,
+                'scan_target'        => $target,
+                'trigger_type'       => $scan_row['trigger_type'] ?? 'manual',
                 'status'             => 'completed',
                 'issues_found'       => $open_issues_count,
                 'risk_score'         => $summary['score'],
@@ -1640,9 +1603,25 @@ final class ScanController extends AbstractApiController {
             ];
             $diagnostics = self::build_scan_diagnostics($completed_scan_row);
 
-            // Assemble and seal immutable Scan Vault JSON manifest
-            if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                \WebCareProScanner\Scan\ScanVaultManager::finalize_manifest($scan_id, $completed_scan_row);
+            $assert_lease_active();
+            if (!hash_equals((string) ($scan_row['generation_token'] ?? ''), $lease_token)) {
+                ScanLock::release($scan_id, $lease_token);
+                return new \WP_Error('scan_ownership_lost', __('Scan ownership changed before saving the report.', 'webcare-pro-security'), ['status' => 409]);
+            }
+            if (\WebCareProScanner\Scan\ScanVaultManager::finalize_manifest($scan_id, $completed_scan_row) === '') {
+                \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned(
+                    $scan_id, $lease_token, ['status' => 'interrupted']
+                );
+                ScanLock::release($scan_id, $lease_token);
+                return new \WP_Error('scan_manifest_failed', __('The scan report could not be saved. Check private storage and available disk space before retrying.', 'webcare-pro-security'), ['status' => 503]);
+            }
+            $assert_lease_active();
+            $final_fields = array_intersect_key($completed_scan_row, array_flip([
+                'status', 'issues_found', 'risk_score', 'duration', 'duration_ms', 'started_at', 'completed_at',
+            ]));
+            if (\WebCareProScanner\Vault\SqliteVault::updateScanIfOwned($scan_id, $lease_token, $final_fields) === 0) {
+                ScanLock::release($scan_id, $lease_token);
+                return new \WP_Error('scan_ownership_lost', __('Scan finalization rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
             }
 
             $checkpoint->clear();
@@ -1664,7 +1643,7 @@ final class ScanController extends AbstractApiController {
             // Dispatch granular event notifications via NotificationDispatcher
             $is_scheduled_trigger = (($scan_row['trigger_type'] ?? '') === 'scheduled');
             if ($is_scheduled_trigger && class_exists('\\WebCareProScanner\\System\\Scheduler')) {
-                \WebCareProScanner\System\Scheduler::send_scan_notification($scan_id, $open_issues_count, $summary['score'], (string) $target);
+                \WebCareProScanner\System\Scheduler::send_scan_notification($scan_id, $open_issues_count, (int) $summary['score'], (string) $target, $alerts);
             } elseif (class_exists('\\WebCareProScanner\\Notifications\\NotificationDispatcher')) {
                 $is_targeted = ($target && !in_array($target, ['full', 'full_filesystem', 'plugins_themes', 'custom'], true));
                 if ($is_targeted) {
@@ -1698,19 +1677,15 @@ final class ScanController extends AbstractApiController {
                 }
 
                 // Critical or High threats event
-                $critical_or_high = array_filter($all_scan_issues, function($iss) {
-                    $sev = is_array($iss) ? ($iss['severity'] ?? '') : ($iss->severity ?? '');
-                    return in_array($sev, ['critical', 'high'], true);
-                });
-                if (!empty($critical_or_high)) {
+                if ($alerts['count'] > 0) {
                     \WebCareProScanner\Notifications\NotificationDispatcher::trigger('scan_threats_found', [
                         'severity' => 'critical',
                         /* translators: 1: scan ID, 2: threat count */
-                        'message'  => sprintf(__('Critical or high-priority security threats were detected during scan #%1$d (%2$d threats).', 'webcare-pro-security'), $scan_id, count($critical_or_high)),
+                        'message'  => sprintf(__('Critical or high-priority security threats were detected during scan #%1$d (%2$d threats).', 'webcare-pro-security'), $scan_id, $alerts['count']),
                         'details'  => [
                             'Scan ID'        => $scan_id,
-                            'Critical Threats' => count($critical_or_high),
-                            'Top Threats'    => implode(', ', array_slice(array_map(function($i) { return is_array($i) ? ($i['description'] ?? '') : ($i->description ?? ''); }, $critical_or_high), 0, 3)),
+                            'Critical Threats' => $alerts['count'],
+                            'Top Threats'    => implode(', ', $alerts['sample']),
                         ],
                     ]);
                 }
@@ -4558,12 +4533,7 @@ final class ScanController extends AbstractApiController {
             return 0;
         }
 
-        $rows = \WebCareProScanner\Vault\SqliteVault::listFindingsByScan($scan_id, 10000, 0, false, 'ASC');
-
-        if (empty($rows)) {
-            return 0;
-        }
-
+        $rows = \WebCareProScanner\Vault\SqliteVault::iterateScanFindings($scan_id);
         $seen = [];
         $ids_to_delete = [];
 
@@ -4571,7 +4541,7 @@ final class ScanController extends AbstractApiController {
             $norm_path = self::normalize_finding_path($row['file_path'] ?? '');
             $type = strtolower(trim($row['type'] ?? ''));
             $line = (int) ($row['line_number'] ?? 0);
-            $sig = $type . '|' . $norm_path . '|' . $line;
+            $sig = hash('sha256', $type . '|' . $norm_path . '|' . $line, true);
 
             if (isset($seen[$sig])) {
                 $ids_to_delete[] = (int) $row['id'];
@@ -5347,15 +5317,14 @@ final class ScanController extends AbstractApiController {
             if (!is_array($ed)) {
                 continue;
             }
-            $st = strtolower((string) ($ed['status'] ?? 'completed'));
-            if ($st === 'degraded' || $st === 'incomplete') {
+            $st = strtolower((string) ($ed['status'] ?? 'unknown'));
+            if ($st !== 'completed') {
                 $degraded_engines[] = $ed;
             } else {
                 $completed_engines++;
             }
         }
-        $is_complete = empty($degraded_engines);
-        $engines_active = max(0, 24 - count($degraded_engines));
+        $is_complete = $completed_engines > 0 && empty($degraded_engines);
 
         return [
             'duration_seconds'       => round($duration_sec, 2),
@@ -5381,8 +5350,8 @@ final class ScanController extends AbstractApiController {
             'wordpress_version'      => get_bloginfo('version'),
             'ssl_active'             => is_ssl(),
             'opcache_status'         => $opcache_status,
-            'engines_active'         => $engines_active,
-            'engine_status'          => $is_complete ? 'complete' : 'degraded',
+            'engines_active'         => $completed_engines,
+            'engine_status'          => $is_complete ? 'complete' : ($degraded_engines ? 'degraded' : 'unknown'),
             'is_complete'            => $is_complete,
             'engines_completed'      => $completed_engines,
             'engines_degraded'       => count($degraded_engines),

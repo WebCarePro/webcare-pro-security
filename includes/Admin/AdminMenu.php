@@ -609,22 +609,28 @@ class AdminMenu {
     /**
      * Handle first-time plugin activation redirect to the Onboarding & Protection Quickstart Wizard.
      */
-    public static function handle_wizard_activation_redirect() {
-        if (!current_user_can('manage_options')) {
+    public static function handle_wizard_activation_redirect(): void {
+        // WP-CLI plugin commands can run admin_init as an administrator.
+        if ((defined('WP_CLI') && WP_CLI) || (defined('REST_REQUEST') && REST_REQUEST)
+            || (defined('DOING_CRON') && DOING_CRON) || wp_doing_ajax()
+            || !current_user_can('manage_options')) {
             return;
         }
 
         if (get_option('webcareproscan_activation_redirect_wizard', false)) {
             delete_option('webcareproscan_activation_redirect_wizard');
 
-            if (is_network_admin() || wp_doing_ajax() || (defined('REST_REQUEST') && REST_REQUEST)) {
+            // Only follow the single-plugin activation confirmation. Leave deep links and bulk actions alone.
+            // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Display routing only after the core activation hook set the one-time flag.
+            $activation = isset($_GET['activate']) && is_string($_GET['activate']) ? sanitize_key(wp_unslash($_GET['activate'])) : '';
+            $method = isset($_SERVER['REQUEST_METHOD']) ? sanitize_key(wp_unslash($_SERVER['REQUEST_METHOD'])) : '';
+            if (($GLOBALS['pagenow'] ?? '') !== 'plugins.php' || $activation !== 'true'
+                || $method !== 'get' || is_network_admin()
+                || get_option('webcareproscan_wizard_completed', false)) {
                 return;
             }
 
-            // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-            $page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
-            if ($page !== 'webcare-pro-setup' && $page !== 'webcare-pro-wizard') {
-                wp_safe_redirect(admin_url('admin.php?page=webcare-pro-setup'));
+            if (wp_safe_redirect(admin_url('admin.php?page=webcare-pro-setup'))) {
                 exit;
             }
         }

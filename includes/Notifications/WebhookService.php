@@ -168,8 +168,18 @@ class WebhookService {
         return WebhookOutbox::enqueue($event, array_map(self::reference(...), $targets));
     }
 
-    public static function process_queued_webhooks(): void {
+    public static function process_queued_webhooks(int $recovery_attempt = 0): void {
         $status = WebhookOutbox::status();
+        if (!$status['available']) {
+            // Cron consumes a one-shot event before it runs. Contention must not strand pending alerts.
+            if ($recovery_attempt >= 0 && $recovery_attempt < 3 && !$status['scheduled']) {
+                $args = [$recovery_attempt + 1];
+                if (wp_next_scheduled(self::CRON_HOOK_DISPATCH_QUEUE, $args) === false) {
+                    wp_schedule_single_event(time() + (15 << $recovery_attempt), self::CRON_HOOK_DISPATCH_QUEUE, $args);
+                }
+            }
+            return;
+        }
         if (empty($status['pending'])) {
             return;
         }

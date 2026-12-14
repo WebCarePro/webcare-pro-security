@@ -49,7 +49,20 @@ interface NotificationCatalogItem {
   severity: 'critical' | 'high' | 'warning' | 'info';
 }
 
+interface WebhookQueue {
+  available: boolean;
+  scheduled?: boolean;
+  pending?: number;
+  sent?: number;
+  failed?: number;
+  retry?: number;
+  revoked?: number;
+  expired?: number;
+  full?: number;
+}
+
 interface NotificationsSettingsResponse {
+  webhook_queue?: WebhookQueue;
   success: boolean;
   notification_master_enabled: boolean;
   notification_events: Record<string, NotificationChannelState>;
@@ -91,6 +104,7 @@ export const NotificationsPage = ({ apiRequest, onNavigateToSettings }: Notifica
   const [events, setEvents] = useState<Record<string, NotificationChannelState>>({});
   const [catalog, setCatalog] = useState<Record<string, NotificationCatalogItem>>({});
   const [alertEmails, setAlertEmails] = useState<string>('');
+  const [queue, setQueue] = useState<WebhookQueue>();
   const [webhooksConfigured, setWebhooksConfigured] = useState({
     slack: false,
     discord: false,
@@ -119,6 +133,7 @@ export const NotificationsPage = ({ apiRequest, onNavigateToSettings }: Notifica
         setEvents(res.notification_events || {});
         setCatalog(res.catalog || {});
         setAlertEmails(res.alert_emails || '');
+        setQueue(res.webhook_queue);
         if (res.webhooks_configured) {
           setWebhooksConfigured(res.webhooks_configured);
         }
@@ -396,6 +411,26 @@ export const NotificationsPage = ({ apiRequest, onNavigateToSettings }: Notifica
             </button>
           </div>
         </div>
+
+        <section aria-label="Webhook delivery" className="webcare-firewall-section-group" style={{ marginTop: 20, padding: 16 }}>
+          <strong>Webhook delivery</strong>
+          {queue?.available ? (
+            <>
+              <p style={{ color: 'var(--webcare-text-secondary)' }}>
+                {queue.pending ?? 0} pending. Counts below are cumulative. Retries include earlier attempts.
+              </p>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <span className="webcare-badge-pill">Sent {queue.sent ?? 0}</span>
+                <span className="webcare-badge-pill">Retries {queue.retry ?? 0}</span>
+                <span className="webcare-badge-pill">Failed {queue.failed ?? 0}</span>
+                <span className="webcare-badge-pill">Expired {queue.expired ?? 0}</span>
+                <span className="webcare-badge-pill">Permission or destination changed {queue.revoked ?? 0}</span>
+                <span className="webcare-badge-pill">Rejected when full {queue.full ?? 0}</span>
+              </div>
+              {!!queue.pending && !queue.scheduled && <p role="status">Delivery is waiting for a scheduled task. Open the Plugins page to retry scheduling, then check WP-Cron.</p>}
+            </>
+          ) : <p role="status">Delivery counts are unavailable. Check private storage and reload this page.</p>}
+        </section>
 
         {/* Status bar pills */}
         <div

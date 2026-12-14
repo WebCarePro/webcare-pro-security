@@ -2205,15 +2205,18 @@ final class SystemController extends AbstractApiController {
             );
         }
 
-        // Run scheduled scan synchronously or trigger the hook
         try {
-            \WebCareProScanner\System\Scheduler::run_scheduled_scan();
+            $scan_id = \WebCareProScanner\System\Scheduler::run_scheduled_scan(true);
+            if (!$scan_id) {
+                return new \WP_Error('cron_trigger_failed', __('The scan could not be queued. Check private storage and scheduled tasks.', 'webcare-pro-security'), ['status' => 503]);
+            }
             return rest_ensure_response([
                 'success' => true,
-                'message' => __('Scheduled security scan was triggered and executed successfully.', 'webcare-pro-security'),
+                'scan_id' => $scan_id,
+                'message' => __('The scan is queued. Check the scanner for progress.', 'webcare-pro-security'),
             ]);
         } catch (\Throwable $e) {
-            return new \WP_Error('cron_trigger_failed', $e->getMessage(), ['status' => 500]);
+            return new \WP_Error('cron_trigger_failed', __('The scheduled scan could not start.', 'webcare-pro-security'), ['status' => 500]);
         }
     }
 
@@ -2957,15 +2960,11 @@ final class SystemController extends AbstractApiController {
                 'stale'              => true,
                 'coverage_status'    => 'unknown',
             ];
-        $last_cve_sync = max(
-            (int) ($snapshot_status['generated_at'] ?? 0),
-            (int) get_option('webcareproscan_nist_cve_last_sync', 0),
-            (int) get_option('webcareproscan_cve_last_sync', 0)
-        );
-        $advisory_stale = ($last_cve_sync <= 0) || (($now - $last_cve_sync) > (7 * DAY_IN_SECONDS));
-        $advisory_coverage = ($last_cve_sync <= 0)
-            ? 'unknown'
-            : ($advisory_stale ? 'stale' : 'verified');
+        // A successful sync of a different feed says nothing about the signed snapshot.
+        $generated = (int) ($snapshot_status['generated_at'] ?? 0);
+        $advisory_stale = $generated <= 0 || $generated > $now || !empty($snapshot_status['stale']);
+        $trusted = !empty($snapshot_status['has_snapshot']) && !empty($snapshot_status['verified_signature'])
+            && (int) ($snapshot_status['entry_count'] ?? 0) > 0;
 
         // 8. Cloudflare 4-state edge status (connected | pending | applied | disconnected)
         $cloudflare_state = CloudflareController::build_edge_connection_state();
@@ -2991,9 +2990,9 @@ final class SystemController extends AbstractApiController {
                 'degraded'       => !$vault_writable,
             ],
             'advisory'       => [
-                'last_sync_at'       => $last_cve_sync,
+                'generated_at'       => $generated,
                 'stale'              => $advisory_stale,
-                'coverage_status'    => $advisory_coverage,
+                'coverage_status'    => $trusted ? ($advisory_stale ? 'stale' : 'verified') : 'unknown',
                 'has_snapshot'       => !empty($snapshot_status['has_snapshot']),
                 'snapshot_version'   => (string) ($snapshot_status['snapshot_version'] ?? ''),
                 'entry_count'        => (int) ($snapshot_status['entry_count'] ?? 0),
@@ -3009,7 +3008,6 @@ final class SystemController extends AbstractApiController {
      * @return array<string, mixed>
      */
     private static function get_last_scan_coverage_summary(): array {
-        global $wpdb;
         $empty = [
             'has_scan'          => false,
             'scan_id'           => 0,
@@ -3030,30 +3028,26 @@ final class SystemController extends AbstractApiController {
             return $empty;
         }
 
-        $summary  = class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')
-            ? \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $row['id'])
-            : null;
-        $recorded = is_array($summary) ? (int) ($summary['total_files'] ?? $row['scanned_files'] ?? 0) : (int) ($row['scanned_files'] ?? 0);
-        $partial  = is_array($summary) ? (int) ($summary['partial_files'] ?? 0) : 0;
-        $skipped  = is_array($summary) ? (int) ($summary['skipped_files'] ?? 0) : 0;
-        $errors   = is_array($summary) ? (int) ($summary['error_files'] ?? 0) : 0;
-        $status   = (string) ($row['status'] ?? 'completed');
+        $summary = \WebCareProScanner\Scan\ScanVaultManager::get_manifest_summary((int) $row['id'], false);
+        $coverage = $summary['coverage'] ?? [];
+        $status = (string) ($row['status'] ?? 'unknown');
+        $total = (int) ($row['total_files'] ?? 0);
+        $processed = (int) ($row['scanned_files'] ?? 0);
 
         return [
             'has_scan'          => true,
             'scan_id'           => (int) $row['id'],
             'status'            => $status,
             'completed_at'      => (string) ($row['completed_at'] ?? ''),
-            'total_files'       => (int) ($row['total_files'] ?? 0),
-            'scanned_files'     => (int) ($row['scanned_files'] ?? 0),
+            'total_files'       => $total,
+            'scanned_files'     => $processed,
             'issues_found'      => (int) ($row['issues_found'] ?? 0),
-            'coverage_complete' => $status === 'completed'
-                && $recorded >= (int) $row['total_files']
-                && $partial === 0 && $skipped === 0 && $errors === 0,
-            'partial_files'     => $partial,
-            'skipped_files'     => $skipped,
-            'error_files'       => $errors,
-        ];
+            'coverage_available' => !empty($coverage),
+            'coverage_complete' => $status === 'completed' && $total > 0 && $processed === $total
+                && ($summary['files_count'] ?? null) === $total
+                && ($coverage['complete_files'] ?? null) === $total
+                && ($coverage['incomplete_engines'] ?? null) === 0,
+        ] + $coverage + $empty;
     }
 
     /**

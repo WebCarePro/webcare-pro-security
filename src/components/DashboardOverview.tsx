@@ -194,6 +194,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         setOpsSummary(res);
         setOpsSummaryError(false);
         setOpsLastFetchedAt(Date.now());
+      } else {
+        setOpsSummaryError(true);
       }
     } catch (_) {
       setOpsSummaryError(true);
@@ -455,6 +457,19 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     [openIssues]
   );
 
+  const lastScan = opsSummary?.last_scan || {};
+  const advisory = opsSummary?.advisory || {};
+  const scanComplete = !opsSummaryError && lastScan.has_scan && lastScan.coverage_complete === true;
+  const advisoryReady = !opsSummaryError && advisory.coverage_status === 'verified'
+    && advisory.verified_signature === true && advisory.stale === false && advisory.entry_count > 0;
+  const coverageNote = opsSummaryError ? 'Status unavailable. Refresh to try again.'
+    : !opsSummary ? 'Checking scan coverage…'
+    : !lastScan.has_scan ? 'Run your first file scan.'
+    : !scanComplete ? 'Review the limits of the last scan.'
+    : !advisoryReady ? 'Check your local advisory data.'
+    : !opsSummary.protection?.active ? 'Check your firewall settings.'
+    : opsSummary.storage_health?.degraded ? 'Check private storage.'
+    : '';
   const { healthScore, protectionStatusLabel, protectionStatusColor } = useMemo(() => {
     const { risk, unverified, reviews } = scanRisk(openIssues);
     const score = 100 - risk;
@@ -464,8 +479,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     if (score < 50 && reviewItemsCount > 0) {
       label = 'Needs Attention';
       color = '#dc2626';
-    } else if (unverified || reviews) {
-      label = unverified ? 'Integrity unverified' : 'Review pending';
+    } else if (coverageNote || unverified || reviews) {
+      label = coverageNote ? 'Coverage limited' : unverified ? 'Integrity unverified' : 'Review pending';
       color = 'var(--webcare-text-secondary)';
     } else if (score < 85) {
       label = 'Good — Tips Available';
@@ -473,7 +488,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     }
 
     return { healthScore: score, protectionStatusLabel: label, protectionStatusColor: color };
-  }, [openIssues, reviewItemsCount]);
+  }, [openIssues, reviewItemsCount, coverageNote]);
 
   const threatsBlockedCount = firewallStatus?.total_blocks ?? 0;
   const vulnTotal = (vulnReport?.plugins_vulnerable || 0) + (vulnReport?.themes_vulnerable || 0);
@@ -483,7 +498,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     heroState = 'scanning';
   } else if (internalPaused) {
     heroState = 'paused';
-  } else if (reviewItemsCount > 0 || vulnTotal > 0) {
+  } else if (reviewItemsCount > 0 || vulnTotal > 0 || coverageNote) {
     heroState = 'review';
   }
 
@@ -740,20 +755,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
          ========================================================================= */}
       {opsSummary && (() => {
         const prot = opsSummary.protection || {};
-        const lastScan = opsSummary.last_scan || {};
         const storage = opsSummary.storage_health || {};
-        const advisory = opsSummary.advisory || {};
         const cfEdge = opsSummary.cloudflare || {};
 
         const protectionActive = Boolean(prot.active);
-        const scanComplete = Boolean(lastScan.has_scan && lastScan.coverage_complete);
-        const scanPartialOrError = Boolean(
-          lastScan.has_scan && (
-            !lastScan.coverage_complete
-            || Number(lastScan.partial_files || 0) > 0
-            || Number(lastScan.error_files || 0) > 0
-          )
-        );
+        const scanPartialOrError = lastScan.has_scan && !scanComplete;
         const pendingUnbans = Number(cfEdge.pending_unban_count || 0);
         const actionItemsCount =
           (Array.isArray(uniqueIssues) ? uniqueIssues.length : 0)
@@ -774,9 +780,11 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
           ? new Date(opsLastFetchedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
           : '—';
 
-        const advisoryText = advisory.last_sync_at > 0
-          ? formatRelativeTime(new Date(advisory.last_sync_at * 1000).toISOString())
-          : 'Bundled / Never synced';
+        const advisoryText = !advisory.has_snapshot ? 'No snapshot'
+          : !advisory.verified_signature ? 'Signature unverified'
+          : !advisory.entry_count ? 'Empty snapshot'
+          : advisory.stale ? 'Out of date' : advisoryReady ? 'Signed snapshot' : 'Unknown';
+        const needsReview = actionItemsCount > 0 || !!coverageNote;
 
         return (
           <section className="wcp-dash-triage-strip" aria-label="Operational security status summary">
@@ -810,29 +818,35 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               {/* Decision 2: Did the last scan cover what it promised? */}
               <div className={`wcp-dash-triage-card is-${scanComplete ? 'safe' : scanPartialOrError ? 'warn' : 'muted'}`}>
                 <div className="wcp-dash-triage-head">
-                  <span className="wcp-dash-triage-q">2. Did the last scan cover all files?</span>
+                  <span className="wcp-dash-triage-q">2. What did the last scan cover?</span>
                   <span className={`wcp-dash-triage-badge is-${scanComplete ? 'safe' : scanPartialOrError ? 'warn' : 'muted'}`}>
-                    {!lastScan.has_scan ? 'No Scan Yet' : scanComplete ? 'Complete' : 'Partial / Incomplete'}
+                    {!lastScan.has_scan ? 'No scan yet' : scanComplete ? 'Selected files checked' : lastScan.coverage_available ? 'Partial' : 'Coverage unknown'}
                   </span>
                 </div>
                 <div className="wcp-dash-triage-meta">
-                  <span>Scanned: <strong className="wcp-dash-tabular">{Number(lastScan.scanned_files || 0).toLocaleString()}</strong> / {Number(lastScan.total_files || 0).toLocaleString()}</span>
+                  <span>Fully checked <strong className="wcp-dash-tabular">{lastScan.coverage_available ? Number(lastScan.complete_files).toLocaleString() : '—'}</strong> / {Number(lastScan.total_files || 0).toLocaleString()} queued files</span>
+                  {lastScan.reused_metadata > 0 && <span>Metadata only <strong>{lastScan.reused_metadata}</strong></span>}
+                  {lastScan.reused_verified_bytes > 0 && <span>Reused by hash <strong>{lastScan.reused_verified_bytes}</strong></span>}
+                  {lastScan.incomplete_engines > 0 && <span>Checks skipped or incomplete <strong>{lastScan.incomplete_engines}</strong></span>}
                   {Number(lastScan.partial_files || 0) > 0 && <span>Partial: <strong>{lastScan.partial_files}</strong></span>}
                   {Number(lastScan.skipped_files || 0) > 0 && <span>Skipped: <strong>{lastScan.skipped_files}</strong></span>}
                   {Number(lastScan.error_files || 0) > 0 && <span>Errors: <strong>{lastScan.error_files}</strong></span>}
                 </div>
                 <div className="wcp-dash-triage-foot">
                   <span>Storage: <strong>{String(storage.tier || 'file')}</strong> ({storage.degraded ? 'degraded' : 'healthy'})</span>
-                  <span>Advisories: <strong>{advisoryText}</strong></span>
+                  <span>Advisories <strong>{advisoryText}</strong>
+                    {advisory.has_snapshot && ` · ${Number(advisory.entry_count || 0).toLocaleString()} entries`}
+                    {advisory.generated_at > 0 && ` · generated ${formatRelativeTime(new Date(advisory.generated_at * 1000).toISOString())}`}
+                  </span>
                 </div>
               </div>
 
               {/* Decision 3: Does anything need action now? */}
-              <div className={`wcp-dash-triage-card is-${actionItemsCount > 0 ? 'warn' : 'safe'}`}>
+              <div className={`wcp-dash-triage-card is-${needsReview ? 'warn' : 'safe'}`}>
                 <div className="wcp-dash-triage-head">
                   <span className="wcp-dash-triage-q">3. Does anything need action now?</span>
-                  <span className={`wcp-dash-triage-badge is-${actionItemsCount > 0 ? 'warn' : 'safe'}`}>
-                    {actionItemsCount > 0 ? `${actionItemsCount} Item${actionItemsCount === 1 ? '' : 's'}` : 'All Clear'}
+                  <span className={`wcp-dash-triage-badge is-${needsReview ? 'warn' : 'safe'}`}>
+                    {actionItemsCount > 0 ? `${actionItemsCount} Item${actionItemsCount === 1 ? '' : 's'}` : coverageNote ? 'Review coverage' : 'No open items'}
                   </span>
                 </div>
                 <div className="wcp-dash-triage-meta">
@@ -923,12 +937,8 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   : heroState === 'paused'
                   ? `Safe Mode Active • ${formatPauseTimer(pauseSecondsLeft)}`
                   : heroState === 'review'
-                  ? reviewItemsCount > 0
-                    ? 'Firewall Active • Safe Fix Ready'
-                    : vulnTotal === 1
-                    ? 'Shield Active • 1 Item to Review'
-                    : `Shield Active • ${vulnTotal} Items to Review`
-                  : 'Everything is Protected'}
+                  ? reviewItemsCount || vulnTotal ? 'Review findings' : 'Check coverage'
+                  : 'Scan complete'}
               </span>
 
               <span className="wcp-dash-privacy-pill">
@@ -962,23 +972,21 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                 ? 'Safe Mode is active — strict firewall checks are paused temporarily.'
                 : heroState === 'review'
                 ? reviewItemsCount > 0
-                  ? `We found ${reviewItemsCount} suspicious item${reviewItemsCount === 1 ? '' : 's'} — and a safe fix is ready.`
-                  : `Your site is protected — ${totalAlertsText}.`
-                : 'Your website is protected and running smoothly.'}
+                  ? `${reviewItemsCount} suspicious item${reviewItemsCount === 1 ? '' : 's'} to review.`
+                  : totalAlertsText || coverageNote
+                : 'No open findings in the last check.'}
             </h1>
 
             <p className="wcp-dash-hero-desc">
               {heroState === 'scanning'
-                ? 'Inspecting WordPress core files and plugins in non-blocking batches so visitors notice zero slowdown.'
+                ? 'Checking files in small batches to reduce the load on your site.'
                 : heroState === 'paused'
                 ? 'Work freely while editing layouts or updating plugins. Core exploit defenses automatically turn back on when the timer ends.'
                 : heroState === 'review'
-                ? reviewItemsCount > 0
-                  ? 'Your firewall is actively blocking attacks and visitors are unaffected. Nothing has been changed yet, and every cleanup creates an automatic backup first.'
-                  : 'Your firewall is actively filtering traffic. Review the guided items below whenever you have a minute.'
-                : `WebCare Pro has filtered ${threatsBlockedCount.toLocaleString()} suspicious request${
-                    threatsBlockedCount === 1 ? '' : 's'
-                  } without slowing down genuine visitors. No action is needed right now.`}
+                ? reviewItemsCount || vulnTotal
+                  ? 'Review the evidence for each finding before making changes.'
+                  : 'Only fully checked files count toward coverage. A missing or outdated advisory can leave risks unknown.'
+                : 'These results cover the selected files and the advisories available locally.'}
             </p>
 
             {heroState === 'review' && reviewItemsCount > 0 && (
@@ -1127,7 +1135,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   strokeDashoffset={strokeDashoffset}
                 />
               </svg>
-              <span className="wcp-dash-progress-ring-text wcp-dash-tabular">{healthScore}</span>
+              <span className="wcp-dash-progress-ring-text wcp-dash-tabular">{coverageNote ? '—' : healthScore}</span>
             </div>
           </div>
 
@@ -1136,12 +1144,12 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
               className="wcp-dash-kpi-val wcp-dash-tabular"
               style={{ color: protectionStatusColor }}
             >
-              {healthScore}
+              {coverageNote ? '—' : healthScore}
               <span style={{ fontSize: '14px', color: 'var(--webcare-text-muted, #94a3b8)', fontWeight: 500 }}>
                 /100
               </span>
             </span>
-            <span className={`wcp-dash-layer-badge ${healthScore >= 85 ? 'is-active' : 'is-warning'}`}>
+            <span className={`wcp-dash-layer-badge ${!coverageNote && healthScore >= 85 ? 'is-active' : 'is-warning'}`}>
               {protectionStatusLabel}
             </span>
           </div>
@@ -1196,24 +1204,24 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         <div className="wcp-dash-kpi-card">
           <div className="wcp-dash-kpi-top">
             <span className="wcp-dash-kpi-label">Plugin &amp; Theme Health</span>
-            <div className={`wcp-dash-kpi-icon-badge ${vulnTotal === 0 ? 'is-emerald' : 'is-amber'}`}>
-              {vulnTotal === 0 ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
+            <div className={`wcp-dash-kpi-icon-badge ${!coverageNote && vulnReport && !vulnTotal ? 'is-emerald' : 'is-amber'}`}>
+              {!coverageNote && vulnReport && !vulnTotal ? <CheckCircle2 size={17} /> : <AlertTriangle size={17} />}
             </div>
           </div>
 
           <div className="wcp-dash-kpi-center">
             <span
               className="wcp-dash-kpi-val wcp-dash-tabular"
-              style={{ color: vulnTotal === 0 ? '#10b981' : '#d97706', fontSize: '20px' }}
+              style={{ color: 'var(--webcare-text-primary)', fontSize: '20px' }}
             >
               {vulnTotal === 0
-                ? '0 Known Risks'
+                ? coverageNote || !vulnReport ? 'Coverage limited' : 'No matches'
                 : `${vulnTotal} Risk${vulnTotal === 1 ? '' : 's'} Found`}
             </span>
           </div>
 
           <div className="wcp-dash-kpi-bottom">
-            <span>{vulnTotal === 0 ? 'All extensions clean' : 'Update check ready'}</span>
+            <span>{vulnTotal === 0 ? 'Only listed advisories are checked' : 'Review available updates'}</span>
             <a
               href={urlScannerRisks}
               className={`wcp-dash-risk-btn ${vulnTotal > 0 ? 'is-warning' : ''}`}

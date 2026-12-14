@@ -98,7 +98,8 @@ const TAB_ALIAS_MAP: Record<string, Record<string, string>> = {
     emergency: 'lockdown',
     containment: 'lockdown',
     notifications: 'alerts',
-    email: 'alerts',
+    'activity-logs': 'activity_logs',
+    'threat-intel': 'threat_intel',
     schedule: 'schedules',
     'cron-manager': 'cron',
     import_export: 'import-export',
@@ -109,7 +110,8 @@ const TAB_ALIAS_MAP: Record<string, Record<string, string>> = {
 
 export function resolveCanonicalTabId(pillarId: string, rawTabId: string): string {
   if (!rawTabId) return '';
-  return TAB_ALIAS_MAP[pillarId]?.[rawTabId] || rawTabId;
+  const aliases = TAB_ALIAS_MAP[pillarId];
+  return aliases && Object.prototype.hasOwnProperty.call(aliases, rawTabId) ? aliases[rawTabId] : rawTabId;
 }
 
 /**
@@ -253,7 +255,9 @@ export function parseCurrentRoute(): {
   const pillar = PILLAR_MAP[rawPage];
   const page = pillar ? pillar.id : rawPage;
 
-  const urlTab = params.get('tab') || '';
+  // Settings previously used subtab as an alias for its top-level tab.
+  const legacySettingsTab = page === 'webcare-pro-settings' && !params.get('tab') ? params.get('subtab') : null;
+  const urlTab = params.get('tab') || legacySettingsTab || '';
   const urlSection = params.get('section') || '';
   const canonicalUrlTab = resolveCanonicalTabId(page, urlTab);
 
@@ -268,7 +272,7 @@ export function parseCurrentRoute(): {
         tabWasInvalid = true;
         resolvedTab = pillar.default_tab || '';
         activeTab = pillar.tabs.find((t) => t.id === resolvedTab);
-      } else if (canonicalUrlTab !== urlTab) {
+      } else if (canonicalUrlTab !== urlTab || legacySettingsTab) {
         tabWasInvalid = true;
       }
     } else if (pillar.default_tab) {
@@ -304,6 +308,7 @@ export function parseCurrentRoute(): {
   if (typeof window !== 'undefined' && window.location) {
     if (tabWasInvalid || sectionWasInvalid) {
       if (tabWasInvalid) {
+        if (legacySettingsTab) params.delete('subtab');
         if (resolvedTab && resolvedTab !== pillar?.default_tab) {
           params.set('tab', resolvedTab);
         } else {

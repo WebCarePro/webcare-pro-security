@@ -12,22 +12,26 @@ const FEATURES: Feature[] = [
   { key: 'leaked_credentials_review', label: 'Review leaked-password detections', detail: 'Keeps review available for the standard login path. A match never creates a permanent ban automatically.', permission: 'Zone WAF · Read for review or Edit to publish' },
 ];
 
-export default function CloudflareOptionalFeatures({ initial = {}, configured, onChange }: { initial?: Record<string, boolean>; configured: boolean; onChange?: (values: Record<string, boolean>) => void }) {
-  const [values, setValues] = useState<Record<string, boolean>>(initial);
+export default function CloudflareOptionalFeatures({ values, configured, onChange }: { values: Record<string, boolean>; configured: boolean; onChange: (values: Record<string, boolean>) => void }) {
   const [busy, setBusy] = useState('');
+  const [saveFailed, setSaveFailed] = useState(false);
   const toggle = async (feature: Feature) => {
     const next = !values[feature.key];
     const previous = values;
     const updated = { ...values, [feature.key]: next };
-    setValues(updated); onChange?.(updated); setBusy(feature.key);
+    onChange(updated);
+    setBusy(feature.key);
+    setSaveFailed(false);
     try {
       await apiRequest({ path: '/settings', method: 'POST', data: { cloudflare_optional_features: { ...values, [feature.key]: next } } });
     } catch {
-      setValues(previous); onChange?.(previous);
+      onChange(previous);
+      setSaveFailed(true);
     } finally { setBusy(''); }
   };
   return <section className="webcare-firewall-rule-card" aria-labelledby="wcp-cf-optional-title" style={{ padding: 16, marginBlock: 16 }}>
     <h3 id="wcp-cf-optional-title" style={{ marginTop: 0 }}>Optional Cloudflare Features</h3>
+    {saveFailed && <p role="alert">Could not save the preference. Please try again.</p>}
     <p>These switches save local preferences. They never publish a Cloudflare change by themselves. Review the planner and approve each provider change separately.</p>
     {!configured && <p><strong>Connect a zone to check or apply these features.</strong> The switches remain available for local planning.</p>}
     <div style={{ display: 'grid', gap: 10 }}>
