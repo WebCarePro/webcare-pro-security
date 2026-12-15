@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Integrity;
 
 if (!defined('ABSPATH')) {
@@ -50,7 +52,7 @@ class ChecksumProvider {
      * @return array|null Array of file => hash, or null on failure.
      */
     public function get_core_checksums() {
-        if (self::$core_checksums_memory !== null && is_array(self::$core_checksums_memory)) {
+        if (is_array(self::$core_checksums_memory)) {
             return self::$core_checksums_memory;
         }
 
@@ -151,7 +153,7 @@ class ChecksumProvider {
                 if (is_string($info)) {
                     $checksums[$file] = $info;
                 } elseif (is_array($info)) {
-                    if (!empty($info['sha256'])) {
+                    if (array_key_exists('sha256', $info)) {
                         $checksums[$file] = ['algo' => 'sha256', 'hash' => $info['sha256']];
                     } elseif (isset($info['md5'])) {
                         $checksums[$file] = $info['md5']; // Can be string or array of MD5 hashes
@@ -398,19 +400,8 @@ class ChecksumProvider {
             return false;
         }
 
-        if (is_array($expected) && isset($expected['algo']) && $expected['algo'] === 'sha256') {
-            $actual_sha256 = hash_file('sha256', $file_path);
-            if (!is_string($actual_sha256) || $actual_sha256 === '') {
-                return false;
-            }
-            $expected_hash = $expected['hash'] ?? '';
-            if (is_string($expected_hash) && $expected_hash !== '') {
-                return hash_equals($expected_hash, $actual_sha256);
-            }
-            if (is_array($expected_hash)) {
-                return in_array($actual_sha256, $expected_hash, true);
-            }
-            return false;
+        if (is_array($expected) && ($expected['algo'] ?? null) === 'sha256') {
+            return self::check_plugin_sha256($file_path, $expected['hash'] ?? null)['status'] === 'authentic';
         }
 
         $actual_md5 = md5_file($file_path);
@@ -438,6 +429,33 @@ class ChecksumProvider {
         }
 
         return false;
+    }
+
+    /**
+     * WordPress.org can publish multiple accepted hashes for one release path.
+     * An unusable SHA-256 reference cannot establish either a match or a change.
+     *
+     * @return array{status:'unmanaged'|'authentic'}|array{status:'modified',expected:string,actual:string}
+     */
+    private static function check_plugin_sha256(string $file_path, mixed $reference): array {
+        $hashes = is_string($reference) ? [$reference] : $reference;
+        if (!is_array($hashes) || !$hashes || count($hashes) > 64 || !array_is_list($hashes)) {
+            return ['status' => 'unmanaged'];
+        }
+        foreach ($hashes as $hash) {
+            if (!is_string($hash) || preg_match('/\A[a-f0-9]{64}\z/', $hash) !== 1) {
+                return ['status' => 'unmanaged'];
+            }
+        }
+
+        $actual = hash_file('sha256', $file_path);
+        if ($actual === false) {
+            return ['status' => 'unmanaged'];
+        }
+        if (in_array($actual, $hashes, true)) {
+            return ['status' => 'authentic'];
+        }
+        return ['status' => 'modified', 'expected' => implode(', ', $hashes), 'actual' => $actual];
     }
 
     /**
@@ -664,15 +682,12 @@ class ChecksumProvider {
         }
 
         $is_in_core_dir = (strpos($rel_file, 'wp-includes/') === 0 || strpos($rel_file, 'wp-admin/') === 0);
-        $is_in_root     = (strpos($rel_file, '/') === false);
+        $first_slash = strpos($rel_file, '/');
 
-        if (!$is_in_core_dir && !$is_in_root) {
-            $first_slash = strpos($rel_file, '/');
-            if ($first_slash !== false) {
-                $top_dir = substr($rel_file, 0, $first_slash);
-                if (self::is_nested_wordpress_install(rtrim($norm_abs, '/') . '/' . $top_dir)) {
-                    return ['status' => 'not_core'];
-                }
+        if (!$is_in_core_dir && $first_slash !== false) {
+            $top_dir = substr($rel_file, 0, $first_slash);
+            if (self::is_nested_wordpress_install(rtrim($norm_abs, '/') . '/' . $top_dir)) {
+                return ['status' => 'not_core'];
             }
 
             $basename_lower = strtolower(basename($file_path));
@@ -756,7 +771,7 @@ class ChecksumProvider {
         }
 
         // Standard root legitimate entries & recognized security/WAF/merchant files
-        if ($is_in_root) {
+        if ($first_slash === false) {
             $standard_root = [
                 'wp-config.php', 'wp-config-sample.php', 'robots.txt', 'favicon.ico',
                 '.user.ini', 'php.ini', 'sitemap.xml', 'sitemap.xml.gz', 'ads.txt',
@@ -846,18 +861,15 @@ class ChecksumProvider {
                 return ['status' => 'not_plugin'];
             }
 
-            $actual_md5 = md5_file($file_path);
-
-            $is_match = false;
-            if (is_string($expected) && $actual_md5 === $expected) {
-                $is_match = true;
-            } elseif (is_array($expected)) {
-                if (isset($expected['algo']) && $expected['algo'] === 'sha256') {
-                    $is_match = (hash_file('sha256', $file_path) === $expected['hash']);
-                } elseif (in_array($actual_md5, $expected, true)) {
-                    $is_match = true;
-                }
+            if (is_array($expected) && ($expected['algo'] ?? null) === 'sha256') {
+                return self::check_plugin_sha256($file_path, $expected['hash'] ?? null)
+                    + ['slug' => $slug, 'rel_file' => $file_inside_plugin];
             }
+
+            $actual_md5 = md5_file($file_path);
+            $is_match = is_array($expected)
+                ? in_array($actual_md5, $expected, true)
+                : $actual_md5 === $expected;
 
             if (!$is_match) {
                 // CRLF vs LF
