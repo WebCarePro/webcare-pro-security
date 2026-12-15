@@ -73,7 +73,7 @@ class CommerceVelocityGuard {
             return [
                 'raw_ip'           => $raw_ip,
                 'scope_key'        => 'cf_unv:' . $shopper_id,
-                'display_id'       => 'Cloudflare Scoped (' . $shopper_id . ')',
+                'display_id'       => 'Cloudflare (verified shopper)',
                 'is_unverified_cf' => true,
                 'can_enforce'      => true,
             ];
@@ -85,7 +85,7 @@ class CommerceVelocityGuard {
             return [
                 'raw_ip'           => $raw_ip,
                 'scope_key'        => 'shopper:' . $raw_ip . '|' . $shopper_id,
-                'display_id'       => $raw_ip . ' (' . $shopper_id . ')',
+                'display_id'       => $raw_ip . ' (verified shopper)',
                 'is_unverified_cf' => false,
                 'can_enforce'      => true,
             ];
@@ -712,20 +712,25 @@ class CommerceVelocityGuard {
             return $passed;
         }
 
-        $identity = self::resolve_velocity_identity();
-        if ($identity['can_enforce'] && !self::is_identity_whitelisted($identity)) {
-            $rate_limit = max(1, (int) ($settings['waf_woo_add_to_cart_rate_limit'] ?? 15));
-            $current_hits = AdaptiveRateLimiter::increment_counter_atomic('woo_cart_vel', $identity['scope_key'], 60);
+        // One address can serve many unrelated shoppers. Count only a cart or
+        // verified account here. The quantity cap below also applies to new visitors.
+        $cart_key = CommerceSessionGuard::cart_addition_key();
+        $ip = ClientIpResolver::get_client_ip();
+        $allowlisted = $ip !== '' && !ClientIpResolver::is_unverified_cloudflare_peer($ip)
+            && FirewallEngine::is_ip_whitelisted($ip);
+        if ($cart_key !== '' && !$allowlisted) {
+            $rate_limit = min(60, max(1, (int) ($settings['waf_woo_add_to_cart_rate_limit'] ?? 15)));
+            $current_hits = AdaptiveRateLimiter::record_sliding_window_event_atomic('woo_cart_vel', $cart_key, 60, $rate_limit + 1);
 
             if ($current_hits !== null && $current_hits > $rate_limit) {
-                $target_display = $identity['display_id'];
+                $target_display = 'cart-session';
                 $rule_triggered = [
                     'id'          => 'WAF-WOO-CART-VELOCITY-BLOCKED',
                     'name'        => 'WooCommerce Cart Flooding Velocity Limit (Rule #41)',
                     'category'    => 'Behavioral Defense',
                     'description' => sprintf(
                         /* translators: 1: Client IP or shopper identity, 2: Rate limit count */
-                        __('Blocked rapid add-to-cart flood from %1$s (exceeded %2$d additions per minute).', 'webcare-pro-security'),
+                        __('This cart (%1$s) exceeded the limit of %2$d additions per minute.', 'webcare-pro-security'),
                         $target_display,
                         $rate_limit
                     ),
@@ -747,20 +752,20 @@ class CommerceVelocityGuard {
         }
 
         // 2. Maximum Cumulative Cart Items Check
-        if (function_exists('WC') && WC()->cart) {
+        if (function_exists('WC') && isset(WC()->cart)) {
             $max_cart_items = (int) ($settings['waf_woo_max_cart_items'] ?? 50);
             $current_cart_count = (int) WC()->cart->get_cart_contents_count();
             $target_count = $current_cart_count + max(1, (int) $quantity);
 
             if ($target_count > $max_cart_items) {
-                $target_display = $identity['display_id'] !== '' ? $identity['display_id'] : 'cart-session';
+                $target_display = 'cart-session';
                 $rule_triggered = [
                     'id'          => 'WAF-WOO-INVENTORY-HOARDING',
                     'name'        => 'WooCommerce Denial of Inventory Cap Exceeded (Rule #41)',
                     'category'    => 'Behavioral Defense',
                     'description' => sprintf(
-                        /* translators: 1: Client IP, 2: Target item count, 3: Max allowed items */
-                        __('Blocked inventory hoarding attempt from %1$s (cart item count %2$d would exceed cap %3$d).', 'webcare-pro-security'),
+                        /* translators: 1: Cart label, 2: Target item count, 3: Max allowed items */
+                        __('This cart (%1$s) would contain %2$d items, above the limit of %3$d.', 'webcare-pro-security'),
                         $target_display,
                         $target_count,
                         $max_cart_items

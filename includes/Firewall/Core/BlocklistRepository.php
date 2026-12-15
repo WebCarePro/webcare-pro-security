@@ -335,7 +335,7 @@ final class BlocklistRepository {
             delete_transient('webcareproscan_' . $suffix . '_' . $hash);
         }
         if (class_exists(AdaptiveRateLimiter::class)) {
-            foreach (['woo_chk_fail', 'woo_cpn_fail', 'woo_reg_ip', 'woo_cart_vel', 'woo_scrape_vel', 'rl_404_cnt'] as $cnt_bucket) {
+            foreach (['woo_chk_fail', 'woo_cpn_fail', 'woo_reg_ip', 'woo_scrape_vel', 'rl_404_cnt'] as $cnt_bucket) {
                 AdaptiveRateLimiter::delete_counter_atomic($cnt_bucket, $ip);
             }
             foreach (['woo_chk_lock', 'woo_cpn_lock', 'woo_scrape_lock', 'rl_404_lock'] as $lock_bucket) {

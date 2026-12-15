@@ -1,4 +1,6 @@
 v:0.0.1 - 2026-12-15
+- Count rapid additions per WooCommerce cart over a rolling minute so shoppers on shared networks keep separate limits.
+- Verify WooCommerce sessions consistently before grouping shopper traffic. Keep customer and session IDs out of velocity counters and labels.
 - Group firewall settings reads on public form submissions and checkout. Keep visitor decisions separate.
 - Explain partial PHP analysis on the dashboard and avoid reusing incomplete timestamp checks.
 - Keep browser challenges off downloads, background requests and HEAD checks. Allow simple product link checks without a browser name while keeping other firewall checks active.

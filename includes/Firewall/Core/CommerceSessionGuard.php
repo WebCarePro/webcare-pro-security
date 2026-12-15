@@ -11,7 +11,7 @@ if (!defined('ABSPATH')) {
  * Commerce Session Guard & Webhook Verifier.
  *
  * Provides cryptographic verification of WooCommerce customer sessions, database revocation
- * checks, zero-false-positive exemption for shoppers/members, form submission detection,
+ * checks, operational ban protection for shoppers/members, form submission detection,
  * and verified Stripe/PayPal webhook verification.
  *
  * @package WebCareProScanner\Firewall\Core
@@ -193,6 +193,100 @@ class CommerceSessionGuard {
         return $is_valid;
     }
 
+    /** Return the same verified customer for the session guard and velocity checks. */
+    private static function verified_wc_customer(): string {
+        $wc = function_exists('WC') ? WC() : null;
+        $session = is_object($wc) ? ($wc->session ?? null) : null;
+        if (is_object($session) && is_callable([$session, 'has_session'])
+            && is_callable([$session, 'get_session_cookie']) && $session->has_session()) {
+            $parts = $session->get_session_cookie();
+            return is_array($parts) ? self::verify_wc_cookie($parts) : '';
+        }
+
+        // Before WooCommerce initializes, use the same signed fields and live session check.
+        foreach ($_COOKIE as $name => $value) {
+            if (!is_string($name) || !str_starts_with($name, 'wp_woocommerce_session_')
+                || !is_string($value) || $value === '' || strlen($value) > 256) {
+                continue;
+            }
+            $raw = wp_unslash($value);
+            $customer = self::verify_wc_cookie(explode(str_contains($raw, '||') ? '||' : '|', $raw, 5));
+            if ($customer !== '') {
+                return $customer;
+            }
+        }
+        return '';
+    }
+
+    /** @param array<mixed> $parts WooCommerce session cookie fields. */
+    private static function verify_wc_cookie(array $parts): string {
+        if (count($parts) !== 4 || !array_is_list($parts)) {
+            return '';
+        }
+        [$customer, $expires, $renew, $signature] = $parts;
+        foreach ([$customer, $expires, $renew] as $field) {
+            if (!is_string($field) && !is_int($field)) {
+                return '';
+            }
+        }
+        $customer = (string) $customer;
+        if ($customer === '' || strlen($customer) > 32 || str_contains($customer, '|')
+            || !ctype_digit((string) $expires) || (int) $expires <= time()
+            || !ctype_digit((string) $renew) || !is_string($signature) || strlen($signature) !== 32) {
+            return '';
+        }
+
+        // Match the WooCommerce cookie format, including its native MAC algorithm.
+        $message = $customer . '|' . $expires;
+        if (function_exists('wp_hash')) {
+            $key = wp_hash($message);
+        } elseif (defined('AUTH_KEY') && defined('AUTH_SALT')
+            && is_string(AUTH_KEY) && is_string(AUTH_SALT) && AUTH_KEY !== '' && AUTH_SALT !== ''
+            && (!function_exists('has_filter') || !has_filter('salt'))) {
+            $key = hash_hmac('md5', $message, AUTH_KEY . AUTH_SALT);
+        } else {
+            return '';
+        }
+        if ($key === '' || !hash_equals(hash_hmac('md5', $message, $key), $signature)) {
+            return '';
+        }
+        return self::is_unexpired_woocommerce_db_session($customer) ? $customer : '';
+    }
+
+    /** Keep the same local counter through cookie renewal without storing a session or user ID. */
+    private static function shopper_counter_key(string $kind, string $id): string {
+        $salt = function_exists('wp_salt') ? wp_salt('auth') : '';
+        if ($salt === '' && defined('AUTH_KEY') && defined('AUTH_SALT')
+            && is_string(AUTH_KEY) && is_string(AUTH_SALT) && AUTH_KEY !== '' && AUTH_SALT !== '') {
+            $salt = AUTH_KEY . AUTH_SALT;
+        }
+        if ($salt === '') {
+            return '';
+        }
+        return $kind . ':' . substr(hash_hmac('sha256', 'webcare:velocity:' . $kind . ':' . $id, $salt), 0, 32);
+    }
+
+    /**
+     * Only for counting cart additions after WooCommerce initializes the cart.
+     * Native handlers also assign IDs to new carts before the first cookie or
+     * database write. This counter never confers authenticated status or trust.
+     */
+    public static function cart_addition_key(): string {
+        $wc = function_exists('WC') ? WC() : null;
+        $session = is_object($wc) ? ($wc->session ?? null) : null;
+        if (is_object($session) && in_array(get_class($session), [
+            'WC_Session_Handler',
+            'Automattic\WooCommerce\StoreApi\SessionHandler',
+        ], true) && is_callable([$session, 'get_customer_id'])) {
+            $customer = $session->get_customer_id();
+            if ((is_string($customer) || is_int($customer)) && (string) $customer !== ''
+                && (string) $customer !== '0' && strlen((string) $customer) <= 32) {
+                return self::shopper_counter_key('wcsess', (string) $customer);
+            }
+        }
+        return self::get_verified_shopper_identity_key();
+    }
+
     /**
      * Check if current request has an authentic, cryptographically verified shopper or customer session.
      *
@@ -208,81 +302,11 @@ class CommerceSessionGuard {
             }
         }
 
-        // 1. If WooCommerce session handler is already initialized in runtime, cryptographically verify via official API + active session check
-        if (function_exists('WC') && is_object(WC()) && isset(WC()->session) && is_object(WC()->session)) {
-            if (method_exists(WC()->session, 'has_session') && method_exists(WC()->session, 'get_session_cookie') && WC()->session->has_session()) {
-                $wc_cookie = WC()->session->get_session_cookie();
-                if (is_array($wc_cookie) && count($wc_cookie) === 4 && !empty($wc_cookie[0])) {
-                    [$c_id, $s_exp, $s_expiring, $c_hash] = $wc_cookie;
-                    if (ctype_digit((string) $s_exp) && (int) $s_exp > time() && preg_match('/^[a-f0-9]{32,64}$/i', (string) $c_hash)) {
-                        $to_hash     = $c_id . '|' . $s_exp;
-                        $wp_hash_key = function_exists('wp_hash') ? wp_hash($to_hash) : '';
-                        if ($wp_hash_key !== '') {
-                            $expected_hmac = hash_hmac('md5', $to_hash, $wp_hash_key);
-                            if (hash_equals($expected_hmac, (string) $c_hash)) {
-                                if (self::is_unexpired_woocommerce_db_session((string) $c_id)) {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        if (self::verified_wc_customer() !== '') {
+            return true;
         }
 
-        // 2. Cryptographically validate `wp_woocommerce_session_*` against `wp_woocommerce_sessions` DB table and `wp_hash()`
-        if (!empty($_COOKIE) && is_array($_COOKIE)) {
-            foreach ($_COOKIE as $cookie_name => $cookie_val) {
-                if (!is_string($cookie_name) || !is_string($cookie_val) || $cookie_val === '') {
-                    continue;
-                }
-
-                if (str_starts_with($cookie_name, 'wp_woocommerce_session_')) {
-                    $raw_val = wp_unslash($cookie_val);
-                    $parts   = explode(str_contains($raw_val, '||') ? '||' : '|', $raw_val, 5);
-                    if (count($parts) !== 4) {
-                        continue;
-                    }
-
-                    [$customer_id, $session_expiration, $session_expiring, $cookie_hash] = $parts;
-                    if (
-                        $customer_id === ''
-                        || !ctype_digit((string) $session_expiration)
-                        || !ctype_digit((string) $session_expiring)
-                        || (int) $session_expiration <= time()
-                        || !preg_match('/^[a-f0-9]{32,64}$/i', $cookie_hash)
-                    ) {
-                        continue;
-                    }
-
-                    // Verify HMAC signature
-                    $to_hash = $customer_id . '|' . $session_expiration;
-                    if (function_exists('wp_hash')) {
-                        $wp_hash_key = wp_hash($to_hash);
-                    } elseif (
-                        defined('AUTH_KEY') && defined('AUTH_SALT')
-                        && is_string(AUTH_KEY) && is_string(AUTH_SALT)
-                        && AUTH_KEY !== '' && AUTH_SALT !== ''
-                        && (!function_exists('has_filter') || !has_filter('salt'))
-                    ) {
-                        $wp_hash_key = hash_hmac('md5', $to_hash, AUTH_KEY . AUTH_SALT);
-                    } else {
-                        continue;
-                    }
-
-                    $expected_hmac = hash_hmac('md5', $to_hash, $wp_hash_key);
-                    if (!hash_equals($expected_hmac, $cookie_hash)) {
-                        continue;
-                    }
-
-                    if (self::is_unexpired_woocommerce_db_session((string) $customer_id)) {
-                        return true;
-                    }
-                }
-            }
-        }
-
-        // 3. Verified Authenticated Customer or Membership Session
+        // Verified authenticated Customer or Membership Session
         $user_id = 0;
         if (function_exists('is_user_logged_in') && is_user_logged_in()) {
             $user_id = (int) get_current_user_id();
@@ -354,56 +378,12 @@ class CommerceSessionGuard {
      * Never derives identity solely from forgeable headers or User-Agent strings.
      */
     public static function get_verified_shopper_identity_key(int $fallback_customer_id = 0): string {
-        // 1. Live initialized WooCommerce session with cryptographic cookie HMAC verification
-        if (function_exists('WC') && is_object(WC()) && isset(WC()->session) && is_object(WC()->session)) {
-            if (method_exists(WC()->session, 'has_session') && method_exists(WC()->session, 'get_session_cookie') && WC()->session->has_session()) {
-                $wc_cookie = WC()->session->get_session_cookie();
-                if (is_array($wc_cookie) && count($wc_cookie) === 4 && !empty($wc_cookie[0])) {
-                    [$c_id, $s_exp, $s_expiring, $c_hash] = $wc_cookie;
-                    if (ctype_digit((string) $s_exp) && (int) $s_exp > time() && preg_match('/^[a-f0-9]{32,64}$/i', (string) $c_hash)) {
-                        $to_hash     = $c_id . '|' . $s_exp;
-                        $wp_hash_key = function_exists('wp_hash') ? wp_hash($to_hash) : '';
-                        if ($wp_hash_key !== '' && hash_equals(hash_hmac('md5', $to_hash, $wp_hash_key), (string) $c_hash)) {
-                            return 'wcsess:' . sanitize_key((string) $c_id);
-                        }
-                    }
-                }
-            }
+        $customer = self::verified_wc_customer();
+        if ($customer !== '') {
+            return self::shopper_counter_key('wcsess', $customer);
         }
 
-        // 2. Cryptographically signed `wp_woocommerce_session_*` cookie verified against DB + wp_hash
-        if (!empty($_COOKIE) && is_array($_COOKIE)) {
-            foreach ($_COOKIE as $cookie_name => $cookie_val) {
-                if (!is_string($cookie_name) || !is_string($cookie_val) || $cookie_val === '') {
-                    continue;
-                }
-                if (str_starts_with($cookie_name, 'wp_woocommerce_session_')) {
-                    $raw_val = wp_unslash($cookie_val);
-                    $parts = explode(str_contains($raw_val, '||') ? '||' : '|', $raw_val, 5);
-                    if (count($parts) !== 4) {
-                        continue;
-                    }
-                    [$customer_id, $session_expiration, $session_expiring, $cookie_hash] = $parts;
-                    if (
-                        $customer_id === ''
-                        || !ctype_digit((string) $session_expiration)
-                        || (int) $session_expiration <= time()
-                        || !preg_match('/^[a-f0-9]{32,64}$/i', $cookie_hash)
-                    ) {
-                        continue;
-                    }
-                    $to_hash     = $customer_id . '|' . $session_expiration;
-                    $wp_hash_key = function_exists('wp_hash') ? wp_hash($to_hash) : '';
-                    if ($wp_hash_key !== '' && hash_equals(hash_hmac('md5', $to_hash, $wp_hash_key), $cookie_hash)) {
-                        if (self::is_unexpired_woocommerce_db_session((string) $customer_id)) {
-                            return 'wcsess:' . sanitize_key((string) $customer_id);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Authenticated WordPress user / WooCommerce customer ID
+        // Authenticated WordPress user / WooCommerce customer ID
         $uid = 0;
         if (function_exists('is_user_logged_in') && is_user_logged_in()) {
             $uid = (int) get_current_user_id();
@@ -414,7 +394,7 @@ class CommerceSessionGuard {
             $uid = $fallback_customer_id;
         }
         if ($uid > 0) {
-            return 'wpuser:' . $uid;
+            return self::shopper_counter_key('wpuser', (string) $uid);
         }
 
         return '';

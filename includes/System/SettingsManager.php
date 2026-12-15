@@ -1286,7 +1286,7 @@ class SettingsManager {
             'waf_woo_reg_block_disposable_emails' => true, // Block temporary / throwaway / disposable email domains
             'waf_woo_cart_flood_protection'     => true,  // WooCommerce Cart Flooding & Denial of Inventory Defense (Rule #41)
             'waf_woo_max_cart_items'            => 50,    // Maximum total item quantity in cart per session
-            'waf_woo_add_to_cart_rate_limit'    => 15,    // Max add-to-cart operations per minute per IP
+            'waf_woo_add_to_cart_rate_limit'    => 15,    // Max add-to-cart operations per minute per cart
             'waf_woo_scraping_protection'       => true,  // WooCommerce Catalog & Price Scraping Mitigation (Rule #42)
             'waf_woo_scraping_max_requests'     => 60,    // Max catalog/product requests per minute per IP
             'waf_woo_scraping_lockout_duration' => 15,    // Lockout duration in minutes (15 mins)

@@ -645,7 +645,7 @@ export const Step05CafWooShield: React.FC<Step05Props> = ({
           <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '4px' }}>
               <label style={{ fontSize: '11px', fontWeight: 700, color: 'var(--webcare-text-title, #0f172a)' }}>
-                Add-to-Cart Rate / Min (waf_woo_add_to_cart_rate_limit):
+                Additions per cart per minute
               </label>
               <span style={{ fontSize: '12px', fontWeight: 800, color: 'var(--webcare-primary, #4f46e5)' }}>
                 {wafAdvanced.waf_woo_add_to_cart_rate_limit ?? 15}

@@ -699,7 +699,7 @@ export default function InspectionRules({
                                 </span>
                               </div>
                               <div style={{ fontSize: '11px', color: 'var(--webcare-text-muted, #64748b)', marginTop: '3px', lineHeight: 1.45 }}>
-                                Prevents automated competitor bots, scalper scrapers, and malicious scripts from hoarding limited-stock items in shopping carts to tie up inventory or exhaust server PHP workers. Enforces a maximum item volume per cart and throttles rapid add-to-cart bursts per IP.
+                                Limits the number of items in each cart and counts additions over the last minute. Shoppers who share an internet connection keep separate limits. If a cart cannot be identified, the quantity cap still applies.
                               </div>
                             </div>
                           </label>
@@ -758,7 +758,7 @@ export default function InspectionRules({
                                 className="webcare-input"
                                 style={{ width: '56px', padding: '3px 6px', fontSize: '11px', height: '26px' }}
                               />
-                              <span style={{ color: 'var(--webcare-text-muted, #94a3b8)' }}>actions / min per IP</span>
+                              <span style={{ color: 'var(--webcare-text-muted, #94a3b8)' }}>additions per cart per minute</span>
                             </div>
                           </div>
                         )}
