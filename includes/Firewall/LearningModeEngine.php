@@ -4,6 +4,7 @@ declare(strict_types=1);
 namespace WebCareProScanner\Firewall;
 
 use WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine;
+use WebCareProScanner\Firewall\Core\FastLocalStore;
 use WebCareProScanner\System\SettingsManager;
 use WebCareProScanner\System\AuditLogger;
 
@@ -24,6 +25,7 @@ class LearningModeEngine {
 
     const OPTION_PROFILES              = 'webcareproscan_learning_route_profiles';
     private const string COUNTER_NAMESPACE = 'learning_route_requests';
+    private const string WINDOW_NAMESPACE = 'learning_route_window';
     const OPTION_SETTINGS              = 'webcareproscan_learning_settings';
     const DEFAULT_GRADUATION_THRESHOLD = 25; // Legitimate requests required to graduate a route
     public const OPTION_OBSERVATIONS   = 'webcareproscan_caf_learning_observations';
@@ -126,11 +128,12 @@ class LearningModeEngine {
             } elseif (!empty($raw_rest_route)) {
                 $rest_path = ltrim($raw_rest_route, '/');
             }
-            $rest_path = (string) strtok((string) $rest_path, '?');
-            $parts = explode('/', trim($rest_path, '/'));
-            $prefix = implode('/', array_slice($parts, 0, 2));
+            $rest_path = trim((string) strtok($rest_path, '?'), '/');
             // phpcs:enable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing
-            return 'rest:' . ($prefix ?: 'root');
+            if ($rest_path === '' || $rest_path === '0') {
+                return 'rest:root';
+            }
+            return 'rest:' . implode('/', array_slice(explode('/', $rest_path, 3), 0, 2));
         }
 
         // 4. WP-Admin screen routes
@@ -209,52 +212,72 @@ class LearningModeEngine {
             static fn($key): string => substr(sanitize_key((string) $key), 0, 80),
             array_slice(array_merge($get_keys, $post_keys), 0, 64)
         )))), 0, 64);
-        $profile = $profiles[$route_key] ?? [];
-        if (($profile['status'] ?? '') === 'graduated'
-            && !array_diff($observed_params, $profile['learned_params'] ?? [])) {
-            return;
-        }
-        try {
-            $progress = \WebCareProScanner\Vault\FastStateStore::increment(self::COUNTER_NAMESPACE, $route_key, DAY_IN_SECONDS)['count'];
-        } catch (\RuntimeException $error) {
-            // Route profiling is optional. An unavailable counter must not block the request.
+        $profile = is_array($profiles[$route_key] ?? null) ? $profiles[$route_key] : [];
+        $graduated = ($profile['status'] ?? '') === 'graduated' && is_array($profile['learned_params'] ?? null);
+        if ($graduated && !array_diff($observed_params, $profile['learned_params'])) {
             return;
         }
 
-        $new = !isset($profiles[$route_key]);
-        if ($new) {
-            // The ordinary public route has no new schema to persist. Keep its
-            // first observations in the existing site-local atomic counter.
-            if ($route_key === 'frontend:public' && !$observed_params
-                && $progress > 0 && $progress < min(20, $threshold)) {
-                return;
+        $now = time();
+        $new = !$graduated && !self::has_checkpoint($profile, $route_key, $now);
+        $pending = $route_key === 'frontend:public' && !$profile;
+        $progress = 0;
+        try {
+            if ($new) {
+                $progress = 1;
+                $expires = $now + DAY_IN_SECONDS;
+                if ($pending) {
+                    // Keep the quiet public route out of the database until its first checkpoint.
+                    $counter = FastLocalStore::increment(self::COUNTER_NAMESPACE, $route_key, DAY_IN_SECONDS);
+                    $progress = $counter['count'];
+                    $expires = $counter['reset_at'];
+                    if (!$observed_params && $progress < min(20, $threshold)) {
+                        return;
+                    }
+                }
+                $fresh = self::new_profile($route_key, $progress, $threshold);
+                $fresh['window_id'] = bin2hex(random_bytes(16));
+                $fresh['window_expires'] = $expires;
+                $fresh['forced_status'] = $profile['forced_status'] ?? null;
+                $fresh['learning_until'] = (int) ($profile['learning_until'] ?? 0);
+                $fresh['threat_count'] = max(0, (int) ($profile['threat_count'] ?? 0));
+                $fresh['request_count'] += $fresh['threat_count'];
+                if ($progress > 1) {
+                    $fresh['first_seen'] = '';
+                }
+                $profiles[$route_key] = $fresh;
+            } elseif (!$graduated) {
+                $progress = FastLocalStore::increment_from_checkpoint(
+                    self::WINDOW_NAMESPACE,
+                    $route_key . ':' . $profile['window_id'],
+                    $profile['benign_count'],
+                    $profile['window_expires']
+                );
+                if ($progress === null) {
+                    return;
+                }
             }
-            $profiles[$route_key] = self::new_profile($route_key, max(1, $progress), $threshold);
-            if ($progress > 1) {
-                $profiles[$route_key]['first_seen'] = '';
-            }
+        } catch (\RuntimeException | \Random\RandomException) {
+            // Route profiling is optional. An unavailable counter must not block the request.
+            return;
         }
         $p = &$profiles[$route_key];
         $prev_status = $p['status'] ?? 'learning';
         $prev_param_count = count($p['learned_params'] ?? []);
 
-        $p['request_count'] = max((int) $p['request_count'], $progress);
-        $p['benign_count'] = max((int) $p['benign_count'], $progress);
+        if (!$graduated) {
+            $p['request_count'] = $progress + (int) $p['threat_count'];
+            $p['benign_count'] = $progress;
+            $p['confidence'] = min(100, intval(($progress / $threshold) * 100));
+        }
         $p['last_seen'] = current_time('mysql');
 
         // Merge newly observed parameters
         $p['learned_params'] = array_slice(array_values(array_unique(array_merge($p['learned_params'] ?? [], $observed_params))), 0, 64);
 
-        // Recalculate confidence
-        $p['confidence'] = min(100, intval(($p['benign_count'] / $threshold) * 100));
-
         // Auto-graduate when threshold met
-        if (!empty($settings['auto_graduate_mature']) && $p['confidence'] >= 100 && $p['status'] !== 'graduated') {
+        if (!$graduated && !empty($settings['auto_graduate_mature']) && $progress >= $threshold) {
             $p['status'] = 'graduated';
-            AuditLogger::log(
-                'route_graduated',
-                sprintf('Adaptive Learning Mode: Route "%s" met the learning threshold (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
-            );
         }
         // Only flag option updates if new params were discovered or graduation status shifted
         $params_changed = count($p['learned_params']) > $prev_param_count;
@@ -271,7 +294,30 @@ class LearningModeEngine {
             $profiles = array_slice($profiles, 0, 150, true);
         }
 
-        RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
+        if (RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false)) {
+            if ($pending) {
+                FastLocalStore::delete(self::COUNTER_NAMESPACE, $route_key);
+            }
+            if ($status_changed && isset($profiles[$route_key])) {
+                AuditLogger::log(
+                    'route_graduated',
+                    sprintf('Adaptive Learning Mode: Route "%s" met the learning threshold (%d benign requests) and graduated to Active Enforcement.', $route_key, $p['benign_count'])
+                );
+            }
+        }
+    }
+
+    private static function has_checkpoint(array $profile, string $route, int $now): bool {
+        return ($profile['route_key'] ?? null) === $route
+            && ($profile['status'] ?? null) === 'learning'
+            && is_string($profile['window_id'] ?? null)
+            && preg_match('/^[a-f0-9]{32}$/D', $profile['window_id']) === 1
+            && is_int($profile['window_expires'] ?? null)
+            && $profile['window_expires'] > $now && $profile['window_expires'] <= $now + DAY_IN_SECONDS
+            && is_int($profile['benign_count'] ?? null) && $profile['benign_count'] > 0
+            && is_int($profile['threat_count'] ?? null) && $profile['threat_count'] >= 0
+            && ($profile['request_count'] ?? null) === $profile['benign_count'] + $profile['threat_count']
+            && is_array($profile['learned_params'] ?? null);
     }
 
     private static function new_profile(string $route, int $count, int $threshold): array {
@@ -341,6 +387,7 @@ class LearningModeEngine {
 
         $profiles = self::with_pending_count($profiles);
         foreach ($profiles as &$profile) {
+            unset($profile['window_id'], $profile['window_expires']);
             if (($profile['forced_status'] ?? '') === 'learning' && !self::is_forced_learning_active($profile)) {
                 $profile['forced_status'] = 'enforcing';
             }
@@ -367,8 +414,14 @@ class LearningModeEngine {
     public static function set_route_status(string $route_key, string $action): array {
         $profiles = get_option(self::OPTION_PROFILES, []);
 
+        if ($action === 'reset' || $action === 'learn') {
+            FastLocalStore::delete(self::COUNTER_NAMESPACE, $route_key);
+            $window = $profiles[$route_key]['window_id'] ?? null;
+            if (is_string($window)) {
+                FastLocalStore::delete(self::WINDOW_NAMESPACE, $route_key . ':' . $window);
+            }
+        }
         if ($action === 'reset') {
-            \WebCareProScanner\Vault\FastStateStore::delete(self::COUNTER_NAMESPACE, $route_key);
             unset($profiles[$route_key]);
             RuntimeSqlRaspEngine::update_internal_option(self::OPTION_PROFILES, $profiles, false);
             return ['success' => true, 'message' => "Route profile for '{$route_key}' was reset."];
@@ -399,6 +452,7 @@ class LearningModeEngine {
         } elseif ($action === 'enforce') {
             $profiles[$route_key]['forced_status'] = 'enforcing';
         } elseif ($action === 'learn') {
+            unset($profiles[$route_key]['window_id'], $profiles[$route_key]['window_expires']);
             $profiles[$route_key]['forced_status'] = 'learning';
             $profiles[$route_key]['status'] = 'learning';
         }
@@ -412,6 +466,7 @@ class LearningModeEngine {
             'route_status_updated',
             sprintf('Route "%s" status manually updated to "%s".', $route_key, $action)
         );
+        unset($profiles[$route_key]['window_id'], $profiles[$route_key]['window_expires']);
 
         return [
             'success'   => true,

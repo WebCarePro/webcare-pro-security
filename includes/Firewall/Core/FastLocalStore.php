@@ -139,6 +139,38 @@ final class FastLocalStore {
     }
 
     /**
+     * Resume an absolute counter for a single, caller-scoped observation window.
+     * Only the worker that creates a missing entry may credit the checkpoint.
+     * An ambiguous result must never be retried as a second observation.
+     */
+    public static function increment_from_checkpoint(string $namespace, string $key, int $saved, int $expires): ?int {
+        $ttl = $expires - time();
+        if ($ttl < 1 || $ttl > DAY_IN_SECONDS || $saved < 0 || $saved >= PHP_INT_MAX) {
+            return null;
+        }
+        $full_key = self::build_key($namespace, $key);
+        if (self::use_ext_object_cache()) {
+            if (!function_exists('wp_cache_add') || !function_exists('wp_cache_incr')) {
+                return null;
+            }
+            $count = wp_cache_add($full_key, $saved + 1, self::CACHE_GROUP, $ttl)
+                ? $saved + 1
+                : wp_cache_incr($full_key, 1, self::CACHE_GROUP);
+        } elseif (self::use_apcu()) {
+            $success = true;
+            $count = \apcu_add($full_key, $saved + 1, $ttl)
+                ? $saved + 1
+                : \apcu_inc($full_key, 1, $success, $ttl);
+            if (!$success) {
+                return null;
+            }
+        } else {
+            $count = self::shard_increment($full_key, $ttl, 1, $saved)['count'];
+        }
+        return is_int($count) && $count > $saved && time() < $expires ? $count : null;
+    }
+
+    /**
      * Delete a key from the active zero-DB tier.
      */
     public static function delete(string $namespace, string $key): bool {
@@ -387,6 +419,7 @@ final class FastLocalStore {
             if (@flock($fh, LOCK_EX)) {
                 $now     = time();
                 $entries = self::prune_shard_map(self::read_shard_from_handle($fh), $now);
+                unset($entries[$full_key]); // Keep the new write last during size-based eviction.
                 $entries[$full_key] = [
                     'v'   => $value,
                     'exp' => $now + $ttl_seconds,
@@ -409,9 +442,9 @@ final class FastLocalStore {
     /**
      * @return array{count: int, reset_at: int, ttl: int}
      */
-    private static function shard_increment(string $full_key, int $ttl_seconds, int $delta): array {
+    private static function shard_increment(string $full_key, int $ttl_seconds, int $delta, ?int $checkpoint = null): array {
         $now      = time();
-        $fallback = ['count' => $delta, 'reset_at' => $now + $ttl_seconds, 'ttl' => $ttl_seconds];
+        $fallback = ['count' => $checkpoint === null ? $delta : 0, 'reset_at' => $now + $ttl_seconds, 'ttl' => $ttl_seconds];
         $path     = self::get_shard_path($full_key);
         if ($path === '') {
             return $fallback;
@@ -429,24 +462,29 @@ final class FastLocalStore {
         try {
             if (@flock($fh, LOCK_EX)) {
                 $entries = self::prune_shard_map(self::read_shard_from_handle($fh), $now);
-                if (isset($entries[$full_key]) && is_array($entries[$full_key]) && (int) ($entries[$full_key]['exp'] ?? 0) > $now) {
+                if (isset($entries[$full_key])) {
+                    if ($checkpoint !== null && (!is_int($entries[$full_key]['v'] ?? null)
+                        || $entries[$full_key]['v'] < $checkpoint || $entries[$full_key]['v'] >= PHP_INT_MAX)) {
+                        return $fallback;
+                    }
                     $count    = (int) ($entries[$full_key]['v'] ?? 0) + $delta;
                     $reset_at = (int) $entries[$full_key]['exp'];
                 } else {
-                    $count    = $delta;
+                    $count    = ($checkpoint ?? 0) + $delta;
                     $reset_at = $now + $ttl_seconds;
                 }
 
+                unset($entries[$full_key]);
                 $entries[$full_key] = [
                     'v'   => $count,
                     'exp' => $reset_at,
                     'ts'  => $now,
                 ];
                 $entries = self::enforce_shard_bounds($entries);
-                self::write_shard_to_handle($fh, $entries);
+                $written = self::write_shard_to_handle($fh, $entries);
                 @flock($fh, LOCK_UN);
 
-                $result = [
+                $result = $checkpoint !== null && (!$written || !isset($entries[$full_key])) ? $fallback : [
                     'count'    => $count,
                     'reset_at' => $reset_at,
                     'ttl'      => max(1, $reset_at - $now),
@@ -493,12 +531,12 @@ final class FastLocalStore {
 
     /**
      * @param resource $fh
-     * @return array<string, array{v: mixed, exp: int, ts: int}>
+     * @return array<array-key, mixed> Unvalidated JSON values until the caller checks each entry.
      */
     private static function read_shard_from_handle($fh): array {
         rewind($fh);
-        $raw = stream_get_contents($fh);
-        if (!is_string($raw) || $raw === '' || !json_validate($raw)) {
+        $raw = stream_get_contents($fh, self::MAX_SHARD_BYTES + 1);
+        if (!is_string($raw) || $raw === '' || strlen($raw) > self::MAX_SHARD_BYTES || !json_validate($raw)) {
             return [];
         }
         $decoded = json_decode($raw, true);
@@ -507,7 +545,7 @@ final class FastLocalStore {
 
     /**
      * @param resource                                          $fh
-     * @param array<string, array{v: mixed, exp: int, ts: int}> $entries
+     * @param array<array-key, mixed> $entries
      */
     private static function write_shard_to_handle($fh, array $entries): bool {
         $encoded = json_encode($entries, JSON_UNESCAPED_SLASHES);
@@ -515,26 +553,23 @@ final class FastLocalStore {
             array_shift($entries);
             $encoded = json_encode($entries, JSON_UNESCAPED_SLASHES);
         }
-        if (!is_string($encoded)) {
+        if (!is_string($encoded) || strlen($encoded) > self::MAX_SHARD_BYTES || !rewind($fh) || !ftruncate($fh, 0)) {
             return false;
         }
 
-        rewind($fh);
-        ftruncate($fh, 0);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
         $written = fwrite($fh, $encoded);
-        fflush($fh);
-
-        return $written !== false;
+        return $written === strlen($encoded) && fflush($fh);
     }
 
     /**
-     * @param array<string, array{v: mixed, exp: int, ts: int}> $entries
+     * @param array<array-key, mixed> $entries
      * @return array<string, array{v: mixed, exp: int, ts: int}>
      */
     private static function prune_shard_map(array $entries, int $now): array {
         foreach ($entries as $k => $row) {
-            if (!is_array($row) || (int) ($row['exp'] ?? 0) <= $now) {
+            if (!is_string($k) || !is_array($row) || !is_int($row['exp'] ?? null) || $row['exp'] <= $now
+                || !is_int($row['ts'] ?? null) || !array_key_exists('v', $row)) {
                 unset($entries[$k]);
             }
         }
@@ -549,7 +584,7 @@ final class FastLocalStore {
         if (count($entries) <= self::MAX_KEYS_SHARD) {
             return $entries;
         }
-        uasort($entries, static fn(array $a, array $b): int => ((int) ($a['ts'] ?? 0)) <=> ((int) ($b['ts'] ?? 0)));
+        uasort($entries, static fn(array $a, array $b): int => $a['ts'] <=> $b['ts']);
         return array_slice($entries, -self::MAX_KEYS_SHARD, null, true);
     }
 

@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-15T18:32:35.613Z",
+  "generated_at": "2026-12-15T22:01:37.913Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1029,8 +1029,8 @@
       "size": 183503
     },
     "includes/Firewall/Core/FastLocalStore.php": {
-      "sha256": "3ee05d923d583b92b3ffe568ea12789b4967d8dd38303bd1bfd5d2983883dd8a",
-      "size": 21566
+      "sha256": "ebfd2afb55dae58aa4287363c6def3e5894d7b0bb06cff899e65a8d157774969",
+      "size": 23656
     },
     "includes/Firewall/Core/FirewallTelemetryService.php": {
       "sha256": "07200f2ea9f21f9da6f84969b3c8c5ab9227c6528cd9f1eb45a93a7eb0802daf",
@@ -1165,8 +1165,8 @@
       "size": 28836
     },
     "includes/Firewall/LearningModeEngine.php": {
-      "sha256": "9c0af89e7a32ef68db64d3e31aea4c5ba70da81aaae451621939ced571d44f1b",
-      "size": 32439
+      "sha256": "5fd6e5fe111774523c4bd2629a29444f7b90fc4697748c8bfdd74a38df8d2551",
+      "size": 35398
     },
     "includes/Firewall/MicroWafCompiler.php": {
       "sha256": "1bb8c75e4db83821a1ae7a0d1fbb6d9207e57137610a7105de95c42ed74643cc",
