@@ -309,6 +309,30 @@ final class BehavioralCampaignEngine {
         });
     }
 
+    /** Update only the campaign record still owned by this claim. */
+    private static function replace_campaign_claim(string $option, string $next, string $expected): bool {
+        global $wpdb;
+
+        if (!str_starts_with($option, 'webcareproscan_campaign_op_')) {
+            return false;
+        }
+
+        $sql = $wpdb->prepare(
+            "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
+            $next,
+            $option,
+            $expected
+        );
+        if (!is_string($sql) || $sql === '') {
+            return false;
+        }
+
+        return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(
+            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching, WordPress.DB.PreparedSQL.NotPrepared -- Prepared above. Callers invalidate the option cache only after a successful conditional write.
+            static fn() => $wpdb->query($sql)
+        ) === 1;
+    }
+
     /**
      * Atomically claim a durable per-campaign operation state ('pending' | 'completed' | 'retryable').
      *
@@ -358,16 +382,7 @@ final class BehavioralCampaignEngine {
 
         // Atomic CAS takeover of retryable or expired state
         if (is_string($claim) && isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic CAS campaign operation claim
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                    $claim,
-                    $op_option,
-                    $raw
-                )
-            );
-            if ($updated === 1) {
+            if (self::replace_campaign_claim($op_option, $claim, $raw)) {
                 wp_cache_delete($op_option, 'options');
                 return ['status' => 'claimed', 'owner' => $owner, 'claim_raw' => $claim];
             }
@@ -401,16 +416,7 @@ final class BehavioralCampaignEngine {
 
         $finalized = false;
         if (isset($wpdb) && is_object($wpdb) && !empty($wpdb->options) && method_exists($wpdb, 'prepare') && method_exists($wpdb, 'query')) {
-            // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- Atomic owner-fenced conditional UPDATE
-            $updated = $wpdb->query(
-                $wpdb->prepare(
-                    "UPDATE {$wpdb->options} SET option_value = %s WHERE option_name = %s AND option_value = %s",
-                    $payload,
-                    $op_option,
-                    $expected_claim_raw
-                )
-            );
-            if ($updated === 1) {
+            if (self::replace_campaign_claim($op_option, $payload, $expected_claim_raw)) {
                 wp_cache_delete($op_option, 'options');
                 $finalized = true;
             }

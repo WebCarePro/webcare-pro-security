@@ -1,3 +1,7 @@
+v:0.0.1 - 2026-12-16
+- Keep page visits and background requests moving when private storage for visitor scores is unavailable. Other firewall checks continue.
+- Prevent the SQL firewall from interrupting WebCare Pro's own campaign updates during retries and completion.
+
 v:0.0.1 - 2026-12-15
 - Prepare a private folder for scan reports and queues on supported hosts. Explain blocked starts and show when no scan has finished.
 - Keep recurring WordPress tasks on schedule and clear the vault compaction event on deactivation.

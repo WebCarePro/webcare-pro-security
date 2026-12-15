@@ -296,6 +296,10 @@ class ThreatScoreTracker {
 
         $score_res = self::get_current_score_with_status($ip);
         if (empty($score_res['available'])) {
+            // A host without an isolated score store supplies no evidence about this client.
+            if ($score_res['reason'] === 'private_storage_unavailable') {
+                return ['action' => 'allow', 'score' => null, 'available' => false, 'status_code' => 200, 'reason' => $score_res['reason']];
+            }
             if (self::has_solved_pow_clearance($ip, $user_agent)) {
                 return ['action' => 'allow', 'score' => null, 'available' => false, 'status_code' => 200, 'reason' => 'pow_cleared_under_contention'];
             }
@@ -406,6 +410,10 @@ class ThreatScoreTracker {
 
         $score_res = self::get_current_score_with_status($ip);
         if (empty($score_res['available'])) {
+            // Abstain only from scoring. A busy or damaged existing shard still requires verification.
+            if ($score_res['reason'] === 'private_storage_unavailable') {
+                return null;
+            }
             if (self::has_solved_pow_clearance($ip, $ctx->userAgent)) {
                 return null;
             }

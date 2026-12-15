@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-15T06:46:23.044Z",
+  "generated_at": "2026-12-15T18:15:15.517Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -977,8 +977,8 @@
       "size": 3084
     },
     "includes/Firewall/CAF/ThreatScoreTracker.php": {
-      "sha256": "98937a9738bce81196159241ef22dceab3d7a8e80e61494e7f3a2cc24b29d6d5",
-      "size": 47571
+      "sha256": "e86e51bd2190f46f0151c04f7bc3d26ad2e3edbeff2029a23783463fea4175d8",
+      "size": 48115
     },
     "includes/Firewall/CentralThreatControlPlane.php": {
       "sha256": "47b876ba42d4a0dfacd13492d95fa29290c81e4c0c4c3f8a80ce6244e5de0d7b",
@@ -1005,8 +1005,8 @@
       "size": 2650
     },
     "includes/Firewall/Core/BehavioralCampaignEngine.php": {
-      "sha256": "0becbdd7b231394d00097195dcfa8e594936b87f45578c2ed019db675dede23b",
-      "size": 31913
+      "sha256": "5f666356729c99c0688ebbc53d9d735df2f572ab0a75e013ae9f4cba2e04f040",
+      "size": 32095
     },
     "includes/Firewall/Core/BlocklistRepository.php": {
       "sha256": "c2ee49e7a5eb45af7c7e2741c0ed23e4f5839973223acb9c8234b539ad2336ff",
