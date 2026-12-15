@@ -784,6 +784,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, [exportMenuOpen]);
 
+  const clearingLogs = useRef(false);
   const logRequest = useRef<AbortController | null>(null);
   const exportRequest = useRef<AbortController | null>(null);
   const snapshot = useRef<{ query: string; token: string } | null>(null);
@@ -795,6 +796,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
   // Load paginated logs
   const fetchLogs = async (silent = false, navigating = false) => {
+    if (clearingLogs.current) return;
     logRequest.current?.abort();
     const controller = new AbortController();
     logRequest.current = controller;
@@ -1000,39 +1002,44 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
   const handleClearAllLogs = async () => {
     requestWafConfirm({
       title: 'Clear All WAF Incident Records',
-      message: 'Are you sure you want to completely clear all WAF incident logs? This will purge all recorded attack packets and forensic telemetry from your database. This action cannot be reversed.',
+      message: 'Delete all local firewall incidents across every date and filter? This cannot be undone. Bans, Cloudflare logs and admin activity will stay in place.',
       confirmLabel: 'Clear All WAF Logs',
       variant: 'danger',
       onConfirm: async () => {
+        if (clearingLogs.current) return;
+        clearingLogs.current = true;
+        logRequest.current?.abort();
+        logRequest.current = null;
+        snapshot.current = null;
+        setRefreshing(false);
+        setLoading(true);
+        setActionMessage(null);
         try {
-          setLoading(true);
           const res = await apiRequest({ path: '/firewall/clear-logs', method: 'POST' });
-          if (res && res.success) {
-            setActionMessage({ type: 'success', text: 'All WAF incident records successfully purged.' });
-            logRequest.current?.abort();
-            logRequest.current = null;
-            snapshot.current = null;
-            setLogs([]);
-            setPage(1);
-            setTotalCount(0);
-            setSelectedLogIds([]);
-            setAvailableFiles([]);
-            setQueryError('');
-            setStats({
-              total_intercepted: 0,
-              blocked: 0,
-              other: 0,
-              unique_attack_ips: 0,
-              top_categories: [],
-              top_ips: [],
-            });
-
-          }
+          if (res?.success !== true) throw new Error('Could not clear all local firewall logs. Check audit storage and try again.');
+          setLogs([]);
+          setPage(1);
+          setTotalCount(0);
+          setSelectedLogIds([]);
+          setExpandedLogId(null);
+          setAvailableFiles([]);
+          setSelectedDayFile('');
+          if (timeRange === 'daily') setTimeRange('today');
+          setQueryError('');
+          setStats({
+            total_intercepted: 0,
+            blocked: 0,
+            other: 0,
+            unique_attack_ips: 0,
+            top_categories: [],
+            top_ips: [],
+          });
+          setActionMessage({ type: 'success', text: 'Local firewall logs cleared. New incidents will still be recorded.' });
         } catch (err: any) {
-          setActionMessage({ type: 'error', text: err?.message || 'Failed to clear logs.' });
+          setActionMessage({ type: 'error', text: err?.message || 'Could not clear the logs. Refresh and try again.' });
         } finally {
+          clearingLogs.current = false;
           setLoading(false);
-          setTimeout(() => setActionMessage(null), 4000);
         }
       },
     });
@@ -1807,6 +1814,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
                   alignItems: 'center',
                   gap: '6px'
                 }}
+                disabled={loading}
                 onClick={handleClearAllLogs}
               >
                 <Trash2 size={14} />
@@ -2192,7 +2200,7 @@ export const WafLogsPage: React.FC<WafLogsPageProps> = ({
 
       {/* Action Notification Alert Bar */}
       {actionMessage && (
-        <div className={`webcare-alert-banner ${actionMessage.type === 'error' ? 'webcare-alert-banner-error' : (actionMessage.type === 'success' ? 'webcare-alert-banner-success' : 'webcare-alert-banner-info')}`} style={{
+        <div role={actionMessage.type === 'error' ? 'alert' : 'status'} className={`webcare-alert-banner ${actionMessage.type === 'error' ? 'webcare-alert-banner-error' : (actionMessage.type === 'success' ? 'webcare-alert-banner-success' : 'webcare-alert-banner-info')}`} style={{
           marginTop: '16px',
           padding: '12px 16px',
           borderRadius: '8px',

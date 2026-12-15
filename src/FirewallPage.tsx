@@ -2438,35 +2438,37 @@ export const FirewallPage = ({
   const handleClearLogs = async () => {
     requestFirewallConfirm({
       title: 'Clear Firewall Incident Logs',
-      message: 'Are you sure you want to clear all firewall incident logs? All historical blocks and attack telemetry will be purged from the local database.',
+      message: 'Delete all local firewall incidents across every date and filter? This cannot be undone. Bans, Cloudflare logs and admin activity will stay in place.',
       confirmLabel: 'Clear All Logs',
       variant: 'danger',
       onConfirm: async () => {
         try {
           const res = await apiRequest({ path: '/firewall/clear-logs', method: 'POST' });
-          if (res && res.success) {
-            setLogs([]);
-            if (res.status) {
-              setStatus({
-                ...res.status,
-                total_blocks: 0,
-                blocks_24h: 0,
-                blocks_today: 0,
-                unique_attack_ips: 0,
-                top_rules: []
-              });
-            } else {
-              setStatus(prev => prev ? {
-                ...prev,
-                total_blocks: 0,
-                blocks_24h: 0,
-                blocks_today: 0,
-                unique_attack_ips: 0,
-                top_rules: []
-              } : prev);
-            }
-            showFirewallNotice('success', 'Firewall incident logs cleared successfully.');
+          if (res?.success !== true) {
+            showFirewallNotice('error', 'Could not clear all local firewall logs. Check audit storage and try again.');
+            return;
           }
+          setLogs([]);
+          if (res.status) {
+            setStatus({
+              ...res.status,
+              total_blocks: 0,
+              blocks_24h: 0,
+              blocks_today: 0,
+              unique_attack_ips: 0,
+              top_rules: []
+            });
+          } else {
+            setStatus(prev => prev ? {
+              ...prev,
+              total_blocks: 0,
+              blocks_24h: 0,
+              blocks_today: 0,
+              unique_attack_ips: 0,
+              top_rules: []
+            } : prev);
+          }
+          showFirewallNotice('success', 'Firewall incident logs cleared successfully.');
         } catch (err: any) {
           showFirewallNotice('error', 'Failed to clear logs: ' + (err?.message || 'Error'));
         }

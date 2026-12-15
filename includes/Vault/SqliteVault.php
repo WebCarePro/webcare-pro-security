@@ -1563,12 +1563,12 @@ final class SqliteVault {
     }
 
     public static function truncateWafEvents(): bool {
-        GuardedRingBuffer::purgeStream('waf');
         $pdo = self::getConnection();
+        if ((!$pdo && !self::usesFallbackBackend()) || !GuardedRingBuffer::purgeStream('waf')) {
+            return false;
+        }
         if ($pdo instanceof \PDO) {
-            $pdo->exec('DELETE FROM waf_events');
-            $pdo->exec('PRAGMA incremental_vacuum(64)');
-            return true;
+            return $pdo->exec('DELETE FROM waf_events') !== false;
         }
         return NdjsonFallbackStore::truncate('waf_events');
     }

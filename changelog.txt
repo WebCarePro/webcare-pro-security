@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-16
+- Fix Clear All Logs when a private audit folder is unavailable. Keep a bounded encrypted local receipt, report failed clears and preserve bans and unrelated logs.
 - Keep page visits and background requests moving when private storage for visitor scores is unavailable. Other firewall checks continue.
 - Prevent the SQL firewall from interrupting WebCare Pro's own campaign updates during retries and completion.
 

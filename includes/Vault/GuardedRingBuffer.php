@@ -378,41 +378,65 @@ final class GuardedRingBuffer {
     /**
      * Purge all active, rotated, and draining ring files for a stream.
      */
-    public static function purgeStream(string $stream, ?string $ringDir = null): void {
+    public static function purgeStream(string $stream, ?string $ringDir = null): bool {
         $safeStream = self::sanitizeStreamName($stream);
         if ($safeStream === '') {
-            return;
+            return false;
         }
-
         $dir = $ringDir !== null && $ringDir !== ''
             ? rtrim(str_replace('\\', '/', $ringDir), '/')
             : VaultLocator::getRingsDir();
-
-        if (!is_dir($dir)) {
-            return;
+        if (is_link($dir) || !is_dir($dir)) {
+            return false;
         }
 
-        $files = array_merge(
-            glob($dir . '/' . $safeStream . '-*.ring') ?: [],
-            glob($dir . '/' . $safeStream . '-*.prev.ring') ?: [],
-            glob($dir . '/' . $safeStream . '-*.draining') ?: [],
-            glob($dir . '/' . $safeStream . '-*.ring.lock') ?: []
-        );
-        foreach ($files as $file) {
-            if (is_file($file)) {
-                @unlink($file);
+        // Keep the stable lock files so concurrent writers still use the same locks.
+        for ($shard = 0; $shard < 32; $shard++) {
+            $base = $dir . '/' . $safeStream . '-' . $shard;
+            $active = $base . '.ring';
+            if (!is_file($active) && !is_file($base . '.prev.ring') && glob($base . '.*.draining') === []) {
+                continue;
+            }
+            if (is_link($active . '.lock')) {
+                return false;
+            }
+            $lock = self::lockShard($active, true);
+            if (!$lock) {
+                return false;
+            }
+            try {
+                $pending = glob($base . '.*.draining');
+                if ($pending === false) {
+                    return false;
+                }
+                foreach (array_merge([$active, $base . '.prev.ring'], $pending) as $file) {
+                    if (is_link($file)) {
+                        return false;
+                    }
+                    if (is_file($file)) {
+                        wp_delete_file($file);
+                        clearstatcache(true, $file);
+                        if (file_exists($file)) {
+                            return false;
+                        }
+                    }
+                }
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the shard lock.
+                fclose($lock);
             }
         }
+        return true;
     }
 
     /** @return resource|false */
-    private static function lockShard(string $activePath) {
+    private static function lockShard(string $activePath, bool $nonBlocking = false) {
         $lockPath = $activePath . '.lock';
         $lock = @fopen($lockPath, 'cb');
         if ($lock === false) {
             return false;
         }
-        if (!@flock($lock, LOCK_EX)) {
+        if (!@flock($lock, $nonBlocking ? LOCK_EX | LOCK_NB : LOCK_EX)) {
             @fclose($lock);
             return false;
         }

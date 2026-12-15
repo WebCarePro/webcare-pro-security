@@ -34,8 +34,26 @@ class AuditLogger {
     }
 
     /** Keep two bounded, encrypted segments. Never fall back to a public path or plaintext. */
-    private static function append_record(string $record): bool {
+    private static function append_record(string $record, string $event): bool {
         $dir = self::$custom_log_dir ?? WafVaultManager::require_private_subdir('audit');
+        // Only explicit administrator purges may use a bounded encrypted receipt when
+        // the default uploads vault cannot provide an isolated audit directory.
+        if ($dir === null && self::$custom_log_dir === null && !defined('WEBCARE_WAF_STORAGE_DIR')
+            && in_array($event, ['waf_logs_purge_intent', 'waf_logs_purged', 'waf_logs_purge_failed'], true)
+            && current_user_can('manage_options') && !\WebCareProScanner\Vault\VaultLocator::isOutsideDocroot()) {
+            $cipher = SecretVault::encrypt_secret($record);
+            if (!$cipher || !SecretVault::is_encrypted($cipher) || strlen($cipher) > 2048) {
+                return false;
+            }
+            $key = 'webcareproscan_waf_purge_receipts';
+            $history = get_option($key, []);
+            if (!is_array($history) || !array_is_list($history)) {
+                return false;
+            }
+            $history = array_slice($history, -31);
+            $history[] = $cipher;
+            return update_option($key, $history, false) && get_option($key) === $history;
+        }
         if (!$dir || is_link($dir) || (!is_dir($dir) && !wp_mkdir_p($dir))) {
             return false;
         }
@@ -98,7 +116,7 @@ class AuditLogger {
             'event' => sanitize_key((string) $event_type),
             'message' => $clean,
         ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-        $written = is_string($record) && self::append_record($record);
+        $written = is_string($record) && self::append_record($record, (string) $event_type);
         if (!$skip_activity_bridge) {
             self::bridge_to_webcare_activity_logger($event_type, $clean);
         }

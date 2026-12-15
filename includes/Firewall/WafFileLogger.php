@@ -1266,73 +1266,104 @@ class WafFileLogger {
      * @return bool
      */
     public static function clear_all_logs(): bool {
-        // Phase 1: Record and verify administrator intent audit event BEFORE touching storage
-        // Fail-closed invariant: If AuditLogger is unavailable or intent logging fails, strictly refuse to purge
-        if (!class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+        try {
+            // Serialize the two audit records with the purge and prevent an in-flight
+            // compaction from restoring old incidents after the administrator clears them.
+            $lock_path = \WebCareProScanner\Vault\VaultLocator::getRingsDir() . '/waf-compactor.lock';
+            if (is_link($lock_path)) {
+                return false;
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Same lock as the ring compactor.
+            $lock = @fopen($lock_path, 'cb');
+            if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+                return false;
+            }
+            return self::purge_locked();
+        } catch (\Throwable $error) {
             return false;
+        } finally {
+            if (isset($lock) && is_resource($lock)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release on all exit paths.
+                fclose($lock);
+            }
         }
+    }
 
-        $intent_recorded = \WebCareProScanner\System\AuditLogger::log(
+    private static function purge_locked(): bool {
+        if (!\WebCareProScanner\System\AuditLogger::log(
             'waf_logs_purge_intent',
             'Administrator initiated intent to purge all WAF forensic log files.'
+        )) {
+            return false;
+        }
+
+        $success = false;
+        try {
+            $dir = self::get_storage_dir();
+            if ($dir !== '' && !is_link($dir) && self::clear_partitions($dir)
+                && \WebCareProScanner\Vault\SqliteVault::truncateWafEvents()) {
+                Core\WafVaultManager::reset_stats_summary();
+                update_option('webcareproscan_lifetime_blocked_counter', 0, false);
+                $success = true;
+            }
+        } catch (\Throwable $error) {
+            // Record failure without disclosing private storage details.
+            $success = false;
+        }
+
+        $recorded = \WebCareProScanner\System\AuditLogger::log(
+            $success ? 'waf_logs_purged' : 'waf_logs_purge_failed',
+            $success ? 'Local firewall log purge completed.' : 'Local firewall log purge incomplete.'
         );
-        if (!$intent_recorded) {
-            // Refuse to proceed with purge if intent record cannot be confirmed
+        return $success && $recorded;
+    }
+
+    private static function clear_partitions(string $dir): bool {
+        if (!is_dir($dir)) {
+            return !file_exists($dir);
+        }
+        $files = @scandir($dir);
+        if ($files === false) {
             return false;
         }
-
-        $dir = self::get_storage_dir();
-        if ($dir === '') {
-            return false;
+        $partitions = [];
+        foreach ($files as $file) {
+            if (self::parse_date_from_filename($file) !== null) {
+                $base = preg_replace('/\.\d+$/D', '', $file);
+                $partitions[$base][] = $file;
+            }
         }
-        $files_deleted = 0;
-        $files_failed = 0;
-
-        if (is_dir($dir)) {
-            $files = scandir($dir);
-            if (is_array($files)) {
-                foreach ($files as $file) {
-                    if (preg_match('/-waf-logs\.json(?:\.\d+)?$/', $file)) {
-                        $filepath = $dir . '/' . $file;
-                        wp_delete_file($filepath);
-                        if (file_exists($filepath)) {
-                            $files_failed++;
-                        } else {
-                            $files_deleted++;
-                        }
+        foreach ($partitions as $base => $segments) {
+            $lock_path = $dir . '/' . $base . '.lock';
+            if (is_link($lock_path)) {
+                return false;
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Share the writer's rotation lock.
+            $lock = @fopen($lock_path, 'c');
+            if (!$lock) {
+                return false;
+            }
+            try {
+                if (!flock($lock, LOCK_EX | LOCK_NB)) {
+                    return false;
+                }
+                foreach ($segments as $segment) {
+                    $path = $dir . '/' . $segment;
+                    if (is_link($path) || !is_file($path)) {
+                        return false;
+                    }
+                    wp_delete_file($path);
+                    clearstatcache(true, $path);
+                    if (file_exists($path)) {
+                        return false;
                     }
                 }
+            } finally {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release the rotation lock.
+                fclose($lock);
             }
         }
-
-        // Reset fast O(1) lifetime and daily counters in Vault
-        if (class_exists('\\WebCareProScanner\\Firewall\\Core\\WafVaultManager')) {
-            \WebCareProScanner\Firewall\Core\WafVaultManager::reset_stats_summary();
-        }
-
-        update_option('webcareproscan_lifetime_blocked_counter', 0, false);
-
-        // Clear Zero-MySQL vault WAF rings and compacted waf_events store
-        $db_cleared = \WebCareProScanner\Vault\SqliteVault::truncateWafEvents();
-
-        $cleanup_success = ($files_failed === 0 && $db_cleared);
-
-        // Phase 2: Record separate completion or failure audit event
-        if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-            if ($cleanup_success) {
-                \WebCareProScanner\System\AuditLogger::log(
-                    'waf_logs_purged',
-                    sprintf('Administrator retention purge completed successfully. %d file(s) removed.', $files_deleted)
-                );
-            } else {
-                \WebCareProScanner\System\AuditLogger::log(
-                    'waf_logs_purge_failed',
-                    sprintf('Administrator retention purge failed: %d file(s) failed deletion, DB truncate status: %s.', $files_failed, $db_cleared ? 'ok' : 'failed')
-                );
-            }
-        }
-
-        return $cleanup_success;
+        return true;
     }
 
     /**

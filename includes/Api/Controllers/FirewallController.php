@@ -1488,7 +1488,14 @@ final class FirewallController extends AbstractApiController {
 
     public static function clear_firewall_logs() {
         $cleared = \WebCareProScanner\Firewall\FirewallEngine::clear_logs();
-        if ($cleared && class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
+        if (!$cleared) {
+            return new \WP_Error(
+                'webcareproscan_waf_clear_failed',
+                __('Could not finish clearing local firewall logs. Refresh the list and try again. If this continues, check that WebCare Pro can save its audit record and write to its log folder.', 'webcare-pro-security'),
+                ['status' => 503]
+            );
+        }
+        if (class_exists('\WebCareProScanner\System\WebCareActivityLogger')) {
             $current_user = wp_get_current_user();
             $user_login = ($current_user && $current_user->exists()) ? $current_user->user_login : 'admin';
             $client_ip = class_exists('\WebCareProScanner\Firewall\FirewallEngine')

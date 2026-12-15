@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-15T18:15:15.517Z",
+  "generated_at": "2026-12-15T18:32:35.613Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -61,11 +61,11 @@
       "size": 546
     },
     "build/admin.asset.php": {
-      "sha256": "fbd6fd7e363e0beb9b1069da98fc011a8766b7643cf5f1302dcb59d00a38bcbb",
+      "sha256": "f02f655d560ca6585618dda56085edff678a4f4ad91dd8ba7547675d18d4087f",
       "size": 212
     },
     "build/admin.js": {
-      "sha256": "c0f30bcc8e6b6c3ce3d122ff7c725eff5590d088efc41cafcc35b08e03c4ef96",
+      "sha256": "d2b1a9d56f8fbf931e436c263625c364a0b5648848ef4a46788d2103dad51a72",
       "size": 8393
     },
     "build/base-rtl.css": {
@@ -180,17 +180,17 @@
       "sha256": "8eb43e0528e69b6d5d53b6e342390806f2c00cb6c293ecaf69f321e56edada5e",
       "size": 51398
     },
-    "build/part-257.b8f085eb07.js": {
-      "sha256": "7be9c62dfa564df0d18eb7fccc99172953f79e7ed318bcda7f3253b39e3e0b0d",
-      "size": 187007
+    "build/part-257.ddddcaa0cc.js": {
+      "sha256": "e3f036c4a3b41ea743608626f4413c31356c8f34651c8a36b0279d9871adf052",
+      "size": 187120
     },
     "build/part-2639.a111fac370.js": {
       "sha256": "2bf9e7ec85ad1ed483cb1543518f0191de633f531a9a1ea8ffdc1dd51fbf15b6",
       "size": 7506
     },
-    "build/part-2656.45d5e80024.js": {
-      "sha256": "cbd2005c2441276629de5892a14af44bb5896240037d646118d077d134677f59",
-      "size": 151035
+    "build/part-2656.edca8785f3.js": {
+      "sha256": "26ca58e7f0464c1c694fba1c159b94e2da63790f67125d67843e5cfd9475affe",
+      "size": 151314
     },
     "build/part-2780.af0c717897.js": {
       "sha256": "01e6390c75422d2bad70fa77f4ebe7d3efd5cc07d354a168df464af5f3477dac",
@@ -581,8 +581,8 @@
       "size": 9865
     },
     "includes/Api/Controllers/FirewallController.php": {
-      "sha256": "90dbf8caa78ac2b5e8b4451d8498a9ebef59c29985249b55522ba600d5b7d6ee",
-      "size": 120279
+      "sha256": "b52d09d1c96283fbd33b1fc9f937f691d9c2c0ca713f7e56c66a3de153708bb7",
+      "size": 120659
     },
     "includes/Api/Controllers/IntegrityController.php": {
       "sha256": "7441555b24d6582913aab23be41aa3fbc4c3ebd3b5646d174df2a13e2bca7502",
@@ -1033,8 +1033,8 @@
       "size": 21566
     },
     "includes/Firewall/Core/FirewallTelemetryService.php": {
-      "sha256": "243fd6e5f25096069187de8e0e8642c8dc51fcd0431da83dfce96afd6afa1faa",
-      "size": 46611
+      "sha256": "07200f2ea9f21f9da6f84969b3c8c5ab9227c6528cd9f1eb45a93a7eb0802daf",
+      "size": 46344
     },
     "includes/Firewall/Core/IngressSignaturePatterns.php": {
       "sha256": "3085906a2cba5fdf010f83b8cd7934d331b6480f13886080a301890082cbaba0",
@@ -1261,8 +1261,8 @@
       "size": 20956
     },
     "includes/Firewall/WafFileLogger.php": {
-      "sha256": "3d8237b04c5de0acb1fd0d041d4235c5c2275280795399615d5e3bd4300e4a8c",
-      "size": 72791
+      "sha256": "4433ad5c51cc10dbbadc9f9cd5acaf4195830bb4f8a6678f828b426e820f2fe9",
+      "size": 73942
     },
     "includes/Firewall/WafLogQuery.php": {
       "sha256": "64f5e995904d0d5c2d1d93d4f636689367283f8e652c9f5a72b6a942e9d14bfa",
@@ -1701,8 +1701,8 @@
       "size": 62306
     },
     "includes/System/AuditLogger.php": {
-      "sha256": "f9265a717eb553cbef968eb42aed1aa6775bffb39c4ca9daaac55929cdd21408",
-      "size": 13970
+      "sha256": "562609a913eadeb184dc579ecb5c9989b51ce1d2f1e2178cb77dd0b5f55a4799",
+      "size": 15092
     },
     "includes/System/CrashGuard.php": {
       "sha256": "00fb8ccfbc664bab9f0ff11e99292510101a3457469b49f9e5b4b36690dbc0a3",
@@ -1765,8 +1765,8 @@
       "size": 1553
     },
     "includes/Vault/GuardedRingBuffer.php": {
-      "sha256": "95e12ceebae2dcf61fb8895f30dcff884f35b5e77d15b70c68e36f74a8bb74f1",
-      "size": 15223
+      "sha256": "06e5c73fa2b0c4c442a8374458ab5af71b8802f3fc5e982d66358cf0a1f6bb5e",
+      "size": 16366
     },
     "includes/Vault/NdjsonFallbackStore.php": {
       "sha256": "a92129d05faab6e8ef8914fbff49d3a343ed94df1a82d3b93f076f183952da5b",
@@ -1781,8 +1781,8 @@
       "size": 2219
     },
     "includes/Vault/SqliteVault.php": {
-      "sha256": "6259e834ed77c66dbd0e8acb55527fe8c5c965d9d844a139c82d8c1e79c9a5ad",
-      "size": 95058
+      "sha256": "734d0645df3315750dc5eee4096045c175e49bea539253df887f8438b41d12ff",
+      "size": 95079
     },
     "includes/Vault/VaultLocator.php": {
       "sha256": "d2e53c993484ffd41b9131ca64924a198c606defedf23645d6269a0c2c2e384c",
