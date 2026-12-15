@@ -342,6 +342,8 @@ class ScanVaultManager {
                     'ext'            => $ext,
                     'status'         => $status,
                     'coverage_status' => (string) ($rec['coverage_status'] ?? $status),
+                    ...(($rec['token_budget_limited'] ?? false) === true && ($rec['coverage_status'] ?? '') === 'partial'
+                        ? ['coverage_reason' => 'token_memory_budget'] : []),
                     'threat_count'   => $threat_count,
                     'audited_at'     => $now_iso,
                 ];
@@ -475,7 +477,7 @@ class ScanVaultManager {
             // Remove only the outer brace, preserving the closing brace of scan_meta.
             self::write_manifest_chunk($out_fp, substr($header_json, 0, -1) . ",\n  \"files\": [\n");
 
-            $counts = self::COVERAGE_COUNTS;
+            $counts = self::COVERAGE_COUNTS + ['token_budget_files' => 0];
             $file_count = $threat_count = 0;
             if (is_resource($in_fp)) {
                 while (($line = fgets($in_fp, self::MAX_RECORD_BYTES + 1)) !== false) {
@@ -495,6 +497,9 @@ class ScanVaultManager {
                         default => 'error_files',
                     };
                     $counts[$bucket]++;
+                    if ($bucket === 'partial_files' && ($record['coverage_reason'] ?? '') === 'token_memory_budget') {
+                        ++$counts['token_budget_files'];
+                    }
                     if (($record['status'] ?? '') === 'threat') {
                         $threat_count++;
                     }
@@ -612,10 +617,11 @@ class ScanVaultManager {
         $valid = is_array($coverage) && ($coverage['scan_id'] ?? null) === $scan_id
             && ($scan_meta['scan_id'] ?? null) === $scan_id && ($scan_meta['status'] ?? '') === 'completed'
             && is_int($data['files_count'] ?? null) && $files_count > 0;
-        foreach (self::COVERAGE_COUNTS + ['incomplete_engines' => 0] as $key => $zero) {
+        foreach (self::COVERAGE_COUNTS + ['incomplete_engines' => 0, 'token_budget_files' => 0] as $key => $zero) {
             $valid = $valid && is_int($coverage[$key] ?? null) && $coverage[$key] >= $zero;
         }
-        $valid = $valid && array_sum(array_intersect_key($coverage, self::COVERAGE_COUNTS)) === $files_count;
+        $valid = $valid && $coverage['token_budget_files'] <= $coverage['partial_files']
+            && array_sum(array_intersect_key($coverage, self::COVERAGE_COUNTS)) === $files_count;
         return [
             'exists'          => true,
             'is_finalized'    => true,

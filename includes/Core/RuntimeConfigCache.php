@@ -24,7 +24,7 @@ final class RuntimeConfigCache {
     private const int SCHEMA_VERSION = 1;
 
     /**
-     * Fixed settings used on ordinary public reads. Keep large rule sets,
+     * Fixed settings used on public reads and form submissions. Keep large rule sets,
      * inventories, visitor state and credentials out of this batch.
      */
     private const array PUBLIC_OPTIONS = [
@@ -51,7 +51,8 @@ final class RuntimeConfigCache {
     public static function prime_public_options(string $method): void {
         global $wpdb;
 
-        if (!in_array($method, ['GET', 'HEAD'], true)
+        if (!in_array($method, ['GET', 'HEAD', 'POST'], true)
+            || ($method === 'POST' && (is_admin() || (defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON)))
             || wp_using_ext_object_cache()
             || wp_installing()
             || !empty($wpdb->last_error)
@@ -83,7 +84,7 @@ final class RuntimeConfigCache {
      */
     public static function prime_firewall_options(string $method, string $ip): void {
         global $wpdb;
-        if (!in_array($method, ['GET', 'HEAD'], true) || is_admin()
+        if (!in_array($method, ['GET', 'HEAD', 'POST'], true) || is_admin()
             || (defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON)
             || wp_using_ext_object_cache() || wp_installing() || empty($wpdb->options)
             || !empty($wpdb->last_error) || !filter_var($ip, FILTER_VALIDATE_IP)
@@ -101,7 +102,13 @@ final class RuntimeConfigCache {
             'webcareproscan_learning_route_profiles',
             'webcare_atomic_upgrade_lock',
         ];
-        foreach ([
+        // On submissions batch only fixed policy. Resolve visitor state at its
+        // normal point of use, including after changes made by earlier hooks.
+        if ($method === 'POST') {
+            $keys[] = 'webcareproscan_distributed_shield_settings';
+            $keys[] = 'webcareproscan_prompt_guard_settings';
+        }
+        foreach ($method === 'POST' ? [] : [
             'webcareproscan_temp_allow_' . $digest,
             'webcareproscan_404_lock_' . $digest,
             'webcareproscan_tscore_' . substr($digest, 0, 16),

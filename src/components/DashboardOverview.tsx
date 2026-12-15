@@ -829,6 +829,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   {lastScan.reused_verified_bytes > 0 && <span>Reused by hash <strong>{lastScan.reused_verified_bytes}</strong></span>}
                   {lastScan.incomplete_engines > 0 && <span>Checks skipped or incomplete <strong>{lastScan.incomplete_engines}</strong></span>}
                   {Number(lastScan.partial_files || 0) > 0 && <span>Partial: <strong>{lastScan.partial_files}</strong></span>}
+                  {Number(lastScan.token_budget_files || 0) > 0 && (
+                    <span><strong>{lastScan.token_budget_files}</strong> partial files reached the PHP analysis limit. Run a new scheduled scan during quiet hours. For command-line scans, enable CLI OPcache. Review any files that remain partial.</span>
+                  )}
                   {Number(lastScan.skipped_files || 0) > 0 && <span>Skipped: <strong>{lastScan.skipped_files}</strong></span>}
                   {Number(lastScan.error_files || 0) > 0 && <span>Errors: <strong>{lastScan.error_files}</strong></span>}
                 </div>

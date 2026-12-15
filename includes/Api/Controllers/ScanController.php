@@ -849,6 +849,7 @@ final class ScanController extends AbstractApiController {
 
                 $findings        = [];
                 $coverage_status = 'complete';
+                $scan_coverage = [];
 
                 if ($cand !== null) {
                     if ($cand['action'] === 'fast_skip_lstat' || $cand['action'] === 'fast_skip_hash') {
@@ -867,7 +868,7 @@ final class ScanController extends AbstractApiController {
                             ($cand['finding'] instanceof \WebCareProScanner\Findings\Finding) ? [$cand['finding']] : [],
                             $deep_findings
                         );
-                        if (is_string($cand['record'])) {
+                        if ($coverage_status === 'complete' && is_string($cand['record'])) {
                             $append_delta_record($cand['record']);
                         }
                     } else {
@@ -964,6 +965,8 @@ final class ScanController extends AbstractApiController {
                     'file_size'       => $file_size,
                     'status'          => $file_status,
                     'coverage_status' => $coverage_status,
+                    'token_budget_limited' => $coverage_status === 'partial'
+                        && ($scan_coverage['reason'] ?? '') === 'token_memory_budget',
                     'threat_count'    => count($findings),
                 ];
 
