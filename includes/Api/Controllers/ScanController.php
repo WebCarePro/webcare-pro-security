@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 
 use WebCareProScanner\Filesystem\PathValidator;
 use WebCareProScanner\Scan\ScanLock;
+use WebCareProScanner\Scan\ScanWorkspace;
 use WebCareProScanner\WordPress\UpdateScanner;
 use WebCareProScanner\Filesystem\UploadsScanner;
 use WebCareProScanner\Content\ContentScanner;
@@ -383,6 +384,20 @@ final class ScanController extends AbstractApiController {
         $start_micro = microtime(true);
         $generation_token = wp_generate_password(32, false);
 
+        // Check both locations before creating a scan record or acquiring a lease.
+        try {
+            $ready = ScanWorkspace::prepare(!empty($paths));
+        } catch (\RuntimeException $error) {
+            $ready = false;
+        }
+        if (!$ready) {
+            return new \WP_Error(
+                'scan_storage_unavailable',
+                __('The scanner needs a private folder. Ask your host to check write access, disk space and PHP directory restrictions. On a new installation, set WEBCARE_WAF_STORAGE_DIR to a site-specific folder outside the web root.', 'webcare-pro-security'),
+                ['status' => 503]
+            );
+        }
+
         // Pre-insert scan record into Zero-MySQL SqliteVault with unique generation_token
         $scan_id = \WebCareProScanner\Vault\SqliteVault::insertScan([
             'status'           => 'running',
@@ -450,9 +465,10 @@ final class ScanController extends AbstractApiController {
                 set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
             }
         } catch (\RuntimeException $e) {
-            \WebCareProScanner\Scan\ScanLock::release($scan_id, $lease_token);
+            \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
+            ScanLock::release($scan_id, $lease_token);
             \WebCareProScanner\Vault\SqliteVault::deleteScan($scan_id);
-            return new \WP_Error('scan_storage_unavailable', __('Private storage is unavailable. The scan could not start.', 'webcare-pro-security'), ['status' => 503]);
+            return new \WP_Error('scan_queue_unavailable', __('The scanner could not build the file list. Check disk space and file permissions, then retry.', 'webcare-pro-security'), ['status' => 503]);
         }
 
         \WebCareProScanner\Vault\SqliteVault::updateScan($scan_id, [

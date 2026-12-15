@@ -1949,6 +1949,7 @@ export const App = ({ initialTab }: { initialTab?: NavTab } = {}) => {
 
   // Dashboard states
   const [loading, setLoading] = useState<boolean>(true);
+  const [scanStartError, setScanStartError] = useState('');
   const [scanning, setScanning] = useState<boolean>(false);
   const [scanStage, setScanStage] = useState<string>('');
   const [scanTarget, setScanTarget] = useState<'plugins_themes' | 'full' | 'custom'>('plugins_themes');
@@ -3793,6 +3794,7 @@ Source Code,${escapeCsv(code)}
     if (navTab !== 'scan') {
       handleNavTabChange('scan');
     }
+    setScanStartError('');
     const targetToUse = explicitTarget || scanTarget;
     const optionsToUse = explicitOptions || customScanOptions;
 
@@ -3821,7 +3823,7 @@ Source Code,${escapeCsv(code)}
       });
 
       if (!startRes?.success) {
-        toast.error('Could not start scan');
+        setScanStartError('The server did not confirm the scan. Refresh to check its status before retrying.');
         setScanning(false);
         scanStartTimeRef.current = null;
         isResumingRef.current = false;
@@ -3876,9 +3878,9 @@ Source Code,${escapeCsv(code)}
           }
         }
       }
-      console.error('Error starting dashboard scan', err);
-      const errMsg = err?.message || err?.data?.message || 'Error occurred starting scan';
-      toast.error(`Error occurred during scanning: ${errMsg}`);
+      setScanStartError(isExplicitRestError && typeof err.message === 'string'
+        ? err.message
+        : 'The server did not confirm the scan. Refresh to check its status before retrying.');
       setScanning(false);
       scanStartTimeRef.current = null;
       isResumingRef.current = false;
@@ -3890,6 +3892,7 @@ Source Code,${escapeCsv(code)}
     if (isResumingRef.current || targetedScanning !== null) return;
     isResumingRef.current = true;
     try {
+      setScanStartError('');
       setTargetedScanning(targetType);
       setTargetedResult(null);
       setTargetedProgress(8);
@@ -3913,7 +3916,7 @@ Source Code,${escapeCsv(code)}
       const leaseToken = startRes.lease_token || '';
       await resumeTargetedScan(scanId, targetType, 0, extraOptions, leaseToken);
     } catch (err: any) {
-      console.error('Targeted scan error', err);
+      if (['scan_storage_unavailable', 'scan_queue_unavailable'].includes(err?.code)) setScanStartError(err.message);
       const errMsg = err?.message || err?.data?.message || 'Targeted scan execution error.';
       toast.error(`Error occurred during targeted scan: ${errMsg}`);
       setTargetedScanning(null);
@@ -5692,6 +5695,7 @@ Source Code,${escapeCsv(code)}
       {navTab === 'scan' && (
         <SafeErrorBoundary fallbackTitle="Security Scanner Error">
           <SecurityScannerPage
+            scanStartError={scanStartError}
             apiRequest={apiRequest}
             currentScan={currentScan}
             availableScans={availableScans}

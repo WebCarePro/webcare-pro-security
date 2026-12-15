@@ -85,6 +85,7 @@ const ScanLogsPage = lazyPanel(async () => (await import('./ScanLogsPage')).Scan
 export interface SecurityScannerPageProps {
   apiRequest: (options: { path: string; method?: string; data?: any }) => Promise<any>;
   currentScan: any;
+  scanStartError: string;
   availableScans: any[];
   selectedDashboardScanId: number | null;
   setSelectedDashboardScanId: (id: number) => void;
@@ -199,6 +200,7 @@ export const isCveOrWarningIssue = (item: IssueData) =>
 export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   apiRequest,
   currentScan,
+  scanStartError,
   availableScans,
   selectedDashboardScanId,
   setSelectedDashboardScanId,
@@ -678,9 +680,17 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
     return 'Review this security finding. If verified as benign or intentional, mark as Trusted Whitelist; otherwise, isolate with Safe Quarantine.';
   };
 
-  // Threat count for Hero badge
-  const totalThreats = currentScan?.issues_found || openIssuesCount || 0;
-  const isClean = totalThreats === 0;
+  const totalThreats = Math.max(Number(currentScan?.issues_found) || 0, openIssuesCount || 0);
+  const finished = currentScan?.status === 'completed' && Boolean(currentScan.completed_at);
+  const complete = finished && currentScan.diagnostics?.is_complete === true
+    && currentScan.diagnostics?.engine_status === 'complete'
+    && Number(currentScan.scanned_files) >= Number(currentScan.total_files);
+  const running = scanning || currentScan?.status === 'running';
+  const auditStatus = running ? 'Scan in progress'
+    : !currentScan ? 'No scan results'
+    : !finished ? 'Scan incomplete'
+    : !complete ? 'Coverage incomplete'
+    : totalThreats ? 'Review findings' : 'Scan completed';
 
   return (
     <Fragment>
@@ -717,7 +727,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           <div className="webcare-hero-highlights">
             <span className="webcare-hero-highlight-pill">
               <ShieldCheck size={13} color="#10b981" />
-              <span>24 Active Security Engines</span>
+              <span>Configurable security checks</span>
             </span>
             <span className="webcare-hero-highlight-pill">
               <Sparkles size={13} color="#0284c7" />
@@ -741,21 +751,20 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
               fontWeight: 900,
               lineHeight: 1.2,
               marginBottom: '4px',
-              color: isClean ? '#10b981' : '#dc2626'
+              color: running || !currentScan ? 'var(--webcare-text-primary)' : !complete || totalThreats ? 'var(--webcare-warning)' : 'var(--webcare-success)'
             }}
           >
-            {isClean
-              ? 'Clean & Protected'
-              : (currentScan?.malware_count ?? 0) > 0
-                ? `${(currentScan?.malware_count ?? 0)} Priority Items to Review`
-                : `${totalThreats} Items to Review`}
+            {auditStatus}
           </div>
-          <div className="webcare-gauge-sub" style={{ fontSize: '12px', marginBottom: '6px' }}>
-            {currentScan?.scanned_files ? `${currentScan.scanned_files.toLocaleString()} files inspected` : 'Ready to inspect'}
-          </div>
-          <div className="webcare-gauge-time" style={{ fontSize: '11px', display: 'flex', alignItems: 'center', gap: '4px' }}>
-            <span>Completed: {currentScan?.completed_at ? formatTelemetryTime(currentScan.completed_at) : (currentScan?.started_at ? formatTelemetryTime(currentScan.started_at) : 'Never')}</span>
-          </div>
+          {!running && currentScan && (
+            <div className="webcare-gauge-sub">
+              {totalThreats > 0 ? `${totalThreats.toLocaleString()} to review` : complete ? 'No open findings' : 'Review scan details'}
+              {currentScan.scanned_files > 0 && ` / ${currentScan.scanned_files.toLocaleString()} files inspected`}
+            </div>
+          )}
+          {!running && finished && (
+            <div className="webcare-gauge-time">Completed {formatTelemetryTime(currentScan.completed_at)}</div>
+          )}
         </div>
       </div>
 
@@ -763,6 +772,12 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           RUN A SECURITY SCAN LAUNCHER CARD
           ========================================================= */}
       <div className="webcare-scan-launcher-card" style={{ marginBottom: '20px' }}>
+        {scanStartError && !scanning && (
+          <div role="alert" className="webcare-firewall-rule-card" style={{ padding: 16, marginBottom: 16, overflowWrap: 'anywhere' }}>
+            <strong>Scan start problem</strong>
+            <p style={{ marginBottom: 0 }}>{scanStartError}</p>
+          </div>
+        )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: '14px', marginBottom: '6px' }}>
           <div>
             <h3 style={{ margin: '0 0 4px 0', fontSize: '18px', fontWeight: 800 }}>
@@ -926,7 +941,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                 <span>Quick Scan (Plugins &amp; Themes)</span>
               </div>
               <div className="webcare-scan-option-desc">
-                Rapidly checks all active plugins and themes where 90% of WordPress security vulnerabilities happen.
+                Checks installed plugins and themes for suspicious files.
               </div>
             </div>
           </div>
@@ -1543,7 +1558,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                 <Activity size={14} color="#10b981" />
                 <span style={{ fontWeight: 600 }}>Throughput:</span>
                 <strong className="webcare-ribbon-val">
-                  {currentScan.diagnostics?.files_per_second ? `${currentScan.diagnostics.files_per_second} files/sec` : '57.4 files/sec'}
+                  {currentScan.diagnostics?.files_per_second != null ? `${currentScan.diagnostics.files_per_second} files/sec` : 'Unavailable'}
                 </strong>
               </div>
 

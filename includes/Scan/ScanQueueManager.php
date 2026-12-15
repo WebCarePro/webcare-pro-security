@@ -29,7 +29,7 @@ class ScanQueueManager {
      * @return string|false Absolute path to base sessions dir, or false if not writable
      */
     public static function get_base_sessions_dir() {
-        return \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('scan-sessions') ?? false;
+        return ScanWorkspace::directory('scan-sessions') ?? false;
     }
 
     /**
@@ -582,7 +582,7 @@ class ScanQueueManager {
                 continue;
             }
             $dir = $base . '/' . $entry;
-            if (is_dir($dir)) {
+            if (!is_link($dir) && is_dir($dir)) {
                 $mtime = @filemtime($dir);
                 if ($mtime && ($now - $mtime) > $max_age) {
                     self::recursive_delete_directory($dir);
@@ -615,7 +615,7 @@ class ScanQueueManager {
                 continue;
             }
             $path = $dir . '/' . $item;
-            if (is_dir($path)) {
+            if (!is_link($path) && is_dir($path)) {
                 self::recursive_delete_directory($path);
             } else {
                 wp_delete_file($path);

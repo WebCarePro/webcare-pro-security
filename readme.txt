@@ -20,7 +20,7 @@ Key features
 * **Firewall.** Inspect requests by route and site profile. Automatic IP bans require repeated confirmed incidents and exclude sensitive shopping flows.
 * **Diagnostics.** Review suggested rules, privacy settings, System Doctor and Plugin Conflict Checker.
 * **Alerts.** Configure event notifications and optional HTTPS webhooks.
-* **Storage.** Ask your host to set WEBCARE_WAF_STORAGE_DIR to a writable directory outside the web root, unique to this installation. The webhook queue and combined Cloudflare deployment require this isolation. Sensitive scan and quarantine work pauses when private storage cannot be verified. Strict Local Mode blocks HTTP isolation checks.
+* **Storage.** Ask your host to set WEBCARE_WAF_STORAGE_DIR to a writable directory outside the web root, unique to this installation. The webhook queue and combined Cloudflare deployment require this isolation. When no storage path is configured, a new scan can create an owner-only folder beside the document root if PHP has permission. Scan queues and reports use that folder. Sensitive work pauses if isolation cannot be verified. Strict Local Mode blocks HTTP isolation checks.
 * **Account security.** Configure TOTP or passkeys. Strict Local Mode is on by default.
 
 Optional server integration

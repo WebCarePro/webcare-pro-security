@@ -68,6 +68,7 @@ register_deactivation_hook(__FILE__, static function (): void {
         wp_clear_scheduled_hook('webcare_cloudflare_ip_sync_cron');
         wp_clear_scheduled_hook('webcare_cf_auto_sync_edge_cron');
         wp_clear_scheduled_hook('webcareproscan_scan_vault_temp_prune');
+        wp_clear_scheduled_hook('webcareproscan_vault_compact_rings');
         wp_clear_scheduled_hook('webcareproscan_dispatch_webhook_queue');
         wp_clear_scheduled_hook('webcareproscan_apply_free_offload');
     }
@@ -281,6 +282,9 @@ spl_autoload_register(function ($class) {
         return;
     }
 });
+
+// Make intervals available even during a storage pause. Load the catalog only when WordPress asks.
+add_filter('cron_schedules', [\WebCareProScanner\System\Cron\CronRegistry::class, 'add_intervals']);
 
 // Activation hook
 register_activation_hook(__FILE__, function ($network_wide = false) {

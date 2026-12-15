@@ -46,13 +46,13 @@ class ScanVaultManager {
     }
 
     /**
-     * Get or create the isolated, hardened scan vault directory in uploads.
+     * Get or create the isolated, hardened scan vault directory.
      *
      * @return string Absolute directory path
      * @throws \RuntimeException
      */
     public static function get_vault_dir(): string {
-        $vault = \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('scan-vault');
+        $vault = ScanWorkspace::directory('scan-vault');
         if ($vault === null) {
             throw new \RuntimeException('Private scan manifest storage is unavailable.');
         }

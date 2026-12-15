@@ -144,6 +144,7 @@ $webcareproscan_clear_crons = static function (): void {
         'webcareproscan_auto_rearm_waf',
         'webcareproscan_ephemeral_admin_expire',
         'webcareproscan_scan_vault_temp_prune',
+        'webcareproscan_vault_compact_rings',
         'webcare_cloudflare_ip_sync_cron',
         'webcare_cf_auto_sync_edge_cron',
     ];
@@ -191,6 +192,8 @@ if ($webcareproscan_delete_data) {
     $webcareproscan_delete_options = !isset($webcareproscan_settings['uninstall_delete_options']) || !empty($webcareproscan_settings['uninstall_delete_options']);
     $webcareproscan_delete_crons   = !isset($webcareproscan_settings['uninstall_delete_crons']) || !empty($webcareproscan_settings['uninstall_delete_crons']);
     $webcareproscan_delete_uploads = !isset($webcareproscan_settings['uninstall_delete_uploads']) || !empty($webcareproscan_settings['uninstall_delete_uploads']);
+
+    $webcareproscan_scan_root = $webcareproscan_delete_uploads ? \WebCareProScanner\Scan\ScanWorkspace::ownedRoot() : null;
 
     // Helper closure to delete all WebCare options for a given prefix/blog (Zero-MySQL: no custom plugin tables exist)
     $webcareproscan_clean_blog_tables_and_options = static function ($prefix) use ($wpdb, $webcareproscan_delete_options) {
@@ -331,6 +334,15 @@ if ($webcareproscan_delete_data) {
                 @rmdir($target_dir);
             }
         };
+
+        if ($webcareproscan_scan_root !== null) {
+            foreach (['scan-vault', 'scan-sessions'] as $webcareproscan_scan_folder) {
+                $webcareproscan_purge_dir($webcareproscan_scan_root . '/' . $webcareproscan_scan_folder);
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Remove only an empty plugin-owned workspace.
+            @rmdir($webcareproscan_scan_root);
+            delete_option('webcareproscan_scan_workspace');
+        }
 
         $webcareproscan_purge_upload_subdirs = static function (string $base_dir) use ($webcareproscan_purge_dir): void {
             $clean_base = untrailingslashit($base_dir);

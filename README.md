@@ -35,6 +35,8 @@
 
 The WordPress dashboard brings together malware findings, file integrity, firewall events, authentication, and scan health. Large scans run in batches that can hand work to a background worker.
 
+For a fresh installation, ask the host to provide a site-specific writable directory outside every served root and set `WEBCARE_WAF_STORAGE_DIR` before activation. Without this setting, the scanner can create an owner-only `.webcare-scans-*` folder beside the document root for its queues and reports when the parent belongs to the site owner and permits private writes. Back up that folder with WordPress. This does not relocate the main vault. If startup pauses, check directory ownership, available space and PHP path restrictions. Keep Strict Local Mode enabled. Avoid changing the storage location on an existing installation or during a scan.
+
 ---
 
 ## 🔐 Featured Spotlight: Cryptographic Secret Vault & Database Encryption at Rest

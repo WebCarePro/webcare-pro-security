@@ -37,16 +37,6 @@ class Scheduler {
     }
 
     public static function register() {
-        add_filter('cron_schedules', static function (array $schedules): array {
-            if (!isset($schedules['webcare_1min'])) {
-                $schedules['webcare_1min'] = [
-                    'interval' => 60,
-                    'display'  => __('Every 1 Minute (WebCare Pro Vault Ring Compactor)', 'webcare-pro-security'),
-                ];
-            }
-            return $schedules;
-        });
-
         add_action(self::VAULT_COMPACT_HOOK, static function (): void {
             \WebCareProScanner\Vault\SqliteVault::maybeCompactRings(false);
         });

@@ -59,17 +59,7 @@ class CronControlCenter {
         }
         self::$filters_registered = true;
 
-        add_filter('cron_schedules', static function ($schedules) {
-            if (!is_array($schedules)) {
-                $schedules = [];
-            }
-            foreach (CronRegistry::get_custom_intervals() as $slug => $def) {
-                if (!isset($schedules[$slug])) {
-                    $schedules[$slug] = $def;
-                }
-            }
-            return $schedules;
-        });
+        add_filter('cron_schedules', [CronRegistry::class, 'add_intervals']);
     }
 
     /**

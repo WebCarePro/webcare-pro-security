@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\System\Cron;
 
 if (!defined('ABSPATH')) {
@@ -10,6 +12,11 @@ if (!defined('ABSPATH')) {
  * WP-Cron hooks and background continuation workers.
  */
 class CronRegistry {
+    /** WordPress may reschedule events on a request that never boots our workers. */
+    public static function add_intervals(array $schedules): array {
+        return $schedules + self::get_custom_intervals();
+    }
+
 
     /**
      * All custom recurrence intervals registered by WebCare Pro.
@@ -18,6 +25,10 @@ class CronRegistry {
      */
     public static function get_custom_intervals(): array {
         return [
+            'webcare_1min' => [
+                'interval' => 60,
+                'display'  => did_action('init') ? __('Every minute (WebCare Pro Vault)', 'webcare-pro-security') : 'Every minute (WebCare Pro Vault)',
+            ],
             'weekly' => [
                 'interval' => 7 * DAY_IN_SECONDS,
                 'display'  => did_action('init') ? __('Once Weekly', 'webcare-pro-security') : 'Once Weekly',
@@ -429,6 +440,7 @@ class CronRegistry {
                     [
                         'webcareproscan_scheduled_scan_cron',
                         'webcareproscan_scan_vault_temp_prune',
+                        'webcareproscan_vault_compact_rings',
                     ]
                 )
             )
