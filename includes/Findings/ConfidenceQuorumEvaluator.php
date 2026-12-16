@@ -125,7 +125,7 @@ final readonly class ConfidenceQuorumEvaluator {
         ];
 
         $allScopesGuarded = is_array($scoreResult) && !empty($scoreResult['all_scopes_guarded']);
-        $is_damped_context = (
+        $is_damped_context = !$is_high_risk && (
             ($features['db_option_source_only'] ?? 0.0) >= 1.0
             || ($features['file_write_sink_only'] ?? 0.0) >= 1.0
             || ($allScopesGuarded && ($features['wp_capability_guard'] ?? 0.0) >= 1.0 && ($features['wp_nonce_or_sanitizer'] ?? 0.0) >= 1.0)
@@ -160,6 +160,7 @@ final readonly class ConfidenceQuorumEvaluator {
                 || str_contains($type, 'rogue_subdirectory_htaccess')
                 || str_contains($type, 'executable_in_uploads')
                 || str_contains($type, 'quarantined_suspected_file')
+                || str_contains($type, 'embedded_php_in_asset')
             ) {
                 $axes['proof'] = true;
             } elseif (
@@ -169,6 +170,7 @@ final readonly class ConfidenceQuorumEvaluator {
                     || str_contains($engine, 'webshell')
                     || str_contains($type, 'webshell')
                     || str_contains($type, 'taint')
+                    || ($type === 'suspicious_strings' && (int) $f->confidence >= 85 && (str_contains(strtolower((string) $f->evidence), 'remote code retrieval') || str_contains(strtolower((string) $f->evidence), 'credential exfiltration')))
                 )
                 && !$is_damped_context
                 && (!$is_vendor_test_dir || $hasConcreteProof)

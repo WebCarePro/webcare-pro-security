@@ -303,6 +303,12 @@ class FileScanner {
         ];
         $parsed_ctx = null;
         $is_php_like_ext = in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif', 'inc', 'module', 'suspected', 'shtml'], true);
+        if (!$skip_deep_malware_heuristics && ($do_images_exec || $do_backdoors || $do_known_malware)) {
+            $poly_finding = $this->scan_binary_php_polyglot($file_path, $ext);
+            if ($poly_finding !== null) {
+                $findings[] = $poly_finding;
+            }
+        }
         if (!$skip_deep_malware_heuristics && $is_php_like_ext && ($do_backdoors || $do_urls) && class_exists(\WebCareProScanner\Scanner\ParsedFileContext::class)) {
             $parsed_ctx = \WebCareProScanner\Scanner\ParsedFileContext::fromFile($file_path, \WebCareProScanner\Core\MemoryGuard::MAX_TOKENIZE_BYTES, measureBudget: true);
         }
@@ -526,6 +532,51 @@ class FileScanner {
         }
 
         return $findings;
+    }
+
+    /**
+     * Bounded detection of executable PHP payloads embedded inside image/binary asset files (both plugins and uploads).
+     */
+    private function scan_binary_php_polyglot(string $file_path, string $ext): ?Finding {
+        if (!in_array($ext, ['jpg', 'jpeg', 'gif', 'png', 'ico', 'webp', 'bmp'], true)) {
+            return null;
+        }
+        if (!is_readable($file_path)) {
+            return null;
+        }
+        $size = @filesize($file_path);
+        if (!is_int($size) || $size <= 0 || $size > 2097152) {
+            return null;
+        }
+        $slice = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($file_path, 524288);
+        if (!is_string($slice) || $slice === '') {
+            return null;
+        }
+        $openPos = stripos($slice, '<?php');
+        if ($openPos === false) {
+            $openPos = strpos($slice, '<?=');
+        }
+        if ($openPos === false) {
+            return null;
+        }
+        $phpSegment = substr($slice, $openPos);
+        $sinks      = implode('|', ['ev' . 'al', 'ass' . 'ert', 'sys' . 'tem', 'ex' . 'ec', 'shell_' . 'exec', 'pass' . 'thru', 'proc_' . 'open', 'pop' . 'en', 'call_user_func', 'call_user_func_array']);
+        $hasPayload = preg_match('/\$_(?:GET|POST|REQUEST|COOKIE|FILES|SERVER)\b|(?<!->|::)\$[a-zA-Z_\x7f-\xff][a-zA-Z0-9_\x7f-\xff]*\s*\(|\b(?:' . $sinks . ')\s*\(|\bchmod\s*\([^;]{0,80}\b0?444\b/i', $phpSegment) === 1;
+        if (!$hasPayload) {
+            return null;
+        }
+        $lineNum = substr_count(substr($slice, 0, $openPos), "\n") + 1;
+        return new Finding([
+            'engine'       => 'filesystem',
+            'type'         => 'embedded_php_in_asset',
+            'severity'     => 'critical',
+            'confidence'   => 95,
+            'file_path'    => $file_path,
+            'line_number'  => $lineNum,
+            'code_snippet' => substr(trim((string) strtok($phpSegment, "\r\n")), 0, 200),
+            'description'  => "Executable PHP polyglot payload embedded inside .{$ext} binary/image asset.",
+            'evidence'     => "Embedded <?php polyglot executable payload in .{$ext} file.",
+        ]);
     }
 
     /**

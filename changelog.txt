@@ -1,4 +1,6 @@
 v:0.0.1 - 2026-12-16
+- Align the scanner's risk-scoring feature extraction directly with source analysis so identical files in plugins, themes and uploads score consistently and preserve guard isolation per function.
+- Detect executable PHP payloads inside disguised image and binary files, second-argument callback shells, ReflectionFunction and decoded-literal execution tricks, unauthenticated login/admin implants, WordPress Abilities execution sinks, autoloaded option evals, wp-includes/.htaccess droppers and raw-IP credential exfiltration.
 - Avoid false modification alerts when a plugin file matches any SHA-256 hash published by WordPress.org for that release. Show matching hash types when a file differs.
 - Resume Learning Mode from the last saved request count after a cache restart. Keep the original deadline and start fresh after a reset.
 - Fix Clear All Logs when a private audit folder is unavailable. Keep a bounded encrypted local receipt, report failed clears and preserve bans and unrelated logs.

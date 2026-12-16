@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-15T22:33:57.361Z",
+  "generated_at": "2026-12-16T18:40:58.204Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -877,8 +877,8 @@
       "size": 1036
     },
     "includes/Filesystem/FileScanner.php": {
-      "sha256": "ff91076e2a98368f83987a3e571518f8be209a1001a8638aebc81d22b3f000a7",
-      "size": 41128
+      "sha256": "102bfd12f0d9d4443a2c05df9e10a5ba27492e2ea2b47931538232543025f62d",
+      "size": 43579
     },
     "includes/Filesystem/PathValidator.php": {
       "sha256": "0bc461edcb0b284c340a52eab46efab47ae290b9182ec699dbbeaf16086d7975",
@@ -897,8 +897,8 @@
       "size": 33174
     },
     "includes/Findings/ConfidenceQuorumEvaluator.php": {
-      "sha256": "9443e294d44efdf39b08105260e398f8061f710e8ad2f850130287cd9f48def2",
-      "size": 12209
+      "sha256": "697a7646ecdbbdf5a78e4a185e7761318028641771024c525f78375ff4dd299a",
+      "size": 12533
     },
     "includes/Findings/CorrelationEngine.php": {
       "sha256": "8640cace482b18bfcc4049e220859ccc1cc6d7e41bb2c620d7cfeb49f5b9949d",
@@ -1397,8 +1397,8 @@
       "size": 23409
     },
     "includes/Malware/HeuristicEngine.php": {
-      "sha256": "286ac08b2379c48a1f1310dbc8fe9f2fc69863f8831b84a157d4bb164e8dbda0",
-      "size": 16365
+      "sha256": "1643ac637e16f9b03339296290174903a5d202098ad5224f63e0054fae24e173",
+      "size": 17010
     },
     "includes/Malware/JavaScriptSecurityScanner.php": {
       "sha256": "46e0b343b312f219d5428a858907b36b41ae09078c5b06db3ed0be75cc967157",
@@ -1417,8 +1417,8 @@
       "size": 17890
     },
     "includes/Malware/SuspiciousStringDetector.php": {
-      "sha256": "e74c9513ba8758af1c859ec85af84227ca3b2b6766df8645dbf907af4680415b",
-      "size": 13992
+      "sha256": "8e71cc0407462fef066f210a3f80f2db46105920f1e01383ff7f30cdfecd136f",
+      "size": 14787
     },
     "includes/Malware/TaintAnalysisEngine.php": {
       "sha256": "e14f56afef1366d51be89e3e17f945c3df41d21ae93cca8dee994af71de24b6f",
@@ -1429,8 +1429,8 @@
       "size": 1339
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "cf60a7df6c8a2903f1c724457072c07dcd05c8f4669c24b756e4f7e652e80e5c",
-      "size": 33916
+      "sha256": "fa411d9d94694373c7320194c251783212276469548483d2d96beae7e896f669",
+      "size": 43040
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "31841f7857532a825d46237df84235483c46fd10a36746e0d8e6b47785d1b2ff",
@@ -1573,8 +1573,8 @@
       "size": 43571
     },
     "includes/Scanner/QuorumScorer.php": {
-      "sha256": "866914a014d9cd3038b698074e800e6a1519ae457040bc4838b42a784142d129",
-      "size": 50854
+      "sha256": "1cd3e950ec825cd5e8b213bd4a4949451bfe5c3193284c5192e5b6dcd786745f",
+      "size": 56837
     },
     "includes/Scanner/Rules.php": {
       "sha256": "3ef2c4883caf0dd59681d644d80b12829d73330ced4582866f84ef6cf945f54e",

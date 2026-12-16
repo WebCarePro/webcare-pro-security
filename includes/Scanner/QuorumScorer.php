@@ -50,6 +50,8 @@ final class QuorumScorer {
         'vendor_or_builder_context',
     ];
 
+    public const string FEATURE_CONTRACT_VERSION = 'wcp_gbdt_v1.1';
+
     /**
      * Canonical 36-feature vector for Monotonic 32-Tree Depth-4 GBDT (`wcp_gbdt_v1`).
      * Indices 0..25 (+1 threat), 26..31 (-1 scope-verified dampeners), 32..35 (0 context).
@@ -381,8 +383,176 @@ final class QuorumScorer {
     }
 
     /**
+     * Deterministically extract the canonical 36-feature vector directly from bounded PHP/text source
+     * matching Lab `extract_php_36_features()` (`wcp_gbdt_v1.1`), with location features (`13`, `35`)
+     * strictly isolated from content features (`0..12`, `14..34`).
+     *
+     * @param ParsedFileContext $ctx
+     * @param string            $filePath
+     * @param int               $targetLine
+     * @param bool              $wholeFileGuardSummary
+     * @param bool              $includeVendorSkeletonLookup
+     * @return list<float>
+     */
+    public static function extractCanonicalSourceVector36(
+        ParsedFileContext $ctx,
+        string $filePath,
+        int $targetLine = 1,
+        bool $wholeFileGuardSummary = true,
+        bool $includeVendorSkeletonLookup = false
+    ): array {
+        $v        = array_fill(0, 36, 0.0);
+        $normPath = strtolower(str_replace('\\', '/', $filePath));
+        $isHighRisk = self::matchesAny($normPath, ParsedFileContext::HIGH_RISK_MARKERS);
+        $isVendor   = !$isHighRisk && self::matchesAny($normPath, ParsedFileContext::VENDOR_BUILDER_MARKERS);
+
+        $v[13] = $isHighRisk ? 1.0 : 0.0;
+        if ($isHighRisk || str_contains($normPath, '/tmp/')) {
+            $v[35] = 3.0;
+        } elseif ($isVendor || str_contains($normPath, '/wp-includes/') || str_contains($normPath, '/wp-admin/')) {
+            $v[35] = 0.0;
+        } elseif (str_contains($normPath, '/wp-content/plugins/') || str_contains($normPath, '/wp-content/themes/')) {
+            $v[35] = 1.0;
+        } else {
+            $v[35] = 2.0;
+        }
+
+        $raw      = $ctx->rawContent;
+        $rawNorm  = str_contains($raw, "\r") ? str_replace(["\r\n", "\r"], "\n", $raw) : $raw;
+        $rawSlice = substr($rawNorm, 0, 131072);
+        $codeSlice = $rawSlice;
+
+        $v[0] = preg_match('/\$_(?:GET|POST|REQUEST|COOKIE|FILES)\b|php:\/\/input/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[1] = preg_match('/(?<!->)(?<!::)(?<!\$)\b(?:eval|assert|exec|shell_exec|system|passthru|proc_open|popen|pcntl_exec)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[3] = preg_match('/(?<!->)(?<!::)\$[a-zA-Z_][a-zA-Z0-9_]*(?:\[[^\]]+\])?\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[4] = preg_match('/\b(?:call_user_func|call_user_func_array|array_map|array_filter|array_walk|usort|preg_replace_callback)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[5] = preg_match('/\b(?:create_function|ReflectionFunction|ReflectionMethod)\b/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[6] = preg_match('/\b(?:include|include_once|require|require_once)\s*(?:\(\s*)?[^\n;]*(?:\.(?:jpg|jpeg|png|gif|ico|txt|css|log)|\$_(?:GET|POST|REQUEST))/i', $codeSlice) === 1 ? 1.0 : 0.0;
+
+        $decodeCount = (int) preg_match_all('/\b(?:base64_decode|gzinflate|gzuncompress|str_rot13|hex2bin|convert_uudecode)\s*\(/', $codeSlice);
+        $v[7]        = (float) min(5, $decodeCount);
+        $v[8]        = preg_match('/(?:\^|~)\s*\$[a-zA-Z_]|\bchr\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+
+        $chrOrdCount = (int) preg_match_all('/\b(?:chr|ord)\s*\(/', $codeSlice);
+        $v[9]        = round(min(5.0, $chrOrdCount / max(strlen($codeSlice) / 250.0, 1.0)), 4);
+
+        // Feature 10: Peak 256-byte sliding-window Shannon entropy (step 128 across first 4096 bytes)
+        $sample = substr($rawSlice, 0, 4096);
+        $sLen   = strlen($sample);
+        $bestEnt = 0.0;
+        for ($start = 0; $start < $sLen; $start += 128) {
+            $seg = substr($sample, $start, 256);
+            if (strlen($seg) < 32) {
+                continue;
+            }
+            $ent = ParsedFileContext::shannonEntropy($seg);
+            if ($ent > $bestEnt) {
+                $bestEnt = $ent;
+            }
+        }
+        $v[10] = round($bestEnt, 4);
+
+        // Feature 11: longest base64/unbroken literal in KB
+        if (preg_match_all('/[\'"][A-Za-z0-9+\/=]{256,}[\'"]/', $codeSlice, $lm)) {
+            $longest = 0;
+            foreach ($lm[0] as $lit) {
+                $len = strlen($lit);
+                if ($len > $longest) {
+                    $longest = $len;
+                }
+            }
+            $v[11] = round($longest / 1024.0, 4);
+        }
+
+        $hasOop = preg_match('/\b(?:class|interface|trait|enum|public\s+function|private\s+function|protected\s+function)\b/', $codeSlice) === 1;
+        if (($v[1] > 0.0 || $v[3] > 0.0) && !$hasOop && !str_contains($codeSlice, 'function ')) {
+            $v[12] = 1.0;
+        }
+
+        $v[14] = preg_match('/wp_ajax_nopriv_[a-z0-9_-]+/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[15] = preg_match('/\b(?:wp_create_user|wp_insert_user|wp_set_auth_cookie|add_role)\b[\s\S]{0,400}administrator|\bwp_ajax_nopriv_[a-z0-9_-]+[\s\S]{0,200}wp_set_auth_cookie\b/is', $codeSlice) === 1 ? 1.0 : 0.0;
+        $stealthPattern = '/\b(?:pre_user_query|all_plugins|site_transient_' . 'update_plugins)\b/';
+        $v[16] = preg_match($stealthPattern, $codeSlice) === 1 ? 1.0 : 0.0;
+
+        $hasFw = preg_match('/\b(?:file_put_contents|fwrite|move_uploaded_file|fopen)\s*\(/', $codeSlice) === 1;
+        $v[17] = ($hasFw && $v[0] > 0.0) ? 1.0 : 0.0;
+        $v[18] = preg_match('/\$wpdb->(?:query|get_results)\s*\([^)]{0,240}\$_(?:GET|POST|REQUEST)/', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[2]  = (($v[1] > 0.0 || $v[3] > 0.0) && ($v[0] > 0.0 || $v[7] >= 1.0)) ? 1.0 : 0.0;
+
+        $hasHtmlSink = str_contains($codeSlice, 'WP_HTML_Tag_Processor')
+            || stripos($codeSlice, 'wp_interactivity_as_dangerous_html') !== false
+            || stripos($codeSlice, 'asDangerousHTML') !== false;
+        $v[19] = ($hasHtmlSink && $v[0] > 0.0) ? 1.0 : 0.0;
+
+        $hasAbilityExec = (str_contains($codeSlice, 'wp_register_ability') && ($v[1] > 0.0 || $v[0] > 0.0))
+            || (preg_match('/show_in_abilities[\'"]\s*=>\s*true/i', $codeSlice) === 1 && preg_match('/(?:secret|api_key|token|password|private_key)/i', $codeSlice) === 1);
+        $v[20] = $hasAbilityExec ? 1.0 : 0.0;
+
+        $v[21] = preg_match('/(?:cardnumber|card-num|cvv|payment_form|document\.write\s*\(\s*atob|fromCharCode|document\.cookie)/i', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[22] = preg_match('/https?:\/\/(?:\d{1,3}\.){3}\d{1,3}[:\/]|pastebin\.com|transfer\.sh|ngrok/i', $codeSlice) === 1 ? 1.0 : 0.0;
+        $v[23] = preg_match('/\bchmod\s*\([^,]+,\s*0?444\b|@?unlink\s*\(\s*__FILE__\s*\)/', $codeSlice) === 1 ? 1.0 : 0.0;
+
+        $head8       = substr($raw, 0, 8);
+        $hasBinMagic = str_starts_with($head8, 'GIF89a')
+            || str_starts_with($head8, 'GIF87a')
+            || str_starts_with($head8, "\x89PNG")
+            || str_starts_with($head8, "\xFF\xD8\xFF")
+            || str_starts_with($head8, "\x00\x00\x01\x00");
+        $v[24] = ($hasBinMagic && (str_contains($raw, '<?php') || str_contains($raw, '<?='))) ? 1.0 : 0.0;
+
+        $v[25] = (float) (
+            ($v[0] > 0.0 ? 1 : 0)
+            + (($v[1] > 0.0 || $v[3] > 0.0) ? 1 : 0)
+            + (($v[7] > 0.0 || $v[8] > 0.0) ? 1 : 0)
+            + (($v[17] > 0.0 || $v[18] > 0.0 || $v[22] > 0.0 || $v[15] > 0.0) ? 1 : 0)
+        );
+
+        // Dampeners 26..29 are strictly location-neutral across plugins/ vs uploads/.
+        if ($wholeFileGuardSummary && empty($ctx->topLevelScope['has_top_level_exec_token'])) {
+            $v[26] = preg_match('/\b(?:current_user_can|user_can|is_super_admin)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+            $v[27] = preg_match('/\b(?:wp_verify_nonce|check_ajax_referer|check_admin_referer)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+            $v[28] = preg_match('/\b(?:sanitize_text_field|sanitize_key|absint|intval|wp_kses|esc_html|esc_attr)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+        } else {
+            $scopeInfo = $ctx->scopeAtLine($targetLine);
+            $v[26]     = $scopeInfo['has_capability_guard'] ? 1.0 : 0.0;
+            $v[27]     = $scopeInfo['has_nonce_guard'] ? 1.0 : 0.0;
+            $v[28]     = $scopeInfo['has_sanitizer'] ? 1.0 : 0.0;
+        }
+
+        if (
+            $includeVendorSkeletonLookup
+            && empty($ctx->topLevelScope['has_top_level_exec_token'])
+            && class_exists(VendorSkeletonFilter::class)
+        ) {
+            $skel = $ctx->computeAstSkeletonHash64();
+            if ($skel !== '' && VendorSkeletonFilter::containsSkeleton64($skel)) {
+                $v[29] = 1.0;
+            }
+        }
+
+        $hasDbOption = preg_match('/\bget_(?:option|site_option|transient)\s*\(/', $codeSlice) === 1;
+        $v[30]       = ($hasDbOption && $v[0] === 0.0 && $v[1] === 0.0) ? 1.0 : 0.0;
+        $v[31]       = ($hasFw && $v[0] === 0.0 && $v[1] === 0.0 && $v[7] === 0.0) ? 1.0 : 0.0;
+
+        $wordCount = (int) preg_match_all('/[A-Za-z0-9_$>-]+/', $codeSlice);
+        $v[32]     = round(log(max($wordCount, 1), 2.0), 4);
+
+        $commentsLen = 0;
+        if (preg_match_all('/\/\/[^\n]*|\/\*.*?\*\//s', $codeSlice, $cm)) {
+            foreach ($cm[0] as $cText) {
+                $commentsLen += strlen($cText);
+            }
+        }
+        $v[33] = round(min(1.0, $commentsLen / max(strlen($codeSlice), 1)), 4);
+
+        $oopCount = (int) preg_match_all('/\b(?:class|interface|trait|enum|public\s+function|private\s+function|protected\s+function)\b/', $codeSlice);
+        $v[34]    = round(min(1.0, $oopCount / max($wordCount / 30.0, 1.0)), 4);
+
+        return $v;
+    }
+
+    /**
      * Extract a single 36-float feature vector (`0..35`) for a file + line scope + findings slice.
-     * Also shared by the offline lab trainer for 100% training/inference parity.
      *
      * @param Finding[]              $findings
      * @param string                 $filePath
@@ -396,8 +566,7 @@ final class QuorumScorer {
         ?ParsedFileContext $ctx = null,
         int $targetLine = 1
     ): array {
-        $v         = array_fill(0, 36, 0.0);
-        $normPath  = strtolower(str_replace('\\', '/', $filePath));
+        $normPath   = strtolower(str_replace('\\', '/', $filePath));
         $isHighRisk = $ctx !== null
             ? $ctx->isHighRiskZone
             : self::matchesAny($normPath, ParsedFileContext::HIGH_RISK_MARKERS);
@@ -405,107 +574,55 @@ final class QuorumScorer {
             ? $ctx->isVendorOrBuilderPath
             : (!$isHighRisk && self::matchesAny($normPath, ParsedFileContext::VENDOR_BUILDER_MARKERS));
 
-        $v[13] = $isHighRisk ? 1.0 : 0.0;
-
-        // Feature 35: file_location_tier (0=core/vendor, 1=plugin/theme, 2=webroot loose, 3=uploads/mu-plugins/tmp)
-        if ($isHighRisk || str_contains($normPath, '/tmp/')) {
-            $v[35] = 3.0;
-        } elseif ($isVendor || str_contains($normPath, '/wp-includes/') || str_contains($normPath, '/wp-admin/')) {
-            $v[35] = 0.0;
-        } elseif (str_contains($normPath, '/wp-content/plugins/') || str_contains($normPath, '/wp-content/themes/')) {
-            $v[35] = 1.0;
-        } else {
-            $v[35] = 2.0;
-        }
-
-        $code = $ctx !== null ? $ctx->commentStrippedCode : '';
-        $raw  = $ctx !== null ? $ctx->rawContent : '';
-
         if ($ctx !== null) {
-            $v[32] = round(log(max(1, $ctx->nonTriviaTokenCount), 2.0), 4);
-            $v[33] = $ctx->commentRatio;
-            $v[34] = $ctx->oopMethodRatio;
-
-            // Peak 1 KB sliding-window Shannon entropy above 5.8 bits/byte (Feature 10)
-            $rawLen = strlen($raw);
-            if ($rawLen > 0) {
-                $maxEnt = 0.0;
-                $step   = $rawLen > 16384 ? (int) max(1024, floor($rawLen / 16)) : 1024;
-                for ($off = 0; $off < $rawLen; $off += $step) {
-                    $chunk = substr($raw, $off, 1024);
-                    if (strlen($chunk) >= 64) {
-                        $e = ParsedFileContext::shannonEntropy($chunk);
-                        if ($e > $maxEnt) {
-                            $maxEnt = $e;
-                        }
-                    }
-                }
-                if ($maxEnt > 5.8) {
-                    $v[10] = round(min(8.0, $maxEnt), 4);
-                }
-
-                // Feature 11: longest whitespace-free literal in KB
-                if (preg_match_all('/[\'"][^\'"\s]{256,}[\'"]/', $raw, $lm)) {
-                    $longest = 0;
-                    foreach ($lm[0] as $lit) {
-                        $len = strlen($lit);
-                        if ($len > $longest) {
-                            $longest = $len;
-                        }
-                    }
-                    $v[11] = round(min(16.0, $longest / 1024.0), 4);
-                }
-
-                // Feature 24: polyglot binary magic header followed by <?php or <?=
-                $head8 = substr($raw, 0, 8);
-                $hasBinMagic = str_starts_with($head8, 'GIF89a')
-                    || str_starts_with($head8, 'GIF87a')
-                    || str_starts_with($head8, "\x89PNG")
-                    || str_starts_with($head8, "\xFF\xD8\xFF")
-                    || str_starts_with($head8, "\x00\x00\x01\x00");
-                if ($hasBinMagic && (str_contains($raw, '<?php') || str_contains($raw, '<?='))) {
-                    $v[24] = 1.0;
+            $useWholeFileGuards = empty($findings) && empty($ctx->topLevelScope['has_top_level_exec_token']);
+            $v                  = self::extractCanonicalSourceVector36(
+                $ctx,
+                $filePath,
+                $targetLine,
+                $useWholeFileGuards,
+                true
+            );
+            // Retain static code-level enrichment on $commentStrippedCode (e.g., octal escapes / longer offsets)
+            $code = $ctx->commentStrippedCode;
+            if ($code !== '') {
+                $chrToks = (int) preg_match_all('/chr\s*\(|\\\\x[0-9a-fA-F]{2}/', $code);
+                if ($chrToks > 0 && $ctx->nonTriviaTokenCount > 0) {
+                    $v[9] = max($v[9], round(min(5.0, ($chrToks / max(1, $ctx->nonTriviaTokenCount)) * 100.0), 4));
                 }
             }
-
-            // Static code-level AST signals (used in both runtime and offline lab calibration)
-            if ($code !== '') {
-                if (preg_match('/chr\s*\(|\\\\x[0-9a-fA-F]{2}|\\\\[0-7]{3}/', $code) === 1) {
-                    $chrCount = (int) preg_match_all('/chr\s*\(|\\\\x[0-9a-fA-F]{2}/', $code);
-                    $toks     = max(1, $ctx->nonTriviaTokenCount);
-                    $v[9]     = round(min(3.0, ($chrCount / $toks) * 100.0), 4);
-                }
-                $encHits = 0;
-                foreach (['base64_decode', 'gzinflate', 'gzuncompress', 'str_rot13', 'hex2bin', 'rawurldecode'] as $encFn) {
-                    if (stripos($code, $encFn . '(') !== false) {
-                        $encHits++;
-                    }
-                }
-                if (stripos($code, "pack('H*") !== false || stripos($code, 'pack("H*') !== false) {
-                    $encHits++;
-                }
-                $v[7] = (float) min(4, $encHits);
-
-                if (preg_match('/\bwp_interactivity_as_dangerous_html\s*\(/i', $code) === 1 || preg_match('/\basDangerousHTML\s*\(/i', $code) === 1) {
-                    if (preg_match('/\$_(?:GET|POST|REQUEST|COOKIE)|location\.(?:hash|search)/i', $code) === 1) {
-                        $v[19] = 1.0;
-                    }
-                }
-                if (preg_match('/show_in_abilities[\'"]\s*=>\s*true/i', $code) === 1 && preg_match('/(?:secret|api_key|token|password|private_key)/i', $code) === 1) {
-                    $v[20] = 1.0;
-                }
-                if (preg_match('/\bchmod\s*\([^;]+0444\b/i', $code) === 1 && preg_match('/\b(?:ignore_user_abort|set_time_limit|wp_schedule_event)\s*\(/i', $code) === 1) {
-                    $v[23] = 1.0;
-                }
+        } else {
+            $v     = array_fill(0, 36, 0.0);
+            $v[13] = $isHighRisk ? 1.0 : 0.0;
+            if ($isHighRisk || str_contains($normPath, '/tmp/')) {
+                $v[35] = 3.0;
+            } elseif ($isVendor || str_contains($normPath, '/wp-includes/') || str_contains($normPath, '/wp-admin/')) {
+                $v[35] = 0.0;
+            } elseif (str_contains($normPath, '/wp-content/plugins/') || str_contains($normPath, '/wp-content/themes/')) {
+                $v[35] = 1.0;
+            } else {
+                $v[35] = 2.0;
             }
         }
 
-        // Map findings into the 26 positive threat features
-        $hasSuperglobal = false;
-        $hasDbOption    = false;
-        $hasDirectExec  = false;
-        $hasFileWrite   = false;
+        // Merge upstream findings as additive corroboration signals
+        $hasSuperglobal = $v[0] > 0.0;
+        $hasDbOption    = $v[30] > 0.0;
+        $hasDirectExec  = $v[1] > 0.0;
+        $hasFileWrite   = ($ctx !== null && preg_match('/\b(?:file_put_contents|fwrite|move_uploaded_file|fopen)\s*\(/', substr($ctx->rawContent, 0, 131072)) === 1);
         $axes           = [];
+        if ($v[0] > 0.0) {
+            $axes['source'] = true;
+        }
+        if ($v[1] > 0.0 || $v[3] > 0.0) {
+            $axes['exec'] = true;
+        }
+        if ($v[7] > 0.0 || $v[8] > 0.0) {
+            $axes['obf'] = true;
+        }
+        if ($v[15] > 0.0 || $v[17] > 0.0 || $v[18] > 0.0 || $v[22] > 0.0) {
+            $axes['impact'] = true;
+        }
 
         foreach ($findings as $item) {
             if (!$item instanceof Finding) {
@@ -547,7 +664,7 @@ final class QuorumScorer {
                 $v[3] = max($v[3], 1.0);
                 $axes['varfn'] = true;
             }
-            if (str_contains($blob, 'callback') || str_contains($blob, 'call_user_func') || str_contains($blob, 'ob_start') || str_contains($blob, 'array_map') || str_contains($blob, 'preg_replace_callback')) {
+            if (str_contains($blob, 'callback') || str_contains($blob, 'call_user_func') || str_contains($blob, 'ob_start') || str_contains($blob, 'array_map') || str_contains($blob, 'preg_replace_callback') || str_contains($blob, 'array_walk') || str_contains($blob, 'array_filter') || str_contains($blob, 'usort')) {
                 $v[4] = max($v[4], 1.0);
                 $axes['callback'] = true;
             }
@@ -567,7 +684,7 @@ final class QuorumScorer {
                 $v[8] = 1.0;
                 $axes['xor'] = true;
             }
-            if (str_contains($blob, 'wp_insert_user') || str_contains($blob, 'wp_set_auth_cookie') || str_contains($blob, 'default_role') || str_contains($blob, 'users_can_register') || str_contains($blob, 'rogue admin')) {
+            if (str_contains($blob, 'wp_insert_user') || str_contains($blob, 'wp_create_user') || str_contains($blob, 'wp_set_auth_cookie') || str_contains($blob, 'default_role') || str_contains($blob, 'users_can_register') || str_contains($blob, 'rogue admin')) {
                 $v[15] = 1.0;
                 $axes['auth'] = true;
             }
@@ -582,7 +699,7 @@ final class QuorumScorer {
                     $axes['write'] = true;
                 }
             }
-            if (str_contains($blob, 'wpdb->query') || str_contains($blob, 'sql injection') || str_contains($blob, 'unprepared sql')) {
+            if (str_contains($blob, 'wpdb->query') || str_contains($blob, 'wpdb->get_results') || str_contains($blob, 'sql injection') || str_contains($blob, 'unprepared sql')) {
                 $v[18] = 1.0;
                 $axes['sqli'] = true;
             }
@@ -612,7 +729,7 @@ final class QuorumScorer {
             }
         }
 
-        // Scope-isolated guards & top-level / nopriv execution markers (Features 12, 14, 26, 27, 28, 29)
+        // Scope-isolated top-level / nopriv execution markers (Features 12, 14)
         $scopeInfo = $ctx !== null ? $ctx->scopeAtLine($targetLine) : [
             'scope_id'              => 0,
             'is_top_level'          => true,
@@ -623,7 +740,7 @@ final class QuorumScorer {
         ];
 
         $hasDangerousSink = ($v[1] > 0.0 || $v[2] > 0.0 || $v[3] > 0.0 || $v[4] > 0.0 || $v[5] > 0.0 || $v[6] > 0.0 || $v[15] > 0.0 || $v[16] > 0.0 || $v[17] > 0.0 || $v[18] > 0.0);
-        if ($scopeInfo['is_top_level'] && $hasDangerousSink) {
+        if (!empty($findings) && $scopeInfo['is_top_level'] && $hasDangerousSink) {
             $v[12] = 1.0;
             $axes['top_exec'] = true;
         }
@@ -631,38 +748,14 @@ final class QuorumScorer {
             $v[14] = 1.0;
         }
 
-        if (!$isHighRisk) {
-            if ($scopeInfo['has_capability_guard']) {
-                $v[26] = 1.0;
-            }
-            if ($scopeInfo['has_nonce_guard']) {
-                $v[27] = 1.0;
-            }
-            if ($scopeInfo['has_sanitizer']) {
-                $v[28] = 1.0;
-            }
-            // Feature 29: verified_ast_vendor_skeleton — ONLY when Scope #0 has 0 top-level exec tokens
-            if (
-                $ctx !== null
-                && empty($ctx->topLevelScope['has_top_level_exec_token'])
-                && !$scopeInfo['is_top_level']
-                && class_exists(VendorSkeletonFilter::class)
-            ) {
-                $skel = $ctx->computeAstSkeletonHash64();
-                if ($skel !== '' && VendorSkeletonFilter::containsSkeleton64($skel)) {
-                    $v[29] = 1.0;
-                }
-            }
-        }
-
-        if ($hasDbOption && !$hasSuperglobal) {
+        if ($hasDbOption && !$hasSuperglobal && $v[1] === 0.0) {
             $v[30] = 1.0;
         }
-        if ($hasFileWrite && !$hasDirectExec && str_contains($normPath, '/wp-content/cache/')) {
+        if ($hasFileWrite && !$hasDirectExec && !$hasSuperglobal && $v[7] === 0.0) {
             $v[31] = 1.0;
         }
 
-        $v[25] = (float) min(8, count($axes));
+        $v[25] = max($v[25], (float) min(8, count($axes)));
         return $v;
     }
 
