@@ -60,6 +60,27 @@ final class RuntimeConfigCache {
             return;
         }
 
+        // These policy options are read before the IP-specific batch. Use the
+        // size-limited path only when the database supports escaped identifiers.
+        try {
+            $can_batch = !empty($wpdb->options) && $wpdb->has_cap('identifier_placeholders');
+        } catch (\Throwable) {
+            // An unavailable database drop-in must not prevent normal option reads.
+            return;
+        }
+        if ($can_batch) {
+            if (MemoryGuard::get_remaining_budget_bytes(0.60) >= 4 * 1024 * 1024) {
+                self::prime_bounded_options([
+                    ...self::PUBLIC_OPTIONS,
+                    'webcareproscan_distributed_shield_settings',
+                    'webcareproscan_prompt_guard_settings',
+                    'webcareproscan_disable_application_passwords',
+                    'webcareproscan_attack_surface_settings',
+                ]);
+            }
+            return;
+        }
+
         try {
             wp_prime_option_caches(self::PUBLIC_OPTIONS);
             if (empty($wpdb->last_error)) {
@@ -117,6 +138,13 @@ final class RuntimeConfigCache {
             $keys[] = '_transient_' . $key;
         }
 
+        self::prime_bounded_options($keys);
+    }
+
+    /** @param list<string> $keys */
+    private static function prime_bounded_options(array $keys): void {
+        global $wpdb;
+
         try {
             $autoloaded = wp_load_alloptions();
             $cached = wp_cache_get_multiple($keys, 'options');
@@ -152,15 +180,24 @@ final class RuntimeConfigCache {
             if (count($rows) === 1 && (array) $rows[0] === ['option_name' => null, 'option_value' => null]) {
                 $rows = [];
             }
+            $values = [];
             foreach ($rows as $row) {
                 if (!isset($row->option_name) || !isset($wanted[$row->option_name]) || !property_exists($row, 'option_value')) {
                     return;
                 }
                 unset($wanted[$row->option_name]);
-                if (is_string($row->option_value)) {
-                    // Cache raw bytes. get_option() still handles filters and deserialization.
-                    wp_cache_add($row->option_name, $row->option_value, 'options');
+                // NULL means the option exists but exceeds the size limit.
+                if ($row->option_value === null) {
+                    continue;
                 }
+                if (!is_string($row->option_value)) {
+                    return;
+                }
+                $values[$row->option_name] = $row->option_value;
+            }
+            // Validate the entire response before changing the request cache.
+            foreach ($values as $name => $value) {
+                wp_cache_add($name, $value, 'options');
             }
             if ($wanted) {
                 $missing = wp_cache_get('notoptions', 'options');
@@ -332,7 +369,7 @@ final class RuntimeConfigCache {
         ];
 
         $json_body = wp_json_encode($snapshot);
-        if (!is_string($json_body) || $json_body === '') {
+        if (!is_string($json_body)) {
             return false;
         }
 

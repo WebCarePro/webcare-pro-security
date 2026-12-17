@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-17
+- Reduce repeated database reads by fetching small firewall settings together on public requests.
 - Let empty WordPress and WooCommerce REST batches finish without a firewall error when the request contains only an empty list.
 - Explain guest batch rejections and keep invalid lists and unapproved routes out of webshell campaign counts.
 - Count REST batches toward route learning only when the batch has work and every item succeeds.
