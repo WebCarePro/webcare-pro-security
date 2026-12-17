@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-17T04:03:07.669Z",
+  "generated_at": "2026-12-17T04:46:53.929Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1065,8 +1065,8 @@
       "size": 67895
     },
     "includes/Firewall/Core/WafVaultManager.php": {
-      "sha256": "d2bcf75d69874730b8332f2ca6b0a95cd141c73baccf362356e75f2f6f5b979b",
-      "size": 33822
+      "sha256": "f891b6f5a1245a5d101f563d4e7ec4313e6e0b0e02efab7a2215bec1597caca7",
+      "size": 35406
     },
     "includes/Firewall/CustomCrawlerRegistry.php": {
       "sha256": "0de02bc5fe172798130016bb05049f3f63c98c63e56683be692b9ecf72188e38",

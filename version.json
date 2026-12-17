@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-17\n- Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.\n- Handle empty iframe attributes during offline scans without PHP warnings.\n- Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.\n- Check the registered public login callback and the outbound request arguments before flagging unrelated code in the same file."
+    "changelog": "v:0.0.1 - 2026-12-17\n- Recover login and catalog counters in a private folder beside the site when the default storage is inside the web root and hosting permissions allow it.\n- Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.\n- Handle empty iframe attributes during offline scans without PHP warnings.\n- Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.\n- Check the registered public login callback and the outbound request arguments before flagging unrelated code in the same file."
   },
   "previous_versions": []
 }

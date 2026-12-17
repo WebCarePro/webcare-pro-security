@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-17
+- Recover login and catalog counters in a private folder beside the site when the default storage is inside the web root and hosting permissions allow it.
 - Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.
 - Handle empty iframe attributes during offline scans without PHP warnings.
 - Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.

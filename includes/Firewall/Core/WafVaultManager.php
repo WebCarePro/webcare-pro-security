@@ -17,8 +17,6 @@ if (!defined('ABSPATH')) {
  */
 final class WafVaultManager {
 
-    private const VAULT_DIR_NAME = 'webcare-waf/vault';
-
     /**
      * Get the canonical path to the emergency safe mode marker.
      *
@@ -37,19 +35,6 @@ final class WafVaultManager {
     public static function get_preload_allow_path(): string {
         $base = WP_CONTENT_DIR;
         return wp_normalize_path(rtrim($base, '/\\') . '/webcare-waf/.rescue_allow.json');
-    }
-
-    /**
-     * Resolve relative site storage scope so Multisite subsites never share vault shards/counters.
-     */
-    private static function get_scoped_vault_rel(): string {
-        if (function_exists('is_multisite') && is_multisite() && function_exists('get_current_blog_id')) {
-            $blog_id = (int) get_current_blog_id();
-            if ($blog_id > 1) {
-                return 'webcare-waf/sites/' . $blog_id . '/vault';
-            }
-        }
-        return self::VAULT_DIR_NAME;
     }
 
     /**
@@ -539,7 +524,7 @@ final class WafVaultManager {
      * Explicitly harden the vault directory (0750), logs subdirectory (0750),
      * server guard files, and all vault JSON/JSONL telemetry files (0600).
      *
-     * @return array{hardened_files: int, vault_dir: string}
+     * @return array{hardened_files: int, vault_dir: string}|array{}
      */
     public static function harden_all_vault_permissions(): array {
         $dir      = self::get_vault_dir();
@@ -572,14 +557,14 @@ final class WafVaultManager {
             ];
         }
         foreach (array_unique($preload_targets) as $preload_file) {
-            if (is_string($preload_file) && $preload_file !== '' && file_exists($preload_file)) {
+            if ($preload_file !== '' && file_exists($preload_file)) {
                 $targets[] = $preload_file;
             }
         }
 
         $hardened = 0;
         foreach ($targets as $file) {
-            if (!is_string($file) || !file_exists($file)) {
+            if (!file_exists($file)) {
                 continue;
             }
             self::harden_file_permissions($file);
@@ -719,6 +704,11 @@ final class WafVaultManager {
         static $verified = [];
 
         $location = self::resolve_isolated_subdir($purpose);
+        // A web-root vault cannot serve public counter transactions. Keep the same
+        // private shard path for readers, writers and manual ticket resets.
+        if ($purpose === 'rate-limits' && $location['source'] === 'uploads_vault') {
+            return self::private_counter_directory();
+        }
         $dir = $location['dir'];
         if (isset($verified[$dir]) && !is_link($dir) && $verified[$dir] === realpath($dir)) {
             return $dir;
@@ -743,6 +733,46 @@ final class WafVaultManager {
             return null;
         }
         $verified[$dir] = $canonical;
+        return $dir;
+    }
+
+    /**
+     * On a conventional single-site install, keep only counters beside the site.
+     * Never create a sibling from a CLI guess or in a shared writable parent.
+     */
+    private static function private_counter_directory(): ?string {
+        $site = realpath(ABSPATH);
+        if (!$site || $site === '/' || (function_exists('is_multisite') && is_multisite())) {
+            return null;
+        }
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Only accept an exact canonical match to ABSPATH.
+        $document = isset($_SERVER['DOCUMENT_ROOT']) ? wp_unslash($_SERVER['DOCUMENT_ROOT']) : '';
+        if (!is_string($document) || ($document === '' && PHP_SAPI !== 'cli')
+            || ($document !== '' && (str_contains($document, "\0") || @realpath($document) !== $site))) {
+            return null;
+        }
+        $parent = dirname($site);
+        $mode = @fileperms($parent);
+        if ($parent === '/' || $mode === false || ($mode & 0022) !== 0) {
+            return null;
+        }
+        $dir = $parent . '/.webcare-rate-' . substr(hash('sha256', $site), 0, 20);
+        clearstatcache(true, $dir);
+        if (!is_dir($dir)) {
+            if ($document === '' || is_link($dir) || !wp_is_writable($parent)) {
+                return null;
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- Atomic private leaf, no recursive parent creation.
+            if (!@mkdir($dir, 0700) && !is_dir($dir)) {
+                return null;
+            }
+        }
+        $permissions = @fileperms($dir);
+        if (is_link($dir) || realpath($dir) !== $dir || $permissions === false
+            || ($permissions & 0077) !== 0 || !wp_is_writable($dir)
+            || !self::is_path_outside_docroot($dir)) {
+            return null;
+        }
         return $dir;
     }
 
