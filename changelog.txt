@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-17
+- Keep HTTP errors, failed sign-ins and unconfirmed WooCommerce API callbacks out of route learning.
 - Recover login and catalog counters in a private folder beside the site when the default storage is inside the web root and hosting permissions allow it.
 - Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.
 - Handle empty iframe attributes during offline scans without PHP warnings.

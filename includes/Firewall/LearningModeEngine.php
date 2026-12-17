@@ -179,14 +179,9 @@ class LearningModeEngine {
         return ($p['status'] ?? 'learning') === 'graduated';
     }
 
-    /**
-     * Profile a legitimate request and build behavioral parameter schema.
-     *
-     * @return void
-     */
+    /** Capture only the original route and bounded parameter names. */
     public static function profile_benign_request(): void {
-        $settings = self::get_settings();
-        if (empty($settings['adaptive_learning_enabled'])) {
+        if (empty(self::get_settings()['adaptive_learning_enabled'])) {
             return;
         }
 
@@ -196,7 +191,62 @@ class LearningModeEngine {
             return;
         }
 
-        $route_key = self::get_current_route_key();
+        $route = self::get_current_route_key();
+        $params = self::parameter_names();
+        $failed = false;
+        $paid = false;
+        $finished = false;
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- classify a public callback only.
+        $callback = isset($_GET['wc-api']) || str_contains(strtolower($uri), '/wc-api/');
+        if ($callback) {
+            add_action('woocommerce_payment_complete', static function () use (&$paid): void {
+                $paid = true;
+            });
+        }
+        add_action('wp_login_failed', static function () use (&$failed): void {
+            $failed = true;
+        });
+        add_action('shutdown', static function () use ($route, $params, $callback, &$paid, &$failed, &$finished): void {
+            if ($finished) {
+                return;
+            }
+            $finished = true;
+            $status = http_response_code();
+            $error = error_get_last();
+            if ($failed || ($callback && !$paid) || !$status || $status < 200 || $status >= 300
+                || ($error && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR], true))) {
+                return;
+            }
+            try {
+                if ($route === self::get_current_route_key()) {
+                    self::credit_route($route, $params);
+                }
+            } catch (\Throwable) {
+                // Optional profiling must never interrupt other shutdown handlers.
+                return;
+            }
+        }, PHP_INT_MAX - 1);
+    }
+
+    /** @return string[] */
+    private static function parameter_names(): array {
+        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
+        $get_keys = array_keys(array_slice($_GET, 0, 64, true));
+        // phpcs:ignore WordPress.Security.NonceVerification.Missing
+        $post_keys = array_keys(array_slice($_POST, 0, 64, true));
+        return array_slice(array_values(array_unique(array_filter(array_map(
+            static fn($key): string => substr(sanitize_key((string) $key), 0, 80),
+            array_slice(array_merge($get_keys, $post_keys), 0, 64)
+        )))), 0, 64);
+    }
+
+    /** @param string[] $observed_params */
+    private static function credit_route(string $route_key, array $observed_params): void {
+        $settings = self::get_settings();
+        if (empty($settings['adaptive_learning_enabled'])) {
+            return;
+        }
+
         $profiles = get_option(self::OPTION_PROFILES, []);
         if (!is_array($profiles)) {
             $profiles = [];
@@ -204,14 +254,6 @@ class LearningModeEngine {
 
         $threshold = max(1, (int) ($settings['graduation_threshold'] ?? self::DEFAULT_GRADUATION_THRESHOLD));
 
-        // phpcs:ignore WordPress.Security.NonceVerification.Recommended
-        $get_keys = array_keys($_GET);
-        // phpcs:ignore WordPress.Security.NonceVerification.Missing
-        $post_keys = array_keys($_POST);
-        $observed_params = array_slice(array_values(array_unique(array_filter(array_map(
-            static fn($key): string => substr(sanitize_key((string) $key), 0, 80),
-            array_slice(array_merge($get_keys, $post_keys), 0, 64)
-        )))), 0, 64);
         $profile = is_array($profiles[$route_key] ?? null) ? $profiles[$route_key] : [];
         $graduated = ($profile['status'] ?? '') === 'graduated' && is_array($profile['learned_params'] ?? null);
         if ($graduated && !array_diff($observed_params, $profile['learned_params'])) {
