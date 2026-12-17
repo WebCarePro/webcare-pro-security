@@ -45,6 +45,37 @@ final class RuntimeConfigCache {
     ];
 
     /**
+     * Called after recovery and platform checks, before vault resolution.
+     * These private options stay in the local WordPress option cache only.
+     * Never include them in the compiled snapshot or the unbounded fallback.
+     */
+    public static function prime_boot_options(): void {
+        global $wpdb;
+
+        try {
+            $method = isset($_SERVER['REQUEST_METHOD']) && is_string($_SERVER['REQUEST_METHOD'])
+                ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_METHOD'])) : '';
+            if (!in_array($method, ['GET', 'HEAD', 'POST'], true)
+                || (defined('WP_CLI') && WP_CLI) || (defined('DOING_CRON') && DOING_CRON)
+                || is_admin() || wp_installing() || wp_using_ext_object_cache()
+                || empty($wpdb->options) || !empty($wpdb->last_error)
+                || MemoryGuard::get_remaining_budget_bytes(0.60) < 4 * 1024 * 1024
+                || !$wpdb->has_cap('identifier_placeholders')) {
+                return;
+            }
+
+            self::prime_bounded_options([
+                'webcareproscan_vault_dir_token',
+                'webcareproscan_storage_vault_token',
+                'webcareproscan_settings',
+                'webcareproscan_caf_stack_snapshot',
+            ]);
+        } catch (\Throwable) {
+            // A database drop-in can be unavailable this early. Keep ordinary reads.
+        }
+    }
+
+    /**
      * Batch uncached reads only in WordPress's request-local object cache.
      * Consumers still use get_option() with normal filters and invalidation.
      */

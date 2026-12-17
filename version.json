@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-17",
+  "released_at": "2026-12-18",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-17\n- Read the firewall mode and IP allowlist together for each database query, while checking for settings changes between queries.\n- Reduce repeated database reads by fetching small firewall settings together on public requests.\n- Let empty WordPress and WooCommerce REST batches finish without a firewall error when the request contains only an empty list.\n- Explain guest batch rejections and keep invalid lists and unapproved routes out of webshell campaign counts.\n- Count REST batches toward route learning only when the batch has work and every item succeeds.\n- Show the firewall response code for scanner lockouts separately from the initial 404 throttle.\n- Count repeat paths, suppressed bans and completed local ban decisions separately in firewall campaign summaries. Check the saved log retention period before reporting success.\n- Keep HTTP errors, failed sign-ins and unconfirmed WooCommerce API callbacks out of route learning.\n- Recover login and catalog counters in a private folder beside the site when the default storage is inside the web root and hosting permissions allow it.\n- Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.\n- Handle empty iframe attributes during offline scans without PHP warnings.\n- Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.\n- Check the registered public login callback and the outbound request arguments before flagging unrelated code in the same file."
+    "changelog": "v:0.0.1 - 2026-12-18\n- Reduce database reads during startup by fetching small private settings together on public requests.\n- Honor a catalog rate limit set by another simultaneous request without logging the same incident twice."
   },
   "previous_versions": []
 }

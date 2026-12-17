@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-17T17:44:06.273Z",
+  "generated_at": "2026-12-17T18:33:12.883Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -809,8 +809,8 @@
       "size": 6500
     },
     "includes/Core/RuntimeConfigCache.php": {
-      "sha256": "597d746327bc3d45145506b3e9226c325f07b089fb7b39dcfb261bb72e15233b",
-      "size": 17784
+      "sha256": "7defea17fe169e3e1e67ff9b5759fa0484da06f52483412a59a1cb03b6bc97a4",
+      "size": 19188
     },
     "includes/Core/StreamIoHelper.php": {
       "sha256": "238e6a479f566cbb132d2afd430240a63db2dbab9ef94381ea419110d84d1ee3",
@@ -1021,8 +1021,8 @@
       "size": 89299
     },
     "includes/Firewall/Core/CommerceVelocityGuard.php": {
-      "sha256": "4b0c3915d17e2cce131beeb19898730af41f690a7a650dbaf54dcbe93d823176",
-      "size": 49486
+      "sha256": "cae9c9bcfaaf1c068c6700d2bcfd059b7ea527fd242b1bb0665e7badbc72fea2",
+      "size": 49740
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
       "sha256": "2dccb01d9b4c21b50f7ded57e4426e1ed972892ff124895dc7225ee5b2bf024b",
@@ -1377,8 +1377,8 @@
       "size": 3487
     },
     "includes/Kernel/PluginKernel.php": {
-      "sha256": "de180c730f864072ba6b67a2b5d6ef3d5b9be2563c5650dfc63c705dc85769fa",
-      "size": 972
+      "sha256": "2cde007bdfb2c1d983175961bff7eeaa4494c1779d99e4cdb30c1feac8dd12b9",
+      "size": 1046
     },
     "includes/Kernel/PrivacyGateway.php": {
       "sha256": "d4f5b7ccc02b7bd159805c329d525f0f53b5b94e4411580ac6052321401d5949",

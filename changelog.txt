@@ -1,3 +1,7 @@
+v:0.0.1 - 2026-12-18
+- Reduce database reads during startup by fetching small private settings together on public requests.
+- Honor a catalog rate limit set by another simultaneous request without logging the same incident twice.
+
 v:0.0.1 - 2026-12-17
 - Read the firewall mode and IP allowlist together for each database query, while checking for settings changes between queries.
 - Reduce repeated database reads by fetching small firewall settings together on public requests.

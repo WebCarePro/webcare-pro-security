@@ -35,6 +35,7 @@ final class PluginKernel {
         }
 
         self::$booted = true;
+        \WebCareProScanner\Core\RuntimeConfigCache::prime_boot_options();
         Plugin::get_instance();
     }
 

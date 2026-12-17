@@ -933,15 +933,17 @@ class CommerceVelocityGuard {
             ];
 
             FirewallEngine::log_incident($rule_triggered, 'blocked');
-
-            return new \WP_Error(
-                'webcareproscan_catalog_scrape_lockout',
-                esc_html__('Catalog and pricing access temporarily restricted due to high-frequency scraping. Please try again later.', 'webcare-pro-security'),
-                ['status' => 429]
-            );
+        } elseif (AdaptiveRateLimiter::peek_atomic_ticket('woo_scrape_lock', $identity['scope_key']) === null) {
+            // A concurrent worker can publish the lock after the first check.
+            // Only the publishing worker should log the threshold incident.
+            return false;
         }
 
-        return false;
+        return new \WP_Error(
+            'webcareproscan_catalog_scrape_lockout',
+            esc_html__('Catalog and pricing access temporarily restricted due to high-frequency scraping. Please try again later.', 'webcare-pro-security'),
+            ['status' => 429]
+        );
     }
 
     /**
