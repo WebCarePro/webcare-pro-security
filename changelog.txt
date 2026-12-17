@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-17
+- Read the firewall mode and IP allowlist together for each database query, while checking for settings changes between queries.
 - Reduce repeated database reads by fetching small firewall settings together on public requests.
 - Let empty WordPress and WooCommerce REST batches finish without a firewall error when the request contains only an empty list.
 - Explain guest batch rejections and keep invalid lists and unapproved routes out of webshell campaign counts.

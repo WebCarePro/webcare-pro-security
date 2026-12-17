@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-17T17:30:10.564Z",
+  "generated_at": "2026-12-17T17:44:06.273Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1193,8 +1193,8 @@
       "size": 46680
     },
     "includes/Firewall/NextGen/RuntimeSqlRaspEngine.php": {
-      "sha256": "6fa4e3cdad0d96e3dc7924c8c7a0451b487a5e233785f60ff387202b5dd7dd21",
-      "size": 195090
+      "sha256": "d559f8f27be20e5974e1cde528a5ff4fee0cff7af12fb3ae741204ad1444fe40",
+      "size": 195409
     },
     "includes/Firewall/NextGen/UpgraderDeltaSentinel.php": {
       "sha256": "c6d2a604d38e487bf7f7bd5e0ba304d0754386097f7785e89ce315d90f9a4892",

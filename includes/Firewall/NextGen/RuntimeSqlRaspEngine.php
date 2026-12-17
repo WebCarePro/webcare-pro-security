@@ -189,7 +189,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      *
      * @param bool       $check
      * @param string     $password
-     * @param string     $hash
+     * @param mixed      $hash
      * @param int|string $user_id
      * @return bool
      */
@@ -272,7 +272,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * @param string $auth_cookie
      * @param int    $expire
      * @param int    $expiration
-     * @param int    $user_id
+     * @param mixed  $user_id
      * @param string $scheme
      * @param string $token
      * @return void
@@ -355,7 +355,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * Record when WordPress Core validates a password reset key for a target WP_User.
      * Validates caller provenance to prevent third-party plugins from forging reset events.
      *
-     * @param \WP_Error          $errors
+     * @param mixed              $errors
      * @param \WP_User|\WP_Error $user
      * @return void
      */
@@ -487,6 +487,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * Always evaluates zero-cost URI and runtime checks BEFORE invoking WordPress user/DB lookups.
      */
     public static function is_guest_plugin_surface(): bool {
+        return self::guest_surface(null);
+    }
+
+    private static function guest_surface(?string $whitelist): bool {
         if ((defined('WP_CLI') && WP_CLI) || (function_exists('wp_doing_cron') && wp_doing_cron()) || (function_exists('wp_installing') && wp_installing())) {
             return false;
         }
@@ -494,7 +498,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         // Loopback interfaces and host server outbound IP addresses (never unconfigured proxy peers) are internal surfaces
         $client_ip = class_exists(FirewallEngine::class) ? FirewallEngine::get_client_ip() : (isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '');
         if ($client_ip !== '' && class_exists(FirewallEngine::class)) {
-            if (FirewallEngine::is_server_origin_or_loopback($client_ip) || FirewallEngine::is_ip_whitelisted($client_ip)) {
+            if (FirewallEngine::is_server_origin_or_loopback($client_ip) || FirewallEngine::is_ip_whitelisted($client_ip, $whitelist)) {
                 return false;
             }
         }
@@ -799,7 +803,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         $dml_verb   = (string) ($dml['verb'] ?? '');
-        $dml_tables = !empty($dml['tables']) && is_array($dml['tables'])
+        $dml_tables = !empty($dml['tables'])
             ? $dml['tables']
             : (!empty($dml['table']) ? [(string) $dml['table']] : []);
 
@@ -1299,7 +1303,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $idx++;
         }
 
-        $incomplete = $truncated || $cte_overflow || empty($tables) || ($verb === 'UPDATE' && !$is_update_set);
+        /** @var list<string> $tables Populated by the table reference collector. */
+        $missing_set = $verb === 'UPDATE' && !$is_update_set;
+        // CTE overflow returns an incomplete result at the parser limit above.
+        $incomplete = $missing_set || $truncated || empty($tables);
 
         return [
             'verb'                => $verb,
@@ -1471,7 +1478,6 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     'r'  => "\r",
                     't'  => "\t",
                     '0'  => "\0",
-                    default => $m[1],
                 };
             },
             $inner
@@ -1712,7 +1718,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $paren_start = $pos + 1;
             $depth = 1;
             $pos++;
-            while ($pos < $len && $depth > 0) {
+            while ($pos < $len) {
                 if ($uncommented[$pos] === '`') {
                     $pos = $skip_quoted_or_ident($uncommented, $pos, $len);
                     continue;
@@ -1728,7 +1734,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $pos++;
             }
             $col_raw = substr($uncommented, $paren_start, $pos - $paren_start);
-            if ($pos < $len && $uncommented[$pos] === ')') {
+            if ($pos < $len) {
                 $pos++;
             }
             $cols = array_map(
@@ -2161,8 +2167,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     if (
                         ($fr['class'] ?? '') === 'wpdb'
                         && in_array($fn, ['query', 'update', 'delete'], true)
-                        && isset($frames[$idx + 1])
-                        && is_array($frames[$idx + 1])
+                        && is_array($frames[$idx + 1] ?? null)
                     ) {
                         $parent    = $frames[$idx + 1];
                         $parent_fn = (string) ($parent['function'] ?? '');
@@ -2194,7 +2199,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     if ($mid > 0 && function_exists('get_metadata_by_mid')) {
                         $existing_meta = get_metadata_by_mid('user', $mid);
                         if (is_object($existing_meta)) {
-                            if (!empty($existing_meta->meta_key) && is_string($existing_meta->meta_key)) {
+                            if (is_string($existing_meta->meta_key ?? null) && !empty($existing_meta->meta_key)) {
                                 $meta_keys[] = trim($existing_meta->meta_key);
                             }
                             if ($target_uid === 0 && !empty($existing_meta->user_id) && is_numeric($existing_meta->user_id)) {
@@ -2369,7 +2374,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                     }
                 } elseif (preg_match('/(?:^|_)capabilities$/i', $mk)) {
                     // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.serialize_unserialize -- Safely inspects written capabilities payload with allowed_classes => false
-                    $caps = is_string($written_value) ? @unserialize(trim($written_value), ['allowed_classes' => false]) : false;
+                    $caps = @unserialize(trim($written_value), ['allowed_classes' => false]);
                     if (!is_array($caps) || empty($caps)) {
                         return false;
                     }
@@ -2771,14 +2776,11 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         }
 
         $candidate_roots = [];
-        if (defined('WP_PLUGIN_DIR') && WP_PLUGIN_DIR !== '') {
-            $candidate_roots[] = (string) WP_PLUGIN_DIR;
-        }
-        if (defined('WPMU_PLUGIN_DIR') && WPMU_PLUGIN_DIR !== '') {
-            $candidate_roots[] = (string) WPMU_PLUGIN_DIR;
-        }
-        if (defined('WP_CONTENT_DIR') && WP_CONTENT_DIR !== '') {
-            $candidate_roots[] = rtrim((string) WP_CONTENT_DIR, '/\\') . '/themes';
+        foreach (['WP_PLUGIN_DIR', 'WPMU_PLUGIN_DIR', 'WP_CONTENT_DIR'] as $constant) {
+            $path = defined($constant) ? (string) constant($constant) : '';
+            if ($path !== '') {
+                $candidate_roots[] = $constant === 'WP_CONTENT_DIR' ? rtrim($path, '/\\') . '/themes' : $path;
+            }
         }
         if (defined('ABSPATH') && ABSPATH !== '') {
             $wpinc = defined('WPINC') ? (string) WPINC : 'wp-includes';
@@ -2816,9 +2818,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             self::flatten_taint_strings($request_inputs['surfaces'] ?? [], $raw_surfaces);
         } else {
             // phpcs:disable WordPress.Security.NonceVerification.Recommended, WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Read-only taint correlation across raw guest request inputs
-            self::flatten_taint_strings($_GET ?? [], $param_values);
-            self::flatten_taint_strings($_POST ?? [], $param_values);
-            self::flatten_taint_strings($_COOKIE ?? [], $param_values);
+            self::flatten_taint_strings($_GET, $param_values);
+            self::flatten_taint_strings($_POST, $param_values);
+            self::flatten_taint_strings($_COOKIE, $param_values);
             foreach (['REQUEST_URI', 'QUERY_STRING', 'PATH_INFO', 'HTTP_USER_AGENT', 'HTTP_REFERER'] as $srv_key) {
                 if (isset($_SERVER[$srv_key]) && is_string($_SERVER[$srv_key]) && $_SERVER[$srv_key] !== '') {
                     $raw_surfaces[] = (string) wp_unslash($_SERVER[$srv_key]);
@@ -3302,7 +3304,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
             // Inspect columns in SET clause
             $set_skeleton = (string) preg_replace("/'(?:\\\\.|[^'\\\\])*'|\"(?:\\\\.|[^\"\\\\])*\"/", "''", $set_clause_raw);
-            if (preg_match_all('/`?([a-zA-Z0-9_]+)`?\s*=/i', $set_skeleton, $col_matches) && !empty($col_matches[1])) {
+            if (preg_match_all('/`?([a-zA-Z0-9_]+)`?\s*=/i', $set_skeleton, $col_matches)) {
                 $mutated_cols = [];
                 foreach ($col_matches[1] as $col) {
                     $col_clean = strtolower($col);
@@ -3546,7 +3548,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $in_reset_password        = false;
 
         foreach ($full_frames as $fr) {
-            $fn   = (string) ($fr['function'] ?? '');
+            $fn   = (string) $fr['function'];
             $file = isset($fr['file']) ? wp_normalize_path((string) $fr['file']) : '';
 
             // Reject if any third-party plugin (outside WooCommerce) directly called wp_set_password()
@@ -3621,8 +3623,8 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
             if (!empty(self::$verified_reset_users[$uid])) {
                 $reset_rec  = self::$verified_reset_users[$uid];
-                $saved_key  = is_array($reset_rec) ? ($reset_rec['activation_key'] ?? '') : '';
-                $saved_time = is_array($reset_rec) ? (int) ($reset_rec['timestamp'] ?? 0) : 0;
+                $saved_key  = $reset_rec['activation_key'];
+                $saved_time = $reset_rec['timestamp'];
 
                 if (
                     $saved_key !== ''
@@ -3643,7 +3645,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $candidate_key = sanitize_text_field(wp_unslash($_REQUEST['rp_key']));
             } elseif ($candidate_key === '' && !empty($_POST['reset_key']) && is_string($_POST['reset_key'])) {
                 $candidate_key = sanitize_text_field(wp_unslash($_POST['reset_key']));
-            } elseif ($candidate_key === '' && !empty($_COOKIE) && is_array($_COOKIE)) {
+            } elseif ($candidate_key === '' && !empty($_COOKIE)) {
                 foreach ($_COOKIE as $ck_name => $ck_val) {
                     if (is_string($ck_name) && str_starts_with($ck_name, 'wp-resetpass-') && is_string($ck_val)) {
                         $parts = explode(':', sanitize_text_field(wp_unslash($ck_val)), 2);
@@ -3673,7 +3675,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
             $has_direct_rehash_stack = false;
 
             for ($i = 0; $i < count($full_frames); $i++) {
-                $fn = $full_frames[$i]['function'] ?? '';
+                $fn = $full_frames[$i]['function'];
                 if ($fn === 'wp_set_password') {
                     $arg_uid     = isset($full_frames[$i]['args'][1]) ? (int) $full_frames[$i]['args'][1] : 0;
                     $caller_fn   = $full_frames[$i + 1]['function'] ?? '';
@@ -3914,11 +3916,18 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * honoring both global WAF master controls and SQL RASP toggle.
      */
     public static function resolve_effective_rasp_mode(): string {
-        $settings = class_exists('\\WebCareProScanner\\System\\SettingsManager')
+        return self::mode_for_settings(self::read_query_settings());
+    }
+
+    private static function read_query_settings(): array {
+        return class_exists('\\WebCareProScanner\\System\\SettingsManager')
             ? self::run_internal_query(
                 static fn(): array => \WebCareProScanner\System\SettingsManager::get_settings()
             )
             : [];
+    }
+
+    private static function mode_for_settings(array $settings): string {
 
         if (
             (array_key_exists('waf_enabled', $settings) && empty($settings['waf_enabled']))
@@ -4063,12 +4072,15 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
 
         self::$in_guard = true;
         try {
-            $rasp_mode = self::resolve_effective_rasp_mode();
+            // One filtered policy per query. Never carry an allowlist decision to the next query.
+            $policy = self::read_query_settings();
+            $rasp_mode = self::mode_for_settings($policy);
             if ($rasp_mode === 'disabled') {
                 return $query;
             }
 
-            if (!self::is_guest_plugin_surface()) {
+            $whitelist = $policy['waf_whitelisted_ips'] ?? '';
+            if (!self::guest_surface(is_string($whitelist) ? $whitelist : '')) {
                 return $query;
             }
 
@@ -4083,7 +4095,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 if (!empty($meta_eval['allowed'])) {
                     return $query;
                 }
-                $meta_reject_reason = (string) ($meta_eval['reason'] ?? '');
+                $meta_reject_reason = (string) $meta_eval['reason'];
             } elseif (
                 $anomaly === 'UNION_SELECT_CREDENTIAL_TABLE'
                 && self::is_verified_plugin_options_union_query($query)
