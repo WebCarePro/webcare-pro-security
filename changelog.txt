@@ -1,3 +1,9 @@
+v:0.0.1 - 2026-12-17
+- Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.
+- Handle empty iframe attributes during offline scans without PHP warnings.
+- Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.
+- Check the registered public login callback and the outbound request arguments before flagging unrelated code in the same file.
+
 v:0.0.1 - 2026-12-16
 - Align the scanner's risk-scoring feature extraction directly with source analysis so identical files in plugins, themes and uploads score consistently and preserve guard isolation per function.
 - Detect executable PHP payloads inside disguised image and binary files, second-argument callback shells, ReflectionFunction and decoded-literal execution tricks, unauthenticated login/admin implants, WordPress Abilities execution sinks, autoloaded option evals, wp-includes/.htaccess droppers and raw-IP credential exfiltration.

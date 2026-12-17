@@ -174,6 +174,13 @@ final class QuorumScorer {
         return '';
     }
 
+    /** @param array<mixed> $model */
+    private static function hasCompatibleContract(array $model): bool {
+        // The wire format describes the trees. The signed contract describes their inputs.
+        return ($model['format'] ?? null) === 'wcp_gbdt_v1'
+            && ($model['feature_contract_version'] ?? null) === self::FEATURE_CONTRACT_VERSION;
+    }
+
     /**
      * Load Ed25519-verified 32-tree Monotonic GBDT model (`wcp_gbdt_v1`), or null if absent/invalid.
      *
@@ -202,7 +209,7 @@ final class QuorumScorer {
         $loaded = SignedModelData::read($path, $pubKey, $isUnsignedTestOverride);
         if (
             !is_array($loaded)
-            || (string) ($loaded['format'] ?? '') !== 'wcp_gbdt_v1'
+            || !self::hasCompatibleContract($loaded)
             || empty($loaded['trees'])
             || !is_array($loaded['trees'])
             || !array_is_list($loaded['trees'])
@@ -320,7 +327,7 @@ final class QuorumScorer {
      * Extract scope-isolated 36-feature vectors for each execution scope represented in `$findings`
      * (or a single context vector when `$findings` is empty).
      *
-     * @param Finding[]              $findings
+     * @param array<mixed>              $findings
      * @param string                 $filePath
      * @param ParsedFileContext|null $ctx
      * @return list<array{scope_id: int, is_top_level: bool, vector: list<float>}>
@@ -554,7 +561,7 @@ final class QuorumScorer {
     /**
      * Extract a single 36-float feature vector (`0..35`) for a file + line scope + findings slice.
      *
-     * @param Finding[]              $findings
+     * @param array<mixed>              $findings
      * @param string                 $filePath
      * @param ParsedFileContext|null $ctx
      * @param int                    $targetLine
@@ -771,7 +778,7 @@ final class QuorumScorer {
         $vec = self::normalizeVector36($vec36);
         $model = $explicitModel ?? self::loadGbdtModel();
 
-        if (is_array($model) && ($model['format'] ?? '') === 'wcp_gbdt_v1' && !empty($model['trees']) && is_array($model['trees'])) {
+        if (is_array($model) && self::hasCompatibleContract($model) && !empty($model['trees']) && is_array($model['trees'])) {
             $z = isset($model['base_score']) && is_numeric($model['base_score']) ? (float) $model['base_score'] : -2.2;
             foreach ($model['trees'] as $tree) {
                 if (!is_array($tree)) {
@@ -818,7 +825,7 @@ final class QuorumScorer {
     /**
      * Evaluate all execution scopes present in `$findings` and return `max_k P(malicious | scope_k)`.
      *
-     * @param Finding[]              $findings
+     * @param array<mixed>              $findings
      * @param string                 $filePath
      * @param ParsedFileContext|null $ctx
      * @return array{
@@ -893,7 +900,7 @@ final class QuorumScorer {
     /**
      * Extract the legacy 18-feature threat & dampener vector (now strictly scope-isolated via `scopeAtLine()`).
      *
-     * @param Finding[]              $findings
+     * @param array<mixed>              $findings
      * @param string                 $filePath
      * @param ParsedFileContext|null $ctx
      * @return array<string, float>
@@ -1062,7 +1069,7 @@ final class QuorumScorer {
     /**
      * Evaluate whether any finding in the set represents hard, un-damped compromise proof.
      *
-     * @param Finding[]            $findings
+     * @param array<mixed>            $findings
      * @param array<string, float> $features
      */
     public static function hasConcreteCompromiseProof(array $findings, array $features): bool {
@@ -1195,7 +1202,7 @@ final class QuorumScorer {
 
         $node = 0;
         $hops = 0;
-        while ($node >= 0 && $hops < 16) {
+        while ($hops < 16) {
             $hops++;
             $fIdx = (int) ($feat[$node] ?? 0);
             $val  = $vec[$fIdx] ?? 0.0;

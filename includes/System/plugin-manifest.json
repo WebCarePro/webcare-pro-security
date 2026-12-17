@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-16T18:40:58.204Z",
+  "generated_at": "2026-12-17T04:03:07.669Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -925,8 +925,8 @@
       "size": 37040
     },
     "includes/Firewall/AdaptiveRateLimiter.php": {
-      "sha256": "ddf3bdf91cd144eea4528ed7e722ea0fad9b9c9f615c3a6463708a9b4fa10145",
-      "size": 95013
+      "sha256": "7ae80f4a90d39b4ba0d748e9cbffe2e908b397015ee8f70ed6639129b68e1f88",
+      "size": 95371
     },
     "includes/Firewall/AdvisorySnapshotRefresh.php": {
       "sha256": "52d481e9e735a6a79a35234f0e6b68c5cc3055a10dc3771e2444d21703cfc8d3",
@@ -1021,8 +1021,8 @@
       "size": 89299
     },
     "includes/Firewall/Core/CommerceVelocityGuard.php": {
-      "sha256": "e714bd484c82407c9c7b5a14468682aa1081a7551b86a43f0a6fb0ca3686be79",
-      "size": 49032
+      "sha256": "4b0c3915d17e2cce131beeb19898730af41f690a7a650dbaf54dcbe93d823176",
+      "size": 49486
     },
     "includes/Firewall/Core/ExploitSignatureEngine.php": {
       "sha256": "2dccb01d9b4c21b50f7ded57e4426e1ed972892ff124895dc7225ee5b2bf024b",
@@ -1417,8 +1417,8 @@
       "size": 17890
     },
     "includes/Malware/SuspiciousStringDetector.php": {
-      "sha256": "8e71cc0407462fef066f210a3f80f2db46105920f1e01383ff7f30cdfecd136f",
-      "size": 14787
+      "sha256": "f90d548508eb0c4040381eefb744c8a5e3bf8f26f17453149211b573c38fc03d",
+      "size": 15564
     },
     "includes/Malware/TaintAnalysisEngine.php": {
       "sha256": "e14f56afef1366d51be89e3e17f945c3df41d21ae93cca8dee994af71de24b6f",
@@ -1429,8 +1429,8 @@
       "size": 1339
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "fa411d9d94694373c7320194c251783212276469548483d2d96beae7e896f669",
-      "size": 43040
+      "sha256": "5299063f47e6a0b3ae37d54df6bfbc488c64056278de4342daec6e76be1e05e1",
+      "size": 46318
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "31841f7857532a825d46237df84235483c46fd10a36746e0d8e6b47785d1b2ff",
@@ -1573,8 +1573,8 @@
       "size": 43571
     },
     "includes/Scanner/QuorumScorer.php": {
-      "sha256": "1cd3e950ec825cd5e8b213bd4a4949451bfe5c3193284c5192e5b6dcd786745f",
-      "size": 56837
+      "sha256": "af4e4f040967852a28949992eb5e5599b939c72bc651245504aa42dbaf9c5c67",
+      "size": 57181
     },
     "includes/Scanner/Rules.php": {
       "sha256": "3ef2c4883caf0dd59681d644d80b12829d73330ced4582866f84ef6cf945f54e",

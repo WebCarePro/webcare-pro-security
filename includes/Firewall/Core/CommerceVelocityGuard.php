@@ -149,7 +149,8 @@ class CommerceVelocityGuard {
         int $lock_ttl_seconds,
         array $lock_payload,
         int $step = 1,
-        ?string $legacy_lock_transient_prefix = null
+        ?string $legacy_lock_transient_prefix = null,
+        bool $rolling = false
     ): array {
         if ($scope_key === '') {
             return ['locked_now' => false, 'attempts' => 0];
@@ -158,7 +159,15 @@ class CommerceVelocityGuard {
             return ['locked_now' => false, 'attempts' => 0];
         }
 
-        $new_attempts = AdaptiveRateLimiter::increment_counter_atomic($counter_bucket, $scope_key, max(30, $window_seconds), max(1, $step));
+        $new_attempts = $rolling
+            ? AdaptiveRateLimiter::record_sliding_window_event_atomic(
+                $counter_bucket,
+                $scope_key,
+                $window_seconds,
+                $max_attempts,
+                counter_window: true
+            )
+            : AdaptiveRateLimiter::increment_counter_atomic($counter_bucket, $scope_key, max(30, $window_seconds), max(1, $step));
         if ($new_attempts === null) {
             return ['locked_now' => false, 'attempts' => 0];
         }
@@ -249,7 +258,6 @@ class CommerceVelocityGuard {
                 'refresh'  => false,
                 'reload'   => false,
             ]);
-            exit;
         }
 
         if (function_exists('wc_add_notice')) {
@@ -261,7 +269,7 @@ class CommerceVelocityGuard {
      * Rule #38: Track checkout failures from validation errors on checkout form.
      *
      * @param array $data
-     * @param \WP_Error $errors
+     * @param mixed $errors Validation result from the WooCommerce hook.
      * @return void
      */
     public static function handle_woo_checkout_validation($data, $errors): void {
@@ -578,10 +586,10 @@ class CommerceVelocityGuard {
     /**
      * Rule #40: Validate customer registration attempts across WooCommerce.
      *
-     * @param \WP_Error $errors
+     * @param mixed $errors Validation result from the WooCommerce hook.
      * @param string $username
      * @param string $email
-     * @return \WP_Error
+     * @return mixed Original hook value when disabled, otherwise a WP_Error.
      */
     public static function validate_woo_customer_registration($errors, $username, $email) {
         $settings = SettingsManager::get_settings();
@@ -902,7 +910,8 @@ class CommerceVelocityGuard {
                 'locked_at'  => time(),
                 'expires_at' => time() + $lock_ttl,
                 'source'     => $source,
-            ]
+            ],
+            rolling: true
         );
 
         if ($res['locked_now']) {

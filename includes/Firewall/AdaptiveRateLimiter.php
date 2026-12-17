@@ -929,7 +929,7 @@ class AdaptiveRateLimiter {
             }
 
             $encoded_json = json_encode($updated_store);
-            if (!is_string($encoded_json) || $encoded_json === '') {
+            if (!is_string($encoded_json)) {
                 return null;
             }
 
@@ -1217,6 +1217,7 @@ class AdaptiveRateLimiter {
      * @param int      $window_seconds Rolling window duration in seconds (minimum 30s).
      * @param int      $cap            Maximum retained event timestamps per key.
      * @param int|null $now_override   Deterministic timestamp override (strictly honored only in WEBCAREPROSCAN_TESTING).
+     * @param bool $counter_window Use the clearable counter key and count events in (now - window, now].
      * @return int|null Active event count within the rolling window, or null on lock/storage unavailability.
      */
     public static function record_sliding_window_event_atomic(
@@ -1224,13 +1225,14 @@ class AdaptiveRateLimiter {
         string $key,
         int $window_seconds,
         int $cap = 64,
-        ?int $now_override = null
+        ?int $now_override = null,
+        bool $counter_window = false
     ): ?int {
         if (self::is_test_bucket_unavailable($bucket)) {
             return null;
         }
 
-        $base_key = self::TRANSIENT_PREFIX . 'swin_' . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
+        $base_key = self::TRANSIENT_PREFIX . ($counter_window ? 'cnt_' : 'swin_') . sanitize_key($bucket) . '_' . substr(hash('sha256', $key), 0, 24);
         $window   = max(30, $window_seconds);
         $max_cap  = max(16, $cap);
         $testing  = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
@@ -1240,9 +1242,10 @@ class AdaptiveRateLimiter {
 
         $res = self::with_locked_shard(
             $base_key,
-            static function (array $store, int $now) use ($base_key, $window, $max_cap, $override): array {
+            static function (array $store, int $now) use ($base_key, $window, $max_cap, $override, $counter_window): array {
                 $effective_now = $override ?? $now;
-                $cutoff        = $effective_now - $window;
+                // Catalog timestamps use integer seconds. Exclude events exactly one window old.
+                $cutoff        = $effective_now - $window + (int) $counter_window;
                 $existing      = $store[$base_key]['data']['events'] ?? [];
                 $events        = [];
 
@@ -1263,7 +1266,7 @@ class AdaptiveRateLimiter {
                 }
 
                 $store[$base_key] = [
-                    'data' => ['events' => $events],
+                    'data' => $counter_window ? ['events' => $events, 'count' => count($events)] : ['events' => $events],
                     'exp'  => max($now, $effective_now) + $window,
                 ];
 
@@ -2191,7 +2194,7 @@ class AdaptiveRateLimiter {
 
         return NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $opt_key, $target_exp, $now): bool {
             // 1. Attempt atomic initial insert
-            if (add_option($opt_key, $target_exp, '', 'no')) {
+            if (add_option($opt_key, $target_exp, '', false)) {
                 return true;
             }
 

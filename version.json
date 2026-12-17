@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-16",
+  "released_at": "2026-12-17",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-16\n- Align the scanner's risk-scoring feature extraction directly with source analysis so identical files in plugins, themes and uploads score consistently and preserve guard isolation per function.\n- Detect executable PHP payloads inside disguised image and binary files, second-argument callback shells, ReflectionFunction and decoded-literal execution tricks, unauthenticated login/admin implants, WordPress Abilities execution sinks, autoloaded option evals, wp-includes/.htaccess droppers and raw-IP credential exfiltration.\n- Avoid false modification alerts when a plugin file matches any SHA-256 hash published by WordPress.org for that release. Show matching hash types when a file differs.\n- Resume Learning Mode from the last saved request count after a cache restart. Keep the original deadline and start fresh after a reset.\n- Fix Clear All Logs when a private audit folder is unavailable. Keep a bounded encrypted local receipt, report failed clears and preserve bans and unrelated logs.\n- Keep page visits and background requests moving when private storage for visitor scores is unavailable. Other firewall checks continue.\n- Prevent the SQL firewall from interrupting WebCare Pro's own campaign updates during retries and completion."
+    "changelog": "v:0.0.1 - 2026-12-17\n- Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.\n- Handle empty iframe attributes during offline scans without PHP warnings.\n- Use built-in scoring when a scanner model lacks a matching feature contract. Keep deterministic file checks running.\n- Check the registered public login callback and the outbound request arguments before flagging unrelated code in the same file."
   },
   "previous_versions": []
 }

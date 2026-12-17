@@ -70,9 +70,9 @@ The highlights below summarize the plugin. See [features.md](features.md) for th
 - **3-Pillar Threat Metrics:** Real-time summary cubes categorizing threats into Critical Exploits, Code Drift/FIM, and Software CVEs with 1-click filtering.
 - **Dual Interface Modes:** Seamlessly switch between **Essential Mode** (streamlined, distraction-free protection for site owners) and **Advanced SOC Mode** (deep telemetry, AST dumps, and MCP controls for sysadmins).
 
-### 2. Streaming Malware Detection, 32-Tree Monotonic GBDT & Selective Stack Intelligence
+### 2. Streaming Malware Detection, Local Scoring & Selective Stack Intelligence
 - **Zero-MySQL resumable scans & `WCPSCAN3` incremental index.** Files, uploads, and database checkpoints run on SQLite/NDJSON Vault storage with zero custom MySQL tables and an HMAC-sealed `WCPSCAN3` incremental binary scan index.
-- **Function-scoped 32-tree Monotonic GBDT & 64-bit AST skeletons (`WCPSKEL1`).** `QuorumScorer` evaluates 36 scope-isolated features (`Scope #0` vs `Scope #1..K`, rejecting dead-branch guard stuffing) using an offline Ed25519-signed 32-tree Monotonic GBDT alongside 64-bit `PHP-Scoper`/`Strauss`-invariant vendor AST skeleton matching.
+- **Local risk scoring.** The scanner uses built-in scoring and deterministic file checks. It can use an offline tree model when its Ed25519 signature, structure and feature contract pass validation. The bundled model lacks the required `wcp_gbdt_v1.1` contract, so the scanner skips it. Scanning works without a model download.
 - **Selective Intelligence Sync.** Bundled intelligence and signed local imports work in Strict Local Mode. With separate consent, the plugin asks the feed host for buckets derived from installed components. A request pattern can reveal information about the site’s inventory. The plugin verifies a signed shard digest index before activating a generation.
 
 ### 3. 🛡️ Context-Adaptive Firewall (CAF 2.0), Runtime SQL RASP & Modular Evaluators
