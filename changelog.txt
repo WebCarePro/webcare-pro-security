@@ -1,4 +1,6 @@
 v:0.0.1 - 2026-12-17
+- Show the firewall response code for scanner lockouts separately from the initial 404 throttle.
+- Count repeat paths, suppressed bans and completed local ban decisions separately in firewall campaign summaries. Check the saved log retention period before reporting success.
 - Keep HTTP errors, failed sign-ins and unconfirmed WooCommerce API callbacks out of route learning.
 - Recover login and catalog counters in a private folder beside the site when the default storage is inside the web root and hosting permissions allow it.
 - Keep WooCommerce catalog browsing open when older requests fall outside the last minute. Bursts over the configured limit still trigger protection.

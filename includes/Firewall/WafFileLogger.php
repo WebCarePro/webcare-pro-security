@@ -92,7 +92,7 @@ class WafFileLogger {
         }
 
         $upload = function_exists('wp_upload_dir') ? wp_upload_dir() : [];
-        $base = (is_array($upload) && empty($upload['error']) && !empty($upload['basedir']))
+        $base = (empty($upload['error']) && !empty($upload['basedir']))
             ? (string) $upload['basedir']
             : '';
         if ($base === '') {
@@ -262,18 +262,20 @@ class WafFileLogger {
             $incident_id = 'WEBCARE-' . strtoupper(substr(md5($ip . microtime(true) . wp_rand()), 0, 8));
         }
 
-        // Determine HTTP Status Code
+        // A terminal decision can share a category with a different response.
+        $explicit = $rule['status_code'] ?? null;
         $status_code = 403;
-        if ($action === 'detected' || $action === 'bypassed' || $action === 'allowed' || $action === 'monitored') {
+        if (in_array($action, ['detected', 'bypassed', 'allowed', 'monitored'], true)) {
             $status_code = 200;
+        } elseif ((is_int($explicit) || (is_string($explicit) && preg_match('/^[1-5][0-9]{2}$/D', $explicit)))
+            && (int) $explicit >= 100 && (int) $explicit <= 599) {
+            $status_code = (int) $explicit;
         } elseif ($action === 'challenged') {
-            $status_code = (!empty($rule['status_code']) && is_numeric($rule['status_code'])) ? (int) $rule['status_code'] : 429;
-        } elseif (isset($rule['category']) && $rule['category'] === '404 Scanner Rate Limit') {
+            $status_code = 429;
+        } elseif (($rule['category'] ?? '') === '404 Scanner Rate Limit') {
             $status_code = 404;
         } elseif (isset($rule['category']) && (stripos($rule['category'], 'method') !== false || stripos($rule['description'] ?? '', 'method') !== false)) {
             $status_code = 405;
-        } elseif (!empty($rule['status_code']) && is_numeric($rule['status_code'])) {
-            $status_code = (int) $rule['status_code'];
         }
 
         $raw_uri    = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '/';
@@ -629,7 +631,7 @@ class WafFileLogger {
         $cf_settings     = class_exists('\WebCareProScanner\System\SettingsManager')
             ? \WebCareProScanner\System\SettingsManager::get_settings()
             : [];
-        $raw_blocked_ips = is_array($cf_settings) ? (string) ($cf_settings['waf_blocked_ips'] ?? '') : '';
+        $raw_blocked_ips = (string) ($cf_settings['waf_blocked_ips'] ?? '');
         $blocked_ip_set  = [];
         foreach (array_filter(array_map('trim', explode("\n", str_replace("\r", '', $raw_blocked_ips)))) as $b_line) {
             $b_ip = trim((string) (preg_split('/[\s#]+/', $b_line)[0] ?? ''));
@@ -1178,11 +1180,11 @@ class WafFileLogger {
         if (!in_array($days, $valid_options, true)) {
             $days = self::DEFAULT_RETENTION_DAYS;
         }
-        $updated = update_option(self::RETENTION_OPTION, $days, false);
+        update_option(self::RETENTION_OPTION, $days, false);
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
         $settings['waf_log_retention_days'] = $days;
         \WebCareProScanner\System\SettingsManager::save_settings($settings);
-        return $updated || true;
+        return self::get_retention_days() === $days;
     }
 
     /**
@@ -1428,6 +1430,9 @@ class WafFileLogger {
                         'ip'               => $ip,
                         'ip_address'       => $ip,
                         'burst_count'      => 1,
+                        'repeat_target_count' => 0,
+                        'ban_suppressed_count' => 0,
+                        'local_ban_decision_count' => 0,
                         'distinct_targets' => [$uri],
                         'rule_ids'         => [$rule_id],
                         'first_seen'       => $ts,
@@ -1440,6 +1445,8 @@ class WafFileLogger {
 
                     if (!in_array($uri, $current_burst['distinct_targets'], true)) {
                         $current_burst['distinct_targets'][] = $uri;
+                    } else {
+                        $current_burst['repeat_target_count']++;
                     }
                     if (!in_array($rule_id, $current_burst['rule_ids'], true)) {
                         $current_burst['rule_ids'][] = $rule_id;
@@ -1448,13 +1455,18 @@ class WafFileLogger {
                         $current_burst['sample_uris'][] = $uri;
                     }
                 }
+                // Count logged decisions, independent of today's local or edge block lists.
+                $outcome = $rec['enforcement_outcome'] ?? '';
+                if ($outcome === 'ban_suppressed') {
+                    $current_burst['ban_suppressed_count']++;
+                } elseif ($outcome === 'completed' && ($rec['decision'] ?? '') === 'block_and_ban') {
+                    $current_burst['local_ban_decision_count']++;
+                }
             }
 
-            if ($current_burst !== null) {
-                $current_burst['distinct_target_count'] = count($current_burst['distinct_targets']);
-                unset($current_burst['distinct_targets']);
-                $campaigns[] = $current_burst;
-            }
+            $current_burst['distinct_target_count'] = count($current_burst['distinct_targets']);
+            unset($current_burst['distinct_targets']);
+            $campaigns[] = $current_burst;
         }
 
         return $campaigns;
