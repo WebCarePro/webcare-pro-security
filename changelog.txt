@@ -1,4 +1,7 @@
 v:0.0.1 - 2026-12-17
+- Let empty WordPress and WooCommerce REST batches finish without a firewall error when the request contains only an empty list.
+- Explain guest batch rejections and keep invalid lists and unapproved routes out of webshell campaign counts.
+- Count REST batches toward route learning only when the batch has work and every item succeeds.
 - Show the firewall response code for scanner lockouts separately from the initial 404 throttle.
 - Count repeat paths, suppressed bans and completed local ban decisions separately in firewall campaign summaries. Check the saved log retention period before reporting success.
 - Keep HTTP errors, failed sign-ins and unconfirmed WooCommerce API callbacks out of route learning.

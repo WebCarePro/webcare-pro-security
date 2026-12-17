@@ -336,7 +336,7 @@ class FirewallEngine {
 
         $sec_purpose = '';
         foreach (['sec-purpose', 'purpose'] as $hdr) {
-            if (!empty($ctx->headers[$hdr]) && is_string($ctx->headers[$hdr])) {
+            if (is_string($ctx->headers[$hdr] ?? null) && !empty($ctx->headers[$hdr])) {
                 $sec_purpose .= ' ' . strtolower($ctx->headers[$hdr]);
             }
         }
@@ -421,7 +421,7 @@ class FirewallEngine {
             }
 
             // Fallback for default cookie names if constants aren't defined yet
-            if (empty($verified_session_token) || $verified_user_id <= 0) {
+            if (empty($verified_session_token)) {
                 foreach ($_COOKIE as $c_name => $c_val) {
                     $scheme_guess = '';
                     if (strpos($c_name, 'wordpress_logged_in_') === 0) {
@@ -594,9 +594,7 @@ class FirewallEngine {
                 // Fallback: verify with extracted cookie session token (or empty token if session tokens uninitialized when created)
                 if (!$nonce_valid && function_exists('wp_hash') && function_exists('wp_nonce_tick')) {
                     $tick_i = wp_nonce_tick('wp_rest');
-                    $candidate_tokens = array_unique(array_filter([$verified_session_token, ''], static function ($t) {
-                        return is_string($t);
-                    }));
+                    $candidate_tokens = array_unique([$verified_session_token, '']);
                     foreach ($candidate_tokens as $cand_token) {
                         $expected1 = substr(wp_hash($tick_i . '|wp_rest|' . $verified_user_id . '|' . $cand_token, 'nonce'), -12, 10);
                         $expected2 = substr(wp_hash(($tick_i - 1) . '|wp_rest|' . $verified_user_id . '|' . $cand_token, 'nonce'), -12, 10);
@@ -767,10 +765,7 @@ class FirewallEngine {
         }
 
         // Load O(1) OPcache CAF behavioral contracts early to know if active builders require smart-pass
-        $caf_contracts = (
-            class_exists(\WebCareProScanner\Core\CompiledStackManifest::class)
-            && method_exists(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
-        )
+        $caf_contracts = self::has_static_method(\WebCareProScanner\Core\CompiledStackManifest::class, 'get_caf_contracts')
             ? \WebCareProScanner\Core\CompiledStackManifest::get_caf_contracts()
             : [];
         $has_learned_builders = !empty($caf_contracts['builder_ajax']) || !empty($caf_contracts['builder_rest']);
@@ -881,7 +876,7 @@ class FirewallEngine {
         if ($nonce !== '' && function_exists('wp_verify_nonce')) {
             $prev_uid = function_exists('get_current_user_id') ? (int) get_current_user_id() : 0;
             $switched_user = false;
-            if ($verified_user_id > 0 && $prev_uid !== $verified_user_id && function_exists('wp_set_current_user')) {
+            if ($prev_uid !== $verified_user_id && function_exists('wp_set_current_user')) {
                 wp_set_current_user($verified_user_id);
                 $switched_user = true;
             }
@@ -936,7 +931,7 @@ class FirewallEngine {
         if ($ajax_action_lc !== '' && isset($learned_ajax[$ajax_action_lc])) {
             $is_builder_ajax = true;
         }
-        if (!$is_builder_rest && $rest_route_lc !== '' && !empty($learned_rest)) {
+        if ($rest_route_lc !== '' && !empty($learned_rest)) {
             foreach (array_keys($learned_rest) as $learned_prefix) {
                 $norm_prefix = '/' . ltrim(strtolower((string) $learned_prefix), '/');
                 if ($rest_route_lc === $norm_prefix || str_starts_with($rest_route_lc, rtrim($norm_prefix, '/') . '/')) {
@@ -1436,6 +1431,11 @@ class FirewallEngine {
         return false;
     }
 
+    /** Check the loaded implementation before calling an optional integration. */
+    private static function has_static_method(string $class, string $method): bool {
+        return class_exists($class) && method_exists($class, $method) && is_callable([$class, $method]);
+    }
+
     /**
      * Resolve local Jetpack access token (`key.secret`) matching an incoming Jetpack token (`key:version:user_id`)
      * from Jetpack_Options or raw wp_options (`jetpack_private_options` / `jetpack_register`) so verification works
@@ -1444,13 +1444,13 @@ class FirewallEngine {
      * @return array{key: string, secret: string, access_token: string}|null
      */
     private static function resolve_jetpack_access_token(string $incoming_token): ?array {
-        $token_key = explode(':', $incoming_token, 2)[0] ?? '';
+        $token_key = explode(':', $incoming_token, 2)[0];
         if ($token_key === '') {
             return null;
         }
 
         $candidates = [];
-        if (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option')) {
+        if (self::has_static_method('Jetpack_Options', 'get_option')) {
             foreach (['blog_token', 'user_token', 'purchase_token', 'register'] as $opt_key) {
                 $tok = \Jetpack_Options::get_option($opt_key);
                 if (is_string($tok) && $tok !== '') {
@@ -1507,7 +1507,7 @@ class FirewallEngine {
      * Resolve Jetpack clock offset (`time_diff`) from Jetpack_Options or `jetpack_options`.
      */
     private static function resolve_jetpack_time_diff(): int {
-        if (class_exists('Jetpack_Options') && method_exists('Jetpack_Options', 'get_option')) {
+        if (self::has_static_method('Jetpack_Options', 'get_option')) {
             return (int) \Jetpack_Options::get_option('time_diff', 0);
         }
         if (function_exists('get_option')) {
@@ -1742,9 +1742,6 @@ class FirewallEngine {
         $req_path = strtolower((string) (wp_parse_url($request_uri, PHP_URL_PATH) ?: ''));
         $site_xmlrpc = function_exists('site_url') ? (string) site_url('xmlrpc.php') : '/xmlrpc.php';
         $expected_path = strtolower((string) (wp_parse_url($site_xmlrpc, PHP_URL_PATH) ?: '/xmlrpc.php'));
-        if ($expected_path === '') {
-            $expected_path = '/xmlrpc.php';
-        }
         if ($req_path === '' || $req_path !== $expected_path) {
             return false;
         }
@@ -1822,7 +1819,7 @@ class FirewallEngine {
 
         // Match Jetpack Connection Manager::_jetpack_is_multipart canonical body if multipart sync is used
         // phpcs:ignore WordPress.Security.NonceVerification.Missing -- Read-only check for Jetpack multipart signature reconstruction
-        if ($raw_body === '' && isset($_POST['_jetpack_is_multipart']) && is_array($_POST)) {
+        if ($raw_body === '' && isset($_POST['_jetpack_is_multipart'])) {
             // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
             $post_data   = wp_unslash($_POST);
             $file_hashes = [];
@@ -1917,7 +1914,7 @@ class FirewallEngine {
                     'body' => ($raw_body === '' ? null : $raw_body),
                 ]);
 
-                if (is_string($expected_sig) && $expected_sig !== '' && !is_wp_error($expected_sig) && hash_equals($expected_sig, $signature)) {
+                if (is_string($expected_sig) && $expected_sig !== '' && hash_equals($expected_sig, $signature)) {
                     $sig_verified = true;
                 }
             }
@@ -2053,7 +2050,7 @@ class FirewallEngine {
         $active_worker_plugins = function_exists('get_option') ? array_map('strtolower', (array) get_option('active_plugins', [])) : [];
         $has_active_plugin_prefix = static function (string $prefix) use ($active_worker_plugins): bool {
             foreach ($active_worker_plugins as $slug) {
-                if (is_string($slug) && str_contains(str_replace('\\', '/', $slug), $prefix)) {
+                if (str_contains(str_replace('\\', '/', $slug), $prefix)) {
                     return true;
                 }
             }
@@ -4021,15 +4018,13 @@ class FirewallEngine {
 
         $whitelist_ctx = self::check_ip_whitelist_context($client_ip, $settings);
         if ($whitelist_ctx['is_whitelisted']) {
-            if ($whitelist_ctx['full_bypass'] || true) { // User enumeration is an operational probe, whitelisted IP can bypass
-                $log_telemetry = isset($settings['waf_whitelist_log_telemetry']) ? !empty($settings['waf_whitelist_log_telemetry']) : true;
-                if ($log_telemetry) {
-                    $bypass_rule = $rule_triggered;
-                    $bypass_rule['description'] .= ' [Bypassed via IP Whitelist]';
-                    self::log_incident($bypass_rule, 'bypassed');
-                }
-                return $access;
+            $log_telemetry = isset($settings['waf_whitelist_log_telemetry']) ? !empty($settings['waf_whitelist_log_telemetry']) : true;
+            if ($log_telemetry) {
+                $bypass_rule = $rule_triggered;
+                $bypass_rule['description'] .= ' [Bypassed via IP Whitelist]';
+                self::log_incident($bypass_rule, 'bypassed');
             }
+            return $access;
         }
 
         $mode = $settings['waf_mode'] ?? 'enabled';
@@ -4040,10 +4035,7 @@ class FirewallEngine {
 
         if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
             $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'user_enum_probe', $request_uri);
-            if (!empty($camp_res['escalate_ban'])) {
-                $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-            }
+            self::attach_campaign_outcome($rule_triggered, $camp_res);
         }
         self::log_incident($rule_triggered, 'blocked');
 
@@ -4131,10 +4123,7 @@ class FirewallEngine {
         $author_probe_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash((string) $_SERVER['REQUEST_URI'])) : '/?author=1';
         if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
             $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'user_enum_probe', $author_probe_uri);
-            if (!empty($camp_res['escalate_ban'])) {
-                $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-            }
+            self::attach_campaign_outcome($rule_triggered, $camp_res);
         }
         self::log_incident($rule_triggered, 'blocked');
 
@@ -4371,7 +4360,7 @@ class FirewallEngine {
             ], true);
         }
 
-        // Only permit Plugin Check admin runner AJAX when executed by an authenticated admin or trusted runtime
+        // Administrators already returned above. Guest runner actions require a trusted runtime.
         if (
             in_array($action, [
                 'plugin_check_run_checks',
@@ -4380,7 +4369,7 @@ class FirewallEngine {
                 'plugin_check_get_checks_to_run',
                 'plugin_check_export_results',
             ], true)
-            && (self::is_authenticated_administrator() || self::is_trusted_plugin_check_or_cli_runtime())
+            && self::is_trusted_plugin_check_or_cli_runtime()
         ) {
             return;
         }
@@ -4395,7 +4384,6 @@ class FirewallEngine {
                             'result'   => 'failure',
                             'messages' => '<ul class="woocommerce-error" role="alert"><li>' . esc_html($coupon_lock_error->get_error_message()) . '</li></ul>',
                         ]);
-                        exit;
                     }
                     if (function_exists('wc_add_notice')) {
                         wc_add_notice($coupon_lock_error->get_error_message(), 'error');
@@ -4703,6 +4691,14 @@ class FirewallEngine {
         return false;
     }
 
+    /** Copy only the queue outcome reported for an escalated campaign. */
+    private static function attach_campaign_outcome(array &$rule, array $campaign): void {
+        if (!empty($campaign['escalate_ban'])) {
+            $rule['cf_sync_state']   = $campaign['cf_sync_state'] ?? null;
+            $rule['cf_operation_id'] = $campaign['cf_operation_id'] ?? null;
+        }
+    }
+
     /**
      * Rule #37: Guest REST API Mutation Guard.
      * Inspects REST API mutations (POST, PUT, PATCH, DELETE) from unauthenticated visitors.
@@ -4836,25 +4832,36 @@ class FirewallEngine {
 
         if ($is_recognized_batch_endpoint) {
             $body_params = $request->get_json_params();
-            if (!is_array($body_params) || empty($body_params['requests']) || !is_array($body_params['requests']) || count($body_params['requests']) > 50) {
-                // Reject or flag empty, malformed, or oversized unauthenticated batch mutation requests
+            $items = $body_params['requests'] ?? null;
+            // Only a literal JSON no-op on the native POST endpoints. Confirm the
+            // effective parameter too, since WordPress can filter parameter order.
+            if ($items === [] && $method === 'POST' && $request->get_method() === 'POST'
+                && ($norm_batch_route === '/batch/v1' || preg_match('#^/wc/store(?:/v\d+)?/batch$#D', $norm_batch_route))
+                && $request->get_param('requests') === []
+                && strlen($request->get_body()) <= 1024
+                && preg_match('/^\s*\{\s*"requests"\s*:\s*\[\s*\]\s*\}\s*$/D', $request->get_body()) === 1
+            ) {
+                return $result;
+            }
+
+            $reason = match (true) {
+                !is_array($items), !array_is_list($items) => 'invalid request list',
+                $items === [] => 'unverified empty list',
+                count($items) > 50 => 'too many sub-requests',
+                default => '',
+            };
+            if ($reason !== '') {
                 $rule_triggered = [
                     'id'          => 'WAF-GUEST-REST-BATCH-MUTATION',
                     'name'        => 'Unauthenticated REST Batch Mutation Probe (Rule #37)',
                     'category'    => 'Behavioral Defense',
-                    'description' => sprintf('Unauthenticated %s request to REST batch endpoint "%s" with invalid or excessive sub-requests.', $method, esc_html($route)),
+                    'description' => sprintf('Guest REST batch %s on "%s": %s.', $method, esc_html($route), $reason),
                     'match_type'  => 'Guest REST Batch Mutation',
                     'match_value' => $route,
                     'payload'     => "Method: {$method} Route: {$route} IP: {$client_ip}",
                 ];
                 if ($policy === 'block') {
-                    if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
-                        $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'webshell_probe', $route . '#empty_batch');
-                        if (!empty($camp_res['escalate_ban'])) {
-                            $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                            $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                        }
-                    }
+                    // A REST policy rejection alone is not evidence of a webshell.
                     self::log_incident($rule_triggered, 'blocked');
                     return new \WP_Error('webcare_waf_rest_batch_blocked', __('Unauthorized guest REST batch mutation blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
                 }
@@ -4862,7 +4869,7 @@ class FirewallEngine {
                 return $result;
             }
 
-            foreach ($body_params['requests'] as $sub_req) {
+            foreach ($items as $sub_req) {
                 if (!is_array($sub_req) || !isset($sub_req['path']) || !is_string($sub_req['path'])) {
                     if ($policy === 'block') {
                         return new \WP_Error('webcare_waf_rest_batch_blocked', __('Malformed guest REST batch sub-request blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
@@ -4960,10 +4967,7 @@ class FirewallEngine {
                     if ($policy === 'block') {
                         if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
                             $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'user_enum_probe', $sub_path);
-                            if (!empty($camp_res['escalate_ban'])) {
-                                $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                                $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                            }
+                            self::attach_campaign_outcome($rule_triggered, $camp_res);
                         }
                         self::log_incident($rule_triggered, 'blocked');
                         return new \WP_Error('webcare_waf_rest_batch_users_blocked', __('Unauthenticated REST API user enumeration via batch is disabled by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
@@ -4980,19 +4984,13 @@ class FirewallEngine {
                             'id'          => 'WAF-GUEST-REST-BATCH-MUTATION',
                             'name'        => 'Unauthenticated REST Batch Mutation Probe (Rule #37)',
                             'category'    => 'Behavioral Defense',
-                            'description' => sprintf('Unauthenticated %s request smuggled inside REST batch for route "%s".', $sub_method, esc_html($sub_path)),
+                            'description' => sprintf('Guest REST batch outside the public route policy. Verify the workflow before adding an exception for %s %s.', $sub_method, esc_html($sub_path)),
                             'match_type'  => 'Guest REST Batch Mutation',
                             'match_value' => $sub_path,
                             'payload'     => "Method: {$sub_method} SubRoute: {$sub_path} IP: {$client_ip}",
                         ];
                         if ($policy === 'block') {
-                            if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
-                                $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'webshell_probe', $sub_path);
-                                if (!empty($camp_res['escalate_ban'])) {
-                                    $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                                    $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                                }
-                            }
+                            // A REST policy rejection alone is not evidence of a webshell.
                             self::log_incident($rule_triggered, 'blocked');
                             return new \WP_Error('webcare_waf_rest_batch_blocked', __('Unauthorized guest REST batch mutation blocked by WebCare Firewall.', 'webcare-pro-security'), ['status' => 403]);
                         }
@@ -5024,10 +5022,7 @@ class FirewallEngine {
         if ($policy === 'block') {
             if ($client_ip !== '' && class_exists('\\WebCareProScanner\\Firewall\\Core\\BehavioralCampaignEngine')) {
                 $camp_res = \WebCareProScanner\Firewall\Core\BehavioralCampaignEngine::record_probe($client_ip, 'rest_mutation_probe', $route);
-                if (!empty($camp_res['escalate_ban'])) {
-                    $rule_triggered['cf_sync_state']   = $camp_res['cf_sync_state'] ?? null;
-                    $rule_triggered['cf_operation_id'] = $camp_res['cf_operation_id'] ?? null;
-                }
+                self::attach_campaign_outcome($rule_triggered, $camp_res);
             }
             self::log_incident($rule_triggered, 'blocked');
             return new \WP_Error(
@@ -5311,8 +5306,7 @@ class FirewallEngine {
             }
         }
 
-        $normalized = strtolower('/' . implode('/', $resolved));
-        return $normalized !== '' ? $normalized : '/';
+        return strtolower('/' . implode('/', $resolved));
     }
 
     /**
@@ -5439,7 +5433,7 @@ class FirewallEngine {
             return $empty;
         }
 
-        $parsed_scheme = (string) ($cookie_elements['scheme'] ?? $scheme);
+        $parsed_scheme = (string) $cookie_elements['scheme'];
         $username      = (string) $cookie_elements['username'];
         $hmac          = (string) $cookie_elements['hmac'];
         $token         = (string) $cookie_elements['token'];
@@ -5570,7 +5564,7 @@ class FirewallEngine {
                 // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Server-side execution stack verification for installer / authenticated PCP harness.
                 $trace = debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 40);
                 foreach ($trace as $frame) {
-                    $fn  = $frame['function'] ?? '';
+                    $fn  = $frame['function'];
                     $cls = ltrim((string) ($frame['class'] ?? ''), '\\');
                     if ($fn === 'wp_install' || $fn === 'wp_install_defaults') {
                         return true;
@@ -6014,7 +6008,7 @@ class FirewallEngine {
      * Handle user login hook to issue the preload auth cookie immediately upon sign-in.
      *
      * @param string   $user_login Username.
-     * @param \WP_User $user       Authenticated user object.
+     * @param mixed $user User passed by the login hook, validated before use.
      * @return void
      */
     public static function on_user_login_preload_auth($user_login, $user): void {
@@ -6026,7 +6020,7 @@ class FirewallEngine {
     /**
      * Issue or refresh the cryptographic preload auth cookie for an authenticated user.
      *
-     * @param \WP_User|null $user Target user object (defaults to current logged-in user).
+     * @param mixed $user User supplied by the caller, or null for the current user.
      * @return void
      */
     public static function issue_preload_auth_cookie($user = null): void {
@@ -6038,7 +6032,7 @@ class FirewallEngine {
             $user = wp_get_current_user();
         }
 
-        if (!$user || !($user instanceof \WP_User) || $user->ID <= 0) {
+        if (!($user instanceof \WP_User) || $user->ID <= 0) {
             return;
         }
 
@@ -6129,7 +6123,7 @@ class FirewallEngine {
         }
 
         $msg = "wcp_bypass_v2|{$kid}|{$ts}|{$exp}|{$nonce}|{$site_host}|{$target_ip}";
-        if (($kp['mode'] ?? '') === 'ed25519' && function_exists('sodium_crypto_sign_detached')) {
+        if ($kp['mode'] === 'ed25519' && function_exists('sodium_crypto_sign_detached')) {
             $sk_bin = @hex2bin((string) $kp['sk_hex']);
             if (!is_string($sk_bin) || strlen($sk_bin) !== SODIUM_CRYPTO_SIGN_SECRETKEYBYTES) {
                 return '';
@@ -6256,7 +6250,7 @@ class FirewallEngine {
             }
         }
 
-        if ($consume && class_exists(AdaptiveRateLimiter::class) && method_exists(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
+        if ($consume && self::has_static_method(AdaptiveRateLimiter::class, 'claim_single_use_key_atomic')) {
             $ttl_rem = max(60, $exp - $now + 30);
             $claim   = AdaptiveRateLimiter::claim_single_use_key_atomic('waf_bypass', $kid . ':' . $nonce, $ttl_rem);
             if (empty($claim['claimed'])) {

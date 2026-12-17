@@ -196,6 +196,19 @@ class LearningModeEngine {
         $failed = false;
         $paid = false;
         $finished = false;
+        $batch_ok = null;
+        if (str_starts_with($route, 'rest:')) {
+            // A 207 can represent an empty list or partial failure. Keep only the verdict.
+            add_filter('rest_post_dispatch', static function ($response, $server, $request) use (&$batch_ok) {
+                if ($request instanceof \WP_REST_Request
+                    && preg_match('#^/(?:batch/v1|wp/v2/batch|wc/store(?:/v\d+)?/batch)/?$#iD', $request->get_route())
+                ) {
+                    $batch_ok = $response instanceof \WP_REST_Response
+                        && self::successful_batch($request, $response);
+                }
+                return $response;
+            }, PHP_INT_MAX, 3);
+        }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- classify a public callback only.
         $callback = isset($_GET['wc-api']) || str_contains(strtolower($uri), '/wc-api/');
         if ($callback) {
@@ -206,14 +219,15 @@ class LearningModeEngine {
         add_action('wp_login_failed', static function () use (&$failed): void {
             $failed = true;
         });
-        add_action('shutdown', static function () use ($route, $params, $callback, &$paid, &$failed, &$finished): void {
+        add_action('shutdown', static function () use ($route, $params, $callback, &$paid, &$failed, &$finished, &$batch_ok): void {
             if ($finished) {
                 return;
             }
             $finished = true;
             $status = http_response_code();
             $error = error_get_last();
-            if ($failed || ($callback && !$paid) || !$status || $status < 200 || $status >= 300
+            if ($failed || $batch_ok === false || ($status === 207 && $batch_ok !== true)
+                || ($callback && !$paid) || !$status || $status < 200 || $status >= 300
                 || ($error && in_array($error['type'], [E_ERROR, E_PARSE, E_CORE_ERROR, E_COMPILE_ERROR, E_USER_ERROR, E_RECOVERABLE_ERROR], true))) {
                 return;
             }
@@ -226,6 +240,26 @@ class LearningModeEngine {
                 return;
             }
         }, PHP_INT_MAX - 1);
+    }
+
+    private static function successful_batch(\WP_REST_Request $request, \WP_REST_Response $response): bool {
+        if ($response->get_status() !== 207) {
+            return false;
+        }
+        $items = $request->get_param('requests');
+        $data = $response->get_data();
+        $results = is_array($data) ? ($data['responses'] ?? null) : null;
+        if (!is_array($items) || !$items || count($items) > 50 || !array_is_list($items)
+            || !is_array($results) || count($results) !== count($items) || !array_is_list($results)) {
+            return false;
+        }
+        foreach ($results as $result) {
+            $code = is_array($result) ? ($result['status'] ?? null) : null;
+            if (!is_int($code) || $code < 200 || $code >= 300 || $code === 207) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** @return string[] */
