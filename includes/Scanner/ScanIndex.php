@@ -241,7 +241,7 @@ final class ScanIndex {
         }
 
         $stat = @fstat($fp);
-        $size = is_array($stat) ? (int) ($stat['size'] ?? 0) : 0;
+        $size = is_array($stat) ? (int) $stat['size'] : 0;
         if ($size < self::DATA_OFFSET) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
             @fclose($fp);
@@ -443,7 +443,7 @@ final class ScanIndex {
      *   - Otherwise -> `deep_scan` (returns pre-streamed `sha256_raw` so caller does zero extra hashing)
      *
      * @return array{
-     *   action: 'fast_skip_lstat'|'fast_skip_hash'|'deep_scan'|'timestomp_tamper',
+     *   action: 'fast_skip_lstat'|'fast_skip_hash'|'deep_scan'|'timestomp_tamper'|'unreadable',
      *   record: string|null,
      *   sha256_raw: string,
      *   finding: Finding|null,
@@ -461,10 +461,10 @@ final class ScanIndex {
             return ['action' => 'deep_scan', 'record' => null, 'sha256_raw' => '', 'finding' => null, 'stat' => null];
         }
 
-        $mtime = max(0, (int) ($lstat['mtime'] ?? 0));
-        $size  = ((int) ($lstat['size'] ?? 0)) & 0xFFFFFFFF;
-        $ino   = ((int) ($lstat['ino'] ?? 0)) & 0xFFFFFFFF;
-        $mode  = ((int) ($lstat['mode'] ?? 0)) & 07777;
+        $mtime = max(0, (int) $lstat['mtime']);
+        $size  = ((int) $lstat['size']) & 0xFFFFFFFF;
+        $ino   = ((int) $lstat['ino']) & 0xFFFFFFFF;
+        $mode  = ((int) $lstat['mode']) & 07777;
         $stat  = ['mtime' => $mtime, 'size' => $size, 'ino' => $ino, 'mode' => $mode];
 
         if (CleanHashFilter::isMandatoryDeepScanZone($absPath) || CleanHashFilter::isMandatoryDeepScanZone($relPath)) {
@@ -548,7 +548,7 @@ final class ScanIndex {
         $hashes = class_exists(KnownVendorManifest::class)
             ? KnownVendorManifest::compute_streaming_hashes($absPath)
             : null;
-        $rawHex = is_array($hashes) ? (string) ($hashes['raw'] ?? '') : '';
+        $rawHex = is_array($hashes) ? (string) $hashes['raw'] : '';
         $rawBin = ($rawHex !== '' && strlen($rawHex) === 64) ? (string) hex2bin($rawHex) : '';
 
         if ($rawBin !== '' && $prevMatch !== null) {
@@ -593,6 +593,67 @@ final class ScanIndex {
     }
 
     /**
+     * Spill one sorted buffer to an exclusively created file. Keep failed runs in
+     * the caller's cleanup list. Never treat a short write as a complete run.
+     *
+     * @param array<string|int, string> $buffer
+     * @param list<string> $runs
+     * @param list<int> $runSizes Byte lengths of the completed runs.
+     */
+    private static function flush_run(array &$buffer, array &$runs, array &$runSizes, string $prefix, string $suffix): bool {
+        if (!$buffer) {
+            return true;
+        }
+        ksort($buffer, SORT_STRING);
+        $path = $prefix . count($runs) . $suffix;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Exclusive private spill file for this scan.
+        $stream = @fopen($path, 'xb');
+        if (!$stream) {
+            return false;
+        }
+        $runs[] = $path;
+        try {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Keep private run contents owner-only.
+            if (!@chmod($path, 0600)) {
+                return false;
+            }
+            $bytes = 0;
+            foreach ($buffer as $line) {
+                $bytes += strlen($line);
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Check every bounded record before publishing the queue.
+                if (@fwrite($stream, $line) !== strlen($line)) {
+                    return false;
+                }
+            }
+            if (!@fflush($stream)) {
+                return false;
+            }
+        } finally {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close the private stream on all paths.
+            @fclose($stream);
+        }
+        $runSizes[] = $bytes;
+        $buffer = [];
+        return true;
+    }
+
+    /** Read one complete queue line. A failed run must never publish a truncated queue. */
+    private static function read_run_line($stream, int $index, \SplMinHeap $heap): void {
+        $line = fgets($stream, 16385);
+        if ($line === false && feof($stream)) {
+            return;
+        }
+        if ($line === false || !str_ends_with($line, "\n")) {
+            throw new \RuntimeException('Incomplete scan queue run.');
+        }
+        $parts = explode("\t", rtrim($line, "\r\n"), 3);
+        if (count($parts) !== 3 || strlen($parts[0]) !== 24) {
+            throw new \RuntimeException('Invalid scan queue record.');
+        }
+        $heap->insert(['key' => $parts[0], 'rel' => $parts[1], 'line' => $line, 'run' => $index]);
+    }
+
+    /**
      * Build a sorted external-merge queue (`queue.bin`) ordered strictly by `path_key96`
      * using bounded `8,192`-entry sort runs merged via `\SplMinHeap` so memory stays flat.
      *
@@ -619,56 +680,46 @@ final class ScanIndex {
 
         $runSize   = max(64, $runLimit);
         $runFiles  = [];
+        $runSizes  = [];
         $buffer    = [];
-        $total     = 0;
-
-        $flushRun = static function () use (&$buffer, &$runFiles, $dir): void {
-            if (empty($buffer)) {
-                return;
+        $prefix = $dir . '/run-' . bin2hex(random_bytes(8)) . '-';
+        try {
+            $pathProducer(static function (string $absPath) use (&$buffer, &$runFiles, &$runSizes, $rootDir, $runSize, $prefix): void {
+                if (strlen($absPath) > 8175 || strpbrk($absPath, "\r\n\t\0") !== false) {
+                    throw new \RuntimeException('File path cannot be represented in the scan queue.');
+                }
+                $normAbs = str_replace('\\', '/', $absPath);
+                $relPath = self::toRelativePath($normAbs, $rootDir);
+                $keyHex = bin2hex(self::pathKey96($relPath));
+                $buffer[$keyHex . "\0" . $relPath] = $keyHex . "\t" . $relPath . "\t" . $normAbs . "\n";
+                if (count($buffer) >= $runSize && !self::flush_run($buffer, $runFiles, $runSizes, $prefix, '.tmp')) {
+                    throw new \RuntimeException('Could not write the sorted scan queue run.');
+                }
+            });
+            if (!self::flush_run($buffer, $runFiles, $runSizes, $prefix, '.tmp')) {
+                throw new \RuntimeException('Could not write the final scan queue run.');
             }
-            ksort($buffer, SORT_STRING);
-            $runPath = $dir . '/run-' . count($runFiles) . '.tmp';
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-            $rfp = @fopen($runPath, 'wb');
-            if (!is_resource($rfp)) {
-                throw new \RuntimeException('Failed to create external sort run file.');
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-            @chmod($runPath, 0600);
-            foreach ($buffer as $line) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                @fwrite($rfp, $line);
-            }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($rfp);
-            $runFiles[] = $runPath;
-            $buffer     = [];
-        };
-
-        $pathProducer(static function (string $absPath) use (&$buffer, &$total, $rootDir, $runSize, $flushRun): void {
-            $normAbs = str_replace('\\', '/', $absPath);
-            $relPath = self::toRelativePath($normAbs, $rootDir);
-            $keyHex  = bin2hex(self::pathKey96($relPath));
-            $buffer[$keyHex . "\0" . $relPath] = $keyHex . "\t" . $relPath . "\t" . $normAbs . "\n";
-            $total++;
-            if (count($buffer) >= $runSize) {
-                $flushRun();
-            }
-        });
-        $flushRun();
+        } catch (\Throwable $error) {
+            self::cleanupRunFiles($runFiles);
+            throw $error;
+        }
 
         $queuePath = $dir . '/queue.bin';
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-        $outFp = @fopen($queuePath, 'wb');
+        $pending = $prefix . 'queue.tmp';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Exclusive staging file for atomic publication.
+        $outFp = @fopen($pending, 'xb');
         if (!is_resource($outFp)) {
             self::cleanupRunFiles($runFiles);
-            throw new \RuntimeException('Failed to open sorted queue.bin for writing.');
+            throw new \RuntimeException('Failed to open the pending scan queue.');
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($queuePath, 0600);
 
         $handles = [];
+        $published = false;
         try {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict access before writing file paths.
+            if (!@chmod($pending, 0600)) {
+                throw new \RuntimeException('Cannot protect the pending scan queue.');
+            }
             $heap = new class extends \SplMinHeap {
                 #[\Override]
                 protected function compare(mixed $value1, mixed $value2): int {
@@ -685,16 +736,13 @@ final class ScanIndex {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
                 $h = @fopen($rPath, 'rb');
                 if (!is_resource($h)) {
-                    continue;
+                    throw new \RuntimeException('Could not read the scan queue run.');
                 }
                 $handles[$idx] = $h;
-                $line = fgets($h);
-                if (is_string($line) && $line !== '') {
-                    $parts = explode("\t", rtrim($line, "\r\n"), 3);
-                    if (count($parts) === 3) {
-                        $heap->insert(['key' => $parts[0], 'rel' => $parts[1], 'line' => $line, 'run' => $idx]);
-                    }
+                if ((fstat($h)['size'] ?? null) !== $runSizes[$idx]) {
+                    throw new \RuntimeException('Incomplete scan queue run.');
                 }
+                self::read_run_line($h, $idx, $heap);
             }
 
             $lastKey = null;
@@ -703,23 +751,28 @@ final class ScanIndex {
                 $item = $heap->extract();
                 if ($lastKey !== $item['key']) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                    @fwrite($outFp, $item['line']);
+                    if (@fwrite($outFp, $item['line']) !== strlen($item['line'])) {
+                        throw new \RuntimeException('Could not write the scan queue record.');
+                    }
                     $lastKey = $item['key'];
                     $emitted++;
                 }
-                $h    = $handles[$item['run']];
-                $next = fgets($h);
-                if (is_string($next) && $next !== '') {
-                    $parts = explode("\t", rtrim($next, "\r\n"), 3);
-                    if (count($parts) === 3) {
-                        $heap->insert(['key' => $parts[0], 'rel' => $parts[1], 'line' => $next, 'run' => $item['run']]);
-                    }
-                }
+                self::read_run_line($handles[$item['run']], $item['run'], $heap);
             }
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            @fwrite($outFp, self::QUEUE_EOF . "\n");
-            @fflush($outFp);
+            if (@fwrite($outFp, self::QUEUE_EOF . "\n") !== strlen(self::QUEUE_EOF) + 1 || !@fflush($outFp)) {
+                throw new \RuntimeException('Could not finish the scan queue.');
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Require a successful close before publishing.
+            if (!@fclose($outFp)) {
+                throw new \RuntimeException('Cannot close the pending scan queue.');
+            }
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic replacement in this private session directory.
+            if (!@rename($pending, $queuePath)) {
+                throw new \RuntimeException('Cannot publish the scan queue.');
+            }
+            $published = true;
             $total = $emitted;
         } finally {
             foreach ($handles as $h) {
@@ -728,8 +781,13 @@ final class ScanIndex {
                     @fclose($h);
                 }
             }
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-            @fclose($outFp);
+            if (is_resource($outFp)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Failed queue build.
+                @fclose($outFp);
+            }
+            if (!$published) {
+                wp_delete_file($pending);
+            }
             self::cleanupRunFiles($runFiles);
         }
 
@@ -935,6 +993,7 @@ final class ScanIndex {
             return false;
         }
 
+        clearstatcache(true, $deltaRecordsPath);
         $deltaSize = @filesize($deltaRecordsPath);
         if ($deltaSize === false || ($deltaSize % self::RECORD_BYTES) !== 0) {
             return false;
@@ -969,6 +1028,7 @@ final class ScanIndex {
         $runTag   = bin2hex(random_bytes(4));
         $runSize  = max(64, $runLimit);
         $runFiles = [];
+        $runSizes = [];
         $tmpFiles = [];
 
         try {
@@ -981,41 +1041,15 @@ final class ScanIndex {
             }
 
             $runMap = [];
-            $flushRun = static function () use (&$runMap, &$runFiles, $dir, $runTag): bool {
-                if (empty($runMap)) {
-                    return true;
-                }
-                ksort($runMap, SORT_STRING);
-                $runPath = $dir . '/wcpscan3-run-' . $runTag . '-' . count($runFiles) . '.bin';
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
-                $rfp = @fopen($runPath, 'wb');
-                if (!is_resource($rfp)) {
-                    return false;
-                }
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                @chmod($runPath, 0600);
-                try {
-                    foreach ($runMap as $rec) {
-                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                        if (@fwrite($rfp, $rec) !== self::RECORD_BYTES) {
-                            return false;
-                        }
-                    }
-                    @fflush($rfp);
-                } finally {
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
-                    @fclose($rfp);
-                }
-                $runFiles[] = $runPath;
-                $runMap     = [];
-                return true;
-            };
-
+            $prefix = $dir . '/wcpscan3-run-' . $runTag . '-';
             try {
                 while (!feof($inFp)) {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
                     $rec = @fread($inFp, self::RECORD_BYTES);
-                    if (!is_string($rec) || $rec === '') {
+                    if (!is_string($rec)) {
+                        return false;
+                    }
+                    if ($rec === '' && feof($inFp)) {
                         break;
                     }
                     if (strlen($rec) !== self::RECORD_BYTES) {
@@ -1024,12 +1058,12 @@ final class ScanIndex {
                     $key96          = substr($rec, 0, 12);
                     $runMap[$key96] = $rec;
                     if (count($runMap) >= $runSize) {
-                        if (!$flushRun()) {
+                        if (!self::flush_run($runMap, $runFiles, $runSizes, $prefix, '.bin')) {
                             return false;
                         }
                     }
                 }
-                if (!$flushRun()) {
+                if (ftell($inFp) !== $deltaSize || !self::flush_run($runMap, $runFiles, $runSizes, $prefix, '.bin')) {
                     return false;
                 }
             } finally {
@@ -1037,11 +1071,14 @@ final class ScanIndex {
                 @fclose($inFp);
             }
 
-            if (empty($runFiles)) {
-                $existing->close();
-                return $replaceEntireBaseline
-                    ? self::writeRecordsAtomic([], $engineEpoch, $prevSeq + 1, $target)
-                    : true;
+            if (!$runFiles) {
+                return false;
+            }
+            foreach ($runFiles as $idx => $runPath) {
+                clearstatcache(true, $runPath);
+                if (@filesize($runPath) !== $runSizes[$idx]) {
+                    return false;
+                }
             }
 
             // 2. K-way merge sorted runs into a single deduplicated delta stream (newer run wins on tie)
@@ -1081,13 +1118,14 @@ final class ScanIndex {
                         $handles[$idx] = $h;
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
                         $firstRec = @fread($h, self::RECORD_BYTES);
-                        if (is_string($firstRec) && strlen($firstRec) === self::RECORD_BYTES) {
-                            $heap->insert([
-                                'key' => substr($firstRec, 0, 12),
-                                'rec' => $firstRec,
-                                'run' => $idx,
-                            ]);
+                        if (!is_string($firstRec) || strlen($firstRec) !== self::RECORD_BYTES) {
+                            return false;
                         }
+                        $heap->insert([
+                            'key' => substr($firstRec, 0, 12),
+                            'rec' => $firstRec,
+                            'run' => $idx,
+                        ]);
                     }
 
                     $lastKey = null;
@@ -1103,15 +1141,21 @@ final class ScanIndex {
                         $rIdx = (int) $item['run'];
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
                         $nextRec = @fread($handles[$rIdx], self::RECORD_BYTES);
-                        if (is_string($nextRec) && strlen($nextRec) === self::RECORD_BYTES) {
-                            $heap->insert([
-                                'key' => substr($nextRec, 0, 12),
-                                'rec' => $nextRec,
-                                'run' => $rIdx,
-                            ]);
+                        if ($nextRec === '' && feof($handles[$rIdx])) {
+                            continue;
                         }
+                        if (!is_string($nextRec) || strlen($nextRec) !== self::RECORD_BYTES) {
+                            return false;
+                        }
+                        $heap->insert([
+                            'key' => substr($nextRec, 0, 12),
+                            'rec' => $nextRec,
+                            'run' => $rIdx,
+                        ]);
                     }
-                    @fflush($mergedFp);
+                    if (!@fflush($mergedFp)) {
+                        return false;
+                    }
                 } finally {
                     foreach ($handles as $h) {
                         if (is_resource($h)) {
@@ -1147,63 +1191,9 @@ final class ScanIndex {
                 @chmod($bodyPath, 0600);
 
                 try {
-                    $baseIdx   = 0;
-                    $baseCount = $existing->getRecordCount();
-                    $baseRec   = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
-                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-                    $deltaRec = @fread($deltaFp, self::RECORD_BYTES);
-                    if (!is_string($deltaRec) || strlen($deltaRec) !== self::RECORD_BYTES) {
-                        $deltaRec = null;
+                    if (!self::merge_sorted_records($existing, $deltaFp, $bodyFp)) {
+                        return false;
                     }
-
-                    while ($baseRec !== null || $deltaRec !== null) {
-                        if ($baseRec === null) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                            if (@fwrite($bodyFp, (string) $deltaRec) !== self::RECORD_BYTES) {
-                                return false;
-                            }
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-                            $next     = @fread($deltaFp, self::RECORD_BYTES);
-                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
-                            continue;
-                        }
-                        if ($deltaRec === null) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                            if (@fwrite($bodyFp, $baseRec) !== self::RECORD_BYTES) {
-                                return false;
-                            }
-                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
-                            continue;
-                        }
-
-                        $cmp = strcmp(substr($baseRec, 0, 12), substr($deltaRec, 0, 12));
-                        if ($cmp < 0) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                            if (@fwrite($bodyFp, $baseRec) !== self::RECORD_BYTES) {
-                                return false;
-                            }
-                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
-                        } elseif ($cmp > 0) {
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                            if (@fwrite($bodyFp, $deltaRec) !== self::RECORD_BYTES) {
-                                return false;
-                            }
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-                            $next     = @fread($deltaFp, self::RECORD_BYTES);
-                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
-                        } else {
-                            // Exact match on path_key96: delta overrides baseline
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-                            if (@fwrite($bodyFp, $deltaRec) !== self::RECORD_BYTES) {
-                                return false;
-                            }
-                            $baseRec = ($baseIdx < $baseCount) ? $existing->readRawAt($baseIdx++) : null;
-                            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread
-                            $next     = @fread($deltaFp, self::RECORD_BYTES);
-                            $deltaRec = (is_string($next) && strlen($next) === self::RECORD_BYTES) ? $next : null;
-                        }
-                    }
-                    @fflush($bodyFp);
                 } finally {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                     @fclose($deltaFp);
@@ -1224,6 +1214,53 @@ final class ScanIndex {
         }
     }
 
+    /**
+     * Stream both inputs with one record of lookahead. A short read must not
+     * replace a valid index with an incomplete one. Deltas win on equal keys.
+     *
+     * @param resource $delta
+     * @param resource $output
+     */
+    private static function merge_sorted_records(self $base, $delta, $output): bool {
+        $index = 0;
+        $count = $base->getRecordCount();
+        $old = null;
+        $new = null;
+        while (true) {
+            if ($old === null && $index < $count) {
+                $old = $base->readRawAt($index++);
+                if ($old === null) {
+                    return false;
+                }
+            }
+            if ($new === null && !feof($delta)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fread -- Read one fixed-size binary record.
+                $new = @fread($delta, self::RECORD_BYTES);
+                if ($new === '' && feof($delta)) {
+                    $new = null;
+                } elseif ($new === false || strlen($new) !== self::RECORD_BYTES) {
+                    return false;
+                }
+            }
+            if ($old === null && $new === null) {
+                return @fflush($output);
+            }
+
+            $cmp = $old === null ? 1 : ($new === null ? -1 : strcmp(substr($old, 0, 12), substr($new, 0, 12)));
+            $record = $cmp < 0 ? $old : $new;
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Reject any short write before atomic publication.
+            if ($record === null || @fwrite($output, $record) !== self::RECORD_BYTES) {
+                return false;
+            }
+            if ($cmp <= 0) {
+                $old = null;
+            }
+            if ($cmp >= 0) {
+                $new = null;
+            }
+        }
+    }
+
     private static function resolveHmacKey(): string {
         if (class_exists(SecretVault::class)) {
             $derived = SecretVault::deriveSubkey('wcpscan3-index', 32);
@@ -1240,8 +1277,7 @@ final class ScanIndex {
     private static function cleanupRunFiles(array $files): void {
         foreach ($files as $f) {
             if (is_file($f)) {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.unlink_unlink
-                @unlink($f);
+                wp_delete_file($f);
             }
         }
     }

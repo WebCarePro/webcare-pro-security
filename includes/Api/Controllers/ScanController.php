@@ -11,6 +11,7 @@ if (!defined('ABSPATH')) {
 
 use WebCareProScanner\Filesystem\PathValidator;
 use WebCareProScanner\Scan\ScanLock;
+use WebCareProScanner\Scan\ScanBatchProgress;
 use WebCareProScanner\Scan\ScanWorkspace;
 use WebCareProScanner\WordPress\UpdateScanner;
 use WebCareProScanner\Filesystem\UploadsScanner;
@@ -296,7 +297,7 @@ final class ScanController extends AbstractApiController {
     }
 
     private static function queue_scan(\WP_REST_Request $request, bool $scheduled) {
-        if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+        if (!(defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false)) {
             if (function_exists('ignore_user_abort')) {
                 // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
                 @ignore_user_abort(true);
@@ -588,97 +589,9 @@ final class ScanController extends AbstractApiController {
             );
         }
 
-        $batch_finished_cleanly = false;
-        $processed_count = 0;
-        $checkpointed_count = 0;
-        $bytes_consumed = 0;
-        $checkpointed_bytes = 0;
-        $batch_files_records = [];
-        $in_progress_filepath = '';
-        $in_progress_bytes = 0;
-
-        if (!(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
-            register_shutdown_function(static function () use (
-                &$batch_finished_cleanly,
-                &$processed_count,
-                &$checkpointed_count,
-                &$bytes_consumed,
-                &$checkpointed_bytes,
-                &$batch_files_records,
-                &$in_progress_filepath,
-                &$in_progress_bytes,
-                $scan_id,
-                $lease_token,
-                $batch_worker_token,
-                $is_from_browser
-            ): void {
-                if ($batch_finished_cleanly) {
-                    return;
-                }
-
-                // Recover progress up to the fatal/timed-out file and skip a single poison-pill file
-                $uncommitted_files = max(0, $processed_count - $checkpointed_count);
-                $uncommitted_bytes = max(0, $bytes_consumed - $checkpointed_bytes);
-                if ($in_progress_filepath !== '' && $in_progress_bytes > 0) {
-                    $uncommitted_files++;
-                    $uncommitted_bytes += $in_progress_bytes;
-                    set_transient("webcareproscan_active_scan_file_{$scan_id}", 'Skipped timed-out/heavy file: ' . basename($in_progress_filepath), 120);
-                    $batch_files_records[] = [
-                        'full_path' => $in_progress_filepath,
-                        'status' => 'engine_error',
-                        'threat_count' => 0,
-                    ];
-                    if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
-                        \WebCareProScanner\System\AuditLogger::log_operational('scan_file_skipped_recovery', [
-                            'message'  => sprintf('Skipped heavy/timed-out file during batch recovery (Scan #%d): %s', $scan_id, $in_progress_filepath),
-                            'severity' => 'warning',
-                        ]);
-                    }
-                }
-
-                $owned = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
-                if ($owned && !get_transient("webcareproscan_scan_cancelled_{$scan_id}") && $uncommitted_files > 0
-                    && count($batch_files_records) === $uncommitted_files
-                    && \WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
-                    $rem = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $uncommitted_files, $uncommitted_bytes, false);
-                    if ($rem === 0 && \WebCareProScanner\Scan\ScanQueueManager::is_exhausted_with_eof($scan_id)) {
-                        set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
-                    }
-                    $scan_rec    = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
-                    $tot_val     = is_array($scan_rec) ? (int) ($scan_rec['total_files'] ?? 0) : 0;
-                    $iss_val     = \WebCareProScanner\Vault\SqliteVault::countFindings((int) $scan_id, 'open');
-                    $done_so_far = max(0, $tot_val - $rem);
-                    \WebCareProScanner\Vault\SqliteVault::updateScanIfOwned((int) $scan_id, (string) $lease_token, [
-                        'scanned_files' => $done_so_far,
-                        'issues_found'  => $iss_val,
-                    ], 'running');
-                }
-
-                ScanLock::release_batch_lock($batch_worker_token);
-
-                if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                    $last_err = error_get_last();
-                    $aborted_conn = function_exists('connection_aborted') ? (bool) connection_aborted() : false;
-                    $err_detail = !empty($last_err['message']) ? substr((string) $last_err['message'], 0, 140) : ($aborted_conn ? 'client connection aborted' : 'abnormal shutdown');
-                    \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'batch_shutdown_recovery', "Shutdown recovery committed {$uncommitted_files} files ({$err_detail}).", [
-                        'from_browser'   => $is_from_browser ? 1 : 0,
-                        'conn_aborted'   => $aborted_conn ? 1 : 0,
-                        'skipped_file'   => $in_progress_filepath !== '' ? basename($in_progress_filepath) : '',
-                    ]);
-                }
-
-                if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
-                    $conn_aborted = function_exists('connection_aborted') && connection_aborted();
-                    if ($conn_aborted && $is_from_browser) {
-                        set_transient("webcareproscan_bg_handoff_at_{$scan_id}", microtime(true), 300);
-                        delete_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}");
-                    }
-                    \WebCareProScanner\Scan\ScanBackgroundWorker::schedule_continuation(3);
-                    if (!$is_from_browser || $conn_aborted) {
-                        \WebCareProScanner\Scan\ScanBackgroundWorker::trigger_loopback_tick($scan_id, true, true);
-                    }
-                }
-            });
+        $progress = new ScanBatchProgress();
+        if (!(defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false)) {
+            register_shutdown_function([$progress, 'recover'], $scan_id, $lease_token, $batch_worker_token, $is_from_browser);
         }
 
         try {
@@ -728,7 +641,7 @@ final class ScanController extends AbstractApiController {
                     if (in_array($queue_state, ['missing', 'unreadable'], true) && $phase_done) {
                         $cur_scan = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
                         if (is_array($cur_scan) && in_array((string) ($cur_scan['status'] ?? ''), ['running', 'completed'], true)) {
-                            $batch_finished_cleanly = true;
+                            $progress->batch_finished_cleanly = true;
                             return rest_ensure_response([
                                 'success'       => true,
                                 'is_finished'   => true,
@@ -756,7 +669,7 @@ final class ScanController extends AbstractApiController {
                     if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
                         \WebCareProScanner\Scan\ScanBackgroundWorker::unschedule_continuation();
                     }
-                    $batch_finished_cleanly = true;
+                    $progress->batch_finished_cleanly = true;
                     return new \WP_Error(
                         'scan_queue_' . sanitize_key($queue_state),
                         __('Scan queue became unreadable or incomplete before finishing. File phase halted rather than marking uninspected files clean.', 'webcare-pro-security'),
@@ -769,7 +682,7 @@ final class ScanController extends AbstractApiController {
                 if ($scan_exists) {
                     set_transient("webcareproscan_file_phase_done_{$scan_id}", 1, 12 * HOUR_IN_SECONDS);
                     \WebCareProScanner\Scan\ScanQueueManager::cleanup($scan_id);
-                    $batch_finished_cleanly = true;
+                    $progress->batch_finished_cleanly = true;
                     return rest_ensure_response([
                         'success'     => true,
                         'is_finished' => true,
@@ -778,7 +691,7 @@ final class ScanController extends AbstractApiController {
                         'last_file'   => '',
                     ]);
                 }
-                $batch_finished_cleanly = true;
+                $progress->batch_finished_cleanly = true;
                 return new \WP_Error('scan_not_found', 'Scan queue expired or not found', ['status' => 404]);
             }
 
@@ -826,31 +739,31 @@ final class ScanController extends AbstractApiController {
                 // Reserve the bounded read and checkpoint here. The parser independently checks
                 // token density and can use overlapping windows even on the first file of a batch.
                 $reserve = 1048576 + min((int) $size, MemoryGuard::MAX_TOKENIZE_BYTES) * 12;
-                if ($governor->is_nearing_limits($reserve) || ($processed_count > 0 && $governor->throttle_and_check())) {
-                    if ($processed_count === 0) {
-                        $batch_finished_cleanly = true;
+                if ($governor->is_nearing_limits($reserve) || ($progress->processed_count > 0 && $governor->throttle_and_check())) {
+                    if ($progress->processed_count === 0) {
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_resource_pause', __('Scan paused before processing the next file. The queue is unchanged. Retry when more resources are available.', 'webcare-pro-security'), ['status' => 503]);
                     }
                     break;
                 }
 
                 // Track active file before scanning so shutdown recovery can isolate any fatal/poison file
-                $in_progress_filepath = $filepath;
-                $in_progress_bytes = (int) ($line_bytes[$idx] ?? 0);
+                $progress->in_progress_filepath = $filepath;
+                $progress->in_progress_bytes = (int) ($line_bytes[$idx] ?? 0);
 
                 // Factor in file complexity weight
                 $weight = \WebCareProScanner\Resource\ResourceMonitor::get_file_weight($filepath);
                 $accumulated_weight += $weight;
 
                 // If heavy files filled the batch weight budget early, save remaining and yield
-                if ($accumulated_weight >= ($effective_batch_size * 1.25) && $processed_count > 10) {
-                    $in_progress_filepath = '';
-                    $in_progress_bytes = 0;
+                if ($accumulated_weight >= ($effective_batch_size * 1.25) && $progress->processed_count > 10) {
+                    $progress->in_progress_filepath = '';
+                    $progress->in_progress_bytes = 0;
                     break;
                 }
 
-                if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
-                    $batch_finished_cleanly = true;
+                if (ScanBatchProgress::is_cancelled($scan_id)) {
+                    $progress->batch_finished_cleanly = true;
                     return new \WP_Error('scan_aborted', __('Scan was aborted. Halting file inspection.', 'webcare-pro-security'), ['status' => 409]);
                 }
                 $rel_for_index = \WebCareProScanner\Scanner\ScanIndex::toRelativePath($filepath, ABSPATH);
@@ -859,7 +772,7 @@ final class ScanController extends AbstractApiController {
                     : null;
                 $needsInspection = !in_array($cand['action'] ?? null, ['fast_skip_lstat', 'fast_skip_hash', 'unreadable'], true);
                 if ($needsInspection && !\WebCareProScanner\Scan\ScanQueueManager::record_active_file($scan_id, $filepath)) {
-                    $batch_finished_cleanly = true;
+                    $progress->batch_finished_cleanly = true;
                     return new \WP_Error('scan_journal_write_failed', __('Could not record scan progress in private storage.', 'webcare-pro-security'), ['status' => 500]);
                 }
 
@@ -898,7 +811,7 @@ final class ScanController extends AbstractApiController {
                                 || (!\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($filepath)
                                     && !\WebCareProScanner\Scanner\CleanHashFilter::isMandatoryDeepScanZone($rel_for_index)))
                         ) {
-                            $sha256_raw = (isset($cand['sha256_raw']) && strlen($cand['sha256_raw']) === 32)
+                            $sha256_raw = (strlen($cand['sha256_raw']) === 32)
                                 ? $cand['sha256_raw']
                                 : (string) (@hash_file('sha256', $filepath, true) ?: '');
                             if (strlen($sha256_raw) === 32) {
@@ -938,10 +851,10 @@ final class ScanController extends AbstractApiController {
                                     : \WebCareProScanner\Scanner\ScanIndex::VERDICT_FLAGGED;
                                 $append_delta_record(\WebCareProScanner\Scanner\ScanIndex::packRecord(
                                     \WebCareProScanner\Scanner\ScanIndex::pathKey96($rel_for_index),
-                                    max(0, (int) ($st['mtime'] ?? 0)),
-                                    ((int) ($st['size'] ?? 0)) & 0xFFFFFFFF,
-                                    ((int) ($st['ino'] ?? 0)) & 0xFFFFFFFF,
-                                    ((int) ($st['mode'] ?? 0)) & 07777,
+                                    max(0, (int) $st['mtime']),
+                                    ((int) $st['size']) & 0xFFFFFFFF,
+                                    ((int) $st['ino']) & 0xFFFFFFFF,
+                                    ((int) $st['mode']) & 07777,
                                     $verdict,
                                     0,
                                     $sha256_raw
@@ -954,11 +867,11 @@ final class ScanController extends AbstractApiController {
                 // Retry a memory-limited file once at the front of a fresh
                 // batch, before recording results or advancing its offset.
                 // Keep findings and accept a partial result on the first file of a new request.
-                if (($processed_count > 0 || $continuing_worker) && $coverage_status === 'partial' && !$findings
+                if (($progress->processed_count > 0 || $continuing_worker) && $coverage_status === 'partial' && !$findings
                     && ($scan_coverage['reason'] ?? '') === 'token_memory_budget'
                     && ($cand['action'] ?? '') !== 'timestomp_tamper') {
                     $retry_with_fresh_memory = true;
-                    if ($processed_count === 0) {
+                    if ($progress->processed_count === 0) {
                         // Previous slices in this process already checkpointed.
                         // The first slice of a new request cannot defer again.
                         return rest_ensure_response([
@@ -966,8 +879,8 @@ final class ScanController extends AbstractApiController {
                             'processed' => 0, 'retry_with_fresh_memory' => true,
                         ]);
                     }
-                    $in_progress_filepath = '';
-                    $in_progress_bytes = 0;
+                    $progress->in_progress_filepath = '';
+                    $progress->in_progress_bytes = 0;
                     break;
                 }
 
@@ -975,7 +888,7 @@ final class ScanController extends AbstractApiController {
                 $file_size = @filesize($filepath) ?: 0;
                 $file_status = self::resolve_recorded_file_status($findings, $coverage_status);
 
-                $batch_files_records[] = [
+                $progress->batch_files_records[] = [
                     'file_path'       => $rel_path,
                     'full_path'       => $filepath,
                     'file_size'       => $file_size,
@@ -983,18 +896,20 @@ final class ScanController extends AbstractApiController {
                     'coverage_status' => $coverage_status,
                     'token_budget_limited' => $coverage_status === 'partial'
                         && ($scan_coverage['reason'] ?? '') === 'token_memory_budget',
+                    'token_size_limited' => $coverage_status === 'partial'
+                        && ($scan_coverage['reason'] ?? '') === 'token_size_limit',
                     'threat_count'    => count($findings),
                 ];
 
-                $processed_count++;
-                $bytes_consumed += $in_progress_bytes;
-                $in_progress_filepath = '';
-                $in_progress_bytes = 0;
+                $progress->processed_count++;
+                $progress->bytes_consumed += $progress->in_progress_bytes;
+                $progress->in_progress_filepath = '';
+                $progress->in_progress_bytes = 0;
 
                 foreach ($findings as $f) {
                     // Assert ownership + non-cancelled validation immediately before finding insert
-                    if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
-                        $batch_finished_cleanly = true;
+                    if (ScanBatchProgress::is_cancelled($scan_id)) {
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting finding inserts.', 'webcare-pro-security'), ['status' => 409]);
                     }
 
@@ -1008,7 +923,7 @@ final class ScanController extends AbstractApiController {
                                 'file'         => basename($filepath),
                             ]);
                         }
-                        $batch_finished_cleanly = true;
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_ownership_lost', __('Scan ownership lost or superseded. Aborting worker immediately.', 'webcare-pro-security'), ['status' => 409]);
                     }
 
@@ -1032,35 +947,35 @@ final class ScanController extends AbstractApiController {
                         'created_at_gmt' => gmdate('Y-m-d H:i:s'),
                     ]);
                     if ($inserted <= 0) {
-                        $batch_finished_cleanly = true;
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_finding_write_failed', __('Could not save a scan finding. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
                     }
                     $open_issues += (int) ($status === 'open');
                 }
 
                 // Batch durable progress updates. The current file is recorded in the private queue journal.
-                if ($processed_count === 1 || ($processed_count - $checkpointed_count) >= 25 || microtime(true) - $last_checkpoint_at >= 2.0) {
-                    if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
-                        $batch_finished_cleanly = true;
+                if ($progress->processed_count === 1 || ($progress->processed_count - $progress->checkpointed_count) >= 25 || microtime(true) - $last_checkpoint_at >= 2.0) {
+                    if (ScanBatchProgress::is_cancelled($scan_id)) {
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_aborted', __('Scan was aborted. Halting progress update.', 'webcare-pro-security'), ['status' => 409]);
                     }
                     $still_owned = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
                     if (!$still_owned) {
-                        $batch_finished_cleanly = true;
+                        $progress->batch_finished_cleanly = true;
                         return new \WP_Error('scan_ownership_lost', __('Scan ownership lost. Halting the checkpoint.', 'webcare-pro-security'), ['status' => 409]);
                     }
-                    $delta_count = $processed_count - $checkpointed_count;
-                    $delta_bytes = $bytes_consumed - $checkpointed_bytes;
+                    $delta_count = $progress->processed_count - $progress->checkpointed_count;
+                    $delta_bytes = $progress->bytes_consumed - $progress->checkpointed_bytes;
                     if (class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                        if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
-                            $batch_finished_cleanly = true;
+                        if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $progress->batch_files_records)) {
+                            $progress->batch_finished_cleanly = true;
                             return new \WP_Error('scan_coverage_write_failed', __('Could not save file coverage. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
                         }
-                        $batch_files_records = [];
+                        $progress->batch_files_records = [];
                     }
                     $cp_remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $delta_count, $delta_bytes, false);
-                    $checkpointed_count = $processed_count;
-                    $checkpointed_bytes = $bytes_consumed;
+                    $progress->checkpointed_count = $progress->processed_count;
+                    $progress->checkpointed_bytes = $progress->bytes_consumed;
                     $last_checkpoint_at = microtime(true);
 
                     $cp_scanned = max(0, $cached_total_files - $cp_remaining);
@@ -1083,24 +998,24 @@ final class ScanController extends AbstractApiController {
             }
 
             // Verify scan was not cancelled and ownership is intact before performing final batch advance
-            if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
-                $batch_finished_cleanly = true;
+            if (ScanBatchProgress::is_cancelled($scan_id)) {
+                $progress->batch_finished_cleanly = true;
                 return new \WP_Error('scan_aborted', __('Scan was aborted. Halting vault and queue updates.', 'webcare-pro-security'), ['status' => 409]);
             }
 
             $valid_pre_advance = \WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token);
             if (!$valid_pre_advance) {
-                $batch_finished_cleanly = true;
+                $progress->batch_finished_cleanly = true;
                 return new \WP_Error('scan_ownership_lost', __('Scan ownership lost or superseded. Halting vault and queue updates.', 'webcare-pro-security'), ['status' => 409]);
             }
 
             // Offload remaining scanned file telemetry to WebCare Scan Vault JSON manifest
-            if (!empty($batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
-                if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $batch_files_records)) {
-                    $batch_finished_cleanly = true;
+            if (!empty($progress->batch_files_records) && class_exists('\\WebCareProScanner\\Scan\\ScanVaultManager')) {
+                if (!\WebCareProScanner\Scan\ScanVaultManager::append_batch($scan_id, $progress->batch_files_records)) {
+                    $progress->batch_finished_cleanly = true;
                     return new \WP_Error('scan_coverage_write_failed', __('Could not save file coverage. The queue checkpoint was preserved.', 'webcare-pro-security'), ['status' => 500]);
                 }
-                $batch_files_records = [];
+                $progress->batch_files_records = [];
             }
 
             if (is_resource($delta_fp)) {
@@ -1110,15 +1025,15 @@ final class ScanController extends AbstractApiController {
                 $delta_fp = null;
             }
 
-            $final_delta_count = max(0, $processed_count - $checkpointed_count);
-            $final_delta_bytes = max(0, $bytes_consumed - $checkpointed_bytes);
-            if ($final_delta_count > 0 || $checkpointed_count === 0) {
+            $final_delta_count = max(0, $progress->processed_count - $progress->checkpointed_count);
+            $final_delta_bytes = max(0, $progress->bytes_consumed - $progress->checkpointed_bytes);
+            if ($final_delta_count > 0 || $progress->checkpointed_count === 0) {
                 $remaining = \WebCareProScanner\Scan\ScanQueueManager::advance($scan_id, $final_delta_count, $final_delta_bytes, false);
             } else {
                 $remaining = \WebCareProScanner\Scan\ScanQueueManager::get_remaining_count($scan_id);
             }
-            $checkpointed_count = $processed_count;
-            $checkpointed_bytes = $bytes_consumed;
+            $progress->checkpointed_count = $progress->processed_count;
+            $progress->checkpointed_bytes = $progress->bytes_consumed;
             $is_finished = false;
             if ($remaining === 0) {
                 if (\WebCareProScanner\Scan\ScanQueueManager::is_exhausted_with_eof($scan_id)) {
@@ -1130,17 +1045,17 @@ final class ScanController extends AbstractApiController {
                         \WebCareProScanner\Vault\SqliteVault::updateScan((int) $scan_id, ['status' => 'failed']);
                     }
                     if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                        \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'queue_corrupted', "Scan queue reached remaining=0 without durable EOF marker (processed_in_batch={$processed_count}).", [
+                        \WebCareProScanner\Scan\ScanExecutionTrace::log($scan_id, 'queue_corrupted', "Scan queue reached remaining=0 without durable EOF marker (processed_in_batch={$progress->processed_count}).", [
                             'queue_state' => 'corrupted',
                             'remaining'   => 0,
-                            'processed'   => (int) $processed_count,
+                            'processed'   => (int) $progress->processed_count,
                         ]);
                     }
                     ScanLock::release($scan_id, $lease_token);
                     if (class_exists('\\WebCareProScanner\\Scan\\ScanBackgroundWorker')) {
                         \WebCareProScanner\Scan\ScanBackgroundWorker::unschedule_continuation();
                     }
-                    $batch_finished_cleanly = true;
+                    $progress->batch_finished_cleanly = true;
                     return new \WP_Error(
                         'scan_queue_corrupted',
                         __('Scan queue reached zero remaining without a verified end marker. Halting rather than marking an incomplete scan clean.', 'webcare-pro-security'),
@@ -1150,9 +1065,9 @@ final class ScanController extends AbstractApiController {
             }
 
             $scan_row     = \WebCareProScanner\Vault\SqliteVault::getScan((int) $scan_id);
-            $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
+            $is_cancelled = ScanBatchProgress::is_cancelled($scan_id);
             if (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
-                $batch_finished_cleanly = true;
+                $progress->batch_finished_cleanly = true;
                 return new \WP_Error('scan_aborted', __('Scan was aborted or completed. Stopping progress update.', 'webcare-pro-security'), ['status' => 409]);
             }
 
@@ -1166,7 +1081,7 @@ final class ScanController extends AbstractApiController {
                 'issues_found'  => $current_issues_total,
             ], 'running');
             if ($rows_affected < 1 && !\WebCareProScanner\Vault\SqliteVault::isScanOwnedAndRunning((int) $scan_id, (string) $lease_token)) {
-                $batch_finished_cleanly = true;
+                $progress->batch_finished_cleanly = true;
                 return new \WP_Error('scan_ownership_lost', __('Scan progress update rejected: scan aborted or generation token mismatch.', 'webcare-pro-security'), ['status' => 409]);
             }
 
@@ -1206,17 +1121,17 @@ final class ScanController extends AbstractApiController {
             );
             set_transient("webcareproscan_scan_live_telemetry_{$scan_id}", $telemetry, DAY_IN_SECONDS);
 
-            $batch_finished_cleanly = true;
+            $progress->batch_finished_cleanly = true;
 
             return rest_ensure_response([
                 'success'        => true,
                 'is_finished'    => $is_finished,
                 'remaining'      => $remaining,
-                'processed'      => $processed_count,
+                'processed'      => $progress->processed_count,
                 'scanned_files'  => $scanned_so_far,
                 'total_files'    => $scan_total,
                 'issues_found'   => $current_issues_total,
-                'last_file'      => basename($files_to_process[$processed_count - 1] ?? ''),
+                'last_file'      => basename($files_to_process[$progress->processed_count - 1] ?? ''),
                 'retry_with_fresh_memory' => $retry_with_fresh_memory,
                 'telemetry'      => $telemetry,
             ]);
@@ -1225,10 +1140,12 @@ final class ScanController extends AbstractApiController {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
                 @fclose($delta_fp);
             }
-            if (isset($scan_index) && $scan_index instanceof \WebCareProScanner\Scanner\ScanIndex) {
+            if (isset($scan_index)) {
                 $scan_index->close();
             }
-            $batch_finished_cleanly = true;
+            $progress->batch_finished_cleanly = true;
+            // A worker can run multiple batches before the registered callbacks are released.
+            $progress->batch_files_records = [];
             ScanLock::release_batch_lock($batch_worker_token);
         }
     }
@@ -1297,7 +1214,6 @@ final class ScanController extends AbstractApiController {
 
             $assert_lease_active();
             $target = (string) ($scan_row['scan_target'] ?? $target);
-            $has_full_audit = in_array($target, ['full', 'full_filesystem', 'plugins_themes'], true);
             $custom_options = [];
             if ($target === 'custom') {
                 $custom_options = self::get_scan_custom_options($scan_id);
@@ -1311,25 +1227,7 @@ final class ScanController extends AbstractApiController {
                     }
                 }
             }
-            $stages = [];
-            if ($has_full_audit) {
-                $stages[] = 'database';
-            } elseif (!empty($custom_options['scan_posts_content'])) {
-                $stages[] = 'database_tables';
-            }
-            if ($has_full_audit || $target === 'suspicious_uploads' || !empty($custom_options['scan_images_executable'])) {
-                $stages[] = 'uploads_audit';
-            }
-
-            if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_posts_content'])) {
-                $stages[] = 'posts_content';
-            }
-            if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_comments_content'])) {
-                $stages[] = 'comments_content';
-            }
-            if ($has_full_audit) {
-                $stages[] = 'wp_security';
-            }
+            $stages = self::audit_stages($target, $custom_options);
 
             if (!(bool) $request->get_param('background_mode')) {
                 set_transient("webcareproscan_active_scan_last_browser_touch_{$scan_id}", microtime(true), 120);
@@ -1348,7 +1246,7 @@ final class ScanController extends AbstractApiController {
                 $all_deep_findings = array_merge($all_deep_findings, $plugin_integrity->verify((string) $scan_id));
                 // Filter strictly for unknown/unrecognized files
                 $all_deep_findings = array_filter($all_deep_findings, function ($f) {
-                    $arr = is_array($f) ? $f : $f->to_array();
+                    $arr = self::finding_fields($f);
                     return in_array($arr['type'], ['unknown_core_file', 'unknown_plugin_file'], true);
                 });
             } elseif ($target === 'spam_content') {
@@ -1399,7 +1297,7 @@ final class ScanController extends AbstractApiController {
 
                 // Filter strictly for modified or tampered files (excluding informational notes)
                 $modified_items = array_filter($integrity_findings, function ($f) {
-                    $arr = is_array($f) ? $f : $f->to_array();
+                    $arr = self::finding_fields($f);
                     return in_array($arr['type'], [
                         'modified_core_file',
                         'modified_plugin_file',
@@ -1417,7 +1315,7 @@ final class ScanController extends AbstractApiController {
                 $file_scanner = new FileScanner();
                 $wp_roots = PathValidator::get_wordpress_roots();
                 foreach ($modified_items as $mf) {
-                    $item = is_array($mf) ? $mf : $mf->to_array();
+                    $item = self::finding_fields($mf);
                     $file_path = $item['file_path'] ?? '';
                     if (is_string($file_path) && $file_path !== '' && !str_contains($file_path, "\0") && !str_contains($file_path, '://')) {
                         $candidate = PathValidator::is_absolute_path($file_path) ? $file_path : ABSPATH . $file_path;
@@ -1620,7 +1518,7 @@ final class ScanController extends AbstractApiController {
 
             $started_at_db = !empty($scan_row['started_at']) ? $scan_row['started_at'] : ($scan_row['created_at'] ?? $completed_at_exact);
 
-            $is_cancelled = (bool) get_transient("webcareproscan_scan_cancelled_{$scan_id}");
+            $is_cancelled = ScanBatchProgress::is_cancelled($scan_id);
             if (!$scan_row || $is_cancelled || ($scan_row['status'] ?? '') !== 'running') {
                 ScanLock::release($scan_id, $lease_token);
                 return new \WP_Error('scan_aborted', __('Scan was cancelled or aborted before finalization.', 'webcare-pro-security'), ['status' => 409]);
@@ -1695,7 +1593,7 @@ final class ScanController extends AbstractApiController {
                         'details'  => [
                             'Scan ID'        => $scan_id,
                             'Target'         => $target,
-                            'Scanned Files'  => number_format((int) ($completed_scan_row['scanned_files'] ?? 0)),
+                            'Scanned Files'  => number_format((int) $completed_scan_row['scanned_files']),
                             'Issues Found'   => $open_issues_count,
                             'Risk Score'     => $summary['score'] . '/100',
                             'Duration'       => $duration_sec . 's',
@@ -1709,7 +1607,7 @@ final class ScanController extends AbstractApiController {
                         'details'  => [
                             'Scan ID'        => $scan_id,
                             'Target'         => $target,
-                            'Scanned Files'  => number_format((int) ($completed_scan_row['scanned_files'] ?? 0)),
+                            'Scanned Files'  => number_format((int) $completed_scan_row['scanned_files']),
                             'Issues Found'   => $open_issues_count,
                             'Risk Score'     => $summary['score'] . '/100',
                             'Duration'       => $duration_sec . 's',
@@ -2436,6 +2334,31 @@ final class ScanController extends AbstractApiController {
         return new \WP_REST_Response($res, !empty($res['success']) ? 200 : 400);
     }
 
+    /** Keep the running checkpoint and its display on the same ordered list of stages. */
+    private static function audit_stages(string $target, array $custom_options): array {
+        $has_full_audit = in_array($target, ['full', 'full_filesystem', 'plugins_themes'], true);
+        $stages = [];
+        if ($has_full_audit) {
+            $stages[] = 'database';
+        } elseif (!empty($custom_options['scan_posts_content'])) {
+            $stages[] = 'database_tables';
+        }
+        if ($has_full_audit || $target === 'suspicious_uploads' || !empty($custom_options['scan_images_executable'])) {
+            $stages[] = 'uploads_audit';
+        }
+
+        if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_posts_content'])) {
+            $stages[] = 'posts_content';
+        }
+        if ($has_full_audit || $target === 'spam_content' || !empty($custom_options['scan_comments_content'])) {
+            $stages[] = 'comments_content';
+        }
+        if ($has_full_audit) {
+            $stages[] = 'wp_security';
+        }
+        return $stages;
+    }
+
     /**
      * Resolve the latest Unix activity timestamp across browser touches, background worker ticks, queue mtime, and DB start timestamps.
      *
@@ -2622,6 +2545,18 @@ final class ScanController extends AbstractApiController {
         $last_file = \WebCareProScanner\Scan\ScanQueueManager::get_active_file((int) $locked_id)
             ?: (get_transient("webcareproscan_active_scan_file_{$locked_id}") ?: '');
         $db_progress = get_transient("webcareproscan_scan_db_progress_{$locked_id}");
+        $audit_stage = null;
+        if ($remaining === 0) {
+            $index = \WebCareProScanner\Scan\DeepAuditCheckpoint::current_index((int) $locked_id);
+            if ($index !== null) {
+                $target = (string) $running_scan['scan_target'];
+                $options = $target === 'custom' ? self::get_scan_custom_options((int) $locked_id) : [];
+                if (is_array($options)) {
+                    $stages = self::audit_stages($target, $options);
+                    $audit_stage = $index === count($stages) ? 'finalizing' : ($stages[$index] ?? null);
+                }
+            }
+        }
 
         $live_telemetry = get_transient("webcareproscan_scan_live_telemetry_{$locked_id}");
         if (!$live_telemetry || !is_array($live_telemetry)) {
@@ -2645,6 +2580,8 @@ final class ScanController extends AbstractApiController {
             'execution_trace' => class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')
                 ? \WebCareProScanner\Scan\ScanExecutionTrace::get((int) $locked_id)
                 : [],
+            'audit_stage'    => $audit_stage,
+            'continuation'   => \WebCareProScanner\Scan\ScanBackgroundWorker::continuation_status((int) $locked_id),
             'worker_env'     => [
                 'cron_enabled'    => class_exists('\\WebCareProScanner\\System\\Cron\\CronControlCenter')
                     ? \WebCareProScanner\System\Cron\CronControlCenter::is_task_enabled(\WebCareProScanner\Scan\ScanBackgroundWorker::CRON_HOOK)
@@ -2793,20 +2730,18 @@ final class ScanController extends AbstractApiController {
         $orphan_rows = \WebCareProScanner\Vault\SqliteVault::listScans(100, 'running');
         $orphan_ids  = array_map(static fn(array $r): int => (int) ($r['id'] ?? 0), $orphan_rows);
         \WebCareProScanner\Vault\SqliteVault::abortRunningScans(null, $now_exact);
-        if (is_array($orphan_ids)) {
-            foreach ($orphan_ids as $orphan_id_raw) {
-                $orphan_id = (int) $orphan_id_raw;
-                if ($orphan_id <= 0 || $orphan_id === $scan_id) {
-                    continue;
-                }
-                if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
-                    \WebCareProScanner\Scan\ScanExecutionTrace::log($orphan_id, 'orphan_abort_sweep', 'Swept to aborted during /scan/abort.');
-                }
-                \WebCareProScanner\Scan\ScanInterruptionForensics::record($orphan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, [
-                    'abort_actor'    => $actor_context,
-                    'trigger_source' => 'rest_abort_sweep',
-                ]);
+        foreach ($orphan_ids as $orphan_id_raw) {
+            $orphan_id = (int) $orphan_id_raw;
+            if ($orphan_id <= 0 || $orphan_id === $scan_id) {
+                continue;
             }
+            if (class_exists('\\WebCareProScanner\\Scan\\ScanExecutionTrace')) {
+                \WebCareProScanner\Scan\ScanExecutionTrace::log($orphan_id, 'orphan_abort_sweep', 'Swept to aborted during /scan/abort.');
+            }
+            \WebCareProScanner\Scan\ScanInterruptionForensics::record($orphan_id, \WebCareProScanner\Scan\ScanInterruptionForensics::REASON_ORPHAN_ABORT, [
+                'abort_actor'    => $actor_context,
+                'trigger_source' => 'rest_abort_sweep',
+            ]);
         }
 
         return rest_ensure_response([
@@ -2874,7 +2809,7 @@ final class ScanController extends AbstractApiController {
      * If latest version changelog is not found or fails, gracefully falls back to the locally installed version.
      *
      * @param \WP_REST_Request $request
-     * @return \WP_REST_Response|\WP_Error
+     * @return \WP_REST_Response
      */
     public static function get_component_changelog(\WP_REST_Request $request) {
         $raw_path = sanitize_text_field($request->get_param('path') ?: ($request->get_param('file_path') ?: ''));
@@ -3107,7 +3042,7 @@ final class ScanController extends AbstractApiController {
                             ['method' => 'GET', 'timeout' => 4, 'sslverify' => true, 'headers' => ['User-Agent' => 'WordPress/' . get_bloginfo('version')]]
                         );
 
-                        if (!is_wp_error($response) && is_array($response)) {
+                        if (is_array($response)) {
                             $code = wp_remote_retrieve_response_code($response);
                             if ($code === 200) {
                                 $body = wp_remote_retrieve_body($response);
@@ -3153,7 +3088,7 @@ final class ScanController extends AbstractApiController {
                         $url,
                         ['method' => 'GET', 'timeout' => 4, 'sslverify' => true]
                     );
-                    if (!is_wp_error($response) && is_array($response)) {
+                    if (is_array($response)) {
                         $code = wp_remote_retrieve_response_code($response);
                         if ($code === 200) {
                             $body = wp_remote_retrieve_body($response);
@@ -3463,8 +3398,8 @@ final class ScanController extends AbstractApiController {
                     $img_size = @getimagesize($real_path);
                     if (!empty($img_size)) {
                         $image_dimensions = [
-                            'width'  => $img_size[0] ?? null,
-                            'height' => $img_size[1] ?? null,
+                            'width'  => $img_size[0],
+                            'height' => $img_size[1],
                         ];
                     }
                 }
@@ -3536,7 +3471,7 @@ final class ScanController extends AbstractApiController {
             }
         }
         if (!$mime_type) {
-            $mime_type = $is_image_ext ? ($image_mimes[$extension] ?? 'image/' . $extension) : 'text/plain';
+            $mime_type = $is_image_ext ? $image_mimes[$extension] : 'text/plain';
         }
 
         return rest_ensure_response([
@@ -3600,7 +3535,7 @@ final class ScanController extends AbstractApiController {
             'title'        => $post->post_title ?: __('(Untitled)', 'webcare-pro-security'),
             'post_type'    => $post->post_type,
             'post_status'  => $post->post_status,
-            'author'       => get_the_author_meta('display_name', $post->post_author),
+            'author'       => get_the_author_meta('display_name', (int) $post->post_author),
             'content'      => $post->post_content,
             'view_url'     => get_permalink($post_id) ?: '',
             'edit_url'     => get_edit_post_link($post_id, 'raw') ?: admin_url("post.php?post={$post_id}&action=edit"),
@@ -3925,8 +3860,7 @@ final class ScanController extends AbstractApiController {
 
                     // Comprehensive Developer & Permissions Forensics
                     if ($user) {
-                        $allcaps = !empty($user->allcaps) && is_array($user->allcaps) ? $user->allcaps : [];
-                        $active_caps = array_keys(array_filter($allcaps));
+                        $active_caps = array_keys(array_filter($user->allcaps));
                         sort($active_caps);
                         $item['all_capabilities'] = $active_caps;
                         $item['capabilities_count'] = count($active_caps);
@@ -4087,7 +4021,7 @@ final class ScanController extends AbstractApiController {
                             $item['post_date'] = !empty($post->post_date) ? $post->post_date : '';
                             $item['post_modified'] = !empty($post->post_modified) ? $post->post_modified : '';
                             $item['post_author'] = (int) $post->post_author;
-                            $authorData = get_userdata($post->post_author);
+                            $authorData = get_userdata((int) $post->post_author);
                             $item['post_author_name'] = $authorData ? $authorData->display_name : '';
                             $permalink = get_permalink($rowId);
                             $item['post_url'] = $permalink ? $permalink : '';
@@ -4227,7 +4161,7 @@ final class ScanController extends AbstractApiController {
 
                     $parent_dir = dirname($realPath);
                     $parent_perms = file_exists($parent_dir) ? substr(sprintf('%o', fileperms($parent_dir)), -4) : '0755';
-                    $now = current_time('timestamp', 1);
+                    $now = current_time('timestamp', true);
 
                     $sha256 = !$is_dir && $fsize <= 10485760 ? (hash_file('sha256', $realPath) ?: '') : '';
                     if ($sha256) {
@@ -4712,7 +4646,7 @@ final class ScanController extends AbstractApiController {
         // File stats and timestamps
         $mtime = file_exists($norm_path) ? filemtime($norm_path) : (file_exists($theme_dir . '/style.css') ? filemtime($theme_dir . '/style.css') : 0);
         $last_updated = $mtime ? gmdate('Y-m-d H:i:s', $mtime) . ' UTC' : 'Unknown';
-        $last_updated_human = $mtime ? human_time_diff($mtime, current_time('timestamp', 1)) . ' ago' : 'Unknown';
+        $last_updated_human = $mtime ? human_time_diff($mtime, current_time('timestamp', true)) . ' ago' : 'Unknown';
 
         // Permissions
         $folder_perms = file_exists($theme_dir) ? substr(sprintf('%o', fileperms($theme_dir)), -4) : '0755';
@@ -4893,7 +4827,7 @@ final class ScanController extends AbstractApiController {
         $main_file_full = (!empty($matched_file) && file_exists(WP_PLUGIN_DIR . '/' . $matched_file)) ? wp_normalize_path(WP_PLUGIN_DIR . '/' . $matched_file) : '';
         $mtime = $main_file_full ? filemtime($main_file_full) : (file_exists($norm_path) ? filemtime($norm_path) : 0);
         $last_updated = $mtime ? gmdate('Y-m-d H:i:s', $mtime) . ' UTC' : 'Unknown';
-        $last_updated_human = $mtime ? human_time_diff($mtime, current_time('timestamp', 1)) . ' ago' : 'Unknown';
+        $last_updated_human = $mtime ? human_time_diff($mtime, current_time('timestamp', true)) . ' ago' : 'Unknown';
 
         // Permissions
         $folder_perms = file_exists($norm_path) ? substr(sprintf('%o', fileperms($norm_path)), -4) : '0755';
@@ -5314,7 +5248,7 @@ final class ScanController extends AbstractApiController {
         $cpu_load = null;
         if (function_exists('sys_getloadavg')) {
             $load = @sys_getloadavg();
-            if (is_array($load) && count($load) >= 3) {
+            if (is_array($load)) {
                 $cpu_load = [
                     '1m'  => round($load[0], 2),
                     '5m'  => round($load[1], 2),
@@ -5432,7 +5366,7 @@ final class ScanController extends AbstractApiController {
         if ($batch_start_time && $batch_ru_start && function_exists('getrusage')) {
             $batch_wall_time = max(0.001, microtime(true) - $batch_start_time);
             $ru_end = @getrusage();
-            if (is_array($ru_end) && is_array($batch_ru_start)) {
+            if (is_array($ru_end)) {
                 $user_start = ($batch_ru_start['ru_utime.tv_sec'] ?? 0) + (($batch_ru_start['ru_utime.tv_usec'] ?? 0) / 1000000);
                 $sys_start  = ($batch_ru_start['ru_stime.tv_sec'] ?? 0) + (($batch_ru_start['ru_stime.tv_usec'] ?? 0) / 1000000);
                 $user_end   = ($ru_end['ru_utime.tv_sec'] ?? 0) + (($ru_end['ru_utime.tv_usec'] ?? 0) / 1000000);
@@ -5445,7 +5379,7 @@ final class ScanController extends AbstractApiController {
         $cpu_load = null;
         if (function_exists('sys_getloadavg')) {
             $load = @sys_getloadavg();
-            if (is_array($load) && count($load) >= 3) {
+            if (is_array($load)) {
                 $cpu_load = [
                     '1m'  => round($load[0], 2),
                     '5m'  => round($load[1], 2),
@@ -5649,7 +5583,7 @@ final class ScanController extends AbstractApiController {
                 $core_results = (new CoreIntegrity())->verify((string) $scan_id);
                 if (empty($custom_options['scan_unbundled_files'])) {
                     $core_results = array_values(array_filter($core_results, static function ($f) {
-                        $arr = is_array($f) ? $f : $f->to_array();
+                        $arr = self::finding_fields($f);
                         return ($arr['type'] ?? '') !== 'unknown_core_file';
                     }));
                 }
@@ -5675,7 +5609,7 @@ final class ScanController extends AbstractApiController {
             self::run_isolated_audit_engine($scan_id, 'unbundled_files', 'Unbundled Core Files', static function () use ($scan_id) {
                 $core_results = (new CoreIntegrity())->verify((string) $scan_id);
                 return array_values(array_filter($core_results, static function ($f) {
-                    $arr = is_array($f) ? $f : $f->to_array();
+                    $arr = self::finding_fields($f);
                     return in_array($arr['type'] ?? '', ['unknown_core_file'], true);
                 }));
             }, $findings, $engine_diagnostics);
@@ -5772,28 +5706,24 @@ final class ScanController extends AbstractApiController {
         if (!$covered_by_slices && !empty($custom_options['scan_posts_content'])) {
             $heartbeat();
             self::run_isolated_audit_engine($scan_id, 'posts_content', 'Posts & FSE Content Scanner', static fn() => (new ContentScanner())->scan_posts_only((string) $scan_id, 100), $findings, $engine_diagnostics);
-            $table_errors = [];
-            $table_incomplete = false;
+            $table_status = (object) ['error' => null];
             self::run_isolated_audit_engine(
                 $scan_id,
                 'database_tables',
                 'Custom Database Tables Scanner',
-                static function () use ($scan_id, &$table_errors, &$table_incomplete) {
+                static function () use ($scan_id, $table_status) {
                     $table_scanner = new \WebCareProScanner\Database\TableScanner();
                     $monitor = class_exists('\\WebCareProScanner\\Resource\\ResourceMonitor')
                         ? new \WebCareProScanner\Resource\ResourceMonitor(65, 20, 'balanced')
                         : null;
                     $res = $table_scanner->scan_all_custom_tables((string) $scan_id, 250, $monitor);
-                    $table_errors = is_array($res['errors'] ?? null) ? $res['errors'] : [];
-                    $table_incomplete = !empty($res['incomplete']);
-                    return is_array($res['findings'] ?? null) ? $res['findings'] : [];
+                    $table_status->error = self::audit_error_message($res['errors'])
+                        ?? ($res['incomplete'] ? 'Custom database table scan stopped early before inspecting all tables.' : null);
+                    return $res['findings'];
                 },
                 $findings,
                 $engine_diagnostics,
-                static function () use (&$table_errors, &$table_incomplete): ?string {
-                    return self::audit_error_message($table_errors)
-                        ?? ($table_incomplete ? 'Custom database table scan stopped early before inspecting all tables.' : null);
-                }
+                static fn(): ?string => $table_status->error
             );
         }
 
@@ -5851,19 +5781,21 @@ final class ScanController extends AbstractApiController {
 
         if (!$covered_by_slices && !empty($custom_options['scan_images_executable'])) {
             $uploads = new UploadsScanner();
-            $cursor = null;
+            $upload_status = (object) ['error' => null];
             self::run_isolated_audit_engine(
                 $scan_id,
                 'uploads_audit',
                 'Media & Uploads Executable Audit',
-                static function () use ($uploads, $scan_id, &$cursor): array {
-                    return $uploads->scan((string) $scan_id, $cursor);
+                static function () use ($uploads, $scan_id, $upload_status): array {
+                    $cursor = null;
+                    $items = $uploads->scan((string) $scan_id, $cursor);
+                    $upload_status->error = $uploads->get_last_scan_error()
+                        ?? (empty($cursor['complete']) ? 'Upload audit stopped at its resource limit.' : null);
+                    return $items;
                 },
                 $findings,
                 $engine_diagnostics,
-                static function () use ($uploads, &$cursor): ?string {
-                    return $uploads->get_last_scan_error() ?? (empty($cursor['complete']) ? 'Upload audit stopped at its resource limit.' : null);
-                }
+                static fn(): ?string => $upload_status->error
             );
         }
 
@@ -5900,10 +5832,7 @@ final class ScanController extends AbstractApiController {
 
         $covered = [];
         foreach ($existing_findings as $ef) {
-            if (!is_object($ef) || !method_exists($ef, 'to_array')) {
-                continue;
-            }
-            $row = $ef->to_array();
+            $row = self::finding_fields($ef);
             if (($row['engine'] ?? '') !== 'wordpress-updates') {
                 continue;
             }
@@ -5931,10 +5860,7 @@ final class ScanController extends AbstractApiController {
 
         $unique = [];
         foreach ($vault_findings as $vf) {
-            if (!is_object($vf) || !method_exists($vf, 'to_array')) {
-                continue;
-            }
-            $row = $vf->to_array();
+            $row = self::finding_fields($vf);
             $ev  = json_decode((string) ($row['evidence'] ?? ''), true);
             $comp_type = is_array($ev) ? (string) ($ev['type'] ?? '') : '';
             $comp_slug = is_array($ev) ? $canon((string) ($ev['slug'] ?? ($comp_type === 'core' ? 'wordpress' : ''))) : '';
@@ -6053,7 +5979,7 @@ final class ScanController extends AbstractApiController {
     private static function save_deep_audit_findings(int $scan_id, array $findings, callable $assert_active): void {
         foreach ($findings as $finding) {
             $assert_active();
-            if (get_transient("webcareproscan_scan_cancelled_{$scan_id}")) {
+            if (ScanBatchProgress::is_cancelled($scan_id)) {
                 throw new \WebCareProScanner\Scan\ScanLeaseLostException(esc_html__('The scan was cancelled.', 'webcare-pro-security'));
             }
 
@@ -6084,6 +6010,11 @@ final class ScanController extends AbstractApiController {
                 throw new \RuntimeException('Could not save a deep audit finding.');
             }
         }
+    }
+
+    /** Findings may arrive as engine objects or serialized records from a previous slice. */
+    private static function finding_fields(array|\WebCareProScanner\Findings\Finding $finding): array {
+        return is_array($finding) ? $finding : $finding->to_array();
     }
 
     /** Read the audit's final diagnostics after the collector has run. */

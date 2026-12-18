@@ -26,6 +26,23 @@ final class DeepAuditCheckpoint {
         $this->path = $directory . '/deep-audit-' . $scan_id . '.json';
     }
 
+    /** Read only the fixed prefix of an atomically published checkpoint. Never lock or provision on GET. */
+    public static function current_index(int $scan_id): ?int {
+        $root = defined('WEBCARE_WAF_STORAGE_DIR') && is_string(WEBCARE_WAF_STORAGE_DIR)
+            ? rtrim(wp_normalize_path(WEBCARE_WAF_STORAGE_DIR), '/') : ScanWorkspace::ownedRoot();
+        if ($root === null || $root === '' || $scan_id <= 0 || !\WebCareProScanner\Vault\VaultLocator::isOutsideDocroot($root)) {
+            return null;
+        }
+        $path = $root . '/scan-vault/deep-audit-' . $scan_id . '.json';
+        if (!is_file($path) || realpath($path) !== $path) {
+            return null;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Read only the index, never the private cursor.
+        $header = @file_get_contents($path, false, null, 0, 32);
+        return is_string($header) && preg_match('/^\{"index":([0-9]),"cursor":/', $header, $match)
+            ? (int) $match[1] : null;
+    }
+
     public function acquire(): bool {
         return flock($this->lock, LOCK_EX | LOCK_NB);
     }

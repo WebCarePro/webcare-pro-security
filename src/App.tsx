@@ -1,3 +1,4 @@
+import { historyStatus, reportCoverage, scanProgress } from './scanProgress';
 import { buildAdminUrl } from './utils/routeRegistry';
 import { apiRequest, type RescueStatus } from './utils/api';
 import { isReviewOnly } from './utils/scanRisk';
@@ -187,6 +188,7 @@ const formatEtaRemaining = (seconds?: number | null): string => {
 };
 
 interface ScanData {
+  coverage?: ReturnType<typeof reportCoverage>;
   id: number;
   status: string;
   scan_target?: string;
@@ -2711,9 +2713,10 @@ Source Code,${escapeCsv(code)}
       if (res?.available_scans) {
         setAvailableScans(res.available_scans);
       }
-      if (res?.has_scan && res?.scan) {
+      if (res?.has_scan && res?.scan && (!scanId || Number(res.scan.id) === scanId)) {
         setCurrentScan({
           ...res.scan,
+          coverage: reportCoverage(res),
           diagnostics: res.diagnostics || res.scan?.diagnostics
         });
         setSelectedDashboardScanId(res.scan.id);
@@ -3165,11 +3168,9 @@ Source Code,${escapeCsv(code)}
             setCurrentFile(batchRes.last_file);
           }
 
-          const remaining = batchRes?.remaining || 0;
-          const processed = total - remaining;
-          const currentPercent = Math.min(85, Math.round((processed / total) * 85));
-          setProgress(currentPercent);
-          setScanStage(`Stage 1/2: Scanning Files (${processed.toLocaleString()} of ${total.toLocaleString()} files)...`);
+          const batch = scanProgress(batchRes);
+          setProgress(batch.percent);
+          setScanStage(batch.label);
 
           if (batchRes?.is_finished) {
             finished = true;
@@ -3206,11 +3207,9 @@ Source Code,${escapeCsv(code)}
             const syncedTotal = Math.max(1, Number(activeRes.total_files ?? total));
             const syncedScanned = Number(activeRes.scanned_files ?? 0);
             const syncedRemaining = Number(activeRes.remaining ?? Math.max(0, syncedTotal - syncedScanned));
-            const syncedPct = activeRes.phase === 'deep_audit'
-              ? 88
-              : Math.min(85, Math.round(((syncedTotal - syncedRemaining) / syncedTotal) * 85));
-            setProgress(syncedPct);
-            setScanStage(`Stage 1/2: ${syncedScanned} of ${syncedTotal} files scanned (background worker syncing)...`);
+            const synced = scanProgress(activeRes);
+            setProgress(synced.percent);
+            setScanStage(synced.label);
 
             if (activeRes.phase === 'deep_audit' || (totalFiles > 0 && syncedRemaining <= 0)) {
               finished = true;
@@ -3222,13 +3221,13 @@ Source Code,${escapeCsv(code)}
 
           // Check whether background worker already finished or stopped this scan
           const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
-          const histStatus = histRes?.summary?.status;
+          const histStatus = historyStatus(histRes, scanId);
           if (histStatus === 'completed') {
             finishedByWorker = true;
             finished = true;
             break;
           }
-          if (histStatus === 'aborted' || histStatus === 'interrupted') {
+          if (['aborted', 'interrupted', 'failed'].includes(histStatus)) {
             await loadLatestScan();
             return;
           }
@@ -3238,9 +3237,9 @@ Source Code,${escapeCsv(code)}
 
       if (finishedByWorker) {
         setProgress(100);
-        setScanStage('Scan completed successfully!');
-        setCurrentFile('Audit finalized.');
-        await loadLatestScan();
+        setScanStage('Scan finished. Loading coverage...');
+        setCurrentFile('');
+        await loadLatestScan(scanId);
         return;
       }
 
@@ -3258,18 +3257,23 @@ Source Code,${escapeCsv(code)}
 
       // Active polling ticker during Deep Audit to surface live MySQL table names and row telemetry
       let stopDeepAuditPolling = false;
+      let pollingAudit = false;
       const deepAuditPollingInterval = setInterval(async () => {
-        if (stopDeepAuditPolling) return;
+        if (stopDeepAuditPolling || pollingAudit) return;
         if (typeof document !== 'undefined' && document.hidden) return;
+        pollingAudit = true;
         try {
           const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active?from_browser=1' });
-          if (activeRes?.last_file) {
-            setCurrentFile(activeRes.last_file);
-          }
+          if (stopDeepAuditPolling || activeRes?.scan_id !== scanId || !activeRes.is_running) return;
+          const snapshot = scanProgress(activeRes);
+          setScanStage(snapshot.label);
+          setCurrentFile(activeRes.phase === 'deep_audit' ? '' : activeRes.last_file || '');
           if (activeRes?.telemetry) {
             setScanTelemetry(activeRes.telemetry);
           }
-          if (activeRes?.db_progress) {
+          if (!activeRes.db_progress || (activeRes.audit_stage && !['database', 'database_tables'].includes(activeRes.audit_stage))) {
+            setDbProgress(null);
+          } else {
             const dbp = activeRes.db_progress;
             setDbProgress(dbp);
             const tableStr = dbp.current_table ? `Table: ${dbp.current_table}` : 'Database Audit';
@@ -3284,9 +3288,11 @@ Source Code,${escapeCsv(code)}
             setScanStage(`Stage 2/2: Deep Audit — ${tableStr}${tableProgressStr} [${dbp.table_index}/${dbp.total_tables}]${rowsLeftStr}`);
           }
         } catch (_) {
-          // Silent catch for transient polling hiccup during deep audit
+          // Keep the last confirmed step during transient polling errors.
+        } finally {
+          pollingAudit = false;
         }
-      }, 600);
+      }, 1500);
 
       // Execute Deep Audit with resilient auto-retry & background worker lock coordination
       let deepAuditSuccess = false;
@@ -3318,13 +3324,13 @@ Source Code,${escapeCsv(code)}
           } catch (auditErr: any) {
             lastDeepError = auditErr;
             const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
-            const histStatus = histRes?.summary?.status;
+            const histStatus = historyStatus(histRes, scanId);
             if (histStatus === 'completed') {
               deepAuditSuccess = true;
               finishedByWorker = true;
               break;
             }
-            if (histStatus === 'aborted' || histStatus === 'interrupted') {
+            if (['aborted', 'interrupted', 'failed'].includes(histStatus)) {
               await loadLatestScan();
               return;
             }
@@ -3357,9 +3363,9 @@ Source Code,${escapeCsv(code)}
 
       if (finishedByWorker) {
         setProgress(100);
-        setScanStage('Scan completed successfully!');
-        setCurrentFile('Audit finalized.');
-        await loadLatestScan();
+        setScanStage('Scan finished. Loading coverage...');
+        setCurrentFile('');
+        await loadLatestScan(scanId);
         return;
       }
 
@@ -3414,15 +3420,16 @@ Source Code,${escapeCsv(code)}
               data: { start: false, scan_id: scanId },
             });
           }
-          setProgress(100);
         } catch (nistErr) {
+          setScanStartError('The scan finished, but the optional NIST check could not finish. Review coverage.');
           console.warn('NIST CVE batch phase skipped due to transient error', nistErr);
         }
       }
 
-      setScanStage('Scan completed successfully!');
-      setCurrentFile('Audit finalized.');
-      await loadLatestScan();
+      setProgress(100);
+      setScanStage('Scan finished. Loading coverage...');
+      setCurrentFile('');
+      await loadLatestScan(scanId);
     } catch (err: any) {
       console.error('Error during scan batching', err);
       const errMsg = err?.message || err?.data?.message || (typeof err === 'string' ? err : 'Communication failure or server timeout during scanning.');
@@ -3464,31 +3471,11 @@ Source Code,${escapeCsv(code)}
       setTargetedStage(meta.steps[0] || 'Resuming audit...');
       setTargetedDetail(elapsedSeconds > 0 ? 'Reconnecting to active targeted scan...' : 'Acquiring exclusive scan lock & manifest cache...');
 
-      let currentStepIdx = 0;
-      let currentPercent = elapsedSeconds > 0 ? Math.min(85, Math.max(20, elapsedSeconds * 8)) : 12;
-      setTargetedProgress(currentPercent);
-
+      setTargetedProgress(0);
       const targetedStartTime = Date.now() - (elapsedSeconds * 1000);
-
-      // Start elapsed timer and smooth progress animator
       progressTimer = setInterval(() => {
-        if (typeof document !== 'undefined' && document.hidden) return;
-        const currentElapsed = Math.max(1, Math.round((Date.now() - targetedStartTime) / 1000));
-        setTargetedElapsed(currentElapsed);
-        currentPercent = Math.min(92, currentPercent + (currentPercent < 50 ? 9 : 4));
-        setTargetedProgress(currentPercent);
-
-        if (meta.steps.length > 0) {
-          const stepIndex = Math.min(
-            meta.steps.length - 1,
-            Math.floor((currentPercent / 90) * meta.steps.length)
-          );
-          if (stepIndex !== currentStepIdx) {
-            currentStepIdx = stepIndex;
-            setTargetedStage(meta.steps[stepIndex]);
-          }
-        }
-      }, 500);
+        if (!document.hidden) setTargetedElapsed(Math.floor((Date.now() - targetedStartTime) / 1000));
+      }, 1000);
 
       // If filesystem-only scan, process file batches first with 409 lock-conflict resilience
       let activeLeaseToken = leaseToken || '';
@@ -3502,6 +3489,9 @@ Source Code,${escapeCsv(code)}
               method: 'POST',
               data: { scan_id: scanId, batch_size: 60, lease_token: activeLeaseToken, from_browser: 1 },
             });
+            const batch = scanProgress(batchRes);
+            setTargetedProgress(batch.percent);
+            setTargetedStage(batch.label);
             if (batchRes.last_file) {
               setTargetedDetail(`Auditing: ${batchRes.last_file}`);
             }
@@ -3525,12 +3515,13 @@ Source Code,${escapeCsv(code)}
               continue;
             }
             const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
-            if (histRes?.summary?.status === 'completed') {
+            const histStatus = historyStatus(histRes, scanId);
+            if (histStatus === 'completed') {
               workerCompleted = true;
               finished = true;
               break;
             }
-            if (histRes?.summary?.status === 'aborted' || histRes?.summary?.status === 'interrupted') {
+            if (['aborted', 'interrupted', 'failed'].includes(histStatus)) {
               await loadLatestScan();
               return;
             }
@@ -3540,7 +3531,9 @@ Source Code,${escapeCsv(code)}
       }
 
       if (!workerCompleted) {
-        setTargetedDetail('Executing deep forensic evaluation...');
+        setTargetedProgress(targetType === 'filesystem_only' ? 90 : 0);
+        setTargetedStage(meta.title);
+        setTargetedDetail('Running final checks...');
 
         const finalElapsedMs = Math.max(50, Date.now() - targetedStartTime);
         const finalElapsedSecs = Math.max(1, Math.round(finalElapsedMs / 1000));
@@ -3569,11 +3562,12 @@ Source Code,${escapeCsv(code)}
             targetedDeepDone = auditResponse?.status === 'completed';
           } catch (deepErr: any) {
             const histRes: any = await apiRequest({ path: `/webcare-pro-security/v1/scan/history/${scanId}` }).catch(() => null);
-            if (histRes?.summary?.status === 'completed') {
+            const histStatus = historyStatus(histRes, scanId);
+            if (histStatus === 'completed') {
               targetedDeepDone = true;
               break;
             }
-            if (histRes?.summary?.status === 'aborted' || histRes?.summary?.status === 'interrupted') {
+            if (['aborted', 'interrupted', 'failed'].includes(histStatus)) {
               await loadLatestScan();
               return;
             }
@@ -3597,18 +3591,19 @@ Source Code,${escapeCsv(code)}
         path: `/webcare-pro-security/v1/scan/history/${scanId}`
       });
 
-      if (detailRes?.success) {
-        setTargetedResult({
-          target: targetType,
-          summary: detailRes.summary,
-          issues: detailRes.issues || []
-        });
+      if (historyStatus(detailRes, scanId) !== 'completed') {
+        throw new Error('The scan has no confirmed completed report. Check scan history.');
       }
+      setTargetedResult({
+        target: targetType,
+        summary: detailRes.summary,
+        issues: detailRes.issues || []
+      });
 
       if (progressTimer) clearInterval(progressTimer);
       setTargetedProgress(100);
-      setTargetedStage('Targeted audit complete! Compiling findings...');
-      setTargetedDetail('Audit finalized cleanly.');
+      setTargetedStage('Targeted scan finished.');
+      setTargetedDetail('Review findings and coverage.');
 
       await new Promise((resolve) => setTimeout(resolve, 450));
       await loadLatestScan();
@@ -3635,37 +3630,29 @@ Source Code,${escapeCsv(code)}
     try {
       setScanning(true);
       setActiveScanTrigger('scheduled');
+      setScanStartError('');
       setScanTarget(targetType === 'full' ? 'full' : 'plugins_themes');
       const total = Math.max(1, initialTotal);
-      const startPct = Math.min(92, Math.round((initialScanned / total) * 92));
-      setProgress(startPct);
-      setScanStage(`Scheduled background audit in progress (${initialScanned} of ${total} files audited)...`);
-      setCurrentFile('Auditing server filesystem in background worker...');
+      const start = scanProgress({ scanned_files: initialScanned, total_files: total });
+      setProgress(start.percent);
+      setScanStage(start.label);
+      setCurrentFile('');
 
-      let finished = false;
-      let lastScannedCount = initialScanned;
-      let pollStreakSame = 0;
-
-      while (!finished) {
+      while (true) {
         await new Promise((resolve) => setTimeout(resolve, 2500));
-
+        if (document.hidden) continue;
         const activeRes: any = await apiRequest({ path: '/webcare-pro-security/v1/scan/active' });
-
-        if (!activeRes?.is_running || activeRes?.scan_id !== scanId) {
-          finished = true;
+        if (!activeRes?.is_running || activeRes.scan_id !== scanId) {
+          const history = await apiRequest({ path: '/webcare-pro-security/v1/scan/history/' + scanId });
+          const status = historyStatus(history, scanId);
+          if (status !== 'completed') {
+            setScanStartError(['aborted', 'failed', 'interrupted'].includes(status)
+              ? 'Scheduled scan stopped before completion. Review scan history.'
+              : 'Could not verify scheduled scan completion. Check scan history.');
+            await loadLatestScan(scanId);
+            return;
+          }
           break;
-        }
-
-        const currentScanned = activeRes.scanned_files ?? lastScannedCount;
-        const currentTotal = Math.max(1, activeRes.total_files ?? total);
-        const currentPhase = activeRes.phase || 'batch';
-        const lastFile = activeRes.last_file || '';
-
-        if (currentScanned === lastScannedCount) {
-          pollStreakSame++;
-        } else {
-          pollStreakSame = 0;
-          lastScannedCount = currentScanned;
         }
 
         if (activeRes.elapsed && !scanStartTimeRef.current) {
@@ -3683,29 +3670,18 @@ Source Code,${escapeCsv(code)}
           setWorkerEnv(activeRes.worker_env);
         }
 
-        if (lastFile) {
-          setCurrentFile(lastFile);
-        } else if (currentPhase === 'deep_audit') {
-          setCurrentFile('Executing deep heuristic correlation & database integrity inspection...');
-        }
-
-        if (currentPhase === 'deep_audit' || currentScanned >= currentTotal) {
-          const deepPct = Math.min(97, 90 + Math.min(7, pollStreakSame));
-          setProgress(deepPct);
-          setScanStage(`Finalizing audit: Core Integrity, Database & Anomaly Correlation...`);
-        } else {
-          const pct = Math.min(88, Math.max(5, Math.round((currentScanned / currentTotal) * 88)));
-          setProgress(pct);
-          setScanStage(`Scheduled background audit in progress (${currentScanned} of ${currentTotal} files audited)...`);
-        }
+        const snapshot = scanProgress(activeRes);
+        setProgress(snapshot.percent);
+        setScanStage(snapshot.label);
+        setCurrentFile(activeRes.phase === 'deep_audit' ? snapshot.detail : activeRes.last_file || snapshot.detail);
       }
 
       setProgress(100);
-      setScanStage('Scheduled audit completed successfully!');
-      setCurrentFile('Report generated.');
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      await loadLatestScan();
+      setScanStage('Scheduled scan finished. Loading coverage...');
+      setCurrentFile('');
+      await loadLatestScan(scanId);
     } catch (err: any) {
+      setScanStartError('Could not confirm scheduled scan status. Check scan history.');
       console.error('Error monitoring background scan', err);
     } finally {
       setScanning(false);
@@ -3895,7 +3871,7 @@ Source Code,${escapeCsv(code)}
       setScanStartError('');
       setTargetedScanning(targetType);
       setTargetedResult(null);
-      setTargetedProgress(8);
+      setTargetedProgress(0);
       setTargetedElapsed(0);
 
       const startRes: any = await apiRequest({
@@ -5576,7 +5552,7 @@ Source Code,${escapeCsv(code)}
                         : (scanTarget === 'custom' ? 'Custom Security Scan' : scanTarget === 'full' ? 'Complete Website Scan' : 'Quick Scan (Plugins & Themes)'))}
                 </span>
                 <span className="webcare-active-scan-percent">
-                  {targetedScanning ? `${targetedProgress}%` : `${progress}%`}
+                  {targetedScanning ? (targetedProgress > 0 ? `${targetedProgress}%` : 'In progress') : `${progress}%`}
                 </span>
                 {!targetedScanning && (
                   <span className="webcare-active-scan-telemetry-chip">
@@ -5841,7 +5817,7 @@ Source Code,${escapeCsv(code)}
                     textAlign: 'right',
                     fontFamily: 'monospace'
                   }}>
-                    {targetedProgress}%
+                    {targetedProgress > 0 ? `${targetedProgress}%` : 'In progress'}
                   </div>
                 </div>
               </div>

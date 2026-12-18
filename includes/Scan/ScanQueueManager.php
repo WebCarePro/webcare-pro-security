@@ -301,6 +301,7 @@ class ScanQueueManager {
      *
      * @param int|string $scan_id
      * @return bool
+     * @phpstan-impure Reads queue metadata and the current EOF marker.
      */
     public static function is_exhausted_with_eof($scan_id): bool {
         if (get_transient('webcareproscan_queue_eof_verified_' . $scan_id)) {

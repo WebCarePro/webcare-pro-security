@@ -166,15 +166,7 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
     aiAgentName: '',
   });
 
-  const [fimStatus, setFimStatus] = useState<{
-    loaded: boolean;
-    highRiskCount: number;
-    coreModified: number;
-  }>({
-    loaded: false,
-    highRiskCount: 0,
-    coreModified: 0,
-  });
+  const [fimStatus, setFimStatus] = useState({ badge: 'Checking', tone: 'neutral' });
 
   // Phase 6: Unified 3-Decision Operational Status + Token-Free Cloudflare Free Policy Preview
   const [opsSummary, setOpsSummary] = useState<any>(null);
@@ -352,20 +344,25 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
         }
       });
 
-    apiRequest({ path: '/webcare-pro-security/v1/fim/changes?hours=48&limit=200', method: 'GET' })
+    const unavailable = { badge: 'Unavailable', tone: 'neutral' };
+    setFimStatus({ badge: 'Checking', tone: 'neutral' });
+    apiRequest({ path: '/webcare-pro-security/v1/integrity/recent-changes?summary=recent_core', method: 'GET' })
       .then((res: any) => {
         if (!active) return;
-        const st = res?.stats || {};
-        setFimStatus({
-          loaded: true,
-          highRiskCount: Number(st.high_risk_count || 0),
-          coreModified: Number(st.core_modified || 0),
-        });
+        const high = res?.stats?.high_risk_count;
+        const core = res?.stats?.core_modified;
+        if (!Number.isSafeInteger(high) || !Number.isSafeInteger(core) || high < 0 || core < 0) {
+          setFimStatus(unavailable);
+          return;
+        }
+        setFimStatus(high > 0 || core > 0
+          ? { badge: 'Review changes', tone: 'warning' }
+          : res.stats.recent_scope_complete === true
+            ? { badge: 'No recent alerts', tone: 'neutral' }
+            : { badge: 'Limited coverage', tone: 'neutral' });
       })
       .catch(() => {
-        if (active) {
-          setFimStatus((prev) => ({ ...prev, loaded: true }));
-        }
+        if (active) setFimStatus(unavailable);
       });
 
     return () => {
@@ -630,13 +627,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
       name: 'Core File Integrity',
       icon: FileCheck2,
       iconColor: '#0284c7',
-      badge: !fimStatus.loaded
-        ? 'Checking'
-        : fimStatus.highRiskCount > 0
-          ? `${fimStatus.highRiskCount} Notice`
-          : 'Clean',
-      tone: fimStatus.loaded && fimStatus.highRiskCount > 0 ? 'warning' : 'active',
-      desc: 'Compares WordPress core and plugin files against official releases to confirm nothing unexpected changed.',
+      badge: fimStatus.badge,
+      tone: fimStatus.tone,
+      desc: 'Checks listed core files modified in the last 48 hours against locally cached WordPress checksums. Run a full scan for wider coverage.',
       href: urlScannerFiles,
       linkText: 'File Verification',
     },
@@ -829,6 +822,9 @@ export const DashboardOverview: React.FC<DashboardOverviewProps> = ({
                   {lastScan.reused_verified_bytes > 0 && <span>Reused by hash <strong>{lastScan.reused_verified_bytes}</strong></span>}
                   {lastScan.incomplete_engines > 0 && <span>Checks skipped or incomplete <strong>{lastScan.incomplete_engines}</strong></span>}
                   {Number(lastScan.partial_files || 0) > 0 && <span>Partial: <strong>{lastScan.partial_files}</strong></span>}
+                  {Number(lastScan.token_size_files || 0) > 0 && (
+                    <span>Large files checked in sections: <strong>{lastScan.token_size_files}</strong>. Full PHP analysis was unavailable. Review these files in the scan report.</span>
+                  )}
                   {Number(lastScan.token_budget_files || 0) > 0 && (
                     <span><strong>{lastScan.token_budget_files}</strong> partial files reached the PHP analysis limit. Run a new scheduled scan during quiet hours. For command-line scans, enable CLI OPcache. Review any files that remain partial.</span>
                   )}

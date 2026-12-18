@@ -1,3 +1,11 @@
+v:0.0.1 - 2026-12-19
+- Keep interrupted scan batches recoverable and verify that stale checkpoints were removed.
+- Stop incomplete scan queue writes and truncated index updates before reporting success.
+- Show unavailable or limited file integrity results when recent checks cannot confirm coverage.
+- Report scan progress from file counts and audit checkpoints and verify background completion.
+- Detect WP-VCD sibling loaders and corroborated self-rewrites in PHP files.
+- Inspect more context across large PHP file sections and identify partial checks in scan reports.
+
 v:0.0.1 - 2026-12-18
 - Reduce false alerts for spam filter patterns and fixed status notifications unrelated to configuration reads.
 - Reduce database reads during startup by fetching small private settings together on public requests.

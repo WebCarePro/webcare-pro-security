@@ -1,4 +1,6 @@
 <?php
+declare(strict_types=1);
+
 namespace WebCareProScanner\Integrity;
 
 if (!defined('ABSPATH')) {
@@ -11,6 +13,68 @@ class FileIntegrityMonitor {
 
     public function __construct() {
         $this->provider = new ChecksumProvider();
+    }
+
+    /** Only recent files listed in local core checksums. No component discovery or external calls. */
+    public function recent_core_summary(): array {
+        $stats = ['core_modified' => 0, 'high_risk_count' => 0, 'recent_scope_complete' => false];
+        $checksums = $this->provider->cached_core_checksums();
+        $root = realpath(ABSPATH);
+        if (!$root || empty($checksums['wp-settings.php']) || empty($checksums['wp-includes/version.php'])) {
+            return ['stats' => $stats];
+        }
+        $since = time() - 48 * HOUR_IN_SECONDS;
+        $deadline = hrtime(true) + 250000000;
+        $remaining = 8388608;
+        $checked = 0;
+        $complete = true;
+        foreach ($checksums as $relative => $expected) {
+            if (++$checked > 10000 || hrtime(true) >= $deadline || \WebCareProScanner\Core\MemoryGuard::is_over_budget()) {
+                $complete = false;
+                break;
+            }
+            if (!is_string($relative) || !is_string($expected) || !preg_match('/^[a-f0-9]{32}$/D', $expected)) {
+                $complete = false;
+                continue;
+            }
+            if (str_contains($relative, "\0") || str_contains($relative, '\\') || str_contains('/' . $relative . '/', '/../') || str_starts_with($relative, '/')) {
+                $complete = false;
+                continue;
+            }
+            if (str_contains($relative, '/') && !str_starts_with($relative, 'wp-admin/') && !str_starts_with($relative, 'wp-includes/')) {
+                continue;
+            }
+            $path = $root . '/' . $relative;
+            if (realpath($path) !== $path || !is_file($path) || !is_readable($path)) {
+                $complete = false;
+                continue;
+            }
+            $before = @stat($path);
+            if (!$before) {
+                $complete = false;
+                continue;
+            }
+            if ($before['mtime'] < $since) {
+                continue;
+            }
+            $remaining -= $before['size'];
+            if ($remaining < 0) {
+                $complete = false;
+                break;
+            }
+            // MD5 is the format of WordPress core checksums.
+            $hash = @md5_file($path);
+            clearstatcache(true, $path);
+            $after = @stat($path);
+            if (!$hash || !$after || $after['ino'] !== $before['ino'] || $after['mtime'] !== $before['mtime'] || $after['size'] !== $before['size']) {
+                $complete = false;
+            } elseif (!hash_equals($expected, $hash)) {
+                ++$stats['core_modified'];
+                ++$stats['high_risk_count'];
+            }
+        }
+        $stats['recent_scope_complete'] = $complete;
+        return ['stats' => $stats];
     }
 
     /**
@@ -814,10 +878,7 @@ class FileIntegrityMonitor {
             $category  = 'config';
             $is_masked = true;
             $redact_wp_config = static function (string $src): string {
-                if (
-                    class_exists(\WebCareProScanner\Api\Controllers\ScanController::class)
-                    && method_exists(\WebCareProScanner\Api\Controllers\ScanController::class, 'mask_sensitive_config_content')
-                ) {
+                if (class_exists(\WebCareProScanner\Api\Controllers\ScanController::class)) {
                     $masked = \WebCareProScanner\Api\Controllers\ScanController::mask_sensitive_config_content($src);
                     if (is_array($masked) && isset($masked['content']) && is_string($masked['content'])) {
                         $src = $masked['content'];
@@ -1171,7 +1232,7 @@ class FileIntegrityMonitor {
                     ];
                     $i--;
                     $j--;
-                } elseif ($j > 0 && ($i === 0 || ($lcs[$i][$j - 1] >= ($i > 0 ? $lcs[$i - 1][$j] : 0)))) {
+                } elseif ($j > 0 && ($i === 0 || ($lcs[$i][$j - 1] >= $lcs[$i - 1][$j]))) {
                     $reversed_diff[] = [
                         'type'     => 'added',
                         'old_line' => null,
@@ -1180,7 +1241,7 @@ class FileIntegrityMonitor {
                     ];
                     $additions++;
                     $j--;
-                } elseif ($i > 0) {
+                } else {
                     $reversed_diff[] = [
                         'type'     => 'removed',
                         'old_line' => $i,

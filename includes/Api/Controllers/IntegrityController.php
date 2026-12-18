@@ -257,6 +257,9 @@ final class IntegrityController extends AbstractApiController {
         $limit = (int) ($request->get_param('limit') ?: 150);
 
         $fim = new \WebCareProScanner\Integrity\FileIntegrityMonitor();
+        if ($request->get_param('summary') === 'recent_core') {
+            return rest_ensure_response($fim->recent_core_summary());
+        }
         $data = $fim->get_recent_changes($hours, $category, $limit);
 
         return rest_ensure_response($data);
@@ -350,12 +353,12 @@ final class IntegrityController extends AbstractApiController {
         // Support base64 encoded path to avoid WAF false positives on sensitive filenames in URL
         if (strpos($file_path, 'b64:') === 0) {
             $decoded = base64_decode(substr($file_path, 4), true);
-            if ($decoded !== false && is_string($decoded)) {
+            if (is_string($decoded)) {
                 $file_path = $decoded;
             }
         } elseif (preg_match('/^[a-zA-Z0-9+\/]+=*$/', $file_path) && strlen($file_path) >= 8) {
             $decoded = base64_decode($file_path, true);
-            if ($decoded !== false && is_string($decoded) && (strpos($decoded, '/') !== false || strpos($decoded, '\\') !== false || strpos($decoded, '.php') !== false)) {
+            if (is_string($decoded) && (strpos($decoded, '/') !== false || strpos($decoded, '\\') !== false || strpos($decoded, '.php') !== false)) {
                 $file_path = $decoded;
             }
         }

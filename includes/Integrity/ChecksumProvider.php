@@ -52,6 +52,15 @@ class ChecksumProvider {
      * @return array|null Array of file => hash, or null on failure.
      */
     public function get_core_checksums() {
+        return $this->load_core_checksums(false);
+    }
+
+    /** A dashboard refresh must stay offline even when optional remote checks are enabled. */
+    public function cached_core_checksums(): ?array {
+        return $this->load_core_checksums(true);
+    }
+
+    private function load_core_checksums(bool $cached_only): ?array {
         if (is_array(self::$core_checksums_memory)) {
             return self::$core_checksums_memory;
         }
@@ -71,6 +80,9 @@ class ChecksumProvider {
             return $cached;
         }
 
+        if ($cached_only) {
+            return null;
+        }
         $url = "https://api.wordpress.org/core/checksums/1.0/?version={$version}&locale={$locale}";
 
         $response = \WebCareProScanner\Core\PrivacyGate::http_request(

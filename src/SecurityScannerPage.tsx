@@ -684,7 +684,9 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
   const finished = currentScan?.status === 'completed' && Boolean(currentScan.completed_at);
   const complete = finished && currentScan.diagnostics?.is_complete === true
     && currentScan.diagnostics?.engine_status === 'complete'
-    && Number(currentScan.scanned_files) >= Number(currentScan.total_files);
+    && Number(currentScan.scanned_files) === Number(currentScan.total_files)
+    && currentScan.coverage?.complete_files === Number(currentScan.total_files)
+    && currentScan.coverage?.incomplete_engines === 0;
   const running = scanning || currentScan?.status === 'running';
   const auditStatus = running ? 'Scan in progress'
     : !currentScan ? 'No scan results'
@@ -759,7 +761,15 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
           {!running && currentScan && (
             <div className="webcare-gauge-sub">
               {totalThreats > 0 ? `${totalThreats.toLocaleString()} to review` : complete ? 'No open findings' : 'Review scan details'}
-              {currentScan.scanned_files > 0 && ` / ${currentScan.scanned_files.toLocaleString()} files inspected`}
+              {currentScan.scanned_files > 0 && ` / ${currentScan.scanned_files.toLocaleString()} files processed`}
+            </div>
+          )}
+          {!running && finished && !complete && (
+            <div className="webcare-gauge-sub" role="status">
+              {!currentScan.coverage ? 'File coverage could not be verified. Review the scan report.'
+                : <>Fully inspected files: {currentScan.coverage.complete_files} of {currentScan.total_files}.
+                  {currentScan.coverage.token_size_files > 0 && <> Large files checked in sections: {currentScan.coverage.token_size_files}. Full PHP analysis was unavailable.</>}
+                  {' '}Review incomplete checks in the report.</>}
             </div>
           )}
           {!running && finished && (
@@ -2124,7 +2134,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
             {filteredIssues.length === 0 ? (
               <div className="webcare-empty-state-clean">
                 <div className="webcare-empty-state-icon-wrap">
-                  {currentScan?.diagnostics?.engine_status === 'degraded' ? (
+                  {!complete ? (
                     <AlertTriangle size={36} color="#d97706" />
                   ) : (
                     <ShieldCheck size={36} color="#10b981" />
@@ -2135,7 +2145,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     ? (currentScan?.diagnostics?.engine_status === 'degraded'
                         ? 'Scan Incomplete · Review Degraded Engine Diagnostics'
                         : (currentScan?.completed_at && !scanning
-                            ? 'No findings in the completed checks'
+                            ? (complete ? 'No findings in the completed checks' : 'Coverage incomplete. Review scan details.')
                             : 'No Findings Recorded'))
                     : 'No Findings Match Active Filters'}
                 </h4>

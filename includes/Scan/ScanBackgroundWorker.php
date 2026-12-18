@@ -84,6 +84,27 @@ final class ScanBackgroundWorker {
         return get_transient($name);
     }
 
+    /** A recent heartbeat and a scheduled event are different observations. Neither proves completion. */
+    public static function continuation_status(int $scan_id): string {
+        $heartbeat = get_transient("webcareproscan_bg_worker_active_{$scan_id}");
+        $ts = is_array($heartbeat) ? ($heartbeat['ts'] ?? null) : null;
+        $age = is_numeric($ts) ? microtime(true) - (float) $ts : null;
+        if ($age !== null && $age >= 0 && $age < 25) {
+            return 'recent_worker';
+        }
+        $next = wp_next_scheduled(self::CRON_HOOK);
+        if ($next === false) {
+            return 'unscheduled';
+        }
+        if ($next > time()) {
+            return 'scheduled';
+        }
+        $lock = get_transient('doing_cron');
+        $age = is_numeric($lock) ? microtime(true) - (float) $lock : null;
+        $timeout = defined('WP_CRON_LOCK_TIMEOUT') ? (int) WP_CRON_LOCK_TIMEOUT : 60;
+        return $age !== null && $age >= 0 && $age < $timeout ? 'cron_busy' : 'due';
+    }
+
     /**
      * Check whether an active background worker heartbeat transient exists for $scan_id.
      */
@@ -243,7 +264,7 @@ final class ScanBackgroundWorker {
         if (!\WebCareProScanner\Core\PrivacyGate::is_same_origin_loopback($ajax_url)) {
             return new \WP_Error('webcare_privacy_blocked', __('Self-loopback dispatch refused: target URL is not same-origin.', 'webcare-pro-security'));
         }
-        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false;
 
         // Scope WordPress HTTP safe-URL filters strictly to our exact own admin-ajax.php URL because wp_safe_remote_post()
         // forcibly sets reject_unsafe_urls=true (which blocks split-DNS/Docker/Plesk internal IPs and non-standard ports).
@@ -379,7 +400,7 @@ final class ScanBackgroundWorker {
         // Use a brief blocking POST (6.0s) on live servers because handle_loopback_tick() detaches
         // immediately via litespeed_finish_request()/fastcgi_finish_request(), preventing Cloudflare/HTTPS TLS drop-offs
         // caused by WP's 'blocking' => false 10ms curl cancellation while tolerating loaded TLS/origin handshakes.
-        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false;
         if (!$is_testing && class_exists(FastLocalStore::class)) {
             $cf_cached = FastLocalStore::get('scan_cf_challenge_active', 'loopback');
             if (is_array($cf_cached) && !empty($cf_cached['active'])) {
@@ -388,13 +409,12 @@ final class ScanBackgroundWorker {
             if (!$bypass_debounce) {
                 $debounce_key = $scan_id . ':' . ($bypass_idle_check ? 'urgent' : 'standby');
                 $debounce = FastLocalStore::increment('scan_loopback_debounce', $debounce_key, 2);
-                if (((int) ($debounce['count'] ?? 0)) > 1) {
+                if ($debounce['count'] > 1) {
                     return true;
                 }
             }
         }
         $max_attempts = $is_testing ? 1 : 2;
-        $dispatched_ok = false;
         $use_origin_resolve = false;
         $saw_cf_challenge = false;
 
@@ -451,8 +471,7 @@ final class ScanBackgroundWorker {
                             'bypass_idle' => $bypass_idle_check ? 1 : 0,
                         ]);
                     }
-                    $dispatched_ok = true;
-                    break;
+                    return true;
                 }
             }
 
@@ -461,11 +480,11 @@ final class ScanBackgroundWorker {
             }
         }
 
-        if (!$dispatched_ok && $saw_cf_challenge && !$is_testing && class_exists(FastLocalStore::class)) {
+        if ($saw_cf_challenge && class_exists(FastLocalStore::class)) {
             FastLocalStore::set('scan_cf_challenge_active', 'loopback', ['active' => true], 120);
         }
 
-        return $dispatched_ok;
+        return false;
     }
 
     /**
@@ -516,7 +535,7 @@ final class ScanBackgroundWorker {
             @session_write_close();
         }
         $can_finish_early = function_exists('litespeed_finish_request') || function_exists('fastcgi_finish_request');
-        if ($can_finish_early && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+        if ($can_finish_early && !(defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false)) {
             $ack_body = wp_json_encode([
                 'success' => true,
                 'data'    => [
@@ -602,7 +621,7 @@ final class ScanBackgroundWorker {
                 wp_schedule_single_event(time() + max(2, $delay_seconds), self::CRON_HOOK);
             }
             if ($delay_seconds <= 5 && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()
-                && !(defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING) && function_exists('spawn_cron')) {
+                && !(defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false) && function_exists('spawn_cron')) {
                 @spawn_cron();
             }
         });
@@ -617,7 +636,7 @@ final class ScanBackgroundWorker {
      *                                        PHP worker if outbound HTTP loopback is blocked by host/proxy.
      */
     public static function dispatch_deferred_tick(int $scan_id, bool $bypass_idle_check = false, bool $inline_fallback_on_fail = false): void {
-        if ($scan_id <= 0 || (defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING)) {
+        if ($scan_id <= 0 || (defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false)) {
             return;
         }
         static $queued_opts = [];
@@ -818,7 +837,7 @@ final class ScanBackgroundWorker {
                 'summary' => __('The scan changed ownership. This worker has stopped.', 'webcare-pro-security'),
             ];
         }
-        $is_testing = defined('WEBCAREPROSCAN_TESTING') && WEBCAREPROSCAN_TESTING;
+        $is_testing = defined('WEBCAREPROSCAN_TESTING') ? (bool) WEBCAREPROSCAN_TESTING : false;
         $last_touch = (float) self::get_fresh_transient("webcareproscan_active_scan_last_browser_touch_{$locked_id}");
         $handoff_at = (float) self::get_fresh_transient("webcareproscan_bg_handoff_at_{$locked_id}");
         $handoff_supersedes_touch = ($handoff_at > 0.0 && $handoff_at >= $last_touch);

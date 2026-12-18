@@ -6,13 +6,13 @@
   "requires_php": "8.3",
   "download_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/webcare-pro-security.zip",
   "manifest_url": "https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/main/includes/System/plugin-manifest.json",
-  "released_at": "2026-12-18",
+  "released_at": "2026-12-19",
   "author": "Mir Alamin (WebCare Pro)",
   "author_homepage": "https://profiles.wordpress.org/miralamin/",
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-18\n- Reduce false alerts for spam filter patterns and fixed status notifications unrelated to configuration reads.\n- Reduce database reads during startup by fetching small private settings together on public requests.\n- Honor a catalog rate limit set by another simultaneous request without logging the same incident twice.\n- Detect deprecated preg_replace /e execution, chr()-built dynamic callables, and wp-config.php exfiltration via outbound HTTP POST."
+    "changelog": "v:0.0.1 - 2026-12-19\n- Keep interrupted scan batches recoverable and verify that stale checkpoints were removed.\n- Stop incomplete scan queue writes and truncated index updates before reporting success.\n- Show unavailable or limited file integrity results when recent checks cannot confirm coverage.\n- Report scan progress from file counts and audit checkpoints and verify background completion.\n- Detect WP-VCD sibling loaders and corroborated self-rewrites in PHP files.\n- Inspect more context across large PHP file sections and identify partial checks in scan reports."
   },
   "previous_versions": []
 }

@@ -82,6 +82,8 @@ final readonly class MemoryGuard {
 
     /**
      * Return true if current PHP memory usage meets or exceeds $ceiling_ratio of memory_limit.
+     *
+     * @phpstan-impure Allocations and garbage collection can change this between calls.
      */
     public static function is_over_budget(float $ceiling_ratio = self::DEFAULT_CEILING_RATIO): bool {
         $ratio  = max(0.0, min(self::HARD_CEILING_RATIO, $ceiling_ratio));
@@ -99,7 +101,7 @@ final readonly class MemoryGuard {
         }
 
         $size = @filesize($file_path);
-        if (!is_int($size) || $size < 0 || $size > $max_bytes) {
+        if ($size === false || $size > $max_bytes) {
             return false;
         }
 
