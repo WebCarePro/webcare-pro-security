@@ -1,4 +1,5 @@
 v:0.0.1 - 2026-12-18
+- Reduce false alerts for spam filter patterns and fixed status notifications unrelated to configuration reads.
 - Reduce database reads during startup by fetching small private settings together on public requests.
 - Honor a catalog rate limit set by another simultaneous request without logging the same incident twice.
 - Detect deprecated preg_replace /e execution, chr()-built dynamic callables, and wp-config.php exfiltration via outbound HTTP POST.

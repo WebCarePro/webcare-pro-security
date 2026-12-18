@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-17T23:59:18.638Z",
+  "generated_at": "2026-12-18T01:43:17.841Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1417,8 +1417,8 @@
       "size": 17890
     },
     "includes/Malware/SuspiciousStringDetector.php": {
-      "sha256": "f90d548508eb0c4040381eefb744c8a5e3bf8f26f17453149211b573c38fc03d",
-      "size": 15564
+      "sha256": "19d8079b77019b32804e42422e2ff2b9a8b78f9c53c1d3310ef66d3b12074e2d",
+      "size": 16566
     },
     "includes/Malware/TaintAnalysisEngine.php": {
       "sha256": "e14f56afef1366d51be89e3e17f945c3df41d21ae93cca8dee994af71de24b6f",
@@ -1429,8 +1429,8 @@
       "size": 1339
     },
     "includes/Malware/WebshellDetector.php": {
-      "sha256": "3e204e55ce9dcd3ea61f92629ed688c204b5bd5092282b768dd03790597d092b",
-      "size": 48701
+      "sha256": "7a60236cabc91b139bf5352c4b93c070502e3482ac28ab67229399cceda1cf8f",
+      "size": 49649
     },
     "includes/Notifications/NotificationDispatcher.php": {
       "sha256": "31841f7857532a825d46237df84235483c46fd10a36746e0d8e6b47785d1b2ff",

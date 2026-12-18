@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-18\n- Reduce database reads during startup by fetching small private settings together on public requests.\n- Honor a catalog rate limit set by another simultaneous request without logging the same incident twice.\n- Detect deprecated preg_replace /e execution, chr()-built dynamic callables, and wp-config.php exfiltration via outbound HTTP POST."
+    "changelog": "v:0.0.1 - 2026-12-18\n- Reduce false alerts for spam filter patterns and fixed status notifications unrelated to configuration reads.\n- Reduce database reads during startup by fetching small private settings together on public requests.\n- Honor a catalog rate limit set by another simultaneous request without logging the same incident twice.\n- Detect deprecated preg_replace /e execution, chr()-built dynamic callables, and wp-config.php exfiltration via outbound HTTP POST."
   },
   "previous_versions": []
 }
