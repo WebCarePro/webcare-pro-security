@@ -42,7 +42,17 @@ class FimVaultManager {
      * @return string Absolute directory path
      * @throws \RuntimeException
      */
+    private const int MAX_DECOMPRESS_BYTES = 16777216; // 16 MiB cap
+
     public static function get_vault_dir(): string {
+        $private_dir = class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)
+            ? \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('fim-vault')
+            : null;
+        if (is_string($private_dir) && $private_dir !== '') {
+            self::lockdown_vault_directory($private_dir);
+            return wp_normalize_path($private_dir);
+        }
+
         $upload_dir = wp_upload_dir();
         if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
             $err = !empty($upload_dir['error']) ? $upload_dir['error'] : 'Uploads directory unavailable.';
@@ -56,26 +66,61 @@ class FimVaultManager {
                 throw new \RuntimeException(esc_html("Failed to initialize FIM Vault directory at: {$vault_dir}"));
             }
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($vault_dir, 0750);
 
-        // Enforce webserver access lockdown (.htaccess for Apache/LiteSpeed, index.php for all)
         self::lockdown_vault_directory($vault_dir);
 
         return $vault_dir;
     }
 
     /**
-     * Ensure vault directory is fortified against direct HTTP exposure.
+     * Ensure vault directory is fortified against direct HTTP exposure (with tamper repair).
      */
-    private static function lockdown_vault_directory(string $dir) {
+    private static function lockdown_vault_directory(string $dir): void {
+        if (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
+            return;
+        }
         $htaccess = rtrim($dir, '/\\') . '/.htaccess';
-        if (!file_exists($htaccess)) {
-            @file_put_contents($htaccess, "# WebCare Pro Security Vault - Direct Access Prohibited\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
+        $rules = "# WebCare Pro Security Vault - Direct Access Prohibited\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n";
+        if (!is_file($htaccess) || (string) @file_get_contents($htaccess) !== $rules) {
+            @file_put_contents($htaccess, $rules, LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($htaccess, 0600);
         }
 
         $index = rtrim($dir, '/\\') . '/index.html';
-        if (!file_exists($index)) {
-            @file_put_contents($index, "<!-- Directory listing disabled. -->");
+        if (!is_file($index)) {
+            @file_put_contents($index, "<!-- Directory listing disabled. -->", LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($index, 0600);
         }
+    }
+
+    private static function atomic_write_private(string $path, string $bytes): bool {
+        if (is_link($path)) {
+            return false;
+        }
+        $tmp = $path . '.tmp.' . bin2hex(random_bytes(8));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($tmp, 'xb');
+        if (!is_resource($fh)) {
+            return false;
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($tmp, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+        $written = @fwrite($fh, $bytes);
+        @fflush($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+        @fclose($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if ($written !== strlen($bytes) || !@rename($tmp, $path)) {
+            wp_delete_file($tmp);
+            return false;
+        }
+        return true;
     }
 
     /**
@@ -109,20 +154,7 @@ class FimVaultManager {
         $hmac = hash_hmac('sha256', $compressed, $key);
 
         $sealed = $hmac . "\n" . $compressed;
-        $written = @file_put_contents($path, $sealed, LOCK_EX);
-
-        if ($written !== false) {
-            global $wp_filesystem;
-            if ($wp_filesystem) {
-                $wp_filesystem->chmod($path, 0600);
-            } else {
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                @chmod($path, 0600);
-            }
-            return true;
-        }
-
-        return false;
+        return self::atomic_write_private($path, $sealed);
     }
 
     /**
@@ -143,8 +175,18 @@ class FimVaultManager {
             ];
         }
 
-        $raw = @file_get_contents($path);
-        if ($raw === false || strlen($raw) < 66) {
+        if (is_link($path)) {
+            return [
+                'exists'   => true,
+                'valid'    => false,
+                'tampered' => true,
+                'error'    => 'Refusing symlink manifest shard.',
+                'data'     => [],
+                'count'    => 0,
+            ];
+        }
+        $raw = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($path, self::MAX_DECOMPRESS_BYTES);
+        if (!is_string($raw) || strlen($raw) < 66) {
             return [
                 'exists'   => true,
                 'valid'    => false,
@@ -186,7 +228,7 @@ class FimVaultManager {
             ];
         }
 
-        $json = function_exists('gzdecode') ? @gzdecode($compressed) : $compressed;
+        $json = function_exists('gzdecode') ? @gzdecode($compressed, self::MAX_DECOMPRESS_BYTES) : $compressed;
         if ($json === false) {
             return [
                 'exists'   => true,
@@ -343,22 +385,25 @@ class FimVaultManager {
         $dir = self::get_vault_dir();
         $meta_file = rtrim($dir, '/\\') . '/' . self::META_FILE;
         $encoded = wp_json_encode($meta_data, JSON_PRETTY_PRINT);
-        return @file_put_contents($meta_file, $encoded, LOCK_EX) !== false;
+        if (!is_string($encoded)) {
+            return false;
+        }
+        return self::atomic_write_private($meta_file, $encoded);
     }
 
     /**
-     * Store a compressed gzip baseline of a clean file for surgical in-file restoration.
+     * Store an encrypted, compressed baseline of a clean file for surgical in-file restoration.
      *
      * @param string $absolute_path
      * @return bool
      */
     public static function store_baseline(string $absolute_path): bool {
-        if (!file_exists($absolute_path) || !is_file($absolute_path)) {
+        if (is_link($absolute_path) || !file_exists($absolute_path) || !is_file($absolute_path)) {
             return false;
         }
 
-        $content = @file_get_contents($absolute_path);
-        if (false === $content) {
+        $content = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($absolute_path, self::MAX_DECOMPRESS_BYTES);
+        if (!is_string($content)) {
             return false;
         }
 
@@ -367,51 +412,66 @@ class FimVaultManager {
             return false;
         }
 
+        try {
+            $sealed = SecretVault::encrypt($compressed);
+        } catch (\Throwable $e) {
+            return false;
+        }
+
         $dir = self::get_vault_dir() . '/baselines';
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir, 0750);
             self::lockdown_vault_directory($dir);
         }
 
         $vault_key = md5(wp_normalize_path($absolute_path));
         $vault_path = rtrim($dir, '/\\') . '/' . $vault_key . '.gz';
 
-        return (bool) @file_put_contents($vault_path, $compressed, LOCK_EX);
+        return self::atomic_write_private($vault_path, $sealed);
     }
 
     /**
-     * Restore a modified file from its compressed baseline in the vault.
+     * Restore a modified file from its encrypted compressed baseline in the vault.
      *
      * @param string $absolute_path
      * @return bool
      */
     public static function restore_from_baseline(string $absolute_path): bool {
-        $dir = self::get_vault_dir() . '/baselines';
-        $vault_key = md5(wp_normalize_path($absolute_path));
-        $vault_path = rtrim($dir, '/\\') . '/' . $vault_key . '.gz';
-
-        if (!file_exists($vault_path)) {
+        if (is_link($absolute_path) || !\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($absolute_path)
+            || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($absolute_path, ABSPATH)) {
+            return false;
+        }
+        $content = self::get_baseline_content($absolute_path);
+        if (!is_string($content)) {
             return false;
         }
 
-        $compressed = @file_get_contents($vault_path);
-        if (false === $compressed) {
+        $orig_perms = is_file($absolute_path) ? (@fileperms($absolute_path) & 0755) : 0644;
+        if ($orig_perms === 0) {
+            $orig_perms = 0644;
+        }
+
+        $tmp = $absolute_path . '.webcare_fim_tmp_' . bin2hex(random_bytes(8));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($tmp, 'xb');
+        if (!is_resource($fh)) {
             return false;
         }
-
-        $content = @gzuncompress($compressed);
-        if (false === $content) {
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($tmp, $orig_perms);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+        $written = @fwrite($fh, $content);
+        @fflush($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+        @fclose($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if ($written !== strlen($content) || is_link($absolute_path) || !@rename($tmp, $absolute_path)) {
+            wp_delete_file($tmp);
             return false;
         }
-
-        $result = @file_put_contents($absolute_path, $content, LOCK_EX);
-        if (false !== $result) {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Direct surgical restoration of core/plugin file permissions
-            @chmod($absolute_path, 0644);
-            return true;
-        }
-
-        return false;
+        return true;
     }
 
     /**
@@ -429,16 +489,24 @@ class FimVaultManager {
         $vault_key = md5(wp_normalize_path($absolute_path));
         $vault_path = rtrim($dir, '/\\') . '/' . $vault_key . '.gz';
 
-        if (!file_exists($vault_path)) {
+        if (is_link($vault_path) || !file_exists($vault_path)) {
             return null;
         }
 
-        $compressed = @file_get_contents($vault_path);
-        if (false === $compressed) {
+        $raw = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($vault_path, self::MAX_DECOMPRESS_BYTES * 2);
+        if (!is_string($raw)) {
+            return null;
+        }
+        if (SecretVault::is_encrypted($raw)) {
+            $compressed = SecretVault::decrypt_required($raw);
+            if ($compressed === false) {
+                return null;
+            }
+        } else {
             return null;
         }
 
-        $content = @gzuncompress($compressed);
+        $content = @gzuncompress($compressed, self::MAX_DECOMPRESS_BYTES);
         if (false === $content) {
             return null;
         }

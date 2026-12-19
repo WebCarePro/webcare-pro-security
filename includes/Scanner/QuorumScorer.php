@@ -789,26 +789,39 @@ final class QuorumScorer {
         $vec = self::normalizeVector36($vec36);
         $model = $explicitModel ?? self::loadGbdtModel();
 
-        if (is_array($model) && self::hasCompatibleContract($model) && !empty($model['trees']) && is_array($model['trees'])) {
-            $z = isset($model['base_score']) && is_numeric($model['base_score']) ? (float) $model['base_score'] : -2.2;
+        if (
+            is_array($model)
+            && self::hasCompatibleContract($model)
+            && !empty($model['trees'])
+            && is_array($model['trees'])
+            && array_is_list($model['trees'])
+            && count($model['trees']) <= 64
+        ) {
+            $all_valid_trees = true;
             foreach ($model['trees'] as $tree) {
-                if (!is_array($tree)) {
-                    continue;
+                if (!is_array($tree) || !self::isValidPackedTree($tree)) {
+                    $all_valid_trees = false;
+                    break;
                 }
-                $z += self::evaluateSingleTree($tree, $vec);
             }
-            $prob    = self::sigmoid($z);
-            $critThr = isset($model['critical_threshold']) && is_numeric($model['critical_threshold']) ? (float) $model['critical_threshold'] : 0.85;
-            $highThr = isset($model['high_threshold']) && is_numeric($model['high_threshold']) ? (float) $model['high_threshold'] : 0.65;
-            $medThr  = isset($model['medium_threshold']) && is_numeric($model['medium_threshold']) ? (float) $model['medium_threshold'] : 0.42;
+            if ($all_valid_trees) {
+                $z = isset($model['base_score']) && is_numeric($model['base_score']) ? (float) $model['base_score'] : -2.2;
+                foreach ($model['trees'] as $tree) {
+                    $z += self::evaluateSingleTree($tree, $vec);
+                }
+                $prob    = self::sigmoid($z);
+                $critThr = isset($model['critical_threshold']) && is_numeric($model['critical_threshold']) ? (float) $model['critical_threshold'] : 0.85;
+                $highThr = isset($model['high_threshold']) && is_numeric($model['high_threshold']) ? (float) $model['high_threshold'] : 0.65;
+                $medThr  = isset($model['medium_threshold']) && is_numeric($model['medium_threshold']) ? (float) $model['medium_threshold'] : 0.42;
 
-            return [
-                'probability'          => round($prob, 6),
-                'logit'                => round($z, 4),
-                'recommended_severity' => self::severityFromProbability($prob, $critThr, $highThr, $medThr),
-                'model_version'        => (string) ($model['version'] ?? '0.0.1-gbdt'),
-                'engine'               => 'gbdt_v1',
-            ];
+                return [
+                    'probability'          => round($prob, 6),
+                    'logit'                => round($z, 4),
+                    'recommended_severity' => self::severityFromProbability($prob, $critThr, $highThr, $medThr),
+                    'model_version'        => (string) ($model['version'] ?? '0.0.1-gbdt'),
+                    'engine'               => 'gbdt_v1',
+                ];
+            }
         }
 
         // Built-in strictly monotonic 36-feature fallback (all +1 weights >= 0, all -1 weights <= 0)

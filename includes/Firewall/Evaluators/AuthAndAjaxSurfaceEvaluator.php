@@ -441,7 +441,13 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         // Verified E-Commerce & Checkout Context Exemption (never trust spoofable Referer or raw _wpnonce presence)
         $action_lower = strtolower($action);
         if (str_starts_with($action_lower, 'eascompliance_') || str_starts_with($action_lower, 'eas_')) {
-            return null;
+            $eas_hook_ok = !function_exists('has_action')
+                || !function_exists('did_action')
+                || did_action('init') === 0
+                || (bool) has_action('wp_ajax_nopriv_' . $action);
+            if ($eas_hook_ok) {
+                return null;
+            }
         }
 
         if (CommerceSessionGuard::has_active_shopper_session()) {
@@ -513,9 +519,10 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
         }
 
         $script_name = (string) ($ctx->server['SCRIPT_NAME'] ?? '');
-        $is_xmlrpc = str_contains($clean_path, 'xmlrpc.php')
-            || str_contains($ctx->uri, 'xmlrpc.php')
-            || str_contains($script_name, 'xmlrpc.php');
+        $uri_path = (string) (wp_parse_url($ctx->uri, PHP_URL_PATH) ?? '');
+        $is_xmlrpc = (bool) preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $clean_path)
+            || (bool) preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $uri_path)
+            || (bool) preg_match('#(?:^|/)xmlrpc\.php(?:/|$)#i', $script_name);
 
         if (!$is_xmlrpc) {
             return null;

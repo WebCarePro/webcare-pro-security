@@ -347,8 +347,12 @@ class ScanVaultManager {
             $temp_file = self::get_temp_file_path($scan_id);
             if (is_file($temp_file)) {
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Lock the private journal until the manifest is published.
-                $in_fp = @fopen($temp_file, 'rb');
+                $in_fp = @fopen($temp_file, 'r+b');
                 if (!$in_fp || !flock($in_fp, LOCK_EX | LOCK_NB)) {
+                    if ($in_fp) {
+                        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Release handle when exclusive lock is unavailable.
+                        @fclose($in_fp);
+                    }
                     return '';
                 }
             } elseif ((int) ($scan_summary['total_files'] ?? 0) > 0 || (int) ($scan_summary['scanned_files'] ?? 0) > 0) {
@@ -813,8 +817,8 @@ class ScanVaultManager {
                 }
 
                 $sid = 0;
-                // Extract scan_id from filename (e.g. site_scan12_2026-11-18.json or scan_12.temp.jsonl)
-                if (preg_match('/scan_?([0-9]+)/i', basename($f), $m)) {
+                // Extract scan_id from filename (e.g. site_scan12_2026-11-18.json, scan_12.temp.jsonl, deep-audit-12.json)
+                if (preg_match('/(?:deep-audit-|scan_?)([0-9]+)/i', basename($f), $m)) {
                     $sid = (int) $m[1];
                     if (isset($preserved_lookup[$sid])) {
                         continue; // Preserve active scan
@@ -848,7 +852,7 @@ class ScanVaultManager {
                     continue;
                 }
                 $sid = 0;
-                if (preg_match('/scan_?([0-9]+)/i', basename($f), $m)) {
+                if (preg_match('/(?:deep-audit-|scan_?)([0-9]+)/i', basename($f), $m)) {
                     $sid = (int) $m[1];
                 }
                 if (self::delete_vault_file($f)) {
@@ -925,7 +929,7 @@ class ScanVaultManager {
         }
 
         foreach (glob($dir . '/deep-audit-*.json*') ?: [] as $checkpoint) {
-            if (!preg_match('/\Adeep-audit-([1-9][0-9]*)\.json(?:\.tmp)?\z/', basename($checkpoint), $matches) ||
+            if (!preg_match('/\Adeep-audit-([1-9][0-9]*)\.json(?:\.tmp(?:\.[a-f0-9]{12})?)?\z/', basename($checkpoint), $matches) ||
                 (int) $matches[1] === $locked_scan_id) {
                 continue;
             }
@@ -1009,8 +1013,12 @@ class ScanVaultManager {
 
             $pruned = 0;
             $cutoff = time() - ($retention_days * DAY_IN_SECONDS);
+            $locked_scan_id = class_exists(ScanLock::class) ? ScanLock::get_locked_scan_id() : null;
 
             foreach ($files as $idx => $f) {
+                if ($locked_scan_id !== null && preg_match('/_scan([1-9][0-9]*)_/i', basename($f), $m) && (int) $m[1] === $locked_scan_id) {
+                    continue;
+                }
                 $mtime = @filemtime($f) ?: 0;
                 // Prune if exceeds keep count or older than cutoff
                 if ($idx >= $keep_count || ($mtime > 0 && $mtime < $cutoff)) {

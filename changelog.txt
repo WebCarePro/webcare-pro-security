@@ -6,6 +6,7 @@ v:0.0.1 - 2026-12-19
 - Repair comment prompt-injection scanning, harden malware/taint/deobfuscation/header rules, and remove false alerts on normal words, toll-free numbers, string interpolation, `str_replace()` includes, and theme names.
 - Remove hardcoded weekly digest floors so reports reflect measured local counts, fix scanner delete nonce loading, harden print exports, and add an optional Nginx deny rule guide for UpdraftPlus backups.
 - Update `wp webcare doctor` to test the current vault `.htaccess` repair helper, allow only the exact public OAuth 2.1 endpoints with `__return_true`, report uncompiled preload checks as skipped, and remove PHP 8.5-deprecated `ReflectionMethod::setAccessible()` calls.
+- Close remaining security gaps across SQL RASP (non-admin `/wp-admin/` and pre-auth allowlist handling), origin-secret and custom-proxy `CF-*` verification, Cloudflare ban-queue consent and pre-push IP rechecks, scan checkpoint preservation, GBDT tree validation, XML-RPC path anchoring, CSV preamble and tamper-alert SSRF hardening, and encrypted/contained storage in surgical disinfection, quarantine, transactional rollbacks, and FIM baselines.
 - Keep interrupted scan batches recoverable and verify that stale checkpoints were removed.
 - Stop incomplete scan queue writes and truncated index updates before reporting success.
 - Show unavailable or limited file integrity results when recent checks cannot confirm coverage.

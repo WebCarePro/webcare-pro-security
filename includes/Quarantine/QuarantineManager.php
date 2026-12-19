@@ -78,11 +78,11 @@ class QuarantineManager {
             $core_checksums = $provider->get_core_checksums();
             $rel_file = ltrim(str_replace($real_root, '', $normalized_real), '/');
 
-            // If the file is part of the official WordPress core manifest, do not allow direct quarantine
-            if (!empty($core_checksums) && isset($core_checksums[$rel_file])) {
+            // Fail closed when core checksums cannot be retrieved (never quarantine files in wp-admin/wp-includes unverified)
+            if (empty($core_checksums) || !is_array($core_checksums) || isset($core_checksums[$rel_file])) {
                 return [
                     'success' => false,
-                    'message' => "Action Blocked: '{$rel_file}' is an official WordPress core system file. To safely restore legitimate core files, navigate to Dashboard -> Updates -> Re-install Core or use WP-CLI."
+                    'message' => "Action Blocked: '{$rel_file}' is inside WordPress core directories and cannot be quarantined without verified absence from official core checksums. Navigate to Dashboard -> Updates -> Re-install Core or use WP-CLI."
                 ];
             }
         }
@@ -221,11 +221,9 @@ class QuarantineManager {
 
         if (!empty($existing)) {
             foreach ($existing as $old_rec) {
-                if (!empty($old_rec['quarantine_filename'])) {
-                    $old_file = $this->quarantine_dir . '/' . $old_rec['quarantine_filename'];
-                    if (file_exists($old_file)) {
-                        wp_delete_file($old_file);
-                    }
+                $old_file = $this->resolve_quarantine_file((string) ($old_rec['quarantine_filename'] ?? ''));
+                if ($old_file !== null && file_exists($old_file)) {
+                    wp_delete_file($old_file);
                 }
             }
             \WebCareProScanner\Vault\SqliteVault::deleteQuarantineWhere(null, $real_path, $quarantine_id);
@@ -349,9 +347,25 @@ class QuarantineManager {
         }
     }
 
+    private function resolve_quarantine_file(string $filename): ?string {
+        if ($filename === '' || basename($filename) !== $filename || str_contains($filename, '\\') || str_contains($filename, "\0") || $filename === '.' || $filename === '..') {
+            return null;
+        }
+        $candidate = rtrim($this->quarantine_dir, '/\\') . '/' . $filename;
+        if (is_link($candidate)) {
+            return null;
+        }
+        $real_dir = realpath($this->quarantine_dir);
+        $real_cand = realpath($candidate);
+        if ($real_dir !== false && $real_cand !== false) {
+            return \WebCareProScanner\Filesystem\PathValidator::is_inside_root($real_cand, $real_dir) ? $real_cand : null;
+        }
+        return $candidate;
+    }
+
     private function restore_locked_record(array $record, int $quarantine_id, bool $overwrite, bool $allow_legacy_unverified, string $journal_path): array {
-        $source_path = $this->quarantine_dir . '/' . $record['quarantine_filename'];
-        if (!file_exists($source_path)) {
+        $source_path = $this->resolve_quarantine_file((string) ($record['quarantine_filename'] ?? ''));
+        if ($source_path === null || !file_exists($source_path)) {
             return ['success' => false, 'message' => 'Quarantined backup file is missing from archive storage.'];
         }
 
@@ -401,7 +415,10 @@ class QuarantineManager {
 
         $expected_hash = (string) ($record['sha256'] ?? $record['file_hash'] ?? '');
         $raw_perms     = $record['file_permissions'] ?? $record['file_perms'] ?? '';
-        $perms         = !empty($raw_perms) ? octdec((string) $raw_perms) : 0644;
+        $perms         = !empty($raw_perms) ? (octdec((string) $raw_perms) & 0755) : 0644;
+        if ($perms === 0) {
+            $perms = 0644;
+        }
 
         // Hash verification check: Require valid 64-character SHA-256 hex unless legacy unverified is explicitly allowed
         if (!$allow_legacy_unverified && !preg_match('/^[a-f0-9]{64}$/i', $expected_hash)) {
@@ -496,8 +513,19 @@ class QuarantineManager {
                     'after' => $new_hash,
                 ]);
                 $journal_stage = $journal_path . '.tmp';
-                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.rename_rename -- Commit the recovery journal before replacing live bytes.
-                if (!is_string($journal) || @file_put_contents($journal_stage, $journal) !== strlen($journal) || !@rename($journal_stage, $journal_path)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen -- Commit recovery journal exclusively before replacing live bytes.
+                $jfh = @fopen($journal_stage, 'xb');
+                $j_ok = false;
+                if (is_string($journal) && is_resource($jfh)) {
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict recovery journal to owner-only permissions.
+                    @chmod($journal_stage, 0600);
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite -- Atomic recovery journal write under exclusive handle.
+                    $j_ok = (@fwrite($jfh, $journal) === strlen($journal)) && @fflush($jfh);
+                    // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose -- Close exclusive recovery journal handle before rename.
+                    @fclose($jfh);
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- Atomic publish of committed recovery journal.
+                if (!$j_ok || !@rename($journal_stage, $journal_path)) {
                     wp_delete_file($journal_stage);
                     wp_delete_file($prior_live_backup);
                     wp_delete_file($staging_path);
@@ -693,28 +721,13 @@ class QuarantineManager {
 
         $seen = [];
         $unique_records = [];
-        $duplicate_ids = [];
 
         foreach ($results as $r) {
             $path = $r['original_path'];
             if (!isset($seen[$path])) {
                 $seen[$path] = true;
                 $unique_records[] = $r;
-            } else {
-                // Older duplicate row for the same file path; mark for automatic vault cleanup
-                $duplicate_ids[] = (int) $r['id'];
-                // If there's an orphaned vault file for the duplicate row, remove it
-                if (!empty($r['quarantine_filename'])) {
-                    $cand = $this->quarantine_dir . '/' . $r['quarantine_filename'];
-                    if (file_exists($cand)) {
-                        wp_delete_file($cand);
-                    }
-                }
             }
-        }
-
-        if (!empty($duplicate_ids)) {
-            \WebCareProScanner\Vault\SqliteVault::deleteQuarantineByIds($duplicate_ids);
         }
 
         foreach ($unique_records as &$ur) {
@@ -754,11 +767,9 @@ class QuarantineManager {
         $restored = \WebCareProScanner\Vault\SqliteVault::listQuarantine('restored');
         if (!empty($restored)) {
             foreach ($restored as $r) {
-                if (!empty($r['quarantine_filename'])) {
-                    $cand = $this->quarantine_dir . '/' . $r['quarantine_filename'];
-                    if (file_exists($cand)) {
-                        wp_delete_file($cand);
-                    }
+                $cand = $this->resolve_quarantine_file((string) ($r['quarantine_filename'] ?? ''));
+                if ($cand !== null && file_exists($cand)) {
+                    wp_delete_file($cand);
                 }
             }
             \WebCareProScanner\Vault\SqliteVault::deleteQuarantineWhere('restored');
@@ -793,13 +804,9 @@ class QuarantineManager {
 
         $was_restored = ($record['status'] === 'restored');
 
-        $candidates = [
-            $this->quarantine_dir . '/' . $record['quarantine_filename'],
-        ];
-        foreach ($candidates as $cand) {
-            if (file_exists($cand)) {
-                wp_delete_file($cand);
-            }
+        $cand = $this->resolve_quarantine_file((string) ($record['quarantine_filename'] ?? ''));
+        if ($cand !== null && file_exists($cand)) {
+            wp_delete_file($cand);
         }
 
         \WebCareProScanner\Vault\SqliteVault::deleteQuarantine((int) $quarantine_id);

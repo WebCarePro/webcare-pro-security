@@ -23,6 +23,13 @@ class TransactionalRemediation {
      * @return string
      */
     public static function get_transactions_dir(): string {
+        $private_dir = class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)
+            ? \WebCareProScanner\Firewall\Core\WafVaultManager::require_private_subdir('transactions')
+            : null;
+        if (is_string($private_dir) && $private_dir !== '') {
+            return wp_normalize_path($private_dir);
+        }
+
         $upload_dir = wp_upload_dir();
         if (!empty($upload_dir['error']) || empty($upload_dir['basedir'])) {
             $err = !empty($upload_dir['error']) ? $upload_dir['error'] : 'Uploads directory unavailable.';
@@ -32,9 +39,17 @@ class TransactionalRemediation {
 
         if (!is_dir($base)) {
             wp_mkdir_p($base);
-            // Harden transaction storage against public web access (Apache 2.2 + 2.4 mod_authz_core compatibility)
-            @file_put_contents($base . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-            @file_put_contents($base . '/index.html', "<!-- Directory listing disabled. -->");
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($base, 0750);
+            @file_put_contents($base . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    AuthMerging And\n    Require all denied\n</IfModule>\n", LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($base . '/.htaccess', 0600);
+            @file_put_contents($base . '/index.html', "<!-- Directory listing disabled. -->", LOCK_EX);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($base . '/index.html', 0600);
+        }
+        if (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class)) {
+            \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($base);
         }
 
         return $base;
@@ -408,10 +423,7 @@ class TransactionalRemediation {
                 return ['success' => false, 'message' => __('Corrupt transaction manifest.', 'webcare-pro-security')];
             }
 
-            $user_mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-            $missing_users = $user_mgr->get_missing_user_backups();
-
-            if (($manifest['status'] ?? '') === 'rolled_back' && empty($missing_users)) {
+            if (($manifest['status'] ?? '') === 'rolled_back') {
                 return ['success' => false, 'message' => __('This transaction was already rolled back.', 'webcare-pro-security')];
             }
 
@@ -440,7 +452,16 @@ class TransactionalRemediation {
 
             if ($type === 'file') {
                 $target_abs  = (string) ($item['original_abs'] ?? '');
-                $backup_file = $tx_dir . '/files/' . ($item['backup_filename'] ?? '');
+                $raw_backup  = (string) ($item['backup_filename'] ?? '');
+                if ($raw_backup === '' || basename($raw_backup) !== $raw_backup || !preg_match('/^[A-Za-z0-9._-]+$/D', $raw_backup)) {
+                    $errors[] = __('Invalid backup filename in transaction manifest.', 'webcare-pro-security');
+                    continue;
+                }
+                $backup_file = $tx_dir . '/files/' . $raw_backup;
+                if (is_link($backup_file)) {
+                    $errors[] = __('Refusing symlink backup file in transaction vault.', 'webcare-pro-security');
+                    continue;
+                }
 
                 if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($target_abs)) {
                     $errors[] = sprintf(
@@ -498,14 +519,18 @@ class TransactionalRemediation {
                 }
 
                 $restored_files++;
-                // Restore original permissions & timestamps
+                // Restore original permissions & timestamps (masked to prevent setuid/setgid/sticky/world-write restoration)
                 if (!empty($item['original_perms'])) {
+                    $safe_mode = octdec((string) $item['original_perms']) & 0755;
+                    if ($safe_mode === 0) {
+                        $safe_mode = 0644;
+                    }
                     global $wp_filesystem;
                     if ($wp_filesystem && method_exists($wp_filesystem, 'chmod')) {
-                        $wp_filesystem->chmod($target_abs, octdec($item['original_perms']));
+                        $wp_filesystem->chmod($target_abs, $safe_mode);
                     } else {
                         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-                        @chmod($target_abs, octdec($item['original_perms']));
+                        @chmod($target_abs, $safe_mode);
                     }
                 }
                 if (!empty($item['original_mtime'])) {
@@ -523,17 +548,31 @@ class TransactionalRemediation {
                     \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $item['issue_id'], ['status' => 'open']);
                 }
             } elseif ($type === 'database') {
-                $table = $item['table_name'] ?? '';
-                $pkey  = $item['primary_key'] ?? 'id';
+                $table = (string) ($item['table_name'] ?? '');
+                $pkey  = (string) ($item['primary_key'] ?? 'id');
                 $rid   = $item['row_id'] ?? null;
                 $data  = $item['original_data'] ?? [];
 
-                if ($table && $rid !== null && !empty($data)) {
+                $valid_table = $table !== '' && str_starts_with($table, $wpdb->prefix) && (bool) preg_match('/^[A-Za-z0-9_]+$/D', $table);
+                $valid_pkey  = (bool) preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $pkey);
+                $valid_cols  = is_array($data) && !empty($data);
+                if ($valid_cols) {
+                    foreach (array_keys($data) as $col_name) {
+                        if (!is_string($col_name) || !preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/D', $col_name)) {
+                            $valid_cols = false;
+                            break;
+                        }
+                    }
+                }
+
+                if ($valid_table && $valid_pkey && $rid !== null && $valid_cols) {
                     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
                     $updated = $wpdb->update($table, $data, [$pkey => $rid]);
                     if ($updated !== false) {
                         $restored_db++;
                     }
+                } else {
+                    $errors[] = __('Skipped invalid database rollback entry in transaction manifest.', 'webcare-pro-security');
                 }
 
                 // Re-open scan issue
@@ -558,28 +597,7 @@ class TransactionalRemediation {
             }
         }
 
-        // Correlated user recovery fallback:
-        // If this transaction was an attack chain eradication that preceded explicit user snapshot tracking,
-        // recover any user backups created during this transaction's execution window.
-        $tx_time = (int) ($manifest['timestamp'] ?? 0);
-        if ($tx_time > 0) {
-            $user_mgr = new \WebCareProScanner\WordPress\UserRemediationManager();
-            $available_user_backups = $user_mgr->list_user_backups();
-            foreach ($available_user_backups as $ub) {
-                $uid = (int) $ub['user_id'];
-                if (in_array($uid, $restored_uids, true)) {
-                    continue;
-                }
-                // Check if user backup was created within 10 minutes of this transaction
-                if (abs($ub['timestamp'] - $tx_time) <= 600) {
-                    $u_res = $user_mgr->restore_user($ub['backup_file']);
-                    if ($u_res['success']) {
-                        $restored_users++;
-                        $restored_uids[] = $uid;
-                    }
-                }
-            }
-        }
+        // Restore only explicitly tracked user snapshots in this transaction manifest (never heuristic timestamp sweeps).
 
         $user = wp_get_current_user();
         $author = ($user && $user->exists()) ? $user->user_login : 'admin';
@@ -703,25 +721,43 @@ class TransactionalRemediation {
      * @return bool
      */
     public static function surgically_repair_file(string $absolute_path): bool {
-        if (!file_exists($absolute_path) || !is_file($absolute_path)) {
+        if (is_link($absolute_path) || !file_exists($absolute_path) || !is_file($absolute_path)) {
+            return false;
+        }
+        if (!\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($absolute_path)
+            || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($absolute_path, ABSPATH)) {
             return false;
         }
 
-        // 1. Snapshot current corrupted state for emergency rollback as non-executable .wcpvault blob
-        $raw_content = @file_get_contents($absolute_path);
-        if (false === $raw_content) {
+        // 1. Snapshot current corrupted state inside private vault storage using SecretVault AEAD (never predictable /tmp path)
+        $raw_content = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($absolute_path, 2097152);
+        if (!is_string($raw_content)) {
+            return false;
+        }
+        try {
+            $blob = \WebCareProScanner\Security\SecretVault::encrypt($raw_content);
+            $tx_dir = self::get_transactions_dir();
+        } catch (\Throwable $e) {
             return false;
         }
 
-        $corrupted_backup = sys_get_temp_dir() . '/webcare_rollback_' . md5($absolute_path) . '.wcpvault';
-        $salt = wp_salt('nonce');
-        $hmac = hash_hmac('sha256', $raw_content, $salt);
-        $blob = base64_encode((string) gzdeflate($raw_content)) . '|' . $hmac;
-        if (false === @file_put_contents($corrupted_backup, $blob, LOCK_EX)) {
+        $corrupted_backup = rtrim($tx_dir, '/\\') . '/repair_' . bin2hex(random_bytes(16)) . '.wcpvault';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        $fh = @fopen($corrupted_backup, 'xb');
+        if (!is_resource($fh)) {
             return false;
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict permissions on temporary backup blob
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod -- Restrict private encrypted rollback blob to owner-only permissions.
         @chmod($corrupted_backup, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+        $written = @fwrite($fh, $blob);
+        @fflush($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+        @fclose($fh);
+        if ($written !== strlen($blob)) {
+            wp_delete_file($corrupted_backup);
+            return false;
+        }
 
         // 2. Attempt surgical restoration from vault baseline
         $restored = false;
@@ -738,12 +774,10 @@ class TransactionalRemediation {
         if (class_exists('\\WebCareProScanner\\System\\CrashGuard') && method_exists('\\WebCareProScanner\\System\\CrashGuard', 'verify_site_health_probe')) {
             $healthy = \WebCareProScanner\System\CrashGuard::verify_site_health_probe();
             if (!$healthy) {
-                // Rollback to corrupted state if restoration triggers a fatal error
-                $blob_content = @file_get_contents($corrupted_backup);
-                if (false !== $blob_content && strpos($blob_content, '|') !== false) {
-                    [$encoded, $stored_hmac] = explode('|', $blob_content, 2);
-                    $decoded = @gzinflate(base64_decode($encoded));
-                    if (false !== $decoded && hash_equals(hash_hmac('sha256', $decoded, $salt), $stored_hmac)) {
+                $blob_content = !is_link($corrupted_backup) ? @file_get_contents($corrupted_backup) : false;
+                if (is_string($blob_content)) {
+                    $decoded = \WebCareProScanner\Security\SecretVault::decrypt_required($blob_content);
+                    if (is_string($decoded)) {
                         \WebCareProScanner\Filesystem\PathValidator::safe_atomic_write($absolute_path, $decoded, ABSPATH);
                     }
                 }

@@ -57,9 +57,16 @@ class ActivityExporter {
 
         // Optional System Diagnostic & Environmental Preheader
         if ($include_system_info && class_exists('\\WebCareProScanner\\System\\TelemetrySnapshot')) {
+            $clean_preamble = static function (string $value): string {
+                $v = str_replace(["\r", "\n", "\0"], ' ', $value);
+                if ($v !== '' && preg_match('/^[=+\-@\t]/', $v)) {
+                    $v = "'" . $v;
+                }
+                return $v;
+            };
             $telemetry = \WebCareProScanner\System\TelemetrySnapshot::get_snapshot();
-            $cf_text   = !empty($telemetry['edge_network']['powered_by_cloudflare']) ? 'YES (' . ($telemetry['edge_network']['cloudflare_status'] ?? 'Cloudflare Edge') . ')' : 'NO (Direct Origin)';
-            $act_plugins = !empty($telemetry['plugins']['active_plugins']) ? array_column($telemetry['plugins']['active_plugins'], 'name') : [];
+            $cf_text   = !empty($telemetry['edge_network']['powered_by_cloudflare']) ? 'YES (' . $clean_preamble((string) ($telemetry['edge_network']['cloudflare_status'] ?? 'Cloudflare Edge')) . ')' : 'NO (Direct Origin)';
+            $act_plugins = !empty($telemetry['plugins']['active_plugins']) ? array_map(static fn($n) => $clean_preamble((string) $n), array_column($telemetry['plugins']['active_plugins'], 'name')) : [];
             $act_plugins_str = implode(', ', array_slice($act_plugins, 0, 15)) . (count($act_plugins) > 15 ? sprintf(' ... (+%d more)', count($act_plugins) - 15) : '');
 
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
@@ -67,7 +74,7 @@ class ActivityExporter {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             fwrite($out, "# WEBCARE PRO SECURITY & FIREWALL - AUDIT & ACTIVITY LOG EXPORT\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out, "# Site Domain: " . ($telemetry['site']['domain'] ?? 'Unknown') . " | Real Server IP: " . ($telemetry['server']['real_ip'] ?? 'Unknown') . "\r\n");
+            fwrite($out, "# Site Domain: " . $clean_preamble((string) ($telemetry['site']['domain'] ?? 'Unknown')) . " | Real Server IP: " . $clean_preamble((string) ($telemetry['server']['real_ip'] ?? 'Unknown')) . "\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             fwrite($out, "# Cloudflare Edge: " . $cf_text . "\r\n");
             $cf_connected_str = !empty($telemetry['edge_network']['cloudflare_connected']) ? 'CONNECTED' : 'NOT CONNECTED';
@@ -77,13 +84,13 @@ class ActivityExporter {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             fwrite($out, "# Cloudflare Integration: {$cf_connected_str} | Auto-Ban Sync: {$cf_sync_str} | Active Edge Bans: {$edge_bans_cnt} | Local Blocks: {$local_bans_cnt}\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out, "# Server Software: " . ($telemetry['server']['software'] ?? 'Unknown') . " | PHP: " . ($telemetry['server']['php_version'] ?? 'Unknown') . " | WP Core: " . ($telemetry['wordpress']['core_version'] ?? 'Unknown') . "\r\n");
+            fwrite($out, "# Server Software: " . $clean_preamble((string) ($telemetry['server']['software'] ?? 'Unknown')) . " | PHP: " . $clean_preamble((string) ($telemetry['server']['php_version'] ?? 'Unknown')) . " | WP Core: " . $clean_preamble((string) ($telemetry['wordpress']['core_version'] ?? 'Unknown')) . "\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out, "# Active Theme: " . ($telemetry['theme']['active_theme']['name'] ?? 'Unknown') . " (v" . ($telemetry['theme']['active_theme']['version'] ?? 'Unknown') . ")\r\n");
+            fwrite($out, "# Active Theme: " . $clean_preamble((string) ($telemetry['theme']['active_theme']['name'] ?? 'Unknown')) . " (v" . $clean_preamble((string) ($telemetry['theme']['active_theme']['version'] ?? 'Unknown')) . ")\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             fwrite($out, "# Active Plugins (" . count($act_plugins) . "): " . $act_plugins_str . "\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
-            fwrite($out, "# Exported At (UTC): " . ($telemetry['exported_at_utc'] ?? gmdate('Y-m-d\TH:i:s\Z')) . "\r\n");
+            fwrite($out, "# Exported At (UTC): " . $clean_preamble((string) ($telemetry['exported_at_utc'] ?? gmdate('Y-m-d\TH:i:s\Z'))) . "\r\n");
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
             fwrite($out, "# =============================================================================\r\n");
         }

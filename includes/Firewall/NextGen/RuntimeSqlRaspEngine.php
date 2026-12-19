@@ -545,13 +545,10 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $is_webcare_rest_route = str_starts_with(strtolower($rest_route), '/webcare-pro-security/');
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- Read-only routing check for WooCommerce AJAX surface.
         $has_wc_ajax_surface = isset($_GET['wc-ajax']) && is_string($_GET['wc-ajax']) && $_GET['wc-ajax'] !== '';
-        $is_frontend_public_route = !function_exists('is_admin') || !is_admin();
-        $is_target_surface = $has_ajax_surface
-            || $has_xmlrpc_surface
-            || $has_wc_ajax_surface
-            || ($has_rest_surface && !$is_webcare_rest_route)
-            || ($rest_route !== '' && !$is_webcare_rest_route)
-            || ($is_frontend_public_route && !$is_webcare_rest_route);
+        $is_target_surface = true;
+        if ($is_webcare_rest_route && !$has_ajax_surface && !$has_xmlrpc_surface && !$has_wc_ajax_surface) {
+            $is_target_surface = false;
+        }
         if (!$is_target_surface) {
             return false;
         }

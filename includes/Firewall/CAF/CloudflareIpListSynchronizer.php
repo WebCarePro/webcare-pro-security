@@ -244,6 +244,14 @@ class CloudflareIpListSynchronizer {
         if (empty($settings['cloudflare_enabled']) || empty($settings['cloudflare_api_token']) || empty($settings['cloudflare_zone_id'])) {
             return ['cf_sync_state' => 'disabled', 'operation_id' => null];
         }
+        if (class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
+            && !\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE)) {
+            return ['cf_sync_state' => 'disabled', 'operation_id' => null];
+        }
+        if (\WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($ip)
+            || \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($ip)) {
+            return ['cf_sync_state' => 'disabled', 'operation_id' => null];
+        }
 
         $operation_id        = 'cfop_' . bin2hex(random_bytes(8));
         $assigned_generation = null;
@@ -372,7 +380,8 @@ class CloudflareIpListSynchronizer {
         }
         if (function_exists('add_action') && php_sapi_name() !== 'cli') {
             add_action('shutdown', static function (): void {
-                if (function_exists('spawn_cron') && !\WebCareProScanner\Kernel\PrivacyGateway::isStrictLocalMode()) {
+                if (function_exists('spawn_cron')
+                    && \WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE)) {
                     spawn_cron();
                 }
             });
@@ -387,6 +396,11 @@ class CloudflareIpListSynchronizer {
      */
     public static function flush_immediate_shutdown_bans(): void {
         if (empty(self::$shutdown_immediate_queue)) {
+            return;
+        }
+        if (class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
+            && !\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE)) {
+            self::$shutdown_immediate_queue = [];
             return;
         }
 
@@ -1069,6 +1083,10 @@ class CloudflareIpListSynchronizer {
      * @return int Number of synchronized items
      */
     public function process_sync_queue(): int {
+        if (class_exists(\WebCareProScanner\Kernel\PrivacyGateway::class)
+            && !\WebCareProScanner\Kernel\PrivacyGateway::isChannelAllowed(\WebCareProScanner\Kernel\PrivacyGateway::CHANNEL_CLOUDFLARE_EDGE)) {
+            return 0;
+        }
         // Atomic mutex lock (CF-01, Finding 2.3): atomic DB lock prevents race conditions
         $lock_token = self::acquire_sync_lock(60);
         if ($lock_token === null) {
@@ -1129,6 +1147,21 @@ class CloudflareIpListSynchronizer {
 
                 if ($entry['next_retry'] > $now) {
                     $ineligible_entries[$ip] = $entry;
+                    continue;
+                }
+
+                // Recheck edge safety immediately before pushing: never push private/reserved, origin/loopback, or Cloudflare edge peers.
+                $candidate_ip = (string) $entry['ip'];
+                if (!filter_var($candidate_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)
+                    || \WebCareProScanner\Firewall\Core\ClientIpResolver::is_cloudflare_ip($candidate_ip)
+                    || \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($candidate_ip)) {
+                    $stale_ips_to_evict[] = $ip;
+                    self::log_sync_event([
+                        'operation_id' => $entry['operation_id'] ?? '',
+                        'ip'           => $candidate_ip,
+                        'type'         => 'ban_skipped_unsafe_ip',
+                        'status'       => 'skipped',
+                    ]);
                     continue;
                 }
 

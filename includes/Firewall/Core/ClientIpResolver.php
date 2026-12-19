@@ -94,6 +94,12 @@ class ClientIpResolver {
             return self::$connecting_peer_ip;
         }
         $raw = isset($_SERVER['REMOTE_ADDR']) ? trim(sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+        if (str_starts_with(strtolower($raw), '::ffff:')) {
+            $mapped = substr($raw, 7);
+            if (filter_var($mapped, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) {
+                $raw = $mapped;
+            }
+        }
         self::$connecting_peer_ip = filter_var($raw, FILTER_VALIDATE_IP) ? $raw : '127.0.0.1';
         return self::$connecting_peer_ip;
     }
@@ -191,7 +197,7 @@ class ClientIpResolver {
             return \WebCareProScanner\Firewall\ClientIpTrust::verifyOriginSecret($cf_origin_secret);
         }
         if ($cf_origin_secret === '') {
-            return true;
+            return false;
         }
         $incoming_secret = '';
         foreach (['HTTP_X_WEBCARE_ORIGIN_SECRET', 'HTTP_X_ORIGIN_SECRET', 'HTTP_CF_ORIGIN_SECRET'] as $secret_hdr_key) {
@@ -442,8 +448,13 @@ class ClientIpResolver {
         }
 
         $is_cf_peer = self::is_cloudflare_ip($remote_addr);
-        if (!$is_cf_peer && !self::is_trusted_proxy($remote_addr)) {
-            return false;
+        if (!$is_cf_peer) {
+            if (!self::is_trusted_proxy($remote_addr)) {
+                return false;
+            }
+            if ($cf_origin_secret === '' && !self::has_verified_origin_mtls()) {
+                return false;
+            }
         }
 
         if ($cf_origin_secret !== '' && !self::verify_cloudflare_origin_secret($cf_origin_secret)) {

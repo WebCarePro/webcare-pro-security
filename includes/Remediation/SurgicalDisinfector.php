@@ -5,6 +5,9 @@ namespace WebCareProScanner\Remediation;
 
 use WebCareProScanner\Core\MemoryGuard;
 use WebCareProScanner\Core\PrivacyGate;
+use WebCareProScanner\Firewall\Core\WafVaultManager;
+use WebCareProScanner\Filesystem\PathValidator;
+use WebCareProScanner\Security\SecretVault;
 use WebCareProScanner\System\PulseHealthCheck;
 
 if (!defined('ABSPATH')) {
@@ -216,6 +219,19 @@ final readonly class SurgicalDisinfector {
 
         $analysis = self::strip_injected_blocks($original);
         $cleaned  = $analysis['cleaned'];
+        if (empty($analysis['removed_blocks']) || !self::validate_php_syntax_and_balance($cleaned)['valid']) {
+            return [
+                'success' => false,
+                'error'   => __('Disinfected file failed post-read PHP syntax validation — aborted without modifying target file.', 'webcare-pro-security'),
+            ];
+        }
+        $preview_hash = isset($preview['original_sha256']) && is_string($preview['original_sha256']) ? $preview['original_sha256'] : '';
+        if ($preview_hash !== '' && !hash_equals($preview_hash, hash('sha256', $original))) {
+            return [
+                'success' => false,
+                'error'   => __('Target file changed between preview and disinfection — aborted without modifying target file.', 'webcare-pro-security'),
+            ];
+        }
 
         // 1. Create atomic 0600 snapshot inside isolated WAF vault
         $snapshot_path = self::create_vault_snapshot($file_path, $original);
@@ -243,10 +259,9 @@ final readonly class SurgicalDisinfector {
                 ? $pulse_callback()
                 : (class_exists(PulseHealthCheck::class) ? PulseHealthCheck::check_store_pulse() : ['all_passed' => true]);
 
-            $failed_pulse = is_array($pulse_result) && (
-                !empty($pulse_result['has_fatal_conflict'])
-                || (array_key_exists('all_passed', $pulse_result) && $pulse_result['all_passed'] === false)
-            );
+            $failed_pulse = !is_array($pulse_result)
+                || !empty($pulse_result['has_fatal_conflict'])
+                || empty($pulse_result['all_passed']);
 
             if ($failed_pulse) {
                 $restored = self::restore_snapshot($snapshot_path, $file_path);
@@ -286,16 +301,31 @@ final readonly class SurgicalDisinfector {
      */
     public static function restore_snapshot(string $snapshot_path, string $target_path): bool {
         $target_path = self::resolve_safe_target_path($target_path);
-        if ($target_path === null || !\WebCareProScanner\Filesystem\PathValidator::allows_direct_remediation($target_path)) {
+        if ($target_path === null || !PathValidator::allows_direct_remediation($target_path)) {
             return false;
         }
-        if ($snapshot_path === '' || !is_readable($snapshot_path)) {
+        if ($snapshot_path === '' || is_link($snapshot_path) || !is_file($snapshot_path) || !is_readable($snapshot_path)) {
             return false;
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
-        $raw = @file_get_contents($snapshot_path);
+        $snap_dir = self::get_snapshot_dir();
+        if ($snap_dir === null) {
+            return false;
+        }
+        $real_snap = realpath($snapshot_path);
+        $real_dir  = realpath($snap_dir);
+        if ($real_snap === false || $real_dir === false || !PathValidator::is_inside_root($real_snap, $real_dir)) {
+            return false;
+        }
+        $raw = MemoryGuard::assert_safe_file_read($real_snap, self::MAX_DISINFECT_BYTES * 2);
         if (!is_string($raw)) {
             return false;
+        }
+        if (SecretVault::is_encrypted($raw)) {
+            $dec = SecretVault::decrypt_required($raw);
+            if ($dec === false) {
+                return false;
+            }
+            $raw = $dec;
         }
         return self::atomic_write_file($target_path, $raw);
     }
@@ -362,8 +392,7 @@ final readonly class SurgicalDisinfector {
             return true;
         }
 
-        // Cross-platform fallback (e.g., Windows target lock): copy verified temp content then remove temp file
-        $copied = @copy($tmp_path, $target_path);
+        // Fail closed rather than falling back to non-atomic copy() truncation on a live site file.
         if (function_exists('wp_delete_file')) {
             wp_delete_file($tmp_path);
         } else {
@@ -371,7 +400,7 @@ final readonly class SurgicalDisinfector {
             @unlink($tmp_path);
         }
 
-        return $copied && (@filesize($target_path) === $expected_len);
+        return false;
     }
 
     /**
@@ -584,34 +613,62 @@ final readonly class SurgicalDisinfector {
         return implode("\n", $lines);
     }
 
-    /**
-     * Write an atomic 0600 snapshot of the original file inside the isolated WAF vault.
-     */
-    private static function create_vault_snapshot(string $file_path, string $original_content): ?string {
+    private static function get_snapshot_dir(): ?string {
+        $private_dir = class_exists(WafVaultManager::class) ? WafVaultManager::require_private_subdir('surgical-snapshots') : null;
+        if (is_string($private_dir) && $private_dir !== '') {
+            return $private_dir;
+        }
         $root = PrivacyGate::resolve_storage_root();
         if ($root === '') {
             return null;
         }
-
         $dir = $root . '/surgical-snapshots';
         if (!is_dir($dir)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir
             @mkdir($dir, 0750, true);
         }
-        if (!is_dir($dir)) {
+        if (!is_dir($dir) || is_link($dir)) {
+            return null;
+        }
+        if (class_exists(WafVaultManager::class)) {
+            WafVaultManager::ensure_subdir_secured($dir);
+        }
+        return $dir;
+    }
+
+    /**
+     * Write an atomic encrypted 0600 snapshot of the original file inside the isolated WAF vault.
+     */
+    private static function create_vault_snapshot(string $file_path, string $original_content): ?string {
+        $dir = self::get_snapshot_dir();
+        if ($dir === null) {
+            return null;
+        }
+        try {
+            $payload = SecretVault::encrypt($original_content);
+        } catch (\Throwable $e) {
             return null;
         }
 
-        $safe_name = preg_replace('/[^a-zA-Z0-9._\-]/', '_', basename($file_path)) ?: 'file';
-        $snap_path = sprintf('%s/%d_%s_%s.bak', $dir, time(), substr(sha1($file_path), 0, 10), $safe_name);
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        if (@file_put_contents($snap_path, $original_content, LOCK_EX) === false) {
+        $snap_path = sprintf('%s/snap_%s.wcpbak', rtrim($dir, '/\\'), bin2hex(random_bytes(16)));
+        $tmp_path  = $snap_path . '.tmp';
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fopen
+        $fh = @fopen($tmp_path, 'xb');
+        if (!is_resource($fh)) {
             return null;
         }
-
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($snap_path, 0600);
+        @chmod($tmp_path, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fwrite
+        $written = @fwrite($fh, $payload);
+        @fflush($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_fclose
+        @fclose($fh);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if ($written !== strlen($payload) || !@rename($tmp_path, $snap_path)) {
+            wp_delete_file($tmp_path);
+            return null;
+        }
 
         return $snap_path;
     }

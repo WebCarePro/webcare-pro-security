@@ -115,7 +115,7 @@ final class ClientIpTrust {
      */
     public static function verifyOriginSecret(string $expectedSecret, ?array $server = null): bool {
         if ($expectedSecret === '') {
-            return true;
+            return false;
         }
 
         $srv            = $server ?? $_SERVER;

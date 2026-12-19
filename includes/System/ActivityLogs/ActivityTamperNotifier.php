@@ -90,9 +90,9 @@ class ActivityTamperNotifier {
 
         $site_name = get_bloginfo('name');
         $site_url  = get_site_url();
-        $file      = esc_html($details['file'] ?? 'Unknown Partition');
+        $file      = str_replace(["\r", "\n", "\0"], ' ', (string) ($details['file'] ?? 'Unknown Partition'));
         $seq       = intval($details['seq'] ?? 0);
-        $reason    = esc_html($details['reason'] ?? 'Cryptographic hash mismatch or tag failure');
+        $reason    = str_replace(["\r", "\n", "\0"], ' ', (string) ($details['reason'] ?? 'Cryptographic hash mismatch or tag failure'));
         $time_utc  = gmdate('Y-m-d H:i:s \U\T\C');
 
         /* translators: %s: Site name */
@@ -162,8 +162,8 @@ class ActivityTamperNotifier {
             }
         }
 
-        // SSRF protection: reject AWS/GCP/Azure instance metadata endpoints
-        if ($host === '169.254.169.254' || $host === 'metadata.google.internal' || $host === 'instance-data') {
+        // SSRF protection: reject private, loopback, reserved, and cloud metadata destinations
+        if ($host === '' || \WebCareProScanner\Kernel\PrivacyGateway::isBlockedSsrfHost($host)) {
             return;
         }
 
