@@ -960,15 +960,91 @@ final class RemediationController extends AbstractApiController {
     }
 
     /**
+     * Check whether a stored finding row is eligible for Surgical Clean when issue_id is provided.
+     *
+     * @param array<string, mixed> $finding Stored SqliteVault finding row.
+     */
+    public static function is_finding_surgical_eligible(array $finding): bool {
+        $engine       = (string) ($finding['engine'] ?? '');
+        $type         = (string) ($finding['type'] ?? '');
+        $severity     = strtolower((string) ($finding['severity'] ?? ''));
+        $corroborated = !empty($finding['malware_corroborated']);
+
+        if (
+            $engine === 'extension-review'
+            || str_ends_with($type, '_checksums_unavailable')
+            || in_array($type, [
+                'inactive_plugin_artifact',
+                'dropin_review',
+                'exposed_sensitive_file',
+                'unsafe_permissions',
+                'perms_changed',
+                'owner_changed',
+                'symlink_created',
+                'exposed_config_backup',
+                'exposed_db_tool',
+                'username_enumeration_risk',
+                'generic_admin_username',
+            ], true)
+            || str_starts_with($type, 'wp_debug')
+            || str_contains($type, 'missing_')
+        ) {
+            return false;
+        }
+        if (in_array($type, ['unknown_plugin_file', 'unknown_theme_file'], true) && !$corroborated) {
+            return false;
+        }
+        if (!$corroborated && in_array($severity, ['info', 'low'], true)) {
+            return false;
+        }
+
+        $eligible_engines = [
+            'malware',
+            'malware-webshell',
+            'malware-obfuscation',
+            'malware-deobfuscator',
+            'malware-heuristic',
+            'malware-hash',
+            'malware-strings',
+            'malware-javascript',
+            'uploads-scanner',
+            'self-healing-loop',
+            'lotl-hook-sentinel',
+        ];
+        $eligible_types = [
+            'modified',
+            'modified_core_file',
+            'modified_plugin_file',
+            'modified_theme_file',
+            'injected_critical_file',
+            'injected_wp_config',
+            'backdoored_dropin_file',
+            'backdoored_mu_plugin',
+            'malicious_dropin',
+            'malicious_mu_plugin',
+            'self_healing_malware_resurrection',
+        ];
+
+        return $corroborated || in_array($engine, $eligible_engines, true) || in_array($type, $eligible_types, true);
+    }
+
+    /**
      * POST /remediation/surgical-preview
      * Dry-run preview of surgical malware disinfection without modifying disk.
      */
     public static function remediate_surgical_preview(\WP_REST_Request $request): \WP_REST_Response|\WP_Error {
         $params    = $request->get_json_params() ?: [];
         $file_path = sanitize_text_field((string) ($params['file_path'] ?? ''));
+        $issue_id  = !empty($params['issue_id']) ? (int) $params['issue_id'] : null;
         $resolved  = self::resolve_contained_abspath_file($file_path);
         if ($resolved === null) {
             return new \WP_Error('invalid_path', __('File path must exist inside the WordPress installation root.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        if ($issue_id && class_exists(\WebCareProScanner\Vault\SqliteVault::class)) {
+            $finding = \WebCareProScanner\Vault\SqliteVault::getFinding($issue_id);
+            if (is_array($finding) && !self::is_finding_surgical_eligible($finding)) {
+                return new \WP_Error('not_surgical_eligible', __('Surgical Clean is only available for confirmed malware, injection, or modified executable findings.', 'webcare-pro-security'), ['status' => 400]);
+            }
         }
 
         return rest_ensure_response(\WebCareProScanner\Remediation\SurgicalDisinfector::preview($resolved));
@@ -986,6 +1062,12 @@ final class RemediationController extends AbstractApiController {
         $resolved  = self::resolve_contained_abspath_file($file_path);
         if ($resolved === null) {
             return new \WP_Error('invalid_path', __('File path must exist inside the WordPress installation root.', 'webcare-pro-security'), ['status' => 400]);
+        }
+        if ($issue_id && class_exists(\WebCareProScanner\Vault\SqliteVault::class)) {
+            $finding = \WebCareProScanner\Vault\SqliteVault::getFinding($issue_id);
+            if (is_array($finding) && !self::is_finding_surgical_eligible($finding)) {
+                return new \WP_Error('not_surgical_eligible', __('Surgical Clean is only available for confirmed malware, injection, or modified executable findings.', 'webcare-pro-security'), ['status' => 400]);
+            }
         }
 
         $res = \WebCareProScanner\Remediation\SurgicalDisinfector::disinfect($resolved, $confirmed, true);

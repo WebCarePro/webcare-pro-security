@@ -1,4 +1,4 @@
-import { isCoverageNotice, isReviewOnly } from './utils/scanRisk';
+import { isCoverageNotice, isReviewOnly, canSurgicalClean } from './utils/scanRisk';
 import React, { useState, useEffect, useMemo, Fragment } from 'react';
 import {
   ShieldCheck,
@@ -348,7 +348,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       const res = await apiRequest({
         path: '/webcare-pro-security/v1/remediation/surgical-preview',
         method: 'POST',
-        data: { file_path: issue.file_path },
+        data: { file_path: issue.file_path, issue_id: issue.id },
       });
       setSurgicalModal((prev) => ({
         ...prev,
@@ -2338,15 +2338,14 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                     issue.type?.includes('injected') ||
                     issue.type?.includes('mismatch') ||
                     issue.type === 'core_integrity' ||
-                    issue.type === 'important_file_modified' ||
-                    issue.file_path.endsWith('wp-config.php')
+                    issue.type === 'important_file_modified'
                   );
 
                   const isTheme = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/themes/') || issue.type?.includes('theme')));
                   const isCore = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/wp-admin/') || issue.file_path.includes('/wp-includes/') || issue.type?.includes('core')) && !issue.file_path.endsWith('wp-config.php') && !issue.file_path.endsWith('.htaccess'));
                   const isPlugin = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && issue.file_path.includes('/plugins/'));
 
-                  const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isDiffRestrictedSensitiveFile(issue.file_path);
+                  const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isReviewOnly(issue) && !isDiffRestrictedSensitiveFile(issue.file_path);
 
                   const borderAccentColor =
                     issue.severity === 'critical' ? '#ef4444' :
@@ -2837,7 +2836,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                           )}
 
                           {/* 3. Auto-Cure Action */}
-                          {issue.status === 'open' && !isUpdate && !isCustomOrPremium && !isChecksumsUnavailable && !isUnknownFile && !issue.file_path?.endsWith('wp-config.php') && (isPlugin || isCore || isTheme) && (
+                          {issue.status === 'open' && !isUpdate && !isCustomOrPremium && !isChecksumsUnavailable && !isUnknownFile && !isReviewOnly(issue) && !issue.file_path?.endsWith('wp-config.php') && (isPlugin || isCore || isTheme) && (
                             <button
                               type="button"
                               className="webcare-btn"
@@ -2862,8 +2861,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                             </button>
                           )}
 
-                          {/* 3.5 Preview-First Surgical Clean (for PHP malware/taint/modified findings; exclude pure config/permissions warnings) */}
-                          {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && issue.engine !== 'wordpress-config' && issue.type !== 'unsafe_permissions' && !String(issue.type || '').startsWith('wp_debug') && !String(issue.type || '').includes('missing_') && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                          {/* 3.5 Preview-First Surgical Clean (explicit allowlist of malware/injection/modified findings only) */}
+                          {isPhysicalFile && !isUpdate && canSurgicalClean(issue) && (
                             <button
                               type="button"
                               className="webcare-btn-micro"
@@ -3244,14 +3243,13 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                         issue.type?.includes('injected') ||
                         issue.type?.includes('mismatch') ||
                         issue.type === 'core_integrity' ||
-                        issue.type === 'important_file_modified' ||
-                        issue.file_path.endsWith('wp-config.php')
+                        issue.type === 'important_file_modified'
                       );
 
                       const isPlugin = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && issue.file_path.includes('/plugins/'));
                       const isCore = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/wp-admin/') || issue.file_path.includes('/wp-includes/') || issue.type?.includes('core')) && !issue.file_path.endsWith('wp-config.php') && !issue.file_path.endsWith('.htaccess'));
                       const isTheme = !isUpdate && isPhysicalFile && isModifiedFile && !isUnknownFile && !isChecksumsUnavailable && Boolean(issue.file_path && (issue.file_path.includes('/themes/') || issue.type?.includes('theme')));
-                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isDiffRestrictedSensitiveFile(issue.file_path);
+                      const isFimEligible = isPhysicalFile && isModifiedFile && !isUpdate && !isCustomOrPremium && !isUnknownFile && !isChecksumsUnavailable && !isReviewOnly(issue) && !isDiffRestrictedSensitiveFile(issue.file_path);
                       const isWebshell = Boolean(issue.code_snippet || issue.type?.includes('webshell') || issue.type?.includes('eval') || issue.type?.includes('injected') || issue.type?.includes('malware'));
 
                       const isEven = index % 2 === 0;
@@ -3670,7 +3668,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 2. Auto-Cure: 1-Click Review reinstall */}
-                                {issue.status === 'open' && !isUpdate && !isCustomOrPremium && !isChecksumsUnavailable && !isUnknownFile && !issue.file_path?.endsWith('wp-config.php') && (isPlugin || isCore || isTheme) && (
+                                {issue.status === 'open' && !isUpdate && !isCustomOrPremium && !isChecksumsUnavailable && !isUnknownFile && !isReviewOnly(issue) && !issue.file_path?.endsWith('wp-config.php') && (isPlugin || isCore || isTheme) && (
                                   <button
                                     type="button"
                                     className="webcare-btn"
@@ -3749,7 +3747,7 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
                                 )}
 
                                 {/* 3.6 Preview-First Surgical Clean */}
-                                {issue.status === 'open' && isPhysicalFile && !isUpdate && !isChecksumsUnavailable && issue.engine !== 'wordpress-config' && issue.type !== 'unsafe_permissions' && !String(issue.type || '').startsWith('wp_debug') && !String(issue.type || '').includes('missing_') && String(issue.file_path || '').toLowerCase().endsWith('.php') && (
+                                {isPhysicalFile && !isUpdate && canSurgicalClean(issue) && (
                                   <button
                                     type="button"
                                     className="webcare-btn-micro"

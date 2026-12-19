@@ -5,10 +5,77 @@ interface ScanSignal {
   severity: string;
   confidence?: number;
   status?: string;
+  file_path?: string;
   is_whitelisted?: boolean;
+  malware_corroborated?: boolean;
   has_cve?: boolean;
   cves?: unknown[];
   evidence?: string | null;
+}
+
+const SURGICAL_CLEAN_ENGINES = new Set([
+  'malware',
+  'malware-webshell',
+  'malware-obfuscation',
+  'malware-deobfuscator',
+  'malware-heuristic',
+  'malware-hash',
+  'malware-strings',
+  'malware-javascript',
+  'uploads-scanner',
+  'self-healing-loop',
+  'lotl-hook-sentinel',
+]);
+
+const SURGICAL_CLEAN_TYPES = new Set([
+  'modified',
+  'modified_core_file',
+  'modified_plugin_file',
+  'modified_theme_file',
+  'injected_critical_file',
+  'injected_wp_config',
+  'backdoored_dropin_file',
+  'backdoored_mu_plugin',
+  'malicious_dropin',
+  'malicious_mu_plugin',
+  'self_healing_malware_resurrection',
+]);
+
+export function canSurgicalClean(item: ScanSignal | null | undefined): boolean {
+  if (!item || (item.status && item.status !== 'open') || isReviewOnly(item)) {
+    return false;
+  }
+  const path = String(item.file_path || '').toLowerCase();
+  if (!/\.(?:php|phtml|inc)$/.test(path)) {
+    return false;
+  }
+  const type = String(item.type || '');
+  const engine = String(item.engine || '');
+  const severity = String(item.severity || '').toLowerCase();
+  const corroborated = Boolean(item.malware_corroborated);
+
+  if (
+    type === 'unsafe_permissions' ||
+    type === 'perms_changed' ||
+    type === 'owner_changed' ||
+    type === 'symlink_created' ||
+    type === 'exposed_config_backup' ||
+    type === 'exposed_db_tool' ||
+    type === 'username_enumeration_risk' ||
+    type === 'generic_admin_username' ||
+    type.startsWith('wp_debug') ||
+    type.includes('missing_')
+  ) {
+    return false;
+  }
+  if ((type === 'unknown_plugin_file' || type === 'unknown_theme_file') && !corroborated) {
+    return false;
+  }
+  if (!corroborated && (severity === 'info' || severity === 'low')) {
+    return false;
+  }
+
+  return corroborated || SURGICAL_CLEAN_ENGINES.has(engine) || SURGICAL_CLEAN_TYPES.has(type);
 }
 
 export function isCoverageNotice(item: ScanSignal): boolean {
