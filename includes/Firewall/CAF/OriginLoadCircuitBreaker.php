@@ -25,7 +25,7 @@ if (!defined('ABSPATH')) {
  */
 class OriginLoadCircuitBreaker {
 
-    public const OPTION_STATE             = 'webcare_origin_survival_state';
+    public const OPTION_STATE             = 'webcareproscan_origin_survival_state';
     public const CPU_THRESHOLD            = 4.0;
     public const PROBE_VELOCITY_THRESHOLD = 120; // 403/404 per minute
     public const RECOVERY_WINDOW_SECONDS  = 600; // 10 minutes

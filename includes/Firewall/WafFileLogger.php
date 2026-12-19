@@ -642,10 +642,10 @@ class WafFileLogger {
 
         $edge_option_key  = class_exists('\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer')
             ? \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_ACTIVE_EDGE_BANS
-            : 'webcare_cf_active_edge_bans';
+            : 'webcareproscan_cf_active_edge_bans';
         $queue_option_key = class_exists('\WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer')
             ? \WebCareProScanner\Firewall\CAF\CloudflareIpListSynchronizer::OPTION_BAN_QUEUE
-            : 'webcare_cf_pending_ban_queue';
+            : 'webcareproscan_cf_pending_ban_queue';
 
         $active_edge_bans = get_option($edge_option_key, []);
         if (!is_array($active_edge_bans)) {
@@ -1666,7 +1666,10 @@ class WafFileLogger {
         if (!is_dir($dir) && !self::ensure_directory_secured()) {
             return 1;
         }
-        $file  = $dir . '/surge-window.json';
+        $suffix = class_exists('\WebCareProScanner\Security\SecretVault') && method_exists('\WebCareProScanner\Security\SecretVault', 'get_key')
+            ? substr(hash_hmac('sha256', 'waf_surge_window_v1', (string) \WebCareProScanner\Security\SecretVault::get_key()), 0, 16)
+            : (function_exists('wp_hash') ? substr(wp_hash('webcareproscan_surge_window_v1'), 0, 16) : substr(hash('sha256', $dir . '|surge_window_v1'), 0, 16));
+        $file   = $dir . '/surge-window-' . $suffix . '.json';
         $state = ['start' => $now, 'count' => 0];
         if (is_file($file) && is_readable($file)) {
             // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents
@@ -1679,8 +1682,10 @@ class WafFileLogger {
             }
         }
         $state['count'] = ((int) ($state['count'] ?? 0)) + 1;
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @file_put_contents($file, wp_json_encode($state), LOCK_EX);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($file, 0600);
         return (int) $state['count'];
     }
 }

@@ -35,7 +35,7 @@ final class McpOAuthServer {
     public const string OPTION_BUILTIN       = 'webcareproscan_mcp_oauth_builtin_client';
     public const string OPTION_TOKENS        = 'webcareproscan_mcp_oauth_tokens';
     public const string OPTION_CONSUMED_REFRESH = 'webcareproscan_mcp_oauth_consumed_rt';
-    public const string TRANSIENT_CODE_PREFIX = 'webcare_mcp_oauth_code_';
+    public const string TRANSIENT_CODE_PREFIX = 'webcareproscan_mcp_oauth_code_';
 
     private const int ACCESS_TOKEN_TTL_SECONDS  = 3600;
     private const int REFRESH_TOKEN_TTL_SECONDS = 2592000; // 30 days

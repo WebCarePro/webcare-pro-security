@@ -204,9 +204,9 @@ class CronRegistry {
                 'deep_link'           => 'admin.php?page=webcare-pro-firewall&tab=custom-waf-rules',
                 'default_delay'       => HOUR_IN_SECONDS,
             ],
-            'webcare_cloudflare_ip_sync_cron' => [
+            'webcareproscan_cloudflare_ip_sync_cron' => [
                 'id'                  => 'cloudflare_ip_sync',
-                'hook'                => 'webcare_cloudflare_ip_sync_cron',
+                'hook'                => 'webcareproscan_cloudflare_ip_sync_cron',
                 'title'               => did_action('init') ? __('Cloudflare Edge IP Ban Queue Sync', 'webcare-pro-security') : 'Cloudflare Edge IP Ban Queue Sync',
                 'description'         => did_action('init') ? __('Flushes queued origin WAF attacker IPs to your Cloudflare IP Access Rules & Edge lists.', 'webcare-pro-security') : 'Flushes queued origin WAF attacker IPs to your Cloudflare IP Access Rules & Edge lists.',
                 'category'            => 'firewall_edge',
@@ -220,9 +220,9 @@ class CronRegistry {
                 'deep_link'           => 'admin.php?page=webcare-pro-firewall&tab=cloudflare',
                 'default_delay'       => 300,
             ],
-            'webcare_cf_auto_sync_edge_cron' => [
+            'webcareproscan_cf_auto_sync_edge_cron' => [
                 'id'                  => 'cloudflare_edge_auto_sync',
-                'hook'                => 'webcare_cf_auto_sync_edge_cron',
+                'hook'                => 'webcareproscan_cf_auto_sync_edge_cron',
                 'title'               => did_action('init') ? __('Cloudflare Edge Rule Auto-Deploy Worker', 'webcare-pro-security') : 'Cloudflare Edge Rule Auto-Deploy Worker',
                 'description'         => did_action('init') ? __('Automatically deploys optimized Cloudflare Edge WAF slot rules 5 seconds after stack or settings updates.', 'webcare-pro-security') : 'Automatically deploys optimized Cloudflare Edge WAF slot rules 5 seconds after stack or settings updates.',
                 'category'            => 'firewall_edge',
@@ -230,7 +230,7 @@ class CronRegistry {
                 'default_recurrence'  => 'on_demand',
                 'allowed_recurrences' => [],
                 'can_disable'         => true,
-                'setting_key'         => 'webcare_cf_auto_sync_edge',
+                'setting_key'         => 'webcareproscan_cf_auto_sync_edge',
                 'setting_type'        => 'wp_option',
                 'setting_location'    => did_action('init') ? __('Firewall -> Context-Adaptive (CAF)', 'webcare-pro-security') : 'Firewall -> Context-Adaptive (CAF)',
                 'deep_link'           => 'admin.php?page=webcare-pro-firewall&tab=adaptive',

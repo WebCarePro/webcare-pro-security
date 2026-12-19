@@ -502,7 +502,7 @@ final class AllowlistManager {
             return false;
         }
 
-        $transient_key = 'webcare_rdns_' . md5($ip . '_' . $clean_target);
+        $transient_key = 'webcareproscan_rdns_' . md5($ip . '_' . $clean_target);
         $cached = get_transient($transient_key);
         if ($cached !== false) {
             return ($cached === 'valid');
@@ -543,7 +543,7 @@ final class AllowlistManager {
         }
 
         // 2. Check transient cache
-        $transient_key = 'webcare_asn_' . md5($ip);
+        $transient_key = 'webcareproscan_asn_' . md5($ip);
         $cached = get_transient($transient_key);
         if ($cached !== false) {
             return (string) $cached;

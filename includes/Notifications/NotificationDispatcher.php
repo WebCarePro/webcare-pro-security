@@ -773,41 +773,11 @@ class NotificationDispatcher {
             $actor
         );
 
-        // Build Schema.org / JSON-LD machine-readable envelope for Gmail & Gemini
-        $json_ld = [
-            '@context'         => 'https://schema.org',
-            '@type'            => 'SecurityIncident',
-            'name'             => $title,
-            'description'      => $ai_overview_summary,
-            'disambiguatingDescription' => $message,
-            'severity'         => $severity,
-            'eventCode'        => $payload['event_key'] ?? 'security_event',
-            'datePublished'    => $time,
-            'about'            => [
-                '@type' => 'WebSite',
-                'name'  => $site_name,
-                'url'   => $site_url,
-            ],
-            'publisher'        => [
-                '@type' => 'Organization',
-                'name'  => 'WebCare Pro',
-                'url'   => 'https://webcarepro.dev',
-            ],
-            'diagnosticDetails' => $details,
-            'potentialAction'  => [
-                '@type'  => 'ViewAction',
-                'name'   => 'Open Security Dashboard',
-                'target' => $dash_url,
-            ],
-        ];
-        $json_ld_string = wp_json_encode($json_ld, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
-
         $html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">';
         $html .= '<meta name="description" content="' . esc_attr($ai_overview_summary) . '">';
         $html .= '<meta name="webcare-security-severity" content="' . esc_attr($severity) . '">';
         $html .= '<meta name="webcare-event-code" content="' . esc_attr($payload['event_key'] ?? '') . '">';
         $html .= '<meta name="webcare-site-url" content="' . esc_attr($site_url) . '">';
-        $html .= '<script type="application/ld+json">' . $json_ld_string . '</script>';
         $html .= '<style>';
         $html .= '@media only screen and (max-width: 540px) {';
         $html .= '  .webcare-container { width: 100% !important; border-radius: 0 !important; }';

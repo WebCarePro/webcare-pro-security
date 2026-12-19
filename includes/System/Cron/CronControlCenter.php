@@ -114,7 +114,7 @@ class CronControlCenter {
     public static function get_dependency_status(string $hook, ?array $settings = null): array {
         $settings = $settings ?? SettingsManager::get_settings();
 
-        if ($hook === 'webcare_cloudflare_ip_sync_cron' || $hook === 'webcare_cf_auto_sync_edge_cron') {
+        if ($hook === 'webcareproscan_cloudflare_ip_sync_cron' || $hook === 'webcareproscan_cf_auto_sync_edge_cron') {
             if (empty($settings['cloudflare_enabled'])) {
                 return [
                     'met'  => false,
@@ -208,7 +208,7 @@ class CronControlCenter {
         $enabled  = self::is_task_enabled($hook, $settings);
         $dep      = self::get_dependency_status($hook, $settings);
 
-        if (!$enabled || ($hook === 'webcare_cloudflare_ip_sync_cron' && !$dep['met'])) {
+        if (!$enabled || ($hook === 'webcareproscan_cloudflare_ip_sync_cron' && !$dep['met'])) {
             if (wp_next_scheduled($hook)) {
                 wp_clear_scheduled_hook($hook);
             }
@@ -270,7 +270,7 @@ class CronControlCenter {
         foreach (CronRegistry::get_tasks() as $hook => $task) {
             if (($task['kind'] ?? '') === 'recurring') {
                 self::ensure_scheduled($hook, (int) ($task['default_delay'] ?? 300), (string) ($task['default_recurrence'] ?? 'daily'));
-            } elseif ($hook === 'webcare_cf_auto_sync_edge_cron' && (!get_option('webcare_cf_auto_sync_edge', true) || empty($settings['cloudflare_enabled']))) {
+            } elseif ($hook === 'webcareproscan_cf_auto_sync_edge_cron' && (!get_option('webcareproscan_cf_auto_sync_edge', true) || empty($settings['cloudflare_enabled']))) {
                 wp_clear_scheduled_hook($hook);
             } elseif ($hook === 'webcareproscan_custom_rules_ast_step' && empty($settings['cron_custom_rules_ast_bg_enabled'] ?? true)) {
                 wp_clear_scheduled_hook($hook);
@@ -729,7 +729,7 @@ class CronControlCenter {
                             'metrics' => ['promoted_rules' => $promoted],
                         ];
 
-                    case 'webcare_cloudflare_ip_sync_cron':
+                    case 'webcareproscan_cloudflare_ip_sync_cron':
                         $dep = self::get_dependency_status($hook);
                         if (!$dep['met']) {
                             return ['status' => 'skipped', 'summary' => $dep['note']];
@@ -745,7 +745,7 @@ class CronControlCenter {
                             'metrics' => ['flushed_count' => $flushed],
                         ];
 
-                    case 'webcare_cf_auto_sync_edge_cron':
+                    case 'webcareproscan_cf_auto_sync_edge_cron':
                         $dep = self::get_dependency_status($hook);
                         if (!$dep['met']) {
                             return ['status' => 'skipped', 'summary' => $dep['note']];

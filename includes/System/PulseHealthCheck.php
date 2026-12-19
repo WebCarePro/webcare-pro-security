@@ -46,7 +46,7 @@ class PulseHealthCheck {
                 'sslverify'   => apply_filters('https_local_ssl_verify', false),
                 'headers'     => [
                     'X-WebCare-Pulse-Check' => '1',
-                    'User-Agent'            => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WEBCARE-PulseCheck/2.3.0 (+https://webcarepro.com)',
+                    'User-Agent'            => 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) WEBCARE-PulseCheck/2.3.0 (+https://webcarepro.dev)',
                 ],
             ], null, true);
             $duration = round(microtime(true) - $start, 3);

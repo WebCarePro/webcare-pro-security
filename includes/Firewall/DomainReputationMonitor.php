@@ -347,6 +347,17 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function check_dns_records(string $domain): array {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
+            return [
+                'has_spf'      => false,
+                'spf_record'   => '',
+                'has_dmarc'    => false,
+                'dmarc_record' => '',
+                'has_mx'       => false,
+                'status'       => 'blocked_privacy',
+            ];
+        }
+
         if ($domain === 'localhost' || filter_var($domain, FILTER_VALIDATE_IP)) {
             return [
                 'has_spf'   => true,
@@ -413,6 +424,17 @@ class DomainReputationMonitor {
      * @return array
      */
     public static function check_dnsbl_status(string $domain, string $ip, bool $is_local): array {
+        if (!\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')) {
+            return [
+                'total_checked' => 0,
+                'total_listed'  => 0,
+                'is_clean'      => true,
+                'listed_names'  => [],
+                'providers'     => [],
+                'status'        => 'blocked_privacy',
+            ];
+        }
+
         if ($is_local) {
             return [
                 'total_checked' => 0,

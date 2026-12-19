@@ -2830,20 +2830,9 @@ final class ScanController extends AbstractApiController {
         if (!empty($raw_path) && !str_contains($raw_path, "\0")) {
             $real_target = realpath($raw_path);
             if ($real_target !== false) {
-                $norm_real    = wp_normalize_path($real_target);
-                $allowed_roots = array_filter([
-                    defined('ABSPATH') ? realpath(ABSPATH) : false,
-                    defined('WP_CONTENT_DIR') ? realpath(WP_CONTENT_DIR) : false,
-                    defined('WP_PLUGIN_DIR') ? realpath(WP_PLUGIN_DIR) : false,
-                ]);
-                $inside_root = false;
-                foreach ($allowed_roots as $root) {
-                    $norm_root = rtrim(wp_normalize_path($root), '/') . '/';
-                    if (str_starts_with(rtrim($norm_real, '/') . '/', $norm_root)) {
-                        $inside_root = true;
-                        break;
-                    }
-                }
+                $norm_real     = wp_normalize_path($real_target);
+                $allowed_roots = \WebCareProScanner\Filesystem\PathValidator::get_wordpress_roots();
+                $inside_root   = \WebCareProScanner\Filesystem\PathValidator::is_inside_any_root($real_target, $allowed_roots);
                 if ($inside_root) {
                     if (is_dir($real_target)) {
                         $target_dir = $norm_real;

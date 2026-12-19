@@ -17,7 +17,7 @@ class Scheduler {
     const CVE_AUDIT_HOOK     = 'webcareproscan_daily_cve_audit';
     public const string CRAWLER_FEEDS_HOOK = 'webcareproscan_sync_crawler_feeds';
     public const string BACKUP_STEP_HOOK = 'webcareproscan_backup_step_worker';
-    public const string CLOUDFLARE_SYNC_HOOK = 'webcare_cloudflare_ip_sync_cron';
+    public const string CLOUDFLARE_SYNC_HOOK = 'webcareproscan_cloudflare_ip_sync_cron';
     public const string BEHAVIOR_STEP_HOOK = 'webcareproscan_custom_rules_ast_step';
     const VAULT_COMPACT_HOOK = 'webcareproscan_vault_compact_rings';
 

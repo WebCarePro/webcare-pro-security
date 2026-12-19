@@ -152,7 +152,7 @@ export const CloudflareSlotVisualizer: React.FC<CloudflareSlotVisualizerProps> =
     slotsArray.push({
       type: 'free',
       label: isOwnerGuaranteed ? 'Owner Free Slot' : 'Available Slot',
-      sublabel: isOwnerGuaranteed ? '100% Reserved for Owner' : 'Unallocated',
+      sublabel: isOwnerGuaranteed ? 'Reserved for Owner' : 'Unallocated',
       color: '#10b981'
     });
   }
@@ -198,7 +198,7 @@ export const CloudflareSlotVisualizer: React.FC<CloudflareSlotVisualizerProps> =
                 Cloudflare Free-Plan "4 + 1" Slot Optimizer
               </h4>
               <span className="webcare-badge-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#059669', border: '1px solid rgba(16, 185, 129, 0.3)', fontWeight: 600 }}>
-                1 Slot Guaranteed Free for Owner
+                1 Slot Reserved for Owner
               </span>
               <span className="webcare-badge-pill" style={{ background: 'rgba(234, 88, 12, 0.1)', color: '#ea580c', border: '1px solid rgba(234, 88, 12, 0.3)' }}>
                 Wirefilter &lt; 4,000 Bytes
@@ -239,7 +239,7 @@ export const CloudflareSlotVisualizer: React.FC<CloudflareSlotVisualizerProps> =
         <div style={{ marginBottom: '18px' }}>
           <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', marginBottom: '8px', color: 'var(--webcare-text-muted, #64748b)' }}>
             <span>
-              <strong>{userSlots}</strong> User Defined • <strong>{webcareSlots}</strong> WebCare Master Rules • <strong>{unallocatedSlots}</strong> Available (1 Guaranteed Free for Owner)
+              <strong>{userSlots}</strong> User Defined • <strong>{webcareSlots}</strong> WebCare Master Rules • <strong>{unallocatedSlots}</strong> Available (1 Reserved for Owner)
             </span>
             <span>
               API Token Scope:{' '}

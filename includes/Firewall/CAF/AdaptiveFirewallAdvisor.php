@@ -257,9 +257,6 @@ final class AdaptiveFirewallAdvisor {
 	public function get_stack_snapshot( bool $force_refresh = false ): StackSnapshot {
 		if ( ! $force_refresh ) {
 			$cached = get_option( self::OPTION_STACK_SNAPSHOT );
-			if ( ! is_array( $cached ) || empty( $cached['snapshot_hash'] ) ) {
-				$cached = get_option( 'webcare_caf_stack_snapshot' );
-			}
 			if ( is_array( $cached ) && ! empty( $cached['snapshot_hash'] ) ) {
 				return StackSnapshot::from_array( $cached );
 			}
@@ -854,13 +851,13 @@ final class AdaptiveFirewallAdvisor {
 		// Register single-event background cron hook for non-blocking edge sync
 		if ( class_exists( '\\WebCareProScanner\\System\\Cron\\CronControlCenter' ) ) {
 			add_action(
-				'webcare_cf_auto_sync_edge_cron',
+				'webcareproscan_cf_auto_sync_edge_cron',
 				static function () {
-					\WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler( 'webcare_cf_auto_sync_edge_cron', 'wp_cron' );
+					\WebCareProScanner\System\Cron\CronControlCenter::invoke_task_handler( 'webcareproscan_cf_auto_sync_edge_cron', 'wp_cron' );
 				}
 			);
 		} else {
-			add_action( 'webcare_cf_auto_sync_edge_cron', [ __CLASS__, 'execute_edge_auto_sync' ] );
+			add_action( 'webcareproscan_cf_auto_sync_edge_cron', [ __CLASS__, 'execute_edge_auto_sync' ] );
 		}
 	}
 
@@ -876,13 +873,13 @@ final class AdaptiveFirewallAdvisor {
 			return;
 		}
 
-		$auto_sync = get_option( 'webcare_cf_auto_sync_edge', true );
+		$auto_sync = get_option( 'webcareproscan_cf_auto_sync_edge', true );
 		if ( ! $auto_sync ) {
 			return;
 		}
 
-		if ( ! wp_next_scheduled( 'webcare_cf_auto_sync_edge_cron' ) ) {
-			wp_schedule_single_event( time() + 5, 'webcare_cf_auto_sync_edge_cron' );
+		if ( ! wp_next_scheduled( 'webcareproscan_cf_auto_sync_edge_cron' ) ) {
+			wp_schedule_single_event( time() + 5, 'webcareproscan_cf_auto_sync_edge_cron' );
 		}
 	}
 

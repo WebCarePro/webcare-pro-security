@@ -85,17 +85,17 @@ In your database tool, browse the wp_options table and delete the option named w
 
 Strict Local Mode blocks optional outbound connections by default. To use a service, turn off Strict Local Mode, allow its Privacy channel and configure the feature. Reverse these steps to stop future requests. Hosts receive ordinary network metadata including the server address. Each provider controls its own retention. Local logs follow your retention settings.
 
-1. WordPress.org Checksum API
-* Service: WordPress Foundation (https://api.wordpress.org/core/checksums/1.0/).
-* Purpose: Check WordPress core integrity.
-* Data sent: WordPress version, locale and potentially site URL in WordPress HTTP metadata.
+1. WordPress.org Checksum & Core Source APIs
+* Service: WordPress Foundation (https://api.wordpress.org/core/checksums/1.0/, https://core.svn.wordpress.org and https://downloads.wordpress.org/plugin-checksums/).
+* Purpose: Check WordPress core and plugin integrity against official checksums and clean core reference files.
+* Data sent: WordPress version, locale, plugin slug/version, and potentially site URL in WordPress HTTP metadata.
 * When: Enabled integrity checks or full scans.
 * WordPress licensing: https://wordpress.org/about/license/
 * Privacy Policy: https://wordpress.org/about/privacy/
 
-2. WordPress.org Subversion Repository Mirrors
-* Service: WordPress Foundation (https://plugins.svn.wordpress.org and https://themes.svn.wordpress.org).
-* Purpose: Fetch original source files for comparison.
+2. WordPress.org Subversion Repository Mirrors & Theme Downloads
+* Service: WordPress Foundation (https://plugins.svn.wordpress.org, https://themes.svn.wordpress.org and https://downloads.wordpress.org/theme/).
+* Purpose: Fetch original source files and official theme archives for integrity comparison.
 * Data Sent: Plugin/theme slug, file path, and version number.
 * When: Administrator-requested comparisons and enabled integrity checks.
 * WordPress licensing: https://wordpress.org/about/license/
@@ -284,7 +284,7 @@ For services 8 through 12, disable the webhook channel, destination or event to 
 * GitHub Privacy Statement: https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement
 
 23. WebCare Pro signed CVE advisory snapshot (optional)
-* Service: GitHub hosts the public snapshot at https://raw.githubusercontent.com/WebCarePro/webcare-pro-security/refs/heads/advisory-feed/advisory-snapshot.json.
+* Service: GitHub repository https://github.com/WebCarePro/webcare-pro-security (branch `advisory-feed`, file `advisory-snapshot.json` via `raw.githubusercontent.com`). Currently unpublished until the first signed snapshot is released; remote refreshes remain unavailable until it is published and a trusted signing key is configured.
 * Purpose: Download one signed advisory file for local matching. This request is independent of the selective hash service.
 * Data sent: The same public file path for every installation, a product user agent and, when available, cache validators from prior responses. GitHub receives the server network address. No installed component names, versions, visitor data or site URL are included in the request payload.
 * When: A manual refresh in the admin or WP-CLI requires Strict Local Mode off, the public CVE bulk feed permission and a trusted signing key. No GitHub account is needed. Turn off the bulk feed permission or enable Strict Local Mode to stop future downloads. Previously imported data remains local. GitHub controls retention of its request logs.

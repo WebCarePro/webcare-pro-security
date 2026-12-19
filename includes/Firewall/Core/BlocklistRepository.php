@@ -459,7 +459,7 @@ final class BlocklistRepository {
         }
 
         // 4. Gather active Cloudflare edge bans ledger if present
-        $cf_edge_bans = get_option('webcare_cf_active_edge_bans', []);
+        $cf_edge_bans = get_option('webcareproscan_cf_active_edge_bans', []);
         if (is_array($cf_edge_bans)) {
             foreach (array_keys($cf_edge_bans) as $cf_ip) {
                 if (!empty($cf_ip)) {

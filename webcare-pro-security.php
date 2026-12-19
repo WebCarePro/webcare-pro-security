@@ -65,8 +65,8 @@ register_deactivation_hook(__FILE__, static function (): void {
         wp_clear_scheduled_hook('webcareproscan_self_defense_watchdog_event');
         wp_clear_scheduled_hook('webcareproscan_custom_rules_autopilot_cron');
         wp_clear_scheduled_hook('webcareproscan_auto_rearm_waf');
-        wp_clear_scheduled_hook('webcare_cloudflare_ip_sync_cron');
-        wp_clear_scheduled_hook('webcare_cf_auto_sync_edge_cron');
+        wp_clear_scheduled_hook('webcareproscan_cloudflare_ip_sync_cron');
+        wp_clear_scheduled_hook('webcareproscan_cf_auto_sync_edge_cron');
         wp_clear_scheduled_hook('webcareproscan_scan_vault_temp_prune');
         wp_clear_scheduled_hook('webcareproscan_vault_compact_rings');
         wp_clear_scheduled_hook('webcareproscan_dispatch_webhook_queue');

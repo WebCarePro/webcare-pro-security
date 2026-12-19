@@ -17,21 +17,21 @@ if (!defined('ABSPATH')) {
  * Implements dual-engine bulk ban synchronization:
  * 1. Scope auto-discovery: Detects whether API token has Account Custom List or Zone Access Rules permissions.
  * 2. Subnet Aggregation: Consolidates >= 4 IPs in same /24 (IPv4) or /64 (IPv6) banned within 15 min into 1 CIDR.
- * 3. Asynchronous queue: Flushes queued bans via non-blocking WP-Cron hook (`webcare_cloudflare_ip_sync_cron`).
+ * 3. Asynchronous queue: Flushes queued bans via non-blocking WP-Cron hook (`webcareproscan_cloudflare_ip_sync_cron`).
  *
  * Author: Mir Alamin (WebCare Pro)
  * Senior Linux SysAdmin & WordPress Security Engineer
  */
 class CloudflareIpListSynchronizer {
 
-    public const OPTION_BAN_QUEUE        = 'webcare_cf_pending_ban_queue';
-    public const OPTION_TOKEN_SCOPE      = 'webcare_cf_token_scope';
-    public const OPTION_ACCOUNT_LIST_ID  = 'webcare_cf_account_list_id';
-    public const OPTION_RECONCILIATION_FLAG = 'webcare_cf_compensation_reconciliation_needed';
-    public const OPTION_ACTIVE_EDGE_BANS = 'webcare_cf_active_edge_bans';
-    public const OPTION_PENDING_OPERATIONS = 'webcare_cf_pending_operations';
-    public const OPTION_IP_GENERATIONS   = 'webcare_cf_ip_generations';
-    public const OPTION_SYNC_EVENTS      = 'webcare_cf_sync_events_log';
+    public const OPTION_BAN_QUEUE        = 'webcareproscan_cf_pending_ban_queue';
+    public const OPTION_TOKEN_SCOPE      = 'webcareproscan_cf_token_scope';
+    public const OPTION_ACCOUNT_LIST_ID  = 'webcareproscan_cf_account_list_id';
+    public const OPTION_RECONCILIATION_FLAG = 'webcareproscan_cf_compensation_reconciliation_needed';
+    public const OPTION_ACTIVE_EDGE_BANS = 'webcareproscan_cf_active_edge_bans';
+    public const OPTION_PENDING_OPERATIONS = 'webcareproscan_cf_pending_operations';
+    public const OPTION_IP_GENERATIONS   = 'webcareproscan_cf_ip_generations';
+    public const OPTION_SYNC_EVENTS      = 'webcareproscan_cf_sync_events_log';
     public const LIST_NAME               = 'webcare_threat_blocklist';
     public const CRON_HOOK               = \WebCareProScanner\System\Scheduler::CLOUDFLARE_SYNC_HOOK;
 
@@ -159,7 +159,7 @@ class CloudflareIpListSynchronizer {
 
     /**
      * Test whether the configured Cloudflare API token has Account List permissions or Zone Access Rule permissions.
-     * Caches the result in `webcare_cf_token_scope` for 6 hours.
+     * Caches the result in `webcareproscan_cf_token_scope` for 6 hours.
      *
      * @param bool $force_refresh
      * @return string 'account' | 'zone' | 'none'
@@ -660,7 +660,7 @@ class CloudflareIpListSynchronizer {
             return;
         }
 
-        $cooldown_key = 'webcare_cf_admin_recovery_cooldown';
+        $cooldown_key = 'webcareproscan_cf_admin_recovery_cooldown';
         if (get_transient($cooldown_key)) {
             return;
         }
@@ -846,7 +846,7 @@ class CloudflareIpListSynchronizer {
     public static function mutate_ban_queue(callable $callback): bool {
         $runner = static function () use ($callback): bool {
             global $wpdb;
-            $mutex_key = 'webcare_cf_queue_mutex';
+            $mutex_key = 'webcareproscan_cf_queue_mutex';
             $acquired = false;
             $start = microtime(true);
             $token = bin2hex(random_bytes(16));
@@ -989,7 +989,7 @@ class CloudflareIpListSynchronizer {
             global $wpdb;
             $now = time();
             $token = bin2hex(random_bytes(16)) . '|' . ($now + $ttl);
-            $lock_key = 'webcare_cf_sync_atomic_lock';
+            $lock_key = 'webcareproscan_cf_sync_atomic_lock';
 
             // 1. Fast-path: Atomic DB insertion via add_option (fails if option already exists)
             if (add_option($lock_key, $token, '', false)) {
@@ -1048,7 +1048,7 @@ class CloudflareIpListSynchronizer {
         }
         $runner = static function () use ($token): void {
             global $wpdb;
-            $lock_key = 'webcare_cf_sync_atomic_lock';
+            $lock_key = 'webcareproscan_cf_sync_atomic_lock';
 
             if ($wpdb && isset($wpdb->options)) {
                 // Atomic conditional deletion in single database query

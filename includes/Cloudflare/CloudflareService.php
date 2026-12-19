@@ -549,7 +549,7 @@ class CloudflareService {
         $optimizer   = new \WebCareProScanner\Firewall\CAF\CloudflareSlotOptimizer();
         $advisor     = new \WebCareProScanner\Firewall\CAF\AdaptiveFirewallAdvisor();
         $snapshot    = $advisor->get_stack_snapshot();
-        $origin_surv = (bool) get_transient('webcare_cf_origin_survival_mode');
+        $origin_surv = (bool) get_transient('webcareproscan_cf_origin_survival_mode');
         if (!$origin_surv && class_exists('\\WebCareProScanner\\Firewall\\CAF\\OriginLoadCircuitBreaker')) {
             $breaker     = new \WebCareProScanner\Firewall\CAF\OriginLoadCircuitBreaker();
             $origin_surv = $breaker->is_survival_mode_active();

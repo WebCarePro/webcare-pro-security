@@ -1367,7 +1367,7 @@ The Cloudflare integration consolidates managed rules to conserve zone capacity.
   4. **Rule 4 (Action: BLOCK) — Deep SQLi, LFI & Reconnaissance Armor:** Terminates UNION SELECT, sleep/benchmark delays, information_schema, directory traversal (`../`, `..%2f`), remote function injection (`eval(`, `base64_decode`), and unauthenticated user enumeration. Features automatic false-positive exemption for WooCommerce Store API (`/wp-json/wc/store/`) when WooCommerce is active.
 - **Event-Driven Asynchronous Auto-Sync:**
   * Hooked into core lifecycle events: `activated_plugin`, `deactivated_plugin`, `switch_theme`, `upgrader_process_complete`, and `webcareproscan_settings_updated`.
-  * Schedules non-blocking single background cron (`webcare_cf_auto_sync_edge_cron`) to re-profile the stack and push updated Wirefilter expressions to Cloudflare without adding visitor latency.
+  * Schedules non-blocking single background cron (`webcareproscan_cf_auto_sync_edge_cron`) to re-profile the stack and push updated Wirefilter expressions to Cloudflare without adding visitor latency.
 - **Optional Cloudflare enforcement**
     * Review the available rule slots in the connected zone. Existing rules can reduce capacity.
     * Keep local policy active and test sign-in, checkout and payment callbacks before enabling edge actions.

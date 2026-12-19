@@ -152,7 +152,7 @@ final class RuntimeConfigCache {
             'webcareproscan_pow_enforced_ips',
             'webcareproscan_custom_crawlers',
             'webcareproscan_learning_route_profiles',
-            'webcare_atomic_upgrade_lock',
+            'webcareproscan_atomic_upgrade_lock',
         ];
         // On submissions batch only fixed policy. Resolve visitor state at its
         // normal point of use, including after changes made by earlier hooks.

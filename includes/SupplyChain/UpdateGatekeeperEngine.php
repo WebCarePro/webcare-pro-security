@@ -21,7 +21,7 @@ class UpdateGatekeeperEngine {
     const OPTION_LOGS      = 'webcareproscan_gatekeeper_logs';
     const OPTION_SNAPSHOTS = 'webcareproscan_gatekeeper_snapshots';
     const OPTION_SETTINGS  = 'webcareproscan_gatekeeper_settings';
-    const LOCK_OPTION_KEY  = 'webcare_atomic_upgrade_lock';
+    const LOCK_OPTION_KEY  = 'webcareproscan_atomic_upgrade_lock';
     const LOCK_TTL         = 180;
 
     /**

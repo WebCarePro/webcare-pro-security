@@ -448,7 +448,6 @@ final class SystemDoctor {
             'category'    => 'scheduler',
             'status'      => $cron_healthy ? 'pass' : 'warn',
             'severity'    => 'medium',
-            /* translators: %d: Number of overdue cron hooks */
             'message'     => $cron_healthy
                 /* translators: %d: Number of overdue cron hooks */
                 ? sprintf(__('Scheduler running smoothly (%d overdue hooks). Loopback worker ready for background scans.', 'webcare-pro-security'), $cron_due_count)

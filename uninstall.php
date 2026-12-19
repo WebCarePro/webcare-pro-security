@@ -145,8 +145,8 @@ $webcareproscan_clear_crons = static function (): void {
         'webcareproscan_ephemeral_admin_expire',
         'webcareproscan_scan_vault_temp_prune',
         'webcareproscan_vault_compact_rings',
-        'webcare_cloudflare_ip_sync_cron',
-        'webcare_cf_auto_sync_edge_cron',
+        'webcareproscan_cloudflare_ip_sync_cron',
+        'webcareproscan_cf_auto_sync_edge_cron',
     ];
     foreach ($cron_hooks as $hook) {
         if (function_exists('wp_clear_scheduled_hook')) {
