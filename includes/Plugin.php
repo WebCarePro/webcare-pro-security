@@ -1058,8 +1058,9 @@ class Plugin {
             && !$slicewp_visit_allowed;
 
         // 5. REST API Authz Audit: ensure no admin route under webcare-pro-security/v1 uses __return_true
-        // Only the exact public OAuth 2.1 / OIDC discovery, DCR, token, and revoke endpoints may use __return_true.
-        $allowed_public_oauth = [
+        // Only the exact public OAuth 2.1 / OIDC discovery, DCR, token, revoke, and rate-limited form-token endpoints may use __return_true.
+        $allowed_public_routes = [
+            '/webcare-pro-security/v1/form-token' => ['GET', 'POST'],
             '/webcare-pro-security/v1/mcp/oauth/protected-resource' => ['GET'],
             '/webcare-pro-security/v1/mcp/oauth/metadata' => ['GET'],
             '/webcare-pro-security/v1/mcp/oauth/.well-known/oauth-authorization-server' => ['GET'],
@@ -1076,7 +1077,7 @@ class Plugin {
                 if (($ep['permission_callback'] ?? null) !== '__return_true') {
                     continue;
                 }
-                $allowed_methods = $allowed_public_oauth[$r_path] ?? [];
+                $allowed_methods = $allowed_public_routes[$r_path] ?? [];
                 $ep_methods = array_keys(array_filter((array) ($ep['methods'] ?? [])));
                 $disallowed = array_diff($ep_methods, $allowed_methods);
                 if (empty($allowed_methods) || empty($ep_methods) || !empty($disallowed)) {
@@ -1088,11 +1089,26 @@ class Plugin {
         $checks['rest_no_open_admin']  = empty($public_unexpected);
 
         // An inspection must not activate the optional server preload.
-        $waf_dir = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_dir();
-        if (is_file(\WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path())) {
-            $checks['micro_waf_storage_protection'] = file_exists(trailingslashit($waf_dir) . '.htaccess')
-                && file_exists(trailingslashit($waf_dir) . 'index.html')
-                && str_contains((string) @file_get_contents(trailingslashit($waf_dir) . '.htaccess'), 'Require all denied');
+        $waf_dir     = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_dir();
+        $policy_file = \WebCareProScanner\Firewall\MicroWafCompiler::get_compiled_file_path();
+        if (is_file($policy_file)) {
+            if (\WebCareProScanner\Firewall\MicroWafCompiler::is_storage_outside_docroot($waf_dir)) {
+                clearstatcache(true, $waf_dir);
+                clearstatcache(true, $policy_file);
+                $real_waf_dir = @realpath($waf_dir);
+                $dir_perms    = @fileperms($waf_dir);
+                $file_perms   = @fileperms($policy_file);
+                $checks['micro_waf_storage_protection'] = is_string($real_waf_dir)
+                    && \WebCareProScanner\Firewall\MicroWafCompiler::is_storage_outside_docroot($real_waf_dir)
+                    && !is_link($waf_dir)
+                    && !is_link($policy_file)
+                    && $dir_perms !== false && ($dir_perms & 0027) === 0
+                    && $file_perms !== false && ($file_perms & 0027) === 0;
+            } else {
+                $checks['micro_waf_storage_protection'] = file_exists(trailingslashit($waf_dir) . '.htaccess')
+                    && file_exists(trailingslashit($waf_dir) . 'index.html')
+                    && str_contains((string) @file_get_contents(trailingslashit($waf_dir) . '.htaccess'), 'Require all denied');
+            }
         } else {
             $checks['micro_waf_storage_protection'] = 'SKIPPED (preload not active)';
         }

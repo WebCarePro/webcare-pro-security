@@ -419,6 +419,18 @@ final readonly class AuthAndAjaxSurfaceEvaluator implements WafEvaluatorInterfac
             ], true);
         }
 
+        // Action Scheduler async queue runner loopback (used by WooCommerce, MailerPress, Mailpuff, WPForms, etc.).
+        // On NAT/cloud hosts behind Cloudflare the server's public egress IP may not match eth0; require a non-empty nonce
+        // parameter because WP_Async_Request::maybe_handle() enforces check_ajax_referer($this->identifier, 'nonce').
+        if ($is_ajax && $action === 'as_async_request_queue_runner') {
+            $post_nonce = isset($ctx->formParams['nonce']) && is_string($ctx->formParams['nonce']) ? trim($ctx->formParams['nonce']) : '';
+            $get_nonce  = isset($ctx->queryParams['nonce']) && is_string($ctx->queryParams['nonce']) ? trim($ctx->queryParams['nonce']) : '';
+            $as_nonce   = $post_nonce !== '' ? $post_nonce : $get_nonce;
+            if (strlen($as_nonce) >= 8) {
+                return null;
+            }
+        }
+
         if (isset($tier1_actions[$action])) {
             return null;
         }

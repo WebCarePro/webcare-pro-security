@@ -4393,6 +4393,20 @@ class FirewallEngine {
             return;
         }
 
+        // Action Scheduler async queue runner loopback (used by WooCommerce, MailerPress, Mailpuff, WPForms, etc.).
+        // On NAT/cloud hosts behind Cloudflare the server's public egress IP may not match eth0; require a non-empty nonce
+        // parameter because WP_Async_Request::maybe_handle() enforces check_ajax_referer($this->identifier, 'nonce').
+        if ($is_ajax && $action === 'as_async_request_queue_runner') {
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Early presence check; Action Scheduler verifies the nonce itself in maybe_handle().
+            $post_nonce = isset($_POST['nonce']) && is_string($_POST['nonce']) ? trim(sanitize_text_field(wp_unslash($_POST['nonce']))) : '';
+            // phpcs:ignore WordPress.Security.NonceVerification.Missing, WordPress.Security.NonceVerification.Recommended -- Early presence check; Action Scheduler verifies the nonce itself in maybe_handle().
+            $get_nonce  = isset($_GET['nonce']) && is_string($_GET['nonce']) ? trim(sanitize_text_field(wp_unslash($_GET['nonce']))) : '';
+            $as_nonce   = $post_nonce !== '' ? $post_nonce : $get_nonce;
+            if (strlen($as_nonce) >= 8) {
+                return;
+            }
+        }
+
         if (isset($tier1_actions[$action])) {
             // Rule #39: Check coupon lockout for apply_coupon action
             if ($action === 'apply_coupon' || $action === 'woocommerce_apply_coupon') {
