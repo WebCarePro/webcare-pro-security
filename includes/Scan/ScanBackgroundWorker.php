@@ -1122,6 +1122,25 @@ final class ScanBackgroundWorker {
             if ($is_still_running) {
                 set_transient("webcareproscan_bg_last_tick_{$locked_id}", microtime(true), 600);
 
+                if ($total_processed_in_tick === 0) {
+                    // Back off via WP-Cron instead of tight loopback chaining when no forward progress was made.
+                    self::schedule_continuation(15);
+                    return [
+                        'status'             => 'stalled',
+                        'needs_continuation' => false,
+                        'keep_bypass'        => false,
+                        'summary'            => sprintf(
+                            /* translators: %d: scan ID */
+                            __('Background worker made no progress on scan #%d; backed off for retry.', 'webcare-pro-security'),
+                            $locked_id
+                        ),
+                        'metrics'            => [
+                            'scan_id'   => $locked_id,
+                            'processed' => 0,
+                        ],
+                    ];
+                }
+
                 // 1. Schedule WP-Cron fallback at 10s in case loopback HTTP is blocked by host/proxy
                 self::schedule_continuation(10);
 

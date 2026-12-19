@@ -258,7 +258,9 @@ class SecurityHeadersEngine {
             return;
         }
 
-        $raw_uri = isset($_SERVER['REQUEST_URI']) ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI'])) : '';
+        // Preserve raw percent-encoded octets (e.g. %2eenv, %252eenv) before iterative decoding; strip control bytes only.
+        // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- Multi-pass decode requires intact percent octets.
+        $raw_uri = isset($_SERVER['REQUEST_URI']) ? str_replace(["\0", "\r", "\n"], '', (string) wp_unslash($_SERVER['REQUEST_URI'])) : '';
         if ($raw_uri === '') {
             return;
         }

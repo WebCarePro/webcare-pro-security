@@ -115,7 +115,8 @@ class DomainReputationMonitor {
         $domain = $parsed['host'] ?? 'localhost';
 
         $resolved_ip = gethostbyname($domain);
-        $is_local = ($resolved_ip === '127.0.0.1' || str_starts_with($resolved_ip, '172.') || str_starts_with($resolved_ip, '192.168.') || str_starts_with($resolved_ip, '10.'));
+        $is_local = filter_var($resolved_ip, FILTER_VALIDATE_IP) !== false
+            && filter_var($resolved_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false;
 
         $ssl_info    = self::check_ssl_certificate($domain);
         $dns_info    = self::check_dns_records($domain);
@@ -223,11 +224,39 @@ class DomainReputationMonitor {
             ];
         }
 
+        if (class_exists(\WebCareProScanner\Core\PrivacyGate::class)
+            && !\WebCareProScanner\Core\PrivacyGate::is_transport_allowed(\WebCareProScanner\Core\PrivacyGate::CHANNEL_SITE_DIAGNOSTICS, 'dns-tls')
+        ) {
+            return [
+                'status'         => 'blocked_privacy',
+                'days_remaining' => 0,
+                'issuer'         => 'Blocked by Privacy Policy',
+                'subject'        => $domain,
+                'valid_from'     => '',
+                'valid_to'       => '',
+                'sans'           => [],
+            ];
+        }
+
+        $resolved_ip = gethostbyname($domain);
+        if (filter_var($resolved_ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE) === false) {
+            return [
+                'status'         => 'local_or_ip',
+                'days_remaining' => 999,
+                'issuer'         => 'Local Development',
+                'subject'        => $domain,
+                'valid_from'     => current_time('mysql'),
+                'valid_to'       => current_time('mysql'),
+                'sans'           => [$domain],
+            ];
+        }
+
         $context = stream_context_create([
             'ssl' => [
                 'capture_peer_cert' => true,
-                'verify_peer'       => false,
-                'verify_peer_name'  => false,
+                'verify_peer'       => true,
+                'verify_peer_name'  => true,
+                'peer_name'         => $domain,
                 'timeout'           => 6,
             ],
         ]);

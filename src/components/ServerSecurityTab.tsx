@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { showConfirm } from '../utils/dialog';
 import { copyToClipboard } from '../utils/clipboard';
+import { NginxBackupGuide } from './NginxBackupGuide';
 import {
   Server,
   Shield,
@@ -198,7 +199,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
       c += "    access_log off;\n";
       c += "    log_not_found off;\n";
       c += "}\n";
-      c += "location ~* (?:composer\\.(?:json|lock)|package\\.(?:json|lock)|\\.env|\\.git|\\.sql|\\.bak|\\.tar|\\.gz|\\.zip|debug\\.log)$ {\n";
+      c += "location ~* (?:composer\\.(?:json|lock)|package\\.(?:json|lock)|\\.env|\\.git|\\.sql|\\.bak|debug\\.log)$ {\n";
       c += "    deny all;\n";
       c += "    access_log off;\n";
       c += "    log_not_found off;\n";
@@ -1412,6 +1413,7 @@ export const ServerSecurityTab: React.FC<ServerSecurityTabProps> = ({
                 <code className="webcare-include-code">{fileInfo?.nginx_include_code || `include ${fileInfo?.nginx_path};`}</code>
               </div>
 
+              <NginxBackupGuide onCopy={handleCopy} copied={copiedKey === 'updraft-deny'} />
               <div className="webcare-nginx-steps">
                 <span><strong>Quick Setup:</strong> Never place <code>limit_req_zone</code> directly inside <code>server &#123; ... &#125;</code>. Use the split includes above, then run <code>nginx -t &amp;&amp; systemctl reload nginx</code>.</span>
               </div>

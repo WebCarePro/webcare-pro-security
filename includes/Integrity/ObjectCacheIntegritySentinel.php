@@ -118,7 +118,25 @@ class ObjectCacheIntegritySentinel {
      *
      * @return array
      */
-    public static function audit_ram_vs_disk(): array {
+    public static function audit_ram_vs_disk(bool $allow_auto_heal = true): array {
+        static $in_audit = false;
+        if ($in_audit) {
+            return [
+                'critical_issues'  => [],
+                'divergences'      => [],
+                'suspicious_sinks' => [],
+                'skipped_reentry'  => true,
+            ];
+        }
+        $in_audit = true;
+        try {
+            return self::run_audit_ram_vs_disk($allow_auto_heal);
+        } finally {
+            $in_audit = false;
+        }
+    }
+
+    private static function run_audit_ram_vs_disk(bool $allow_auto_heal): array {
         global $wpdb;
 
         $env = self::get_cache_environment();
@@ -129,7 +147,7 @@ class ObjectCacheIntegritySentinel {
         // 1. Direct MySQL Query (Bypassing Object Cache & Query Buffers)
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
         $raw_db_options = $wpdb->get_results(
-            "SELECT option_name, option_value FROM `{$wpdb->options}` WHERE autoload IN ('yes', 'on', 'auto')"
+            "SELECT option_name, option_value FROM `{$wpdb->options}` WHERE autoload IN ('yes', 'on', 'auto', 'auto-on')"
         );
 
         $db_autoload_map = [];
@@ -152,11 +170,12 @@ class ObjectCacheIntegritySentinel {
                         continue;
                     }
 
+                    $ram_repr = is_scalar($ram_val) ? (string) $ram_val : (string) wp_json_encode($ram_val);
                     $divergences[] = [
                         'type'        => 'ghost_key_in_ram',
                         'option_name' => $ram_key,
                         'db_value'    => null,
-                        'ram_value'   => is_scalar($ram_val) ? (string) $ram_val : wp_json_encode($ram_val),
+                        'ram_value'   => substr(\WebCareProScanner\Security\EvidenceRedactor::text($ram_repr), 0, 200),
                         'severity'    => in_array($ram_key, array_keys(self::CRITICAL_KEYS), true) ? 'critical' : 'high',
                         'message'     => sprintf(
                             /* translators: %s: option key */
@@ -278,18 +297,6 @@ class ObjectCacheIntegritySentinel {
         // 4. Scan RAM Options for Serialized PHP Closures & Execution Sinks
         if ($alloptions_cached && is_array($ram_alloptions)) {
             foreach ($ram_alloptions as $opt_k => $opt_v) {
-                // Whitelist Guard: Skip legitimate WebCare Pro security options, audit logs, scan findings,
-                // and third-party security stores that intentionally record intercepted signatures or telemetry
-                if (
-                    str_starts_with($opt_k, 'webcareproscan_') ||
-                    str_starts_with($opt_k, 'wordfence_') ||
-                    str_starts_with($opt_k, 'wf_') ||
-                    str_starts_with($opt_k, 'sucuri_') ||
-                    str_starts_with($opt_k, 'itsec_')
-                ) {
-                    continue;
-                }
-
                 $serialized_repr = is_scalar($opt_v) ? (string) $opt_v : serialize($opt_v);
 
                 // Detect genuine serialized PHP closure objects (never plain text like "disclosure")
@@ -357,7 +364,7 @@ class ObjectCacheIntegritySentinel {
             // Automated Auto-Heal: If critical navigation poisoning (siteurl, home, active_plugins) is detected,
             // immediately purge poisoned keys and resynchronize from MySQL truth to stop visitor hijacking
             $auto_heal_enabled = (bool) get_option(self::OPTION_AUTO_HEAL, 1);
-            if ($auto_heal_enabled) {
+            if ($allow_auto_heal && $auto_heal_enabled) {
                 $critical_key_names = array_column($report['critical_issues'], 'option_name');
                 if (in_array('siteurl', $critical_key_names, true) || in_array('home', $critical_key_names, true) || in_array('active_plugins', $critical_key_names, true)) {
                     self::resynchronize_and_flush();
@@ -491,8 +498,8 @@ class ObjectCacheIntegritySentinel {
             $opcache_reset = (bool) @opcache_reset();
         }
 
-        // 5. Re-run differential audit to verify recovery
-        $post_audit = self::audit_ram_vs_disk();
+        // 5. Re-run differential audit to verify recovery (auto-heal disabled to prevent recursion)
+        $post_audit = self::audit_ram_vs_disk(false);
 
         if (class_exists(WebCareActivityLogger::class)) {
             WebCareActivityLogger::log(

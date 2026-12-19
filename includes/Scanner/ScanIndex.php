@@ -569,7 +569,7 @@ final class ScanIndex {
         if ($hashes !== null && $rawBin !== '') {
             $cleanCheck = CleanHashFilter::verifyClean($absPath, $hashes);
             if ($cleanCheck['clean']) {
-                $verdict = ($cleanCheck['source'] === 'clean_ecosystem_bin')
+                $verdict = ($cleanCheck['source'] === 'clean_ecosystem_dat')
                     ? self::VERDICT_CLEAN_ECOSYSTEM
                     : self::VERDICT_CLEAN_VERIFIED;
                 $rec = self::packRecord($key96, $mtime, $size, $ino, $mode, $verdict, 0, $rawBin);

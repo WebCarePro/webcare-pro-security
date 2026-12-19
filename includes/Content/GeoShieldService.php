@@ -285,8 +285,9 @@ class GeoShieldService {
         // 1. Check Telephone Spoofing
         if (isset($node['telephone']) && is_string($node['telephone'])) {
             $phone = trim($node['telephone']);
-            // High-risk toll fraud prefixes (+1-900, +888, premium rate lines)
-            if (preg_match('/(?:\+?1[-.\s]?900[-.\s]?[0-9]{3}|(?:\+?888|\+?870|\+?881))/i', $phone)) {
+            // High-risk premium-rate / satellite toll-fraud prefixes (+1-900, +888, +870, +881).
+            // Never flag US/NANP toll-free +1-888 or area codes containing 870/881 as substrings.
+            if (preg_match('/^\+?1[-.\s]?900[-.\s]?\d{3}|^\+(?:888|870|881)[-.\s]?\d/i', $phone)) {
                 $detections[] = [
                     'type'       => 'jsonld_toll_fraud_telephone',
                     'snippet'    => substr($raw_json, 0, 150),

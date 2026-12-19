@@ -205,7 +205,9 @@ class UpdateGatekeeperEngine {
                         $link_target = @readlink($item_path);
                         $real_target = $link_target ? realpath(dirname($item_path) . DIRECTORY_SEPARATOR . $link_target) : false;
 
-                        if (false === $real_target || !str_starts_with($real_target, $real_source)) {
+                        $norm_real_source = rtrim(str_replace('\\', '/', $real_source), '/') . '/';
+                        $norm_real_target = is_string($real_target) ? str_replace('\\', '/', $real_target) : '';
+                        if ($norm_real_target === '' || !str_starts_with($norm_real_target, $norm_real_source)) {
                             self::release_upgrade_lock();
                             return new \WP_Error(
                                 'webcare_upgrade_malicious_symlink',
@@ -457,11 +459,11 @@ class UpdateGatekeeperEngine {
 
         try {
             $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS)
+                new \RecursiveDirectoryIterator($dir, \FilesystemIterator::SKIP_DOTS)
             );
 
             foreach ($iterator as $item) {
-                if ($item->isFile()) {
+                if (!$item->isLink() && $item->isFile()) {
                     $full_path = wp_normalize_path($item->getPathname());
                     $rel_path = ltrim(str_replace($dir, '', $full_path), '/');
                     $hashes[$rel_path] = hash_file('sha256', $full_path);
@@ -482,16 +484,29 @@ class UpdateGatekeeperEngine {
      * @return string|null Snapshot ID
      */
     public static function create_rollback_snapshot(string $slug, string $source_dir): ?string {
-        $uploads = wp_upload_dir();
-        $base_snapshots = wp_normalize_path($uploads['basedir'] . '/webcare-pro-security/gatekeeper');
+        $safe_slug = sanitize_file_name($slug);
+        if ($safe_slug === '' || $safe_slug !== $slug || str_contains($safe_slug, '..')) {
+            return null;
+        }
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $base_snapshots = rtrim(wp_normalize_path(\WebCareProScanner\Vault\VaultLocator::resolveRoot()), '/') . '/gatekeeper';
+        } else {
+            $uploads = wp_upload_dir();
+            $base_snapshots = wp_normalize_path($uploads['basedir'] . '/webcare-pro-security/gatekeeper');
+        }
 
         if (!is_dir($base_snapshots)) {
             wp_mkdir_p($base_snapshots);
-            @file_put_contents($base_snapshots . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-            @file_put_contents($base_snapshots . '/index.html', "<!-- Directory listing disabled. -->");
+            if (is_dir($base_snapshots) && !is_link($base_snapshots)) {
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($base_snapshots, 0750);
+                @file_put_contents($base_snapshots . '/.htaccess', "Options -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n");
+                @file_put_contents($base_snapshots . '/web.config', "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><authorization><deny users=\"*\" /></authorization></system.webServer></configuration>\n");
+                @file_put_contents($base_snapshots . '/index.html', '<!-- Directory listing disabled. -->');
+            }
         }
 
-        $snapshot_id = 'snap_' . $slug . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(3));
+        $snapshot_id = 'snap_' . $safe_slug . '_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(3));
         $target_dir = $base_snapshots . '/' . $snapshot_id;
 
         if (!wp_mkdir_p($target_dir)) {
@@ -548,9 +563,23 @@ class UpdateGatekeeperEngine {
         }
 
         $snap = $snapshots[$snapshot_id];
-        $snap_path = $snap['path'] ?? '';
-        $slug = $snap['slug'] ?? '';
-        $destination = WP_PLUGIN_DIR . '/' . $slug;
+        $snap_path = (string) ($snap['path'] ?? '');
+        $slug = (string) ($snap['slug'] ?? '');
+        $safe_slug = sanitize_file_name($slug);
+        if ($safe_slug === '' || $safe_slug !== $slug || str_contains($safe_slug, '..')) {
+            return [
+                'success' => false,
+                'message' => 'Snapshot plugin slug failed path validation.',
+            ];
+        }
+        $plugins_real = realpath(WP_PLUGIN_DIR);
+        $destination = is_string($plugins_real) ? rtrim(wp_normalize_path($plugins_real), '/') . '/' . $safe_slug : wp_normalize_path(WP_PLUGIN_DIR) . '/' . $safe_slug;
+        if (!is_string($plugins_real) || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($destination, wp_normalize_path($plugins_real))) {
+            return [
+                'success' => false,
+                'message' => 'Rollback destination resolves outside plugin directory.',
+            ];
+        }
 
         if (!is_dir($snap_path)) {
             // Check migrated location
@@ -669,11 +698,16 @@ class UpdateGatekeeperEngine {
 
         while (false !== ($file = readdir($dir))) {
             if ($file !== '.' && $file !== '..') {
-                if (is_dir($src . '/' . $file)) {
-                    self::copy_dir_recursive($src . '/' . $file, $dst . '/' . $file);
+                $src_item = $src . '/' . $file;
+                $dst_item = $dst . '/' . $file;
+                if (is_link($src_item)) {
+                    continue;
+                }
+                if (is_dir($src_item)) {
+                    self::copy_dir_recursive($src_item, $dst_item);
                 } else {
                     // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_copy -- Internal pre-update rollback snapshot
-                    @copy($src . '/' . $file, $dst . '/' . $file);
+                    @copy($src_item, $dst_item);
                 }
             }
         }
@@ -750,6 +784,7 @@ class UpdateGatekeeperEngine {
                 : '';
             $manifest = \WebCareProScanner\Security\ReleaseManifest::verify($raw_manifest, $raw_sig, $pkg_version, $trusted_keys);
         } else {
+            // When no release keys are pinned, still enforce strict manifest schema + exact SHA-256 + no untracked PHP files.
             $manifest = \WebCareProScanner\Security\ReleaseManifest::parse($raw_manifest, $pkg_version);
             if ($manifest !== null && ($manifest['plugin'] ?? '') !== 'webcare-pro-security') {
                 $manifest = null;
@@ -845,13 +880,16 @@ class UpdateGatekeeperEngine {
      * Delete directory recursively.
      */
     private static function delete_dir_recursive(string $dir) {
-        if (!is_dir($dir)) return;
+        if (!is_dir($dir) || is_link($dir)) return;
         $files = array_diff(scandir($dir) ?: [], ['.', '..']);
         foreach ($files as $file) {
-            if (is_dir("$dir/$file")) {
-                self::delete_dir_recursive("$dir/$file");
+            $item = "$dir/$file";
+            if (is_link($item)) {
+                wp_delete_file($item);
+            } elseif (is_dir($item)) {
+                self::delete_dir_recursive($item);
             } else {
-                wp_delete_file("$dir/$file");
+                wp_delete_file($item);
             }
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Fallback directory cleanup for internal rollback snapshot

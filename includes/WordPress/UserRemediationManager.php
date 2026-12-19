@@ -332,17 +332,18 @@ class UserRemediationManager {
         }
         global $wpdb;
 
-        $filepath = $backup_file;
-        if (!file_exists($filepath)) {
-            $candidate_path = rtrim((string) $this->backup_dir, '/\\') . '/' . basename($backup_file);
-            if (file_exists($candidate_path)) {
-                $filepath = $candidate_path;
-            }
+        $backup_real_dir = realpath($this->backup_dir);
+        if (!is_string($backup_real_dir) || $backup_real_dir === '') {
+            return ['success' => false, 'error' => __('Private backup storage is unavailable.', 'webcare-pro-security')];
         }
-
-        if (!file_exists($filepath)) {
+        $candidate_path = rtrim(wp_normalize_path($backup_real_dir), '/') . '/' . basename(str_replace('\\', '/', $backup_file));
+        if (is_link($candidate_path) || !is_file($candidate_path)) {
             /* translators: %s: backup file name */
             return ['success' => false, 'error' => sprintf(__('User backup file not found: %s', 'webcare-pro-security'), basename($backup_file))];
+        }
+        $filepath = realpath($candidate_path);
+        if (!is_string($filepath) || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($filepath, wp_normalize_path($backup_real_dir))) {
+            return ['success' => false, 'error' => __('User backup path failed containment check.', 'webcare-pro-security')];
         }
 
         $raw = @file_get_contents($filepath);
@@ -412,20 +413,20 @@ class UserRemediationManager {
             }
         }
 
-        // Crucial: ensure current table prefix capabilities and user_level exist
+        // Ensure missing capability metadata defaults safely to subscriber — never silently escalate to administrator.
         $cap_key = $wpdb->prefix . 'capabilities';
         $level_key = $wpdb->prefix . 'user_level';
         $current_caps = get_user_meta($user_id, $cap_key, true);
         if (empty($current_caps) || !is_array($current_caps)) {
-            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $cap_key, ['administrator' => true]);
-            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $level_key, 10);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $cap_key, ['subscriber' => true]);
+            \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::update_internal_user_meta($user_id, $level_key, 0);
         }
 
         // Also instantiate WP_User to force role registration in core
         if (class_exists('\\WP_User')) {
             $u_obj = new \WP_User($user_id);
             if (empty($u_obj->roles)) {
-                $u_obj->set_role('administrator');
+                $u_obj->set_role('subscriber');
             }
         }
 

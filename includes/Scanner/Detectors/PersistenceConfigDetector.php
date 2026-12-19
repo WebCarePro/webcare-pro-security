@@ -28,7 +28,7 @@ final readonly class PersistenceConfigDetector {
     private const array UPLOADS_EXEC_EXTS = [
         'php', 'php3', 'php4', 'php5', 'php7', 'php8',
         'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif',
-        'suspected', 'sh', 'py', 'pl', 'cgi', 'rb',
+        'suspected', 'shtml', 'inc', 'module', 'sh', 'py', 'pl', 'cgi', 'rb',
     ];
 
     /**
@@ -42,11 +42,17 @@ final readonly class PersistenceConfigDetector {
         $ext      = strtolower((string) pathinfo($normPath, PATHINFO_EXTENSION));
         $basename = strtolower(basename($normPath));
 
+        $isOwnedVault = false;
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            try {
+                $vaultRoot = str_replace('\\', '/', untrailingslashit(\WebCareProScanner\Vault\VaultLocator::resolveRoot()));
+                $isOwnedVault = ($vaultRoot !== '' && ($normPath === $vaultRoot || str_starts_with($normPath, $vaultRoot . '/')));
+            } catch (\Throwable) {
+                $isOwnedVault = false;
+            }
+        }
         if (str_contains($normPath, '/wp-content/uploads/')) {
-            if (
-                !preg_match('#/(webcare-pro-security|webcare-pro-quarantine|webcare-vault|webcare-waf|webcare-quarantine)/#i', $normPath)
-                && in_array($ext, self::UPLOADS_EXEC_EXTS, true)
-            ) {
+            if (!$isOwnedVault && in_array($ext, self::UPLOADS_EXEC_EXTS, true)) {
                 $isSafeIndex = in_array($basename, ['index.php', 'index.html', 'index.htm'], true)
                     && class_exists(\WebCareProScanner\System\SettingsManager::class)
                     && \WebCareProScanner\System\SettingsManager::is_safe_directory_index($filePath);
@@ -80,11 +86,13 @@ final readonly class PersistenceConfigDetector {
         if (in_array($basename, ['.user.ini', 'php.ini', '.htaccess'], true) && is_file($filePath) && is_readable($filePath)) {
             $absRoot   = defined('ABSPATH') ? rtrim(str_replace('\\', '/', (string) ABSPATH), '/') : '';
             $isRootCfg = ($absRoot !== '' && dirname($normPath) === $absRoot);
-            if (!$isRootCfg && (@filesize($filePath) ?: 0) <= 262144) {
-                $body = (string) (MemoryGuard::assert_safe_file_read($filePath, 65536) ?? '');
+            if (!$isRootCfg && (@filesize($filePath) ?: 0) <= 524288) {
+                $body = (string) (MemoryGuard::assert_safe_file_read($filePath, 524288) ?? '');
                 if ($basename === '.htaccess') {
-                    $hasHandler = (bool) preg_match('/^\s*(?:AddHandler|SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml)/mi', $body, $hm);
-                    $hasAuto    = (bool) preg_match('/^\s*php_value\s+auto_(?:prepend|append)_file\s+(\S+)/mi', $body, $ha);
+                    // Strip full-line comments and inspect the whole bounded config (prevents comment-padding evasion).
+                    $uncommented = (string) preg_replace('/^[ \t]*#[^\r\n]*/m', '', $body);
+                    $hasHandler = (bool) preg_match('/^\s*(?:AddHandler|SetHandler|AddType)\s+[^\r\n]*(?:php|cgi|fcgi|phtml|lsphp)/mi', $uncommented, $hm);
+                    $hasAuto    = (bool) preg_match('/^\s*php_(?:admin_)?value\s+["\']?auto_(?:prepend|append)_file["\']?\s+(\S+)/mi', $uncommented, $ha);
                     if ($hasHandler || $hasAuto) {
                         $onlyDisableCgi = !$hasAuto
                             && preg_match('/^\s*Options\b[^\r\n]*-ExecCGI\b/mi', $body) === 1

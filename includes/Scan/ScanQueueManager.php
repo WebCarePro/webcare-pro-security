@@ -321,7 +321,7 @@ class ScanQueueManager {
 
         if (($meta['storage_mode'] ?? 'disk') !== 'disk') {
             $queue = get_transient(self::TRANSIENT_QUEUE_PREFIX . $scan_id);
-            return $queue === false || (is_array($queue) && empty($queue));
+            return is_array($queue) && empty($queue);
         }
 
         $session_dir = self::get_session_dir($scan_id);

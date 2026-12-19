@@ -498,7 +498,7 @@ export default function DatabaseBackupVault() {
     const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
     const nonce = (window as any).webcareScannerSettings?.nonce || '';
     const url = `${root}/backup/download?filename=${encodeURIComponent(filename)}&_wpnonce=${nonce}`;
-    window.open(url, '_blank');
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   const copyToClipboard = (text: string) => {

@@ -147,9 +147,10 @@ class VaultRotator {
 
             $current_cipher = (string) $settings[$field];
 
-            // Idempotency: skip if already successfully encrypted under new key
+            // Idempotency: count already-migrated record so resumed rotations reach completion cleanly
             if (self::is_under_key($current_cipher, $new_binary_key)) {
                 $processed++;
+                $state['records_done']++;
                 continue;
             }
 
@@ -333,13 +334,28 @@ class VaultRotator {
      * --------------------------------------------------------------- */
 
     private static function acquire_lock(): bool {
+        $lock_opt = 'webcareproscan_' . self::LOCK_TRANSIENT;
+        $now = time();
+        $holder = ['owner' => get_current_user_id() ?: 'cli', 'expires' => $now + self::MAX_LOCK_TIME];
+        if (function_exists('add_option')) {
+            if (\WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($lock_opt, $holder, false)) {
+                return true;
+            }
+            $existing = get_option($lock_opt, null);
+            if (is_array($existing) && (int) ($existing['expires'] ?? 0) < $now) {
+                delete_option($lock_opt);
+                return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::add_internal_option($lock_opt, $holder, false);
+            }
+            return false;
+        }
         if (get_transient(self::LOCK_TRANSIENT)) {
             return false;
         }
-        return set_transient(self::LOCK_TRANSIENT, get_current_user_id() ?: 'cli', self::MAX_LOCK_TIME);
+        return set_transient(self::LOCK_TRANSIENT, $holder['owner'], self::MAX_LOCK_TIME);
     }
 
     private static function release_lock(): void {
+        delete_option('webcareproscan_' . self::LOCK_TRANSIENT);
         delete_transient(self::LOCK_TRANSIENT);
     }
 
@@ -361,6 +377,9 @@ class VaultRotator {
             $iv = random_bytes(12);
             $tag = '';
             $cipher = openssl_encrypt($old_binary_key, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+            if ($cipher === false) {
+                throw new \RuntimeException('Failed to seal transitional old vault key.');
+            }
             $payload = 'gcm:' . base64_encode($iv . $tag . $cipher);
         }
 
@@ -412,6 +431,9 @@ class VaultRotator {
         $iv = random_bytes(12);
         $tag = '';
         $cipher = openssl_encrypt($new_key, 'aes-256-gcm', $ephemeral_key, OPENSSL_RAW_DATA, $iv, $tag, '', 16);
+        if ($cipher === false) {
+            throw new \RuntimeException('Failed to seal transitional new vault key.');
+        }
         $payload = base64_encode($iv . $tag . $cipher);
 
         set_transient(self::NEW_KEY_BLOB, $payload, 45 * MINUTE_IN_SECONDS);

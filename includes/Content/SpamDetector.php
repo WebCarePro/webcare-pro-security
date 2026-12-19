@@ -44,12 +44,12 @@ class SpamDetector {
         foreach ($this->spam_categories as $key => $cat) {
             $matched = [];
             foreach ($cat['terms'] as $term) {
-                if (strpos($lower, $term) !== false) {
+                if (preg_match('/\b' . preg_quote($term, '/') . '\b/i', $lower) === 1) {
                     $matched[] = $term;
                 }
             }
 
-            if (count($matched) >= 2 || (count($matched) === 1 && strlen($content) < 500)) {
+            if (count($matched) >= 2) {
                 $category_names = [
                     'pharmacy_spam' => 'Illicit Online Pharmacy / Controlled Prescription Drug Promotion',
                     'gambling_spam' => 'Unlicensed Online Casino / Gambling Backlink Injection',

@@ -203,8 +203,11 @@ class HTMLAnalyzer {
         $inspect_base_href = static function (string $raw_href, string $snippet) use (&$detections, $home_host): void {
             $decoded_href = self::decode_html_attribute_value($raw_href);
             $base_url     = trim((string) preg_replace('/[\x00-\x20]+/', '', $decoded_href));
-            if ($base_url === '' || !preg_match('#^https?://#i', $base_url)) {
+            if ($base_url === '' || !preg_match('#^(?:https?:)?//#i', $base_url)) {
                 return;
+            }
+            if (str_starts_with($base_url, '//')) {
+                $base_url = 'https:' . $base_url;
             }
             $base_host = rtrim(strtolower((string) (wp_parse_url($base_url, PHP_URL_HOST) ?: '')), '.');
             if ($base_host !== '' && $home_host !== '' && $base_host !== $home_host && !str_ends_with($base_host, '.' . $home_host)) {

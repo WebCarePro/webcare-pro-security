@@ -24,11 +24,12 @@ class Engine {
         $norm_filepath = str_replace('\\', '/', $filepath);
         if (defined('WEBCAREPROSCAN_PATH')) {
             $plugin_root = str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH));
-            if ($plugin_root !== '' && str_starts_with($norm_filepath, $plugin_root)) {
+            if ($plugin_root !== '' && ($norm_filepath === $plugin_root || str_starts_with($norm_filepath, $plugin_root . '/'))) {
                 return $issues;
             }
         }
-        if (strpos($norm_filepath, '/plugins/webcare-pro-security/') !== false || strpos($norm_filepath, '/includes/Scanner/Rules.php') !== false) {
+        $rules_real = defined('WEBCAREPROSCAN_PATH') ? str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH)) . '/includes/Scanner/Rules.php' : '';
+        if ($rules_real !== '' && $norm_filepath === $rules_real) {
             return $issues;
         }
 
@@ -47,8 +48,10 @@ class Engine {
             return $issues;
         }
 
-        $content = @file_get_contents($filepath);
-        if ($content === false || empty($content)) {
+        $content = class_exists(\WebCareProScanner\Core\MemoryGuard::class)
+            ? \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($filepath, 5 * 1024 * 1024)
+            : @file_get_contents($filepath, false, null, 0, (5 * 1024 * 1024) + 1);
+        if (!is_string($content) || $content === '' || strlen($content) > 5 * 1024 * 1024) {
             return $issues;
         }
 
@@ -57,7 +60,7 @@ class Engine {
         $norm_lower = strtolower($norm_filepath);
         $in_uploads = str_contains($norm_lower, '/wp-content/uploads/');
         $in_plugin_or_theme = str_contains($norm_lower, '/wp-content/plugins/') || str_contains($norm_lower, '/wp-content/themes/');
-        $is_php_file = in_array($ext, ['php', 'phtml', 'php5', 'php7', 'php8', 'phar', 'inc'], true);
+        $is_php_file = in_array($ext, ['php', 'php3', 'php4', 'php5', 'php7', 'php8', 'phtml', 'pht', 'phar', 'hphp', 'phps', 'pgif', 'inc', 'module', 'suspected', 'shtml'], true);
         $is_doc_file = $in_plugin_or_theme && !$in_uploads && (
             in_array($ext, ['md', 'rst', 'po', 'pot', 'mo'], true)
             || ($ext === 'txt' && preg_match('/^(?:readme|changelog|changes|license|licence|notice|authors|credits|contributors|install|upgrade|history|todo|third-party|security)\.txt$/i', basename($norm_filepath)) === 1)
@@ -125,6 +128,9 @@ class Engine {
         if (!str_contains($content, '<?')) {
             return $content;
         }
+        if (class_exists(\WebCareProScanner\Core\MemoryGuard::class) && !\WebCareProScanner\Core\MemoryGuard::can_safely_tokenize_content($content)) {
+            return $content;
+        }
 
         $out = '';
         foreach (\PhpToken::tokenize($content) as $token) {
@@ -187,14 +193,26 @@ class Engine {
                         return false;
                     }
 
-                    // Internal WebCare Pro secure storage and self-plugin exclusions ONLY
-                    // NOTE: .vscode, .idea, .backups, .git, .github are intentionally NOT excluded so attackers cannot cloak webshells inside hidden dot-directories!
-                    if (in_array($name, ['.vault', 'webcare-backups', 'webcare-pro-security', 'webcare-quarantine', 'webcare-pro-quarantine', 'webcare-vault', 'webcare-waf'], true)) {
-                        return false;
-                    }
+                    // Exclude ONLY our verified plugin/vault directories (never arbitrary folder names inside uploads)
                     if (defined('WEBCAREPROSCAN_PATH')) {
                         $plugin_root = str_replace('\\', '/', untrailingslashit(WEBCAREPROSCAN_PATH));
                         if ($plugin_root !== '' && ($pathname === $plugin_root || str_starts_with($pathname, $plugin_root . '/'))) {
+                            return false;
+                        }
+                    }
+                    if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+                        try {
+                            $vault_root = str_replace('\\', '/', untrailingslashit(\WebCareProScanner\Vault\VaultLocator::resolveRoot()));
+                            if ($vault_root !== '' && ($pathname === $vault_root || str_starts_with($pathname, $vault_root . '/'))) {
+                                return false;
+                            }
+                        } catch (\Throwable) {
+                            // Vault unavailable; do not skip scanning.
+                        }
+                    }
+                    if (defined('WP_CONTENT_DIR')) {
+                        $waf_root = str_replace('\\', '/', untrailingslashit(WP_CONTENT_DIR)) . '/webcare-waf';
+                        if ($pathname === $waf_root || str_starts_with($pathname, $waf_root . '/')) {
                             return false;
                         }
                     }

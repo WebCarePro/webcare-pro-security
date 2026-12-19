@@ -514,11 +514,21 @@ final class QuorumScorer {
             + (($v[17] > 0.0 || $v[18] > 0.0 || $v[22] > 0.0 || $v[15] > 0.0) ? 1 : 0)
         );
 
-        // Dampeners 26..29 are strictly location-neutral across plugins/ vs uploads/.
+        // Dampeners 26..29 are strictly location-neutral and computed from comment-stripped code to prevent comment stuffing.
+        $dampenerCode = $codeSlice;
+        if (str_contains($codeSlice, '<?') && class_exists(\PhpToken::class)) {
+            $stripped = '';
+            foreach (\PhpToken::tokenize($codeSlice) as $tk) {
+                if (!$tk->is([T_COMMENT, T_DOC_COMMENT])) {
+                    $stripped .= $tk->text;
+                }
+            }
+            $dampenerCode = $stripped;
+        }
         if ($wholeFileGuardSummary && empty($ctx->topLevelScope['has_top_level_exec_token'])) {
-            $v[26] = preg_match('/\b(?:current_user_can|user_can|is_super_admin)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
-            $v[27] = preg_match('/\b(?:wp_verify_nonce|check_ajax_referer|check_admin_referer)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
-            $v[28] = preg_match('/\b(?:sanitize_text_field|sanitize_key|absint|intval|wp_kses|esc_html|esc_attr)\s*\(/', $codeSlice) === 1 ? 1.0 : 0.0;
+            $v[26] = preg_match('/\b(?:current_user_can|user_can|is_super_admin)\s*\(/', $dampenerCode) === 1 ? 1.0 : 0.0;
+            $v[27] = preg_match('/\b(?:wp_verify_nonce|check_ajax_referer|check_admin_referer)\s*\(/', $dampenerCode) === 1 ? 1.0 : 0.0;
+            $v[28] = preg_match('/\b(?:sanitize_text_field|sanitize_key|absint|intval|wp_kses|esc_html|esc_attr)\s*\(/', $dampenerCode) === 1 ? 1.0 : 0.0;
         } else {
             $scopeInfo = $ctx->scopeAtLine($targetLine);
             $v[26]     = $scopeInfo['has_capability_guard'] ? 1.0 : 0.0;
@@ -755,10 +765,11 @@ final class QuorumScorer {
             $v[14] = 1.0;
         }
 
-        if ($hasDbOption && !$hasSuperglobal && $v[1] === 0.0) {
+        $hasAnyExecOrDyn = ($v[1] > 0.0 || $v[2] > 0.0 || $v[3] > 0.0 || $v[4] > 0.0 || $v[5] > 0.0 || $v[6] > 0.0);
+        if ($hasDbOption && !$hasSuperglobal && !$hasAnyExecOrDyn) {
             $v[30] = 1.0;
         }
-        if ($hasFileWrite && !$hasDirectExec && !$hasSuperglobal && $v[7] === 0.0) {
+        if ($hasFileWrite && !$hasDirectExec && !$hasSuperglobal && $v[7] === 0.0 && !$hasAnyExecOrDyn) {
             $v[31] = 1.0;
         }
 

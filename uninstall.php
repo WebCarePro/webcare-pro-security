@@ -124,7 +124,7 @@ if (isset($wpdb) && $wpdb instanceof \wpdb) {
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
     $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE user_login = %s', $webcareproscan_users_table, 'webcare_canary_admin'));
     // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-    $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s AND option_name LIKE %s', $webcareproscan_options_table, '%canary%', '%webcare%'));
+    $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s AND option_name LIKE %s', $webcareproscan_options_table, $wpdb->esc_like('webcareproscan_') . '%', '%canary%'));
 }
 
 $webcareproscan_clear_crons = static function (): void {
@@ -161,7 +161,7 @@ $webcareproscan_clear_crons = static function (): void {
                     continue;
                 }
                 foreach (array_keys($cron_hooks_map) as $hook_name) {
-                    if (is_string($hook_name) && (str_starts_with($hook_name, 'webcareproscan_') || str_starts_with($hook_name, 'webcare_'))) {
+                    if (is_string($hook_name) && (str_starts_with($hook_name, 'webcareproscan_') || in_array($hook_name, $cron_hooks, true))) {
                         wp_clear_scheduled_hook($hook_name);
                     }
                 }
@@ -200,13 +200,13 @@ if ($webcareproscan_delete_data) {
         // Delete all plugin options, CAF settings, Cloudflare edge states, canaries, and transients
         if ($webcareproscan_delete_options) {
             $options_table = $prefix . 'options';
+            $webcareproscan_prefix_like = $wpdb->esc_like('webcareproscan_') . '%';
             // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
             $wpdb->query(
                 $wpdb->prepare(
-                    'DELETE FROM %i WHERE option_name LIKE %s OR option_name LIKE %s',
+                    'DELETE FROM %i WHERE option_name LIKE %s',
                     $options_table,
-                    '%webcare%',
-                    '%wcpscan_%'
+                    $webcareproscan_prefix_like
                 )
             );
         }
@@ -221,7 +221,7 @@ if ($webcareproscan_delete_data) {
     if (is_multisite() && isset($wpdb) && $wpdb instanceof \wpdb) {
         $webcareproscan_sitemeta_table = !empty($wpdb->sitemeta) ? $wpdb->sitemeta : ($wpdb->base_prefix . 'sitemeta');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE meta_key LIKE %s OR meta_key LIKE %s', $webcareproscan_sitemeta_table, '%webcare%', '%wcpscan_%'));
+        $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE meta_key LIKE %s', $webcareproscan_sitemeta_table, $wpdb->esc_like('webcareproscan_') . '%'));
 
         $webcareproscan_blogs_table = !empty($wpdb->blogs) ? $wpdb->blogs : ($wpdb->base_prefix . 'blogs');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
@@ -244,7 +244,7 @@ if ($webcareproscan_delete_data) {
         $webcareproscan_usermeta_table = !empty($wpdb->usermeta) ? $wpdb->usermeta : ($wpdb->prefix . 'usermeta');
         $webcareproscan_users_table    = !empty($wpdb->users) ? $wpdb->users : ($wpdb->prefix . 'users');
         // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-        $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE meta_key LIKE %s', $webcareproscan_usermeta_table, '%webcare%'));
+        $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE meta_key LIKE %s', $webcareproscan_usermeta_table, $wpdb->esc_like('webcareproscan_') . '%'));
 
         // 4. Purge Ghost Admin canary user and any canary tripwire accounts
         if (function_exists('get_user_by')) {

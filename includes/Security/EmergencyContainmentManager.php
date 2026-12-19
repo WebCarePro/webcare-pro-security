@@ -122,9 +122,9 @@ class EmergencyContainmentManager {
         // 2. Trigger Cloudflare Under-Attack Mode if Cloudflare Edge is configured
         $cf_toggled = false;
         $settings = \WebCareProScanner\System\SettingsManager::get_settings();
-        if (!empty($settings['cloudflare_api_token']) && !empty($settings['cloudflare_zone_id'])) {
+        if (!empty($settings['cloudflare_api_token']) && !empty($settings['cloudflare_zone_id']) && preg_match('/^[a-f0-9]{32}$/i', (string) $settings['cloudflare_zone_id']) === 1) {
             $cf_res = \WebCareProScanner\Cloudflare\CloudflareService::request(
-                '/zones/' . $settings['cloudflare_zone_id'] . '/settings/security_level',
+                '/zones/' . rawurlencode((string) $settings['cloudflare_zone_id']) . '/settings/security_level',
                 'PATCH',
                 ['value' => 'under_attack']
             );
@@ -396,9 +396,12 @@ class EmergencyContainmentManager {
      * Render the admin alert notice when Containment Mode is active.
      */
     public static function render_admin_containment_banner(): void {
+        if (!current_user_can('manage_options')) {
+            return;
+        }
         $meta = get_option(self::OPTION_META, []);
-        $activated_by = esc_html($meta['activated_by_name'] ?? 'Administrator');
-        $reason = esc_html($meta['reason'] ?? 'Active Intrusion Response');
+        $activated_by = (string) ($meta['activated_by_name'] ?? 'Administrator');
+        $reason = (string) ($meta['reason'] ?? 'Active Intrusion Response');
         ?>
         <div class="notice notice-error" style="border-left-color: #dc2626; background: #fff5f5; padding: 14px 18px; margin: 15px 0;">
             <div style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;">

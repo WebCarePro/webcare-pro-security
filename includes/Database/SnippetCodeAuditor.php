@@ -285,7 +285,8 @@ class SnippetCodeAuditor {
      */
     public function audit_code_string(string $code, string $context_id, string $scan_id, string $mode = 'mixed'): array {
         $findings = [];
-        $unslashed_code = wp_unslash($code);
+        // Database-sourced snippets are raw PHP/JS — do not run wp_unslash(), which strips namespace & escape backslashes.
+        $unslashed_code = $code;
 
         // 1. PHP Code Inspection
         if ($mode === 'php' || $mode === 'mixed') {

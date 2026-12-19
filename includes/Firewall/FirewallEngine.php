@@ -642,8 +642,27 @@ class FirewallEngine {
             $parsed_path = $decoded;
         }
         $parsed_path = str_replace(["\0", "\r", "\n"], '', $parsed_path);
+        $collapse_route = static function (string $raw): string {
+            $segments = [];
+            foreach (explode('/', str_replace('\\', '/', $raw)) as $seg) {
+                if ($seg === '' || $seg === '.') {
+                    continue;
+                }
+                if ($seg === '..') {
+                    array_pop($segments);
+                    continue;
+                }
+                $segments[] = $seg;
+            }
+            return $segments === [] ? '' : '/' . implode('/', $segments);
+        };
+        $is_front_controller = \WebCareProScanner\Core\CanonicalRouteParser::is_front_controller_path($parsed_path);
         if (preg_match('#/(?:wp-json|index\.php(?:/wp-json)?)(/[^?]+)#i', $parsed_path, $rm)) {
-            return '/' . trim((string) preg_replace('#/+#', '/', $rm[1]), '/');
+            return $collapse_route($rm[1]);
+        }
+        // Only honor ?rest_route= on WordPress front-controller paths (never /.env?rest_route=/webcare-pro-security/v1/x).
+        if (!$is_front_controller) {
+            return '';
         }
         // phpcs:ignore WordPress.Security.NonceVerification.Recommended
         if (isset($_GET['rest_route']) && is_string($_GET['rest_route'])) {
@@ -658,7 +677,7 @@ class FirewallEngine {
                 $clean_get_route = $decoded;
             }
             $clean_get_route = str_replace(["\0", "\r", "\n"], '', $clean_get_route);
-            return '/' . trim((string) preg_replace('#/+#', '/', $clean_get_route), '/');
+            return $collapse_route($clean_get_route);
         }
         if (preg_match('/(?:^|[?&])rest_route=([^&]+)/i', $clean_uri, $qm)) {
             $raw_get_route = (string) $qm[1];
@@ -670,7 +689,7 @@ class FirewallEngine {
                 $raw_get_route = $decoded;
             }
             $raw_get_route = str_replace(["\0", "\r", "\n"], '', $raw_get_route);
-            return '/' . trim((string) preg_replace('#/+#', '/', $raw_get_route), '/');
+            return $collapse_route($raw_get_route);
         }
         return '';
     }

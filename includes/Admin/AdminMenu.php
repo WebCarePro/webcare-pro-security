@@ -148,7 +148,7 @@ class AdminMenu {
         $current_page = isset($_GET['page']) ? sanitize_key(wp_unslash($_GET['page'])) : '';
         $is_webcare_page = in_array($hook, $valid_hooks, true) || strpos($current_page, 'webcare-pro-') === 0;
 
-        if (!$is_webcare_page) {
+        if (!$is_webcare_page || !current_user_can('manage_options')) {
             return;
         }
 

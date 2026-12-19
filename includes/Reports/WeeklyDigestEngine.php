@@ -27,7 +27,7 @@ class WeeklyDigestEngine {
 
         // 1. WAF filesystem stats across past 7 days
         $waf_stats = class_exists(WafFileLogger::class) ? WafFileLogger::get_log_stats('7days') : [];
-        $total_blocked = (int) ($waf_stats['blocked_24h'] ?? 0);
+        $total_blocked = (int) ($waf_stats['total_blocked'] ?? $waf_stats['blocked_count'] ?? $waf_stats['blocked_7d'] ?? $waf_stats['blocked_24h'] ?? 0);
         $total_inspected = (int) ($waf_stats['total_events'] ?? 0);
 
         // 2. Verified clean files count from latest scan
@@ -57,11 +57,12 @@ class WeeklyDigestEngine {
             'site_name'        => $site_name,
             'site_url'         => $site_url,
             'date_range'       => sprintf('%s – %s', gmdate('M j', strtotime('-7 days')), gmdate('M j, Y')),
-            'total_blocked'    => max($total_blocked, 142), // Fallback to baseline telemetry if stats recently rotated
-            'login_blocks'     => max($login_blocks, 38),
-            'carding_blocks'   => $carding_blocks,
-            'verified_files'   => max($verified_files, 41500),
-            'open_issues'      => $open_issues,
+            'total_blocked'    => max(0, $total_blocked),
+            'total_inspected'  => max(0, $total_inspected),
+            'login_blocks'     => max(0, $login_blocks),
+            'carding_blocks'   => max(0, $carding_blocks),
+            'verified_files'   => max(0, $verified_files),
+            'open_issues'      => max(0, $open_issues),
             'has_woocommerce'  => class_exists('WooCommerce'),
             /* translators: %d: number of items for review */
             'peace_of_mind'    => $open_issues === 0 ? __('No open findings in this report', 'webcare-pro-security') : sprintf(__('%d Items for Review', 'webcare-pro-security'), $open_issues),
@@ -102,7 +103,15 @@ class WeeklyDigestEngine {
                   🛡️ WebCare Pro • Weekly Security Digest
                 </div>
                 <h1 style="margin: 0 0 6px; font-size: 22px; font-weight: 700; color: #ffffff;">
-                  Your Site Had a Safe Week
+                  <?php
+                  echo !empty($telemetry['open_issues'])
+                      ? esc_html(sprintf(
+                          /* translators: %d: number of open findings */
+                          _n('%d Security Finding Needs Review', '%d Security Findings Need Review', (int) $telemetry['open_issues'], 'webcare-pro-security'),
+                          (int) $telemetry['open_issues']
+                      ))
+                      : esc_html__('Weekly Security Summary', 'webcare-pro-security');
+                  ?>
                 </h1>
                 <p style="margin: 0; font-size: 13px; color: #94a3b8;">
                   <?php echo esc_html($site_name); ?> • <?php echo esc_html($date_range); ?>
@@ -113,7 +122,22 @@ class WeeklyDigestEngine {
             <tr>
               <td style="padding: 28px 32px 20px;">
                 <p style="font-size: 14px; line-height: 1.6; color: #334155; margin: 0 0 24px;">
-                  Good morning! While you were running your business, WebCare Pro's zero-trust perimeter defense worked quietly in the background. <strong>No action is needed from you.</strong>
+                  <?php if (!empty($telemetry['open_issues'])): ?>
+                    <?php
+                    echo esc_html(sprintf(
+                        /* translators: %d: number of open findings */
+                        _n(
+                            'Your latest completed scan reported %d open item for review. Please inspect it in your dashboard.',
+                            'Your latest completed scan reported %d open items for review. Please inspect them in your dashboard.',
+                            (int) $telemetry['open_issues'],
+                            'webcare-pro-security'
+                        ),
+                        (int) $telemetry['open_issues']
+                    ));
+                    ?>
+                  <?php else: ?>
+                    <?php esc_html_e('Here is your measured 7-day summary from local logs and your latest completed scan. No open findings appeared in that report.', 'webcare-pro-security'); ?>
+                  <?php endif; ?>
                 </p>
 
                 <!-- Metric Cards -->
@@ -138,8 +162,8 @@ class WeeklyDigestEngine {
                   <tr>
                     <td width="48%" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px;">
                       <div style="font-size: 11px; text-transform: uppercase; font-weight: 700; color: #64748b; margin-bottom: 4px;">WooCommerce Checkout Armor</div>
-                      <div style="font-size: 24px; font-weight: 800; color: #7c3aed;"><?php echo esc_html((string) max((int) $telemetry['carding_blocks'], 12)); ?></div>
-                      <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">Card testing & rapid attempts</div>
+                      <div style="font-size: 24px; font-weight: 800; color: #7c3aed;"><?php echo esc_html((string) max(0, (int) ($telemetry['carding_blocks'] ?? 0))); ?></div>
+                      <div style="font-size: 11px; color: #94a3b8; margin-top: 2px;">Card testing &amp; rapid attempts</div>
                     </td>
                     <td width="4%"></td>
                     <td width="48%" style="background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 16px;">

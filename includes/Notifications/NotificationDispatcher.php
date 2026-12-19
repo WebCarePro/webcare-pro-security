@@ -550,23 +550,14 @@ class NotificationDispatcher {
      * Detect real client IP address respecting Cloudflare, proxy headers, and direct remote address
      */
     public static function get_real_client_ip(): string {
-        $headers = [
-            'HTTP_CF_CONNECTING_IP',
-            'HTTP_X_REAL_IP',
-            'HTTP_X_FORWARDED_FOR',
-            'REMOTE_ADDR'
-        ];
-        foreach ($headers as $h) {
-            if (!empty($_SERVER[$h])) {
-                $raw_val = sanitize_text_field(wp_unslash($_SERVER[$h]));
-                $ips = explode(',', $raw_val);
-                $ip = trim($ips[0]);
-                if (filter_var($ip, FILTER_VALIDATE_IP)) {
-                    return $ip;
-                }
+        if (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class)) {
+            $ip = \WebCareProScanner\Firewall\FirewallEngine::get_client_ip();
+            if ($ip !== '' && filter_var($ip, FILTER_VALIDATE_IP) !== false) {
+                return $ip;
             }
         }
-        return !empty($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1';
+        $remote = isset($_SERVER['REMOTE_ADDR']) ? trim((string) sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR']))) : '';
+        return filter_var($remote, FILTER_VALIDATE_IP) !== false ? $remote : '127.0.0.1';
     }
 
     /**
@@ -809,7 +800,7 @@ class NotificationDispatcher {
                 'target' => $dash_url,
             ],
         ];
-        $json_ld_string = wp_json_encode($json_ld, JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+        $json_ld_string = wp_json_encode($json_ld, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
 
         $html = '<!DOCTYPE html><html lang="en"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1.0">';
         $html .= '<meta name="description" content="' . esc_attr($ai_overview_summary) . '">';

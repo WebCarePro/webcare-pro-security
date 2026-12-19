@@ -832,7 +832,7 @@ export function exportScanAsPDF(
         </td>
         <td style="padding: 10px 8px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 11px; color: #334155; word-break: break-all; vertical-align: top;">
           ${escapeHtml(location)}
-          ${issue.line_number ? `<span style="color:#0284c7; font-weight:700;"> : Line ${issue.line_number}</span>` : ''}
+          ${issue.line_number ? `<span style="color:#0284c7; font-weight:700;"> : Line ${escapeHtml(String(issue.line_number))}</span>` : ''}
 
           ${hasFsMeta ? `
             <div style="margin-top: 6px; padding: 6px 8px; background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 6px; font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 10px; line-height: 1.5; color: #475569;">
@@ -1791,6 +1791,7 @@ export function exportScanAsPDF(
 
   const printWindow = window.open('', '_blank');
   if (printWindow) {
+    printWindow.opener = null;
     printWindow.document.open();
     printWindow.document.write(printDocument);
     printWindow.addEventListener('load', () => {

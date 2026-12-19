@@ -91,9 +91,6 @@ final class NdjsonFallbackStore {
         return (int) self::withLock($safe, static function (string $dir, string $dataPath, string $seqPath) use ($records, $maxRows, $batchId): int {
             $existingCount = 0;
             if ($maxRows > 0 || $batchId !== null) {
-                if ($maxRows <= 0) {
-                    return 0;
-                }
                 foreach (self::iterateRowsUnlocked($dataPath) as $row) {
                     if ($batchId !== null && ($row['storage_batch_id'] ?? null) === $batchId) {
                         return count($records);

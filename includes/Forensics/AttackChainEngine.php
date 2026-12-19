@@ -678,36 +678,50 @@ class AttackChainEngine {
             ['chain_id' => $chain_id]
         );
 
-        // 1. Quarantine Staged Files
+        // 1. Quarantine Staged Files (strictly via protected remediation/quarantine checks)
         if (!empty($plan['quarantine_files']) && is_array($plan['quarantine_files'])) {
             foreach ($plan['quarantine_files'] as $file_path) {
-                if (!file_exists($file_path)) {
+                if (!is_string($file_path) || $file_path === '' || !file_exists($file_path)) {
                     continue;
                 }
-                if (!PathValidator::is_inside_root($file_path, ABSPATH)) {
+                if (is_link($file_path)) {
+                    $errors[] = "Refused symlink target: {$file_path}";
+                    continue;
+                }
+                $real_file = realpath($file_path);
+                if (!is_string($real_file) || !PathValidator::is_inside_root($real_file, ABSPATH)) {
                     $errors[] = "File outside root: {$file_path}";
+                    continue;
+                }
+                if (!PathValidator::allows_direct_remediation($real_file)) {
+                    $errors[] = "Protected core/plugin file refused: {$file_path}";
+                    continue;
+                }
+                $plugin_root = realpath(WEBCAREPROSCAN_PATH);
+                if (is_string($plugin_root) && PathValidator::is_inside_root($real_file, $plugin_root)) {
+                    $errors[] = "Self-plugin file refused: {$file_path}";
                     continue;
                 }
 
                 // Record pre-remediation byte-for-byte snapshot in the transaction vault
-                \WebCareProScanner\Remediation\TransactionalRemediation::record_file_snapshot($tx_id, $file_path, 'quarantine');
+                $snap_ok = \WebCareProScanner\Remediation\TransactionalRemediation::record_file_snapshot($tx_id, $real_file, 'quarantine');
+                if (!$snap_ok) {
+                    $errors[] = "Transaction snapshot failed for: {$file_path}";
+                    continue;
+                }
 
-                $backup = $remediation_mgr->create_file_backup($file_path, 'attack_chain_eradication');
-                if ($backup['success']) {
-                    $vault_backups[] = $backup['backup_id'];
-                    wp_delete_file($file_path);
-                    clearstatcache(true, $file_path);
-                    if (!file_exists($file_path)) {
-                        $actions_taken[] = sprintf(
-                            /* translators: %s: file basename */
-                            __('Quarantined file: %s', 'webcare-pro-security'),
-                            basename($file_path)
-                        );
-                    } else {
-                        $errors[] = "Could not delete/quarantine file: {$file_path}";
+                $del_res = $remediation_mgr->delete_file($real_file);
+                if (!empty($del_res['success'])) {
+                    if (!empty($del_res['backup_id'])) {
+                        $vault_backups[] = $del_res['backup_id'];
                     }
+                    $actions_taken[] = sprintf(
+                        /* translators: %s: file basename */
+                        __('Quarantined file: %s', 'webcare-pro-security'),
+                        basename($real_file)
+                    );
                 } else {
-                    $errors[] = "Safety backup failed for: {$file_path}";
+                    $errors[] = "Could not delete/quarantine file: {$file_path}";
                 }
             }
         }
@@ -728,15 +742,26 @@ class AttackChainEngine {
             }
         }
 
-        // 3. Demote or Delete Rogue Users
+        // 3. Demote or Delete Rogue Users (never delete/demote ID 1, current user, or the last administrator)
         if (!empty($plan['delete_users']) && is_array($plan['delete_users'])) {
+            $admin_ids = function_exists('get_users')
+                ? array_map('intval', get_users(['role' => 'administrator', 'fields' => 'ID']))
+                : [];
+            $remaining_admins = array_fill_keys($admin_ids, true);
+
             foreach ($plan['delete_users'] as $user_id) {
                 $uid = (int) $user_id;
-                if ($uid === get_current_user_id() || $uid <= 0) {
+                if ($uid === get_current_user_id() || $uid <= 1) {
+                    $errors[] = "Refused protected user #{$uid}";
+                    continue;
+                }
+                if (isset($remaining_admins[$uid]) && count($remaining_admins) <= 1) {
+                    $errors[] = "Refused removing last administrator #{$uid}";
                     continue;
                 }
                 $res = $user_mgr->delete_user($uid);
                 if ($res['success']) {
+                    unset($remaining_admins[$uid]);
                     /* translators: %d: user ID */
                     $actions_taken[] = sprintf(__('Deleted rogue user #%d', 'webcare-pro-security'), $uid);
                     if (!empty($res['backup_file'])) {
@@ -746,6 +771,7 @@ class AttackChainEngine {
                     // Try demoting to subscriber instead
                     $demote_res = $user_mgr->assign_default_role($uid, 'subscriber');
                     if ($demote_res['success']) {
+                        unset($remaining_admins[$uid]);
                         /* translators: %d: user ID */
                         $actions_taken[] = sprintf(__('Demoted user #%d to subscriber', 'webcare-pro-security'), $uid);
                         if (!empty($demote_res['backup_file'])) {
@@ -758,21 +784,38 @@ class AttackChainEngine {
             }
         }
 
-        // 4. Clear Orphan / Rogue Cron Hooks
+        // 4. Clear Orphan / Rogue Cron Hooks (validate hook name format; never clear core/self hooks)
         if (!empty($plan['clear_crons']) && is_array($plan['clear_crons'])) {
             foreach ($plan['clear_crons'] as $hook) {
+                if (!is_string($hook) || preg_match('/^[A-Za-z0-9_.-]{1,128}$/', $hook) !== 1 || str_starts_with($hook, 'wp_') || str_starts_with($hook, 'webcareproscan_')) {
+                    $errors[] = 'Refused protected or invalid cron hook: ' . (is_string($hook) ? $hook : '(non-string)');
+                    continue;
+                }
                 wp_clear_scheduled_hook($hook);
                 /* translators: %s: cron hook name */
                 $actions_taken[] = sprintf(__('Cleared cron hook: %s', 'webcare-pro-security'), $hook);
             }
         }
 
-        // 5. Block Attacker IPs in WAF
+        // 5. Block Attacker IPs in WAF (enforce public-routable & anti-lockout exclusions)
         if (!empty($plan['block_ips']) && is_array($plan['block_ips'])) {
             $existing_blocked = get_option('webcareproscan_firewall_blacklist_ips', '');
             $blocked_lines = array_filter(array_map('trim', explode("\n", (string) $existing_blocked)));
+            $settings_for_ip = class_exists(\WebCareProScanner\System\SettingsManager::class) ? \WebCareProScanner\System\SettingsManager::get_settings() : [];
+            $wl = isset($settings_for_ip['firewall_whitelist_ips']) ? (string) $settings_for_ip['firewall_whitelist_ips'] : '';
             foreach ($plan['block_ips'] as $ip) {
-                if (filter_var($ip, FILTER_VALIDATE_IP) && !in_array($ip, $blocked_lines, true)) {
+                if (!is_string($ip) || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+                    $errors[] = 'Refused private, reserved, or invalid IP: ' . (is_string($ip) ? $ip : '(non-string)');
+                    continue;
+                }
+                if (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class) && (
+                    \WebCareProScanner\Firewall\FirewallEngine::is_server_origin_or_loopback($ip)
+                    || \WebCareProScanner\Firewall\FirewallEngine::is_ip_whitelisted($ip, $wl)
+                )) {
+                    $errors[] = "Refused protected/allowlisted IP: {$ip}";
+                    continue;
+                }
+                if (!in_array($ip, $blocked_lines, true)) {
                     $blocked_lines[] = $ip;
                     /* translators: %s: IP address */
                     $actions_taken[] = sprintf(__('Blocked threat IP in WAF: %s', 'webcare-pro-security'), $ip);
@@ -784,15 +827,21 @@ class AttackChainEngine {
         // 6. Auto-reconcile open scan issues associated with these quarantined files
         if (!empty($plan['quarantine_files'])) {
             foreach ($plan['quarantine_files'] as $fp) {
+                if (!is_string($fp) || file_exists($fp)) {
+                    continue;
+                }
                 \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere(
-                    ['file_path' => (string) $fp, 'status' => 'open'],
+                    ['file_path' => $fp, 'status' => 'open'],
                     ['status' => 'repaired']
                 );
             }
         }
 
         // 7. Commit Transaction & Record Audit Log Entry
-        \WebCareProScanner\Remediation\TransactionalRemediation::commit_transaction($tx_id);
+        $committed = \WebCareProScanner\Remediation\TransactionalRemediation::commit_transaction($tx_id);
+        if (!$committed) {
+            $errors[] = "Transaction commit failed for: {$tx_id}";
+        }
 
         AuditLogger::log_event(
             'attack_chain_eradicated',
@@ -805,19 +854,29 @@ class AttackChainEngine {
             )
         );
 
+        $is_full_success = empty($errors);
         return [
-            'success'       => empty($errors) || count($actions_taken) > 0,
+            'success'       => $is_full_success,
+            'partial'       => !$is_full_success && count($actions_taken) > 0,
             'chain_id'      => $chain_id,
             'tx_id'         => $tx_id,
             'actions_taken' => $actions_taken,
             'vault_backups' => $vault_backups,
             'errors'        => $errors,
-            'message'       => sprintf(
-                /* translators: 1: number of actions, 2: transaction ID */
-                __('Attack Chain Eradication Complete: %1$d actions executed successfully across files, database, and firewall. Transaction snapshot "%2$s" saved for safe rollback.', 'webcare-pro-security'),
-                count($actions_taken),
-                $tx_id
-            ),
+            'message'       => $is_full_success
+                ? sprintf(
+                    /* translators: 1: number of actions, 2: transaction ID */
+                    __('Attack Chain Eradication Complete: %1$d actions executed successfully across files, database, and firewall. Transaction snapshot "%2$s" saved for safe rollback.', 'webcare-pro-security'),
+                    count($actions_taken),
+                    $tx_id
+                )
+                : sprintf(
+                    /* translators: 1: number of actions, 2: error count, 3: transaction ID */
+                    __('Attack Chain Eradication Incomplete: %1$d actions executed with %2$d error(s). Review errors before marking resolved (transaction "%3$s").', 'webcare-pro-security'),
+                    count($actions_taken),
+                    count($errors),
+                    $tx_id
+                ),
         ];
     }
 }

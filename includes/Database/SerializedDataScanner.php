@@ -231,6 +231,7 @@ class SerializedDataScanner {
                 }
             case 'a':
             case 'O':
+            case 'C':
             case 'b':
             case 'i':
             case 'd':

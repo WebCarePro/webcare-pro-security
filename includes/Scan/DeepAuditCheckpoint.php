@@ -22,6 +22,8 @@ final class DeepAuditCheckpoint {
         if ($lock === false) {
             throw new \RuntimeException('The deep audit lock could not be opened.');
         }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($directory . '/deep-audit.lock', 0600);
         $this->lock = $lock;
         $this->path = $directory . '/deep-audit-' . $scan_id . '.json';
     }
@@ -37,7 +39,7 @@ final class DeepAuditCheckpoint {
         if (!is_file($path) || realpath($path) !== $path) {
             return null;
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Read only the index, never the private cursor.
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Read only the single-digit stage index, never the private cursor.
         $header = @file_get_contents($path, false, null, 0, 32);
         return is_string($header) && preg_match('/^\{"index":([0-9]),"cursor":/', $header, $match)
             ? (int) $match[1] : null;
@@ -65,15 +67,19 @@ final class DeepAuditCheckpoint {
 
     public function write(array $state): void {
         $json = json_encode($state, JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE, 32);
-        $tmp = $this->path . '.tmp';
+        $tmp = $this->path . '.tmp.' . bin2hex(random_bytes(6));
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents
-        if (strlen($json) > 4194304 || @file_put_contents($tmp, $json) !== strlen($json)) {
+        if (strlen($json) > 4194304 || @file_put_contents($tmp, $json, LOCK_EX) !== strlen($json)) {
+            if (is_file($tmp)) {
+                wp_delete_file($tmp);
+            }
             throw new \RuntimeException('The deep audit checkpoint could not be written.');
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
         @chmod($tmp, 0600);
         // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
         if (!@rename($tmp, $this->path)) {
+            wp_delete_file($tmp);
             throw new \RuntimeException('The deep audit checkpoint could not be published.');
         }
     }

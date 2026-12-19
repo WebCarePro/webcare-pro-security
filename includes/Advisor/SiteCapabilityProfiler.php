@@ -209,12 +209,13 @@ class SiteCapabilityProfiler {
         $vendor_label   = null;
         $classification = 'wp_org_or_bespoke';
 
-        // Check recognized premium vendor signatures
+        // Check recognized premium vendor signatures using exact slug or delimited prefix (never substring 'x'/'pro')
         foreach (self::KNOWN_THEME_VENDORS as $vendor_slug => $label) {
             if (
-                $theme_slug_lower === $vendor_slug ||
-                strpos($theme_slug_lower, $vendor_slug) === 0 ||
-                strpos($theme_name_lower, $vendor_slug) !== false
+                $theme_slug_lower === $vendor_slug
+                || str_starts_with($theme_slug_lower, $vendor_slug . '-')
+                || str_starts_with($theme_slug_lower, $vendor_slug . '_')
+                || ($theme_name_lower === $vendor_slug)
             ) {
                 $classification = 'recognized_commercial';
                 $vendor_label   = $label;

@@ -20,7 +20,7 @@ class Rules {
         $p4 = '/\$(?:_POST|_GET|_REQUEST|_COOKIE)\s*\[[^\]]+\]\s*\(/i';
         $p5 = '/\b(' . 'c9' . '9shell|r5' . '7shell|WSO' . '_VERSION|Files' . 'Man|wso_' . 'password)\b/i';
         $p6 = '/\b' . 'sys' . 'tem\s*\(\s*\$(?:_GET|_POST|_REQUEST)/i';
-        $p7 = '/<iframe(?=[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|\bwidth\s*=\s*["\']?0["\']?|\bheight\s*=\s*["\']?0["\']?))(?=[^>]+src\s*=\s*["\']?(?:(?:https?:)?\/\/(?!(?:www\.)?(?:google\.com|maps\.google\.[a-z.]+|docs\.google\.com|spreadsheets\.google\.com|googletagmanager\.com|youtube\.com|youtube-nocookie\.com|player\.vimeo\.com)\b)|data\s*:\s*text\/html|javascript\s*:))[^>]*>/i';
+        $p7 = '/<iframe(?=[^>]+(?:display\s*:\s*none|visibility\s*:\s*hidden|\bwidth\s*=\s*["\']?0["\']?|\bheight\s*=\s*["\']?0["\']?))(?=[^>]+src\s*=\s*["\']?(?:(?:https?:)?\/\/(?!(?:www\.)?(?:google\.com|maps\.google\.[a-z.]+|docs\.google\.com|spreadsheets\.google\.com|googletagmanager\.com|youtube\.com|youtube-nocookie\.com|player\.vimeo\.com)(?:[\/:?#"\'\s>]|$))|data\s*:\s*text\/html|javascript\s*:))[^>]*>/i';
         $p8 = '/\bev' . 'al\s*\(\s*(?:String\.fromCharCode|atob|unescape)\s*\(/i';
         $p9 = '/\b(?:Coin' . 'Hive|cryptonight|coinhive\.min\.js)\b/i';
         $p10 = '/<\?' . 'php[\s\S]{0,80}?(?:eval|base64_decode|system|shell_exec|assert)\s*\(/i';

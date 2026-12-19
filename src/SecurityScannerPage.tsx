@@ -261,8 +261,8 @@ export const SecurityScannerPage: React.FC<SecurityScannerPageProps> = ({
       return;
     }
     try {
-      const restBase = (window as any).webcareproscanData?.restUrl || '/wp-json/webcare-pro-security/v1';
-      const nonce = (window as any).webcareproscanData?.nonce || '';
+      const restBase = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
+      const nonce = (window as any).webcareScannerSettings?.nonce || '';
       const res = await fetch(`${restBase.replace(/\/$/, '')}/scanner/delete-user`, {
         method: 'POST',
         headers: {

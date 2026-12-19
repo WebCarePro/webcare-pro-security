@@ -1347,8 +1347,10 @@ class DatabaseBackup {
      */
     public function delete_backup(string $filename): bool {
         $path = $this->get_backup_path($filename);
-        if ($path && file_exists($path) && is_file($path)) {
-            return wp_delete_file($path);
+        if ($path && file_exists($path) && is_file($path) && !is_link($path)) {
+            wp_delete_file($path);
+            clearstatcache(true, $path);
+            return !file_exists($path);
         }
         return false;
     }

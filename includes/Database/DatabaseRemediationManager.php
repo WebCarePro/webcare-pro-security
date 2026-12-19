@@ -133,7 +133,12 @@ class DatabaseRemediationManager {
         }
 
         $rand = function_exists('wp_generate_password') ? wp_generate_password(6, false) : bin2hex(random_bytes(3));
-        $backup_id = 'db_' . $table . '_' . $row_id . '_' . gmdate('Ymd_His') . '_' . $rand;
+        $safe_table = preg_replace('/[^A-Za-z0-9_]/', '', (string) $table) ?: 'tbl';
+        $safe_row   = preg_replace('/[^A-Za-z0-9_-]/', '', (string) $row_id);
+        if ($safe_row === '' || $safe_row !== (string) $row_id) {
+            $safe_row = substr(hash('sha256', (string) $row_id), 0, 12);
+        }
+        $backup_id = 'db_' . $safe_table . '_' . $safe_row . '_' . gmdate('Ymd_His') . '_' . $rand;
         $backup_file = $this->backup_dir . '/' . $backup_id . '.json';
 
         $payload = [
@@ -151,12 +156,28 @@ class DatabaseRemediationManager {
         ];
 
         $encoded = function_exists('wp_json_encode') ? wp_json_encode($payload, JSON_PRETTY_PRINT) : json_encode($payload, JSON_PRETTY_PRINT);
-        $written = @file_put_contents($backup_file, $encoded, LOCK_EX);
+        if (!is_string($encoded)) {
+            return false;
+        }
+        if (class_exists(\WebCareProScanner\Security\SecretVault::class)) {
+            try {
+                $encoded = \WebCareProScanner\Security\SecretVault::encrypt($encoded);
+            } catch (\Throwable) {
+                return false;
+            }
+        }
+        $tmp_file = $backup_file . '.tmp.' . bin2hex(random_bytes(4));
+        $written = @file_put_contents($tmp_file, $encoded, LOCK_EX);
         if ($written === false) {
             return false;
         }
         // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($backup_file, 0600);
+        @chmod($tmp_file, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if (!@rename($tmp_file, $backup_file)) {
+            wp_delete_file($tmp_file);
+            return false;
+        }
 
         return [
             'backup_id'   => $backup_id,
@@ -212,10 +233,10 @@ class DatabaseRemediationManager {
             \WebCareProScanner\Vault\SqliteVault::updateFinding((int) $issue_id, ['status' => 'repaired']);
         }
 
-        // Also resolve any open finding matching this exact table/row
+        // Also resolve any open finding matching this exact table + row boundary (never match ID 1 against 10/21).
         \WebCareProScanner\Vault\SqliteVault::updateFindingsWhere([
             'status'     => 'open',
-            'path_likes' => ["{$table}.%[ID: {$row_id}]%", "{$table}.%{$row_id}%"],
+            'path_likes' => ["{$table}.%[ID: {$row_id}]%"],
         ], ['status' => 'repaired']);
 
         return [

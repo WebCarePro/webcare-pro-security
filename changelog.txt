@@ -1,4 +1,10 @@
 v:0.0.1 - 2026-12-19
+- Fix SQL firewall comment-splitting and prefix bypasses, enforce canonical REST route parsing, and keep downstream exploit checks active after non-blocking browser challenges.
+- Harden snapshots, backups, remediation, attack-chain cleanup, update gatekeeping, and permission checks against traversal, symlink following, fatal deletion errors, recursive cache audits, and unintended privilege escalation.
+- Require administrator access before exposing dashboard user and server details, move activity logs and snapshot vaults outside public folders where supported, and limit uninstall cleanup strictly to WebCare Pro records.
+- Strengthen login lockout timing, 2FA verification on sensitive MCP actions, OAuth secret/redirect handling, session verifier storage, vault rotation locks, advisory anti-rollback checks, and secret redaction.
+- Repair comment prompt-injection scanning, harden malware/taint/deobfuscation/header rules, and remove false alerts on normal words, toll-free numbers, string interpolation, `str_replace()` includes, and theme names.
+- Remove hardcoded weekly digest floors so reports reflect measured local counts, fix scanner delete nonce loading, harden print exports, and add an optional Nginx deny rule guide for UpdraftPlus backups.
 - Keep interrupted scan batches recoverable and verify that stale checkpoints were removed.
 - Stop incomplete scan queue writes and truncated index updates before reporting success.
 - Show unavailable or limited file integrity results when recent checks cannot confirm coverage.

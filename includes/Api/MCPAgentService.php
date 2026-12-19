@@ -1426,7 +1426,12 @@ class MCPAgentService {
      * @return bool True if permitted, false if rate limit exceeded.
      */
     public static function check_rate_limit(string $identifier, int $limit_per_min = 60): bool {
-        $transient_key = 'webcareproscan_mcp_rl_' . substr(md5($identifier), 0, 16);
+        $bucket = substr(hash('sha256', $identifier), 0, 24);
+        if (class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)) {
+            $res = \WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_rl', $bucket, 60);
+            return (int) ($res['count'] ?? 1) <= $limit_per_min;
+        }
+        $transient_key = 'webcareproscan_mcp_rl_' . substr($bucket, 0, 16);
         $current = (int) get_transient($transient_key);
         if ($current >= $limit_per_min) {
             return false;
@@ -1931,11 +1936,19 @@ class MCPAgentService {
         if ($start_time <= 0.0) {
             $start_time = microtime(true);
         }
-        $staged_id = 'stg_' . substr(md5(uniqid('webcare_stg_', true)), 0, 12);
+        $staged_id = 'stg_' . bin2hex(random_bytes(16));
 
-        // Generate Out-of-Band Cryptographic Confirmation Token signed with site auth salt
-        $salt = defined('AUTH_KEY') ? AUTH_KEY : 'webcare_mcp_default_salt';
-        $confirmation_token = 'webcare_mcp_' . hash_hmac('sha256', $staged_id . '|' . $tool . '|' . time(), $salt);
+        // Generate Out-of-Band Cryptographic Confirmation Token signed with a dedicated vault subkey
+        $subkey = class_exists(\WebCareProScanner\Vault\SecretVault::class)
+            ? \WebCareProScanner\Vault\SecretVault::deriveSubkey('mcp-staged-confirm')
+            : '';
+        if ($subkey === '' && function_exists('wp_salt')) {
+            $subkey = (string) wp_salt('auth');
+        }
+        if ($subkey === '') {
+            throw new \RuntimeException('Cryptographic key unavailable for MCP confirmation token.');
+        }
+        $confirmation_token = 'webcare_mcp_' . hash_hmac('sha256', $staged_id . '|' . $tool . '|' . time(), $subkey);
 
         $staged_entry = [
             'id'                 => $staged_id,
@@ -2187,17 +2200,34 @@ class MCPAgentService {
             $step_up_ok = false;
             $has_2fa = class_exists(TwoFactorAuth::class) && TwoFactorAuth::is_user_enabled($uid);
             if ($step_up_secret !== '') {
+                $step_up_rl_key = 'webcareproscan_mcp_stepup_rl_' . hash('sha256', $uid . '|' . (class_exists(\WebCareProScanner\Firewall\FirewallEngine::class) ? \WebCareProScanner\Firewall\FirewallEngine::get_client_ip() : 'local'));
+                $step_up_count  = class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)
+                    ? (int) (\WebCareProScanner\Firewall\Core\FastLocalStore::increment('mcp_stepup_rl', $step_up_rl_key, 300)['count'] ?? 1)
+                    : ((int) get_transient($step_up_rl_key) + 1);
+                if (!class_exists(\WebCareProScanner\Firewall\Core\FastLocalStore::class)) {
+                    set_transient($step_up_rl_key, $step_up_count, 300);
+                }
+                if ($step_up_count > 5) {
+                    return [
+                        'success'          => false,
+                        'step_up_required' => true,
+                        'rate_limited'     => true,
+                        'has_2fa'          => $has_2fa,
+                        'risk_tier'        => $risk_tier,
+                        'message'          => __('Too many failed step-up verification attempts. Please wait 5 minutes before trying again.', 'webcare-pro-security'),
+                    ];
+                }
                 if ($has_2fa) {
-                    $secret = TwoFactorAuth::get_user_secret($uid);
-                    $algo   = TwoFactorAuth::get_user_algorithm($uid);
-                    $digits = TwoFactorAuth::get_user_digits($uid);
-                    if (!empty($secret) && TwoFactorAuth::verify_code($secret, $step_up_secret, 1, $algo, $digits)) {
+                    // Enforce replay-protected 2FA (TOTP or backup code) with no password downgrade when 2FA is enabled.
+                    $totp_res = method_exists(TwoFactorAuth::class, 'verify_totp_attempt')
+                        ? TwoFactorAuth::verify_totp_attempt($uid, $step_up_secret)
+                        : ['valid' => false];
+                    if (!empty($totp_res['valid'])) {
                         $step_up_ok = true;
                     } elseif (TwoFactorAuth::verify_and_consume_backup_code($uid, $step_up_secret)) {
                         $step_up_ok = true;
                     }
-                }
-                if (!$step_up_ok) {
+                } else {
                     $user_obj = get_userdata($uid);
                     if ($user_obj && wp_check_password($step_up_secret, $user_obj->user_pass, $uid)) {
                         $step_up_ok = true;
@@ -2211,7 +2241,7 @@ class MCPAgentService {
                     'has_2fa'         => $has_2fa,
                     'risk_tier'       => $risk_tier,
                     'message'         => $has_2fa
-                        ? __('Tier 4 Destructive Action: Please confirm with your 2FA TOTP code or WordPress administrator password.', 'webcare-pro-security')
+                        ? __('Tier 4 Destructive Action: Please confirm with a fresh 2FA TOTP code or single-use backup code.', 'webcare-pro-security')
                         : __('Tier 4 Destructive Action: Please confirm with your WordPress administrator password.', 'webcare-pro-security'),
                 ];
             }

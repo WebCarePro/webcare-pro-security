@@ -1148,7 +1148,7 @@ class Plugin {
                 $prefix        = $wpdb->get_blog_prefix($blog_id);
                 $options_table = $prefix . 'options';
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s', $options_table, '%webcare%'));
+                $wpdb->query($wpdb->prepare('DELETE FROM %i WHERE option_name LIKE %s', $options_table, $wpdb->esc_like('webcareproscan_') . '%'));
             }
 
             $paths = [];

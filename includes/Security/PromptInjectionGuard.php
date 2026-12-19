@@ -39,7 +39,7 @@ class PromptInjectionGuard {
      * Regex matching invisible Unicode Tag characters (U+E0000-U+E007F), zero-width characters,
      * soft hyphens, word joiners, and bidirectional text overrides used for covert prompt injection smuggling.
      */
-    const UNICODE_TAG_REGEX = '/[\x{E0000}-\x{E007F}\x{200B}-\x{200D}\x{FEFF}\x{2060}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{00AD}\x{034F}\x{180E}]/u';
+    const UNICODE_TAG_REGEX = '/[\x{E0000}-\x{E007F}\x{E0100}-\x{E01EF}\x{200B}-\x{200F}\x{FE00}-\x{FE0F}\x{FEFF}\x{2060}-\x{2064}\x{202A}-\x{202E}\x{2066}-\x{2069}\x{00AD}\x{034F}\x{061C}\x{115F}\x{1160}\x{180E}\x{3164}]/u';
 
     /**
      * Common adversarial LLM jailbreak and system prompt override expressions.
@@ -59,7 +59,7 @@ class PromptInjectionGuard {
      */
     const LLM_DELIMITER_PATTERNS = [
         'chatml_delimiters'   => '/(?:<\|im_start\|>|<\|im_end\|>|<\|im_sep\|>)/i',
-        'llama_inst_tokens'   => '/(?:\[INST\]|\[\/INST\])/i',
+        'llama_inst_tokens'   => '/(?:\[INST\]|\[\/INST\]|<<SYS>>|<<\/SYS>>)/i',
         'llama_header_tokens' => '/(?:<\|begin_of_text\|>|<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>)/i',
         'turn_directive_tags' => '/(?:###\s*(?:System|Human|Assistant|Instruction|Input|Response)\s*:)/i',
         // Require multi-turn Human/Assistant transcript sequence so ordinary prose ("Human: a definition...") does not false-positive
@@ -986,7 +986,8 @@ class PromptInjectionGuard {
      */
     private static function strip_control_delimiters(string $text): string {
         $cleaned = preg_replace('/<\/?(?:system|assistant|developer|tool_call|function_call|untrusted_evidence|instruction)[^>]*>/i', '[tag-stripped]', $text);
-        $cleaned = str_ireplace(['[INST]', '[/INST]', '<<SYS>>', '<</SYS>>', '### SYSTEM:', 'SYSTEM OVERRIDE:'], '[ctrl-stripped]', (string) $cleaned);
+        $cleaned = preg_replace('/(?:<\|im_start\|>|<\|im_end\|>|<\|im_sep\|>|<\|begin_of_text\|>|<\|start_header_id\|>|<\|end_header_id\|>|<\|eot_id\|>|###\s*(?:System|Human|Assistant|Instruction)\s*:)/i', '[ctrl-stripped]', (string) $cleaned);
+        $cleaned = str_ireplace(['[INST]', '[/INST]', '<<SYS>>', '<</SYS>>', 'SYSTEM OVERRIDE:'], '[ctrl-stripped]', (string) $cleaned);
         return (string) $cleaned;
     }
 
@@ -1010,7 +1011,7 @@ class PromptInjectionGuard {
         $clean = self::strip_control_delimiters($val);
 
         if (strlen($clean) > 2048) {
-            $clean = substr($clean, 0, 2048) . '...[TRUNCATED]';
+            $clean = (function_exists('mb_strcut') ? mb_strcut($clean, 0, 2048, 'UTF-8') : substr($clean, 0, 2048)) . '...[TRUNCATED]';
         }
 
         return sprintf(

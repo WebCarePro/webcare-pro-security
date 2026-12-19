@@ -495,24 +495,24 @@ class ApplicationPasswordSentinel {
             return false;
         }
 
-        // If empty host, only allow safe registered native app custom schemes (never http/https/empty/script schemes)
+        // If empty host, allow registered native-app custom schemes while explicitly blocking web/dangerous schemes.
         if ($host === '') {
-            if ($scheme !== '' && !in_array($scheme, ['http', 'https'], true) && preg_match('/^[a-z][a-z0-9+.-]{1,31}$/', $scheme) === 1) {
-                return true;
-            }
-            return false;
+            $blocked_schemes = ['http', 'https', 'javascript', 'data', 'vbscript', 'file', 'blob', 'about', 'filesystem', 'view-source', 'ftp', 'ftps', 'gopher', 'jar', 'php', 'phar', 'dict', 'ldap', 'ldaps', 'mailto', 'tel'];
+            return $scheme !== ''
+                && !in_array($scheme, $blocked_schemes, true)
+                && preg_match('/^[a-z][a-z0-9+.-]{1,31}$/', $scheme) === 1;
         }
 
         // Require https (or http strictly for loopback CLI/dev tools) when scheme is provided
         if ($scheme !== '' && $scheme !== 'https') {
-            $is_loopback = in_array($host, ['localhost', '127.0.0.1', '::1'], true);
+            $is_loopback = in_array($host, ['localhost', '127.0.0.1', '::1', '[::1]'], true);
             if (!($scheme === 'http' && $is_loopback)) {
                 return false;
             }
         }
 
         // 1. Loopback addresses are always trusted for local CLI or native apps
-        if (in_array($host, ['localhost', '127.0.0.1', '::1'], true)) {
+        if (in_array($host, ['localhost', '127.0.0.1', '::1', '[::1]'], true)) {
             return true;
         }
 

@@ -205,6 +205,16 @@ class SecretVault {
      *
      * Returns false on decryption or authentication failure; never leaks corrupted or modified plaintext.
      */
+    /**
+     * Strict decryption that refuses unencrypted plaintext (fails closed on prefix downgrade/tampering).
+     */
+    public static function decrypt_required(string $value): string|false {
+        if (!self::is_encrypted($value)) {
+            return false;
+        }
+        return self::decrypt($value);
+    }
+
     public static function decrypt(string $value) {
         if (!self::is_encrypted($value)) {
             return $value;

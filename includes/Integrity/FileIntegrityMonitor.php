@@ -482,9 +482,9 @@ class FileIntegrityMonitor {
                             if (is_string($target_hash) && $file_hash && hash_equals($target_hash, $file_hash)) {
                                 $matches = true;
                             } elseif (is_array($target_hash)) {
-                                if (isset($target_hash['algo']) && $target_hash['algo'] === 'sha256') {
+                                if (isset($target_hash['algo']) && $target_hash['algo'] === 'sha256' && isset($target_hash['hash']) && is_string($target_hash['hash'])) {
                                     $sha256 = @hash_file('sha256', $file_path);
-                                    if ($sha256 && hash_equals($target_hash['hash'], $sha256)) {
+                                    if (is_string($sha256) && hash_equals($target_hash['hash'], $sha256)) {
                                         $matches = true;
                                     }
                                 } elseif (in_array($file_hash, $target_hash, true)) {
@@ -1512,6 +1512,7 @@ class FileIntegrityMonitor {
      */
     public static function schedule_immediate_baseline_sync(array $hook_extra = []): void {
         if (function_exists('delete_transient')) {
+            delete_transient('webcareproscan_fim_custom_components_v1');
             delete_transient('webcareproscan_custom_components_v2');
         }
         if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_single_event')) {

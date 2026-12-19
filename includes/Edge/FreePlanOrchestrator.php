@@ -190,17 +190,22 @@ final class FreePlanOrchestrator {
      *
      * @return array<string, mixed>
      */
-    public static function compileFreeRateLimitRule(): array {
+    public static function compileFreeRateLimitRule(string $site_host = ''): array {
+        $host = strtolower(trim($site_host !== '' ? $site_host : (string) (wp_parse_url(home_url('/'), PHP_URL_HOST) ?? '')));
+        $expr = 'http.request.uri.path eq "/wp-login.php"';
+        if ($host !== '' && preg_match('/^[a-z0-9.-]+$/', $host) === 1) {
+            $expr = 'http.host eq "' . $host . '" and ' . $expr;
+        }
         return [
             'action'      => 'managed_challenge',
             'description' => CloudflareService::WEBCARE_RULE_TAG . ' Free Login Rate Limit (10 requests / 10s)',
-            'expression'  => 'http.request.uri.path eq "/wp-login.php"',
+            'expression'  => $expr,
             'enabled'     => true,
             'ratelimit'   => [
                 'characteristics'     => ['cf.colo.id', 'ip.src'],
                 'period'              => 10,
                 'requests_per_period' => 10,
-                'mitigation_timeout'  => 0,
+                'mitigation_timeout'  => 10,
             ],
         ];
     }

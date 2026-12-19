@@ -428,9 +428,9 @@ class UploadsScanner {
             return null;
         }
 
-        // Decompress if svgz (gzipped SVG)
+        // Decompress if svgz (bounded gzdecode to prevent gzip bomb OOM)
         if (substr($content, 0, 2) === "\x1f\x8b" && function_exists('gzdecode')) {
-            $decompressed = @gzdecode($content);
+            $decompressed = @gzdecode($content, 2097152);
             if ($decompressed !== false) {
                 $content = $decompressed;
             }

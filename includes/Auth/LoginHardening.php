@@ -34,8 +34,9 @@ class LoginHardening {
      * Initialize login hardening hooks
      */
     public static function init() {
-        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 40, 3);
-        add_filter('authenticate', [__CLASS__, 'check_distributed_spray_pow'], 41, 3);
+        // Run lockout and spray PoW before wp_authenticate_username_password (priority 20) to stop brute-force CPU & credential oracles.
+        add_filter('authenticate', [__CLASS__, 'check_ip_lockout'], 5, 3);
+        add_filter('authenticate', [__CLASS__, 'check_distributed_spray_pow'], 6, 3);
 
         // Record failed attempt with failure context ($error)
         add_action('wp_login_failed', [__CLASS__, 'record_failed_attempt'], 10, 2);
@@ -667,10 +668,6 @@ class LoginHardening {
      * Preserves legitimate owners (who solve PoW via browser) and never locks out accounts globally.
      */
     public static function check_distributed_spray_pow($user, $username, $password) {
-        if ($user instanceof \WP_Error) {
-            return $user;
-        }
-
         $settings = SettingsManager::get_settings();
         if (empty($settings['login_hardening_enabled']) || empty($settings['login_spray_defense_enabled'] ?? true)) {
             return $user;

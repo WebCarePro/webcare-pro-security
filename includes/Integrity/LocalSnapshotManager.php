@@ -22,25 +22,128 @@ if (!defined('ABSPATH')) {
 class LocalSnapshotManager {
 
     public const OPTION_SNAPSHOTS = 'webcareproscan_local_snapshots';
-    public const MAX_FILE_SIZE    = 2097152; // 2MB max per single code file
+    public const MAX_FILE_SIZE    = 2097152;  // 2MB max per single code file
+    public const MAX_TOTAL_BYTES  = 52428800; // 50MB max uncompressed snapshot payload
+    public const MAX_FILE_COUNT   = 2000;     // Max tracked files per snapshot
+    public const MAX_ARCHIVE_RAW  = 67108864; // 64MB max decompressed JSON bytes
 
     /**
-     * Get or create the snapshot storage directory.
+     * Get or create the isolated snapshot storage directory.
      *
      * @return string
      */
     public static function get_storage_dir(): string {
-        $uploads = wp_upload_dir();
-        $dir = untrailingslashit($uploads['basedir']) . '/webcare-pro-security/.snapshots';
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $base = \WebCareProScanner\Vault\VaultLocator::resolveRoot();
+            $dir  = rtrim(wp_normalize_path($base), '/') . '/snapshots';
+        } else {
+            $uploads = wp_upload_dir();
+            $dir = untrailingslashit(wp_normalize_path((string) $uploads['basedir'])) . '/webcare-pro-security/.snapshots';
+        }
 
         if (!is_dir($dir)) {
             wp_mkdir_p($dir);
-            // Block all public HTTP access to snapshot storage
-            @file_put_contents($dir . '/.htaccess', "# WebCare Pro Security: Deny public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n");
-            @file_put_contents($dir . '/index.html', "<!-- Directory listing disabled. -->");
+        }
+        if (is_dir($dir) && !is_link($dir)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir, 0750);
+            $htaccess = $dir . '/.htaccess';
+            if (!file_exists($htaccess)) {
+                @file_put_contents($htaccess, "# WebCare Pro Security: Deny public access\nOptions -Indexes\n<IfModule mod_authz_core.c>\n    Require all denied\n</IfModule>\n<IfModule !mod_authz_core.c>\n    Deny from all\n</IfModule>\n");
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($htaccess, 0600);
+            }
+            $webconfig = $dir . '/web.config';
+            if (!file_exists($webconfig)) {
+                @file_put_contents($webconfig, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<configuration><system.webServer><authorization><deny users=\"*\" /></authorization></system.webServer></configuration>\n");
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($webconfig, 0600);
+            }
+            $index = $dir . '/index.html';
+            if (!file_exists($index)) {
+                @file_put_contents($index, '<!-- Directory listing disabled. -->');
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+                @chmod($index, 0600);
+            }
         }
 
         return $dir;
+    }
+
+    /**
+     * Validate a relative target path strictly inside ABSPATH without traversal or symlinks.
+     */
+    private static function resolve_safe_abs_path(string $rel_path, bool $must_exist = true): ?array {
+        if ($rel_path === '' || str_contains($rel_path, "\0") || str_contains($rel_path, '\\')) {
+            return null;
+        }
+        $clean_rel = ltrim(wp_normalize_path($rel_path), '/');
+        if ($clean_rel === '' || $clean_rel === '.' || $clean_rel === '/') {
+            return null;
+        }
+        foreach (explode('/', $clean_rel) as $segment) {
+            if ($segment === '..' || $segment === '.') {
+                return null;
+            }
+        }
+        $root_real = realpath(ABSPATH);
+        if (!is_string($root_real) || $root_real === '') {
+            return null;
+        }
+        $root_norm = rtrim(wp_normalize_path($root_real), '/');
+        $candidate = $root_norm . '/' . $clean_rel;
+        if (is_link($candidate)) {
+            return null;
+        }
+        if ($must_exist) {
+            $real = realpath($candidate);
+            if (!is_string($real) || is_link($candidate) || !PathValidator::is_inside_root($real, $root_norm)) {
+                return null;
+            }
+            return ['rel' => $clean_rel, 'abs' => wp_normalize_path($real), 'root' => $root_norm];
+        }
+        // For writes where target may not yet exist, verify the nearest existing ancestor inside ABSPATH.
+        $check = dirname($candidate);
+        while (!file_exists($check)) {
+            $parent = dirname($check);
+            if ($parent === $check) {
+                return null;
+            }
+            $check = $parent;
+        }
+        $real_ancestor = realpath($check);
+        if (!is_string($real_ancestor) || !PathValidator::is_inside_root($real_ancestor, $root_norm)) {
+            return null;
+        }
+        if (file_exists($candidate)) {
+            $real = realpath($candidate);
+            if (!is_string($real) || !PathValidator::is_inside_root($real, $root_norm)) {
+                return null;
+            }
+        }
+        return ['rel' => $clean_rel, 'abs' => $candidate, 'root' => $root_norm];
+    }
+
+    /**
+     * Resolve a snapshot archive filename strictly inside snapshot storage.
+     */
+    private static function resolve_safe_archive_path(string $storage_dir, string $archive_filename): ?string {
+        $base = basename(str_replace('\\', '/', $archive_filename));
+        if ($base === '' || $base !== $archive_filename || !preg_match('/^snap_[A-Za-z0-9_]+\.snap\.gz$/', $base)) {
+            return null;
+        }
+        $storage_real = realpath($storage_dir);
+        if (!is_string($storage_real) || $storage_real === '') {
+            return null;
+        }
+        $path = wp_normalize_path($storage_real) . '/' . $base;
+        if (is_link($path)) {
+            return null;
+        }
+        if (!PathValidator::is_inside_root($path, wp_normalize_path($storage_real))) {
+            return null;
+        }
+        return $path;
     }
 
     /**
@@ -51,23 +154,16 @@ class LocalSnapshotManager {
      * @return array
      */
     public static function create_snapshot(string $target_rel_path, string $label = ''): array {
-        $clean_rel = ltrim(wp_normalize_path(sanitize_text_field($target_rel_path)), '/');
-        $full_path = wp_normalize_path(ABSPATH . $clean_rel);
-
-        if (!file_exists($full_path)) {
+        $resolved = self::resolve_safe_abs_path(sanitize_text_field($target_rel_path), true);
+        if ($resolved === null) {
             return [
                 'success' => false,
-                'message' => esc_html__('Target path does not exist on disk.', 'webcare-pro-security'),
+                'message' => esc_html__('Target path is invalid, outside WordPress root, a symlink, or does not exist on disk.', 'webcare-pro-security'),
             ];
         }
-
-        // Prohibit root-level snapshot to prevent disk saturation
-        if (empty($clean_rel) || $clean_rel === '.' || $clean_rel === '/') {
-            return [
-                'success' => false,
-                'message' => esc_html__('Creating a snapshot of the entire WordPress root is prohibited. Please select a specific plugin, theme, or folder.', 'webcare-pro-security'),
-            ];
-        }
+        $clean_rel = $resolved['rel'];
+        $full_path = $resolved['abs'];
+        $root_norm = $resolved['root'];
 
         $snapshot_id = 'snap_' . gmdate('Ymd_His') . '_' . bin2hex(random_bytes(4));
         $storage_dir = self::get_storage_dir();
@@ -78,24 +174,30 @@ class LocalSnapshotManager {
         $file_count = 0;
 
         if (is_file($full_path)) {
-            $content = @file_get_contents($full_path);
-            if ($content !== false && strlen($content) <= self::MAX_FILE_SIZE) {
-                $hash = hash('sha256', $content);
-                $manifest[$clean_rel] = [
-                    'rel_path' => $clean_rel,
-                    'size'     => strlen($content),
-                    'sha256'   => $hash,
-                    'mtime'    => filemtime($full_path) ?: time(),
-                ];
-                $file_payloads[$clean_rel] = base64_encode($content);
-                $total_bytes += strlen($content);
-                $file_count++;
+            $size = @filesize($full_path);
+            if (is_int($size) && $size <= self::MAX_FILE_SIZE) {
+                $content = @file_get_contents($full_path, false, null, 0, self::MAX_FILE_SIZE + 1);
+                if (is_string($content) && strlen($content) <= self::MAX_FILE_SIZE) {
+                    $hash = hash('sha256', $content);
+                    $manifest[$clean_rel] = [
+                        'rel_path' => $clean_rel,
+                        'size'     => strlen($content),
+                        'sha256'   => $hash,
+                        'mtime'    => filemtime($full_path) ?: time(),
+                    ];
+                    $file_payloads[$clean_rel] = base64_encode($content);
+                    $total_bytes += strlen($content);
+                    $file_count++;
+                }
             }
         } else {
-            // Recursive directory traversal
+            // Recursive directory traversal (no symlink following, bounded RAM/file count)
             try {
                 $dir_iter = new \RecursiveDirectoryIterator($full_path, \RecursiveDirectoryIterator::SKIP_DOTS);
                 $filter = new \RecursiveCallbackFilterIterator($dir_iter, function ($current) {
+                    if ($current->isLink()) {
+                        return false;
+                    }
                     if ($current->isDir()) {
                         $name = $current->getFilename();
                         if (in_array($name, ['.git', '.svn', 'node_modules', 'cache', '.webcare-quarantine'], true)) {
@@ -106,37 +208,42 @@ class LocalSnapshotManager {
                 });
                 $iterator = new \RecursiveIteratorIterator($filter, \RecursiveIteratorIterator::SELF_FIRST);
 
-                $root_norm = wp_normalize_path(ABSPATH);
-
                 foreach ($iterator as $item) {
-                    if ($item->isFile()) {
-                        $p = wp_normalize_path($item->getPathname());
-                        $size = (int) $item->getSize();
+                    if ($item->isLink() || !$item->isFile()) {
+                        continue;
+                    }
+                    if ($file_count >= self::MAX_FILE_COUNT || $total_bytes >= self::MAX_TOTAL_BYTES) {
+                        break;
+                    }
+                    $p = wp_normalize_path($item->getPathname());
+                    $real_p = realpath($p);
+                    if (!is_string($real_p) || !PathValidator::is_inside_root($real_p, $root_norm)) {
+                        continue;
+                    }
+                    $size = (int) $item->getSize();
 
-                        // Only snapshot code and config files under size cap
-                        $ext = strtolower($item->getExtension());
-                        if (!in_array($ext, ['php', 'js', 'css', 'json', 'htaccess', 'ini', 'html', 'txt', 'svg'], true)) {
-                            continue;
-                        }
+                    // Only snapshot code and config files under size cap
+                    $ext = strtolower($item->getExtension());
+                    if (!in_array($ext, ['php', 'js', 'css', 'json', 'htaccess', 'ini', 'html', 'txt', 'svg'], true)) {
+                        continue;
+                    }
+                    if ($size > self::MAX_FILE_SIZE || ($total_bytes + $size) > self::MAX_TOTAL_BYTES) {
+                        continue;
+                    }
 
-                        if ($size > self::MAX_FILE_SIZE) {
-                            continue;
-                        }
-
-                        $rel = ltrim(str_replace($root_norm, '', $p), '/');
-                        $content = @file_get_contents($p);
-                        if ($content !== false) {
-                            $hash = hash('sha256', $content);
-                            $manifest[$rel] = [
-                                'rel_path' => $rel,
-                                'size'     => $size,
-                                'sha256'   => $hash,
-                                'mtime'    => (int) $item->getMTime(),
-                            ];
-                            $file_payloads[$rel] = base64_encode($content);
-                            $total_bytes += $size;
-                            $file_count++;
-                        }
+                    $rel = ltrim(substr(wp_normalize_path($real_p), strlen($root_norm)), '/');
+                    $content = @file_get_contents($real_p, false, null, 0, self::MAX_FILE_SIZE + 1);
+                    if (is_string($content) && strlen($content) <= self::MAX_FILE_SIZE) {
+                        $hash = hash('sha256', $content);
+                        $manifest[$rel] = [
+                            'rel_path' => $rel,
+                            'size'     => strlen($content),
+                            'sha256'   => $hash,
+                            'mtime'    => (int) $item->getMTime(),
+                        ];
+                        $file_payloads[$rel] = base64_encode($content);
+                        $total_bytes += strlen($content);
+                        $file_count++;
                     }
                 }
             } catch (\Throwable $e) {
@@ -179,11 +286,22 @@ class LocalSnapshotManager {
 
         $archive_filename = $snapshot_id . '.snap.gz';
         $archive_file = $storage_dir . '/' . $archive_filename;
+        $tmp_file = $archive_file . '.tmp.' . bin2hex(random_bytes(4));
 
-        if (@file_put_contents($archive_file, $compressed, LOCK_EX) === false) {
+        if (@file_put_contents($tmp_file, $compressed, LOCK_EX) === false) {
             return [
                 'success' => false,
                 'message' => esc_html__('Failed to write compressed snapshot to storage vault.', 'webcare-pro-security'),
+            ];
+        }
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        @chmod($tmp_file, 0600);
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+        if (!@rename($tmp_file, $archive_file)) {
+            wp_delete_file($tmp_file);
+            return [
+                'success' => false,
+                'message' => esc_html__('Failed to finalize compressed snapshot in storage vault.', 'webcare-pro-security'),
             ];
         }
 
@@ -394,13 +512,27 @@ class LocalSnapshotManager {
             ];
         }
 
-        $clean_rel = ltrim(wp_normalize_path(sanitize_text_field($rel_path)), '/');
+        $resolved = self::resolve_safe_abs_path(sanitize_text_field($rel_path), false);
+        if ($resolved === null) {
+            return [
+                'success' => false,
+                'message' => esc_html__('Invalid target path outside WordPress root.', 'webcare-pro-security'),
+            ];
+        }
+        $clean_rel = $resolved['rel'];
         $encoded_original = $archive_data['files'][$clean_rel] ?? null;
+        if (!is_string($encoded_original)) {
+            return [
+                'success' => false,
+                'message' => esc_html__('Target file is not present in this snapshot baseline.', 'webcare-pro-security'),
+            ];
+        }
 
-        $original_content = $encoded_original !== null ? base64_decode($encoded_original) : '';
+        $decoded = base64_decode($encoded_original, true);
+        $original_content = is_string($decoded) ? $decoded : '';
 
-        $live_path = wp_normalize_path(ABSPATH . $clean_rel);
-        $live_content = file_exists($live_path) ? (@file_get_contents($live_path) ?: '') : '';
+        $live_path = $resolved['abs'];
+        $live_content = (is_file($live_path) && !is_link($live_path)) ? (@file_get_contents($live_path, false, null, 0, self::MAX_FILE_SIZE + 1) ?: '') : '';
 
         return [
             'success'          => true,
@@ -429,28 +561,50 @@ class LocalSnapshotManager {
             return ['success' => false, 'message' => esc_html__('Snapshot archive not found.', 'webcare-pro-security')];
         }
 
-        $clean_rel = ltrim(wp_normalize_path(sanitize_text_field($rel_path)), '/');
-        $encoded = $archive_data['files'][$clean_rel] ?? null;
-
-        if ($encoded === null) {
-            return ['success' => false, 'message' => esc_html__('Target file is not present in this snapshot baseline.', 'webcare-pro-security')];
+        $resolved = self::resolve_safe_abs_path(sanitize_text_field($rel_path), false);
+        if ($resolved === null) {
+            return ['success' => false, 'message' => esc_html__('Invalid target path outside WordPress root or symlink.', 'webcare-pro-security')];
+        }
+        $clean_rel = $resolved['rel'];
+        $live_path = $resolved['abs'];
+        if (!PathValidator::allows_direct_remediation($live_path)) {
+            return ['success' => false, 'message' => esc_html__('Direct overwrite of this protected file path is not allowed.', 'webcare-pro-security')];
         }
 
-        $live_path = wp_normalize_path(ABSPATH . $clean_rel);
+        $encoded = $archive_data['files'][$clean_rel] ?? null;
+        $expected_sha256 = (string) ($archive_data['manifest'][$clean_rel]['sha256'] ?? '');
+
+        if (!is_string($encoded) || !preg_match('/^[a-f0-9]{64}$/', $expected_sha256)) {
+            return ['success' => false, 'message' => esc_html__('Target file or integrity digest is missing in this snapshot baseline.', 'webcare-pro-security')];
+        }
+
+        $content = base64_decode($encoded, true);
+        if (!is_string($content) || !hash_equals($expected_sha256, hash('sha256', $content))) {
+            return ['success' => false, 'message' => esc_html__('Snapshot integrity verification failed; restore aborted.', 'webcare-pro-security')];
+        }
+
         $parent = dirname($live_path);
         if (!is_dir($parent)) {
             wp_mkdir_p($parent);
         }
+        $parent_real = realpath($parent);
+        if (!is_string($parent_real) || !PathValidator::is_inside_root($parent_real, $resolved['root'])) {
+            return ['success' => false, 'message' => esc_html__('Target parent directory resolves outside WordPress root.', 'webcare-pro-security')];
+        }
 
-        $content = base64_decode($encoded);
-        global $wp_filesystem;
-        $written = false;
-        if ($wp_filesystem) {
+        $target_atomic = rtrim(wp_normalize_path($parent_real), '/') . '/' . basename($live_path);
+        $tmp_path = $target_atomic . '.wcp-restore-' . bin2hex(random_bytes(4));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected -- Atomic restore of SHA-256 verified baseline file.
+        $written = (@file_put_contents($tmp_path, $content, LOCK_EX) !== false);
+        if ($written) {
             $mode = defined('FS_CHMOD_FILE') ? FS_CHMOD_FILE : 0644;
-            $written = $wp_filesystem->put_contents($live_path, $content, $mode);
-        } else {
-            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents, PluginCheck.CodeAnalysis.WriteFile.ABSPATHDetected -- Restoring verified baseline code file back to original location.
-            $written = (@file_put_contents($live_path, $content, LOCK_EX) !== false);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($tmp_path, $mode);
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename
+            if (!@rename($tmp_path, $target_atomic)) {
+                wp_delete_file($tmp_path);
+                $written = false;
+            }
         }
 
         if (!$written) {
@@ -485,9 +639,9 @@ class LocalSnapshotManager {
         }
 
         $storage_dir = self::get_storage_dir();
-        $file = $storage_dir . '/' . ($snapshots[$snapshot_id]['archive_file'] ?? '');
+        $file = self::resolve_safe_archive_path($storage_dir, (string) ($snapshots[$snapshot_id]['archive_file'] ?? ''));
 
-        if (file_exists($file)) {
+        if ($file !== null && file_exists($file)) {
             wp_delete_file($file);
         }
 
@@ -512,19 +666,19 @@ class LocalSnapshotManager {
         }
 
         $storage_dir = self::get_storage_dir();
-        $archive_file = $storage_dir . '/' . ($snapshots[$snapshot_id]['archive_file'] ?? '');
+        $archive_file = self::resolve_safe_archive_path($storage_dir, (string) ($snapshots[$snapshot_id]['archive_file'] ?? ''));
 
-        if (!file_exists($archive_file)) {
+        if ($archive_file === null || !file_exists($archive_file)) {
             return null;
         }
 
-        $raw = @file_get_contents($archive_file);
-        if ($raw === false) {
+        $raw = @file_get_contents($archive_file, false, null, 0, self::MAX_ARCHIVE_RAW + 1);
+        if (!is_string($raw) || strlen($raw) > self::MAX_ARCHIVE_RAW) {
             return null;
         }
 
-        // Try gzdecode first
-        $json = @gzdecode($raw);
+        // Bounded gzdecode to prevent gzip bomb OOM
+        $json = @gzdecode($raw, self::MAX_ARCHIVE_RAW);
         if ($json === false) {
             $json = $raw;
         }

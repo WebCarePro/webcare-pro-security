@@ -1487,11 +1487,32 @@ class CloudflareService {
             return ['success' => false, 'message' => __('Cloudflare credentials not configured.', 'webcare-pro-security')];
         }
 
-        if (empty($rule_id)) {
-            return ['success' => false, 'message' => __('Invalid rule ID.', 'webcare-pro-security')];
+        if ($rule_id === '' || preg_match('/^[a-f0-9]{16,64}$/i', $rule_id) !== 1 || preg_match('/^[a-f0-9]{32}$/i', (string) $zone_id) !== 1) {
+            return ['success' => false, 'message' => __('Invalid rule ID or zone ID.', 'webcare-pro-security')];
         }
 
-        $res = self::request("zones/{$zone_id}/firewall/access_rules/rules/{$rule_id}", 'DELETE');
+        // Ownership guard: only delete Access Rules tracked as owned by WebCare Pro (or carrying our rule tag note).
+        $active_edge_bans = get_option('webcareproscan_cf_active_edge_bans', []);
+        $owned_in_ledger = false;
+        if (is_array($active_edge_bans)) {
+            foreach ($active_edge_bans as $b_meta) {
+                if (is_array($b_meta) && ($b_meta['rule_id'] ?? '') === $rule_id) {
+                    $owned_in_ledger = true;
+                    break;
+                }
+            }
+        }
+        $encoded_zone = rawurlencode((string) $zone_id);
+        $encoded_rule = rawurlencode($rule_id);
+        if (!$owned_in_ledger) {
+            $inspect = self::request("zones/{$encoded_zone}/firewall/access_rules/rules/{$encoded_rule}", 'GET');
+            $notes = (string) ($inspect['result']['notes'] ?? '');
+            if (empty($inspect['success']) || !str_contains($notes, self::WEBCARE_RULE_TAG)) {
+                return ['success' => false, 'message' => __('Refused to delete a Cloudflare Access Rule that is not owned by WebCare Pro.', 'webcare-pro-security')];
+            }
+        }
+
+        $res = self::request("zones/{$encoded_zone}/firewall/access_rules/rules/{$encoded_rule}", 'DELETE');
 
         if (!empty($res['success'])) {
             // Clean up from active edge bans ledger

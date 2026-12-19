@@ -122,7 +122,20 @@ class PermissionHardeningManager {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(180);
 
-        $root = $scope_dir ? wp_normalize_path(untrailingslashit($scope_dir)) : wp_normalize_path(untrailingslashit(ABSPATH));
+        $abs_root = realpath(ABSPATH);
+        $abs_norm = is_string($abs_root) ? wp_normalize_path(untrailingslashit($abs_root)) : wp_normalize_path(untrailingslashit(ABSPATH));
+        if ($scope_dir !== null && $scope_dir !== '') {
+            $cand = realpath($scope_dir);
+            if (!is_string($cand) || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($cand, $abs_norm)) {
+                return [
+                    'success' => false,
+                    'error'   => __('Target scope directory must reside inside the WordPress root.', 'webcare-pro-security'),
+                ];
+            }
+            $root = wp_normalize_path(untrailingslashit($cand));
+        } else {
+            $root = $abs_norm;
+        }
         $server_info = self::get_server_user_info();
         $server_uid = $server_info['uid'];
         $has_posix = function_exists('posix_geteuid');
@@ -171,11 +184,14 @@ class PermissionHardeningManager {
 
         try {
             $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS),
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
                 \RecursiveIteratorIterator::SELF_FIRST
             );
 
             foreach ($iterator as $item) {
+                if ($item->isLink()) {
+                    continue;
+                }
                 $sub_path = $iterator->getSubPathname();
                 $normalized_sub = wp_normalize_path($sub_path);
 
@@ -395,7 +411,20 @@ class PermissionHardeningManager {
         // phpcs:ignore Squiz.PHP.DiscouragedFunctions.Discouraged
         @set_time_limit(300);
 
-        $root = $scope_dir ? wp_normalize_path(untrailingslashit($scope_dir)) : wp_normalize_path(untrailingslashit(ABSPATH));
+        $abs_root = realpath(ABSPATH);
+        $abs_norm = is_string($abs_root) ? wp_normalize_path(untrailingslashit($abs_root)) : wp_normalize_path(untrailingslashit(ABSPATH));
+        if ($scope_dir !== null && $scope_dir !== '') {
+            $cand = realpath($scope_dir);
+            if (!is_string($cand) || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($cand, $abs_norm)) {
+                return [
+                    'success' => false,
+                    'error'   => __('Target scope directory must reside inside the WordPress root.', 'webcare-pro-security'),
+                ];
+            }
+            $root = wp_normalize_path(untrailingslashit($cand));
+        } else {
+            $root = $abs_norm;
+        }
         $server_info = self::get_server_user_info();
 
         $dirs_fixed = 0;
@@ -441,11 +470,14 @@ class PermissionHardeningManager {
 
         try {
             $iterator = new \RecursiveIteratorIterator(
-                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS | \FilesystemIterator::FOLLOW_SYMLINKS),
+                new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
                 \RecursiveIteratorIterator::SELF_FIRST
             );
 
             foreach ($iterator as $item) {
+                if ($item->isLink()) {
+                    continue;
+                }
                 $sub_path = $iterator->getSubPathname();
                 $normalized_sub = wp_normalize_path($sub_path);
 
@@ -505,7 +537,7 @@ class PermissionHardeningManager {
                         clearstatcache(true, $full_path);
                         $after_octal = substr(sprintf('%o', @fileperms($full_path)), -4);
 
-                        if ($after_octal === $target_octal || ($filename === 'wp-config.php' && ($after_octal === '0640' || $after_octal === '0644'))) {
+                        if ($after_octal === $target_octal || ($filename === 'wp-config.php' && $after_octal === '0640')) {
                             $files_fixed++;
                             $fixed_paths[] = $full_path;
                         } else {
@@ -631,28 +663,32 @@ class PermissionHardeningManager {
      * Generate safe, copy-pasteable terminal commands for SysAdmins to fix ownership and permissions.
      */
     public static function generate_cli_commands(string $root, string $user, string $group): string {
-        $clean_root = rtrim($root, '/\\') . '/';
-        $config_path = $clean_root . 'wp-config.php';
-        $htaccess_path = $clean_root . '.htaccess';
+        $clean_root = rtrim(str_replace(["\0", "\r", "\n"], '', $root), '/\\') . '/';
+        $safe_user  = preg_replace('/[^A-Za-z0-9._-]/', '', $user) ?: 'www-data';
+        $safe_group = preg_replace('/[^A-Za-z0-9._-]/', '', $group) ?: 'www-data';
+        $owner_arg  = escapeshellarg($safe_user . ':' . $safe_group);
+        $root_arg   = escapeshellarg($clean_root);
+        $config_arg = escapeshellarg($clean_root . 'wp-config.php');
+        $ht_arg     = escapeshellarg($clean_root . '.htaccess');
 
         return "# =========================================================================\n" .
                "# WebCare Pro - WordPress Filesystem Permissions & Ownership Reset Script\n" .
                "# Run via SSH or Terminal as root / with sudo privileges\n" .
                "# =========================================================================\n\n" .
                "# 1. Standardize ownership across the WordPress document root\n" .
-               "sudo chown -R {$user}:{$group} \"{$clean_root}\"\n\n" .
+               "sudo chown -R {$owner_arg} {$root_arg}\n\n" .
                "# 2. Reset all directories to standard 755 (drwxr-xr-x)\n" .
-               "find \"{$clean_root}\" -type d -exec chmod 755 {} +\n\n" .
+               "find {$root_arg} -type d -exec chmod 755 {} +\n\n" .
                "# 3. Reset all files to standard 644 (-rw-r--r--)\n" .
-               "find \"{$clean_root}\" -type f -exec chmod 644 {} +\n\n" .
+               "find {$root_arg} -type f -exec chmod 644 {} +\n\n" .
                "# 4. Harden sensitive configuration files\n" .
-               "if [ -f \"{$config_path}\" ]; then\n" .
-               "    chmod 600 \"{$config_path}\"\n" .
+               "if [ -f {$config_arg} ]; then\n" .
+               "    chmod 600 {$config_arg}\n" .
                "fi\n" .
-               "if [ -f \"{$htaccess_path}\" ]; then\n" .
-               "    chmod 644 \"{$htaccess_path}\"\n" .
+               "if [ -f {$ht_arg} ]; then\n" .
+               "    chmod 644 {$ht_arg}\n" .
                "fi\n\n" .
                "# 5. Verify no world-writable files remain\n" .
-               "find \"{$clean_root}\" -perm -0002 -ls\n";
+               "find {$root_arg} -perm -0002 -ls\n";
     }
 }

@@ -30,10 +30,15 @@ class TwoFactorAuth {
     const COOKIE_DEVICE        = 'webcareproscan_2fa_trusted_device';
     const COOKIE_PENDING_TX    = 'webcareproscan_2fa_tx';
 
+    /** @var array<int, bool> Verified REST application-password user IDs for the current request */
+    private static array $verified_app_password_users = [];
+
     /**
      * Initialize 2FA hooks
      */
     public static function init() {
+        self::$verified_app_password_users = [];
+        add_action('application_password_did_authenticate', [__CLASS__, 'record_verified_app_password_auth'], 10, 1);
         // Intercept WordPress authentication
         add_filter('authenticate', [__CLASS__, 'filter_authenticate'], 50, 3);
         add_action('login_form_webcareproscan_2fa', [__CLASS__, 'render_2fa_challenge_screen']);
@@ -1149,6 +1154,15 @@ class TwoFactorAuth {
      * Allow REST API authentication ONLY when triggered via WordPress Core Application Passwords
      * (never via regular browser/cookie REST calls) and not explicitly disabled by policy.
      */
+    /**
+     * Record verified WordPress core Application Password authentication for the current request.
+     */
+    public static function record_verified_app_password_auth($user): void {
+        if ($user instanceof \WP_User && $user->ID > 0) {
+            self::$verified_app_password_users[(int) $user->ID] = true;
+        }
+    }
+
     public static function is_verified_application_password_rest_auth(\WP_User $user): bool {
         if (!defined('REST_REQUEST') || !REST_REQUEST) {
             return false;
@@ -1157,17 +1171,8 @@ class TwoFactorAuth {
         if (!empty($settings['twofa_block_app_passwords'])) {
             return false;
         }
-        // Only grant when authenticated via Core wp_authenticate_application_password in this request
-        if (did_action('wp_authenticate_application_password') > 0) {
-            return true;
-        }
-        // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_debug_backtrace -- Inspecting Core auth provenance
-        foreach (debug_backtrace(DEBUG_BACKTRACE_IGNORE_ARGS, 10) as $frame) {
-            if (($frame['function'] ?? '') === 'wp_authenticate_application_password') {
-                return true;
-            }
-        }
-        return false;
+        // Only grant when WordPress Core fired application_password_did_authenticate for this exact user ID.
+        return !empty(self::$verified_app_password_users[(int) $user->ID]);
     }
 
     /**

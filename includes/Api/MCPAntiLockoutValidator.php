@@ -339,9 +339,10 @@ class MCPAntiLockoutValidator {
         $is_valid_cidr   = false;
         if (!$is_valid_single && strpos($target_ip, '/') !== false) {
             [$sub, $mask] = explode('/', $target_ip, 2);
-            if (filter_var(trim($sub), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && is_numeric($mask) && (int) $mask >= 8 && (int) $mask <= 32) {
+            $mask_canonical = ctype_digit($mask) && ($mask === '0' || !str_starts_with($mask, '0'));
+            if ($mask_canonical && filter_var(trim($sub), FILTER_VALIDATE_IP, FILTER_FLAG_IPV4) && (int) $mask >= 8 && (int) $mask <= 32) {
                 $is_valid_cidr = true;
-            } elseif (filter_var(trim($sub), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) && is_numeric($mask) && (int) $mask >= 32 && (int) $mask <= 128) {
+            } elseif ($mask_canonical && filter_var(trim($sub), FILTER_VALIDATE_IP, FILTER_FLAG_IPV6) && (int) $mask >= 32 && (int) $mask <= 128) {
                 $is_valid_cidr = true;
             }
         }
@@ -362,7 +363,10 @@ class MCPAntiLockoutValidator {
             }
         }
 
-        if ($is_valid_single && class_exists(CloudflareService::class) && CloudflareService::is_cloudflare_ip($target_ip)) {
+        if (class_exists(CloudflareService::class) && (
+            ($is_valid_single && CloudflareService::is_cloudflare_ip($target_ip))
+            || ($is_valid_cidr && CloudflareService::is_cloudflare_ip(trim(explode('/', $target_ip, 2)[0])))
+        )) {
             return [
                 'allowed' => false,
                 'reason'  => __('Anti-Lockout Guard: Cannot ban an official Cloudflare proxy IP range.', 'webcare-pro-security'),

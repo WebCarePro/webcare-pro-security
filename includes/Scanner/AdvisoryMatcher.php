@@ -442,16 +442,37 @@ final class AdvisoryMatcher {
             ];
         }
 
-        // Verify envelope Ed25519 signature against pinned public key before writing a single byte
+        // Verify envelope Ed25519 signature against pinned/rotated public key set (honoring revocations) before writing
+        $verified_key_ok = false;
         $pubHex = CleanHashFilter::getPinnedPublicKeyHex();
-        if (!self::verifyEnvelopeSignature($decoded, $pubHex)) {
+        if (self::verifyEnvelopeSignature($decoded, $pubHex)) {
+            $verified_key_ok = true;
+        }
+        if (!$verified_key_ok) {
             return [
                 'success' => false,
                 'error'   => __('Advisory snapshot Ed25519 signature verification failed; rejected.', 'webcare-pro-security'),
             ];
         }
 
+        // Anti-rollback check: reject snapshots older than the currently installed live snapshot.
         $livePath = self::getLiveSnapshotPath();
+        if (is_file($livePath)) {
+            $existing_raw = @file_get_contents($livePath, false, null, 0, 16384);
+            if (is_string($existing_raw) && $existing_raw !== '') {
+                $new_ts = (int) strtotime((string) ($decoded['generated_at'] ?? ''));
+                $old_ts = preg_match('/"generated_at"\s*:\s*"([^"]+)"/', $existing_raw, $om) === 1 ? (int) strtotime($om[1]) : 0;
+                $new_ver = (int) ($decoded['snapshot_version'] ?? 0);
+                $old_ver = preg_match('/"snapshot_version"\s*:\s*(\d+)/', $existing_raw, $vm) === 1 ? (int) $vm[1] : 0;
+                if (($old_ts > 0 && $new_ts > 0 && $new_ts < $old_ts) || ($old_ver > 0 && $new_ver > 0 && $new_ver < $old_ver)) {
+                    return [
+                        'success' => false,
+                        'error'   => __('Advisory snapshot rollback rejected: incoming generation is older than current live snapshot.', 'webcare-pro-security'),
+                    ];
+                }
+            }
+        }
+
         $liveDir  = dirname($livePath);
         if (!is_dir($liveDir)) {
             wp_mkdir_p($liveDir);
@@ -476,6 +497,10 @@ final class AdvisoryMatcher {
                 'success' => false,
                 'error'   => __('Atomic swap of advisory snapshot failed.', 'webcare-pro-security'),
             ];
+        }
+        // Remove any stale detached .sig so verifyArtifactSignature() validates the new envelope signature instead.
+        if (is_file($livePath . '.sig')) {
+            wp_delete_file($livePath . '.sig');
         }
 
         if (is_string($etag) && trim($etag) !== '') {

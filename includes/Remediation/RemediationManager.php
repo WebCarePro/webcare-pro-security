@@ -239,6 +239,10 @@ class RemediationManager {
         if (strlen($target_perm_str) === 3) {
             $target_perm_str = '0' . $target_perm_str;
         }
+        $allowed_modes = $is_dir ? ['0750', '0755'] : ['0600', '0640', '0644'];
+        if (is_link($file_path) || !in_array($target_perm_str, $allowed_modes, true)) {
+            return ['success' => false, 'message' => __('Action Blocked: Invalid target permission mode or symlink path.', 'webcare-pro-security')];
+        }
         $octal_mode = octdec($target_perm_str);
 
         // Attempt chmod using WP_Filesystem where available
@@ -354,12 +358,12 @@ class RemediationManager {
             $provider       = new \WebCareProScanner\Integrity\ChecksumProvider();
             $core_checksums = $provider->get_core_checksums();
             $rel_file       = ltrim(str_replace($real_root, '', $normalized_real), '/');
-            if (!empty($core_checksums) && isset($core_checksums[$rel_file])) {
+            if (empty($core_checksums) || isset($core_checksums[$rel_file])) {
                 return [
                     'success' => false,
                     'message' => sprintf(
                         /* translators: %s: relative core file path */
-                        __('Action Blocked: "%s" is an official WordPress core file. Use Repair Core instead of Delete Rogue File.', 'webcare-pro-security'),
+                        __('Action Blocked: "%s" is inside WordPress core or core checksums are unavailable. Use Repair Core instead of Delete Rogue File.', 'webcare-pro-security'),
                         $rel_file
                     ),
                 ];
@@ -396,11 +400,11 @@ class RemediationManager {
             ];
         }
 
-        // 6. Unlink the file and verify removal
-        $unlinked = wp_delete_file($real_path);
+        // 6. Unlink the file and verify removal (wp_delete_file returns void)
+        wp_delete_file($real_path);
         clearstatcache(true, $real_path);
 
-        if (!$unlinked && file_exists($real_path)) {
+        if (file_exists($real_path)) {
             return [
                 'success' => false,
                 'message' => sprintf(

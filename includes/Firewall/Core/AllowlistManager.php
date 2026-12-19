@@ -294,17 +294,20 @@ final class AllowlistManager {
                         continue;
                     }
 
-                    // Check exact, wildcard, or prefix
+                    // Canonicalize URI/path before matching to prevent dot-segment traversal bypasses & bound wildcard backtracking
+                    $canon_path = \WebCareProScanner\Core\CanonicalRouteParser::normalize_path($path);
+                    $canon_uri_path = \WebCareProScanner\Core\CanonicalRouteParser::normalize_path((string) (wp_parse_url($uri, PHP_URL_PATH) ?? $uri));
                     if (strpos($clean_pattern, '*') !== false) {
-                        $regex = '#^' . str_replace('\*', '.*', preg_quote($clean_pattern, '#')) . '$#i';
-                        if (preg_match($regex, $uri) || preg_match($regex, $path)) {
+                        $bounded_parts = array_map(static fn(string $part): string => preg_quote($part, '#'), explode('*', $clean_pattern));
+                        $regex = '#^' . implode('[^?]{0,512}', $bounded_parts) . '$#i';
+                        if (preg_match($regex, $canon_path) || preg_match($regex, $canon_uri_path)) {
                             $endpoint_matched = true;
                             break;
                         }
                     } else {
-                        // Exact match or prefix match with boundary check
+                        // Exact match or prefix match with boundary check against canonicalized paths
                         $trimmed = rtrim($clean_pattern, '/');
-                        if ($uri === $clean_pattern || $path === $clean_pattern || ($trimmed !== '' && ($path === $trimmed || strpos($path, $trimmed . '/') === 0))) {
+                        if ($canon_uri_path === $clean_pattern || $canon_path === $clean_pattern || ($trimmed !== '' && ($canon_path === $trimmed || strpos($canon_path, $trimmed . '/') === 0))) {
                             $endpoint_matched = true;
                             break;
                         }

@@ -241,7 +241,12 @@ final class McpOAuthServer {
             self::emit_json_and_exit(self::get_authorization_server_metadata(), 200);
         }
 
-        if ($query_marker === 'authorize' || strtolower(rtrim($path, '/')) === '/webcare-mcp-oauth/authorize') {
+        $home_path = untrailingslashit((string) (wp_parse_url(home_url(), PHP_URL_PATH) ?? ''));
+        $rel_path  = strtolower(rtrim($path, '/'));
+        if ($home_path !== '' && $home_path !== '/' && str_starts_with($rel_path, strtolower($home_path) . '/')) {
+            $rel_path = substr($rel_path, strlen($home_path));
+        }
+        if ($query_marker === 'authorize' || $rel_path === '/webcare-mcp-oauth/authorize') {
             self::handle_browser_authorize_request();
         }
     }
@@ -979,6 +984,7 @@ final class McpOAuthServer {
                 'reason'    => '',
                 'user_id'   => $uid,
                 'client_id' => (string) ($rec['client_id'] ?? ''),
+                'scope'     => (string) ($rec['scope'] ?? 'mcp'),
             ];
         }
 
@@ -1298,9 +1304,20 @@ final class McpOAuthServer {
             return false;
         }
 
-        // Built-in client strictly restricts browser callback targets to verified AI OAuth relay hosts or loopback
+        // Built-in client strictly restricts browser callback targets to verified AI OAuth relay hosts (HTTPS) or loopback
         $parsed = wp_parse_url($redirect_uri);
+        $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
         $host   = strtolower((string) ($parsed['host'] ?? ''));
+        if ($host === '' || isset($parsed['user']) || isset($parsed['pass']) || str_contains($redirect_uri, '#')) {
+            return false;
+        }
+        $is_loopback = in_array($host, ['localhost', '127.0.0.1', '::1', '[::1]'], true);
+        if (!$is_loopback && $scheme !== 'https') {
+            return false;
+        }
+        if ($is_loopback && !in_array($scheme, ['http', 'https'], true)) {
+            return false;
+        }
         // phpcs:disable PluginCheck.CodeAnalysis.Offloading.OffloadedContent -- Trusted OAuth 2.1 redirect relay hostname allowlist, not an offloaded frontend asset.
         $trusted_hosts = apply_filters('webcareproscan_mcp_oauth_allowed_redirect_hosts', [
             'oauth-redirect.googleusercontent.com',
@@ -1312,6 +1329,7 @@ final class McpOAuthServer {
             'localhost',
             '127.0.0.1',
             '::1',
+            '[::1]',
         ]);
         // phpcs:enable PluginCheck.CodeAnalysis.Offloading.OffloadedContent
 
@@ -1334,7 +1352,7 @@ final class McpOAuthServer {
         $scheme = strtolower((string) ($parsed['scheme'] ?? ''));
         $host   = strtolower((string) ($parsed['host'] ?? ''));
 
-        if ($host === '') {
+        if ($host === '' || isset($parsed['user']) || isset($parsed['pass'])) {
             return false;
         }
         if ($scheme === 'https') {
@@ -1359,12 +1377,21 @@ final class McpOAuthServer {
             return true;
         }
 
-        $cand_path = untrailingslashit((string) (wp_parse_url($norm_cand, PHP_URL_PATH) ?? ''));
-        $rpc_path  = untrailingslashit((string) (wp_parse_url($norm_rpc, PHP_URL_PATH) ?? ''));
-        $cand_host = strtolower((string) (wp_parse_url($norm_cand, PHP_URL_HOST) ?? ''));
-        $rpc_host  = strtolower((string) (wp_parse_url($norm_rpc, PHP_URL_HOST) ?? ''));
+        $cand_parts  = wp_parse_url($norm_cand);
+        $rpc_parts   = wp_parse_url($norm_rpc);
+        $cand_scheme = strtolower((string) ($cand_parts['scheme'] ?? ''));
+        $rpc_scheme  = strtolower((string) ($rpc_parts['scheme'] ?? ''));
+        $cand_port   = (int) ($cand_parts['port'] ?? ($cand_scheme === 'https' ? 443 : 80));
+        $rpc_port    = (int) ($rpc_parts['port'] ?? ($rpc_scheme === 'https' ? 443 : 80));
+        $cand_path   = untrailingslashit((string) ($cand_parts['path'] ?? ''));
+        $rpc_path    = untrailingslashit((string) ($rpc_parts['path'] ?? ''));
+        $cand_host   = strtolower((string) ($cand_parts['host'] ?? ''));
+        $rpc_host    = strtolower((string) ($rpc_parts['host'] ?? ''));
 
-        return $cand_host === $rpc_host && ($cand_path === $rpc_path || $cand_path === preg_replace('#/rpc$#', '', $rpc_path));
+        return $cand_scheme === $rpc_scheme
+            && $cand_port === $rpc_port
+            && $cand_host === $rpc_host
+            && ($cand_path === $rpc_path || $cand_path === preg_replace('#/rpc$#', '', $rpc_path));
     }
 
     /**
@@ -1463,7 +1490,13 @@ final class McpOAuthServer {
     }
 
     private static function hash_secret(string $secret): string {
-        $salt = function_exists('wp_salt') ? (string) wp_salt('secure_auth') : 'webcare_mcp_secret_salt';
+        if (function_exists('wp_salt')) {
+            $salt = (string) wp_salt('secure_auth');
+        } elseif (class_exists(\WebCareProScanner\Vault\SecretVault::class)) {
+            $salt = \WebCareProScanner\Vault\SecretVault::deriveSubkey('mcp-oauth-hash');
+        } else {
+            throw new \RuntimeException('Cryptographic salt unavailable for OAuth secret hashing.');
+        }
         return hash_hmac('sha256', $secret, $salt);
     }
 
@@ -1471,14 +1504,21 @@ final class McpOAuthServer {
         if ($plaintext === '') {
             return '';
         }
-        return class_exists(SecretVault::class) ? SecretVault::encrypt($plaintext) : $plaintext;
+        if (!class_exists(SecretVault::class)) {
+            throw new \RuntimeException('SecretVault is required to encrypt OAuth secrets.');
+        }
+        return SecretVault::encrypt($plaintext);
     }
 
     private static function decrypt_secret(string $ciphertext): string {
         if ($ciphertext === '') {
             return '';
         }
-        return class_exists(SecretVault::class) ? SecretVault::decrypt($ciphertext) : $ciphertext;
+        if (!class_exists(SecretVault::class)) {
+            return '';
+        }
+        $decrypted = SecretVault::decrypt($ciphertext);
+        return is_string($decrypted) ? $decrypted : '';
     }
 
     /**

@@ -1,5 +1,6 @@
 ﻿import React, { useState } from 'react';
 import { copyToClipboard } from '../../../utils/clipboard';
+import { NginxBackupGuide } from '../../NginxBackupGuide';
 import {
   Server,
   Shield,
@@ -550,6 +551,8 @@ autoindex off;`;
           </div>
         )}
       </div>
+
+      {isNginx && <NginxBackupGuide onCopy={handleCopy} copied={copiedKey === 'updraft-deny'} />}
 
       {/* Developer Deep Dive: Generated Full Nginx Config Preview */}
       <DeveloperDeepDive

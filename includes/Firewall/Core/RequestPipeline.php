@@ -598,6 +598,36 @@ final class RequestPipeline {
                                 ], 'detected');
                             }
                         } elseif (self::is_terminal_verdict($verdict)) {
+                            $act_val = is_object($verdict->action) && property_exists($verdict->action, 'value')
+                                ? (string) $verdict->action->value
+                                : (string) $verdict->action;
+                            if ($act_val === 'challenge_pow' && class_exists('\\WebCareProScanner\\Firewall\\BotReconDefense')) {
+                                $pow_rule = [
+                                    'id'          => $verdict->ruleId,
+                                    'category'    => $verdict->category,
+                                    'description' => $verdict->reason,
+                                    'match_type'  => 'challenge_pow',
+                                    'match_value' => $verdict->ruleId,
+                                    'payload'     => "Client IP: {$ctx->ip} URI: {$ctx->uri}",
+                                ];
+                                $pow_disp = self::resolve_pow_challenge_disposition($ctx, $pow_rule, $settings);
+                                if ($pow_disp !== 'challenge' && $pow_disp !== 'drill') {
+                                    // Non-blocking PoW disposition: log telemetry and keep running downstream exploit evaluators.
+                                    if ($pow_disp === 'observe_protected') {
+                                        FirewallEngine::log_incident($pow_rule, 'monitored');
+                                    } elseif ($pow_disp === 'bypass_learning') {
+                                        if (class_exists('\\WebCareProScanner\\Firewall\\LearningModeEngine')) {
+                                            \WebCareProScanner\Firewall\LearningModeEngine::record_threat_encountered(
+                                                \WebCareProScanner\Firewall\LearningModeEngine::get_current_route_key()
+                                            );
+                                        }
+                                        FirewallEngine::log_incident($pow_rule, 'detected');
+                                    } elseif ($pow_disp === 'bypass_trust' || $pow_disp === 'bypass_allowlist') {
+                                        FirewallEngine::log_incident($pow_rule, 'bypassed');
+                                    }
+                                    continue;
+                                }
+                            }
                             return $verdict;
                         }
                     }

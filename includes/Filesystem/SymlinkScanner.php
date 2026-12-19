@@ -43,8 +43,12 @@ class SymlinkScanner {
         $wp_plugin_root = wp_normalize_path(defined('WP_PLUGIN_DIR') ? WP_PLUGIN_DIR : ($wp_content_root . '/plugins'));
 
         if (dirname($norm_file) === $wp_content_root && in_array($basename, self::KNOWN_SAFE_DROPINS, true)) {
-            // Check if the symlink target resolves inside the legitimate plugins or mu-plugins directory
-            if (strpos($norm_target, $wp_plugin_root) === 0 || strpos($norm_target, wp_normalize_path(WPMU_PLUGIN_DIR)) === 0) {
+            $real_target = realpath($file_path);
+            $plugin_prefix = rtrim(wp_normalize_path(realpath($wp_plugin_root) ?: $wp_plugin_root), '/') . '/';
+            $mu_prefix = rtrim(wp_normalize_path(realpath(WPMU_PLUGIN_DIR) ?: WPMU_PLUGIN_DIR), '/') . '/';
+            $check_target = is_string($real_target) ? wp_normalize_path($real_target) : $norm_target;
+            // Require trailing slash boundary so sibling dirs like wp-content/plugins-evil/ cannot match.
+            if (str_starts_with($check_target, $plugin_prefix) || str_starts_with($check_target, $mu_prefix)) {
                 // Benign standard WordPress drop-in symlink created by reputable plugins (Query Monitor, Redis, etc.)
                 return null;
             }

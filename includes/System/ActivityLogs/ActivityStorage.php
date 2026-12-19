@@ -25,14 +25,22 @@ class ActivityStorage {
      * @return string
      */
     public static function get_log_dir(): string {
-        $upload_dir = wp_upload_dir();
-        $dir = trailingslashit($upload_dir['basedir']) . 'webcare-pro-security/.activity-logs';
+        if (class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            $dir = rtrim(wp_normalize_path(\WebCareProScanner\Vault\VaultLocator::resolveRoot()), '/') . '/activity-logs';
+        } else {
+            $upload_dir = wp_upload_dir();
+            $dir = trailingslashit($upload_dir['basedir']) . 'webcare-pro-security/.activity-logs';
+        }
         if (method_exists(\WebCareProScanner\Core\PrivacyGate::class, 'ensure_protected_dir')) {
             \WebCareProScanner\Core\PrivacyGate::ensure_protected_dir($dir);
         } elseif (class_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class) && method_exists(\WebCareProScanner\Firewall\Core\WafVaultManager::class, 'ensure_subdir_secured')) {
             \WebCareProScanner\Firewall\Core\WafVaultManager::ensure_subdir_secured($dir);
         } elseif (!is_dir($dir)) {
             wp_mkdir_p($dir);
+        }
+        if (is_dir($dir) && !is_link($dir)) {
+            // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+            @chmod($dir, 0750);
         }
         return $dir;
     }

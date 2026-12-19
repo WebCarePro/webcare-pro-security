@@ -149,8 +149,11 @@ class BlockDirectiveSanitizer {
             return $result;
         }
 
-        // Check if content param is present
+        // Check if content param is present (supports string or WP REST object {"raw": "..."})
         $content_param = $request->get_param('content');
+        if (is_array($content_param)) {
+            $content_param = $content_param['raw'] ?? ($content_param['rendered'] ?? '');
+        }
         if (empty($content_param) || !is_string($content_param)) {
             return $result;
         }
@@ -538,10 +541,11 @@ class BlockDirectiveSanitizer {
             && function_exists('current_user_can') && !current_user_can('unfiltered_html')
         );
 
-        // 1. Audit data-wp-on--*
-        if (preg_match_all('/\b(data-wp-on--[a-zA-Z0-9_-]+)\s*=\s*(["\'])((?:\\\\.|(?!\2).)*)\2/is', $content, $matches, PREG_SET_ORDER)) {
+        // 1. Audit data-wp-on--* (quoted AND unquoted attributes, with HTML entity decoding)
+        if (preg_match_all('/\b(data-wp-on--[a-zA-Z0-9_-]+)\s*=\s*(?:(["\'])((?:\\\\.|(?!\2).)*)\2|([^\s>"\']+))/is', $content, $matches, PREG_SET_ORDER)) {
             foreach ($matches as $m) {
-                $val = trim(stripslashes($m[3]));
+                $raw_val = ($m[3] !== '') ? $m[3] : ($m[4] ?? '');
+                $val = trim(html_entity_decode(stripslashes($raw_val), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
                 $is_hostile = false;
                 foreach (self::DANGEROUS_EXPRESSION_PATTERNS as $pattern) {
                     if (preg_match($pattern, $val)) {

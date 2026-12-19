@@ -255,21 +255,16 @@ final class AtomicNonce {
                 if ($fp === false) {
                     continue;
                 }
-                $shouldDelete = false;
                 try {
                     if (@flock($fp, LOCK_EX | LOCK_NB)) {
                         $exp = self::readExpiryFromHandle($fp);
-                        if ($exp <= $ts) {
-                            $shouldDelete = true;
+                        if ($exp <= $ts && @unlink($file)) {
+                            $pruned++;
                         }
                         @flock($fp, LOCK_UN);
                     }
                 } finally {
                     @fclose($fp);
-                }
-
-                if ($shouldDelete && @unlink($file)) {
-                    $pruned++;
                 }
             }
         }

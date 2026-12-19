@@ -94,9 +94,17 @@ class ScanLock {
                 $locked_time = (int) ($existing['time'] ?? 0);
                 $locked_scan = (int) ($existing['scan_id'] ?? 0);
 
-                // If lock is active and hasn't timed out, reject concurrent scan
-                if ((time() - $locked_time) < self::LOCK_TIMEOUT_SECONDS && $locked_scan !== $scan_id) {
-                    return false;
+                // If lock is active and hasn't timed out, reject concurrent scan OR mismatched/missing token on same scan ID
+                if ((time() - $locked_time) < self::LOCK_TIMEOUT_SECONDS) {
+                    if ($locked_scan !== $scan_id) {
+                        return false;
+                    }
+                    $existing_token = (string) ($existing['lease_token'] ?? '');
+                    $cand_token = is_string($generation_token) ? $generation_token : '';
+                    // Allow same-scan re-entry (preserves existing lease_token below); reject only mismatched non-empty tokens.
+                    if ($existing_token !== '' && $cand_token !== '' && !hash_equals($existing_token, $cand_token)) {
+                        return false;
+                    }
                 }
             }
 

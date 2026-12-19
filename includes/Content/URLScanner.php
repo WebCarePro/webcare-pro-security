@@ -14,7 +14,8 @@ class URLScanner {
 
     public function __construct() {
         $home = get_option('home');
-        $this->site_host = $home ? wp_parse_url($home, PHP_URL_HOST) : null;
+        $raw_host = $home ? wp_parse_url($home, PHP_URL_HOST) : null;
+        $this->site_host = is_string($raw_host) ? strtolower($raw_host) : null;
     }
 
     /**

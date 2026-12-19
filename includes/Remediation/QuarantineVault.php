@@ -88,13 +88,22 @@ final class QuarantineVault {
      * @return array{success: bool, plaintext?: string, original_path?: string, sha256?: string, error?: string}
      */
     public static function unsealBytes(string $vaultFilePath): array {
-        if (!is_file($vaultFilePath) || !is_readable($vaultFilePath)) {
+        if ($vaultFilePath === '' || is_link($vaultFilePath) || !is_file($vaultFilePath) || !is_readable($vaultFilePath)) {
             return ['success' => false, 'error' => __('Quarantine artifact not found.', 'webcare-pro-security')];
         }
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Reading encrypted local Vault artifact.
-        $raw = @file_get_contents($vaultFilePath);
-        if (!is_string($raw) || $raw === '') {
-            return ['success' => false, 'error' => __('Malformed quarantine vault header.', 'webcare-pro-security')];
+        $vault_real = realpath($vaultFilePath);
+        if (!is_string($vault_real) || !class_exists(\WebCareProScanner\Vault\VaultLocator::class)) {
+            return ['success' => false, 'error' => __('Quarantine vault unavailable.', 'webcare-pro-security')];
+        }
+        $vault_root = realpath(\WebCareProScanner\Vault\VaultLocator::resolveRoot());
+        if (!is_string($vault_root) || !\WebCareProScanner\Filesystem\PathValidator::is_inside_root($vault_real, $vault_root)) {
+            return ['success' => false, 'error' => __('Quarantine artifact resolves outside the private vault.', 'webcare-pro-security')];
+        }
+        $max_bytes = 20 * 1024 * 1024;
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- Bounded read of encrypted local Vault artifact.
+        $raw = @file_get_contents($vault_real, false, null, 0, $max_bytes + 1);
+        if (!is_string($raw) || $raw === '' || strlen($raw) > $max_bytes) {
+            return ['success' => false, 'error' => __('Malformed or oversized quarantine vault artifact.', 'webcare-pro-security')];
         }
 
         $json = trim($raw);
@@ -104,14 +113,17 @@ final class QuarantineVault {
 
         $meta   = json_decode($json, true);
         $cipher = is_array($meta) ? (string) ($meta['cipher'] ?? '') : '';
-        $plain  = $cipher !== '' ? SecretVault::decrypt($cipher) : false;
+        if ($cipher === '' || !\WebCareProScanner\Security\SecretVault::is_encrypted($cipher)) {
+            return ['success' => false, 'error' => __('Quarantine artifact is not validly encrypted.', 'webcare-pro-security')];
+        }
+        $plain = \WebCareProScanner\Security\SecretVault::decrypt_required($cipher);
         if (!is_string($plain)) {
             return ['success' => false, 'error' => __('AEAD decryption failed for quarantine artifact.', 'webcare-pro-security')];
         }
 
         $expectedHash = (string) ($meta['sha256'] ?? '');
         $actualHash   = hash('sha256', $plain);
-        if ($expectedHash !== '' && !hash_equals($expectedHash, $actualHash)) {
+        if ($expectedHash === '' || !preg_match('/^[a-f0-9]{64}$/', $expectedHash) || !hash_equals($expectedHash, $actualHash)) {
             return ['success' => false, 'error' => __('Quarantine SHA-256 integrity mismatch.', 'webcare-pro-security')];
         }
 

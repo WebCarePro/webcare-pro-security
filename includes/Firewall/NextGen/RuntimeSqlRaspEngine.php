@@ -606,7 +606,7 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
      * @param string $sql
      * @param bool   $mask_string_literals When true (default), replaces quoted string literals with `''`.
      */
-    public static function normalize_sql_skeleton(string $sql, bool $mask_string_literals = true): string {
+    public static function normalize_sql_skeleton(string $sql, bool $mask_string_literals = true, bool $space_comments = true): string {
         $len        = strlen($sql);
         $i          = 0;
         $out        = '';
@@ -680,6 +680,9 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
                 $i += 2;
                 $end = strpos($sql, '*/', $i);
                 $i   = ($end === false) ? $len : ($end + 2);
+                if ($space_comments) {
+                    $out .= ' ';
+                }
                 continue;
             }
 
@@ -736,22 +739,27 @@ class RuntimeSqlRaspEngine implements SecurityModuleInterface {
         $wc_orders    = preg_quote($prefix . 'wc_orders', '/');
         $wc_keys      = preg_quote($prefix . 'woocommerce_api_keys', '/');
 
-        // Never block if currently inside an internal plugin operation or standard neutralized query
-        if (self::$internal_query_depth > 0 || stripos($trimmed, 'SELECT NULL WHERE 1=0') === 0) {
+        // Never block if currently inside an internal plugin operation (never exempt by query prefix)
+        if (self::$internal_query_depth > 0) {
             return null;
         }
 
         // Single-pass lexical SQL skeletonizer: mask string literals FIRST before stripping comments
         // so `'/*' ... '*/'` cannot conceal UNION SELECT between two literals.
-        $skeleton    = self::normalize_sql_skeleton($trimmed, true);
-        $uncommented = self::normalize_sql_skeleton($trimmed, false);
+        // Check spaced comments first (catches `UNION/*x*/SELECT`), then collapsed comments (catches `UN/**/ION SEL/**/ECT`).
+        $skeleton_spaced    = self::normalize_sql_skeleton($trimmed, true, true);
+        $skeleton_collapsed = str_contains($trimmed, '/*') ? self::normalize_sql_skeleton($trimmed, true, false) : $skeleton_spaced;
+        $uncommented        = self::normalize_sql_skeleton($trimmed, false, true);
 
         // 1. Cross-table UNION SELECT / UNION (SELECT) / UNION TABLE (MySQL 8+) touching credential, options, or WooCommerce sensitive tables
-        if (preg_match('/(?:^|[^a-z_]|[\d.eE])UNION(?:\s+|\()+(?:(?:ALL|DISTINCT)(?:\s+|\()+)?(?:SELECT|TABLE)\b/i', $skeleton)
-            && preg_match('/\b(?:' . $users_tbl . '|' . $usermeta_tbl . '|' . $options_tbl . '|' . $wc_orders . '|' . $wc_keys . ')\b/i', $skeleton)
+        $union_rx = '/(?:^|[^a-z_]|[\d.eE])UNION(?:\s+|\()+(?:(?:ALL|DISTINCT)(?:\s+|\()+)?(?:SELECT|TABLE)\b/i';
+        $tbl_rx   = '/\b(?:' . $users_tbl . '|' . $usermeta_tbl . '|' . $options_tbl . '|' . $wc_orders . '|' . $wc_keys . ')\b/i';
+        if ((preg_match($union_rx, $skeleton_spaced) && preg_match($tbl_rx, $skeleton_spaced))
+            || ($skeleton_collapsed !== $skeleton_spaced && preg_match($union_rx, $skeleton_collapsed) && preg_match($tbl_rx, $skeleton_collapsed))
         ) {
             return 'UNION_SELECT_CREDENTIAL_TABLE';
         }
+        $skeleton = $skeleton_spaced;
 
         // 2. INFORMATION_SCHEMA metadata probing or time/file SQLi primitives in unquoted SQL skeleton
         if (preg_match('/(?<![a-zA-Z0-9_])`?INFORMATION_SCHEMA`?\s*\.\s*`?(?:TABLES|COLUMNS|SCHEMATA|USER_PRIVILEGES)`?(?![a-zA-Z0-9_])/i', $skeleton)) {

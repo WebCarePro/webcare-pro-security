@@ -798,9 +798,8 @@ class SessionSentinel {
                 ])) : '',
             ];
 
-            // Store metadata under both raw token and verifier so lookups by either succeed
-            $sessions_meta[$session_token] = $entry;
-            $sessions_meta[$verifier]      = $entry;
+            // Key session metadata exclusively by the SHA-256 verifier hash, never the raw bearer token.
+            $sessions_meta[$verifier] = $entry;
 
             self::save_stored_session_meta($user->ID, $sessions_meta);
         }
@@ -934,14 +933,14 @@ class SessionSentinel {
                 $session_info['ip_history'] = $raw_ip_history;
                 $session_info['ip_events']  = $raw_ip_events;
 
-                $sessions_meta[$current_token]    = $session_info;
                 $sessions_meta[$current_verifier] = $session_info;
                 self::save_stored_session_meta($user_id, $sessions_meta);
             }
 
             $is_ip_valid = self::is_ip_match_or_subnet($current_login_ip, $ip, $decoded, $current_ua);
             $asn_drift = (!empty($recorded_asn) && !empty($current_asn) && $recorded_asn !== $current_asn);
-            $ua_mismatch = (!empty($decoded['user_agent']) && !empty($current_ua) && $decoded['user_agent'] !== substr($current_ua, 0, 255));
+            $recorded_ua = (string) ($decoded['user_agent'] ?? '');
+            $ua_mismatch = ($recorded_ua !== '' && $recorded_ua !== substr($current_ua, 0, 255));
 
             // Record IP change / network shift in forensic directory if IP shifted
             if (!empty($ip) && $ip !== $current_login_ip && !\WebCareProScanner\Firewall\FirewallEngine::is_cloudflare_ip($ip) && $ip !== '127.0.0.1' && $ip !== '::1') {
