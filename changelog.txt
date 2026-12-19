@@ -1,3 +1,6 @@
+v:0.0.1 - 2026-12-20
+- Update frontend dependencies to the latest WordPress 7.2 / React 18 compatible releases (`lucide-react` `1.94.0`, `@wordpress/scripts` `38.0.1`, `@wordpress/element` `8.8.0`, `@wordpress/api-fetch` `8.4.1`, `@wordpress/i18n` `7.4.1`, `@types/react` `18.3.33`) with `0` npm audit vulnerabilities.
+
 v:0.0.1 - 2026-12-19
 - Fix SQL firewall comment-splitting and prefix bypasses, enforce canonical REST route parsing, and keep downstream exploit checks active after non-blocking browser challenges.
 - Harden snapshots, backups, remediation, attack-chain cleanup, update gatekeeping, and permission checks against traversal, symlink following, fatal deletion errors, recursive cache audits, and unintended privilege escalation.
