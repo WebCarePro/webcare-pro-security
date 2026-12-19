@@ -321,9 +321,15 @@ class PluginIntegrity {
                                 continue;
                             }
 
-                            // If it's a directory silence guard in runtime folders (e.g. index.php with silent exit), skip
+                            // Skip directory silence guards in runtime folders only after verifying contents are inert.
                             if ($is_in_runtime_dir && in_array($filename, ['index.php', 'index.html'], true) && $item->getSize() < 500) {
-                                continue;
+                                $guard_bytes = (string) @file_get_contents($real_path, false, null, 0, 500);
+                                $guard_trimmed = trim($guard_bytes);
+                                $is_benign_guard = ($filename === 'index.html' && !preg_match('/<\?|<script/i', $guard_trimmed))
+                                    || ($filename === 'index.php' && (bool) preg_match('/\A<\?php\s*(?:\/\/[^\r\n]*|\/\*.*?\*\/|#[^\r\n]*|\s)*(?:(?:exit|die)\s*(?:\(\s*\))?\s*;)?\s*(?:\?>)?\z/is', $guard_trimmed));
+                                if ($is_benign_guard) {
+                                    continue;
+                                }
                             }
 
                             $findings[] = new Finding([

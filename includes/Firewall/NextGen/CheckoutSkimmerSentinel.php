@@ -34,7 +34,7 @@ class CheckoutSkimmerSentinel implements SecurityModuleInterface {
             'title'       => did_action('init') ? __('Checkout DOM & Payment Skimmer Guard', 'webcare-pro-security') : 'Checkout DOM & Payment Skimmer Guard',
             'description' => did_action('init') ? __('Maintains a checkout script integrity baseline, detects Magecart-style inline card skimmers, and enforces checkout CSP headers.', 'webcare-pro-security') : 'Maintains a checkout script integrity baseline, detects Magecart-style inline card skimmers, and enforces checkout CSP headers.',
             'category'    => 'nextgen',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'enable_key'  => 'waf_nextgen_checkout_skimmer_enabled',
             'deep_link'   => 'admin.php?page=webcare-pro-firewall&tab=waf-rules',

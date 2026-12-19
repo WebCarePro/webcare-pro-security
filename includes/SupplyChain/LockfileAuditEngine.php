@@ -329,12 +329,11 @@ class LockfileAuditEngine {
      * @return array
      */
     private static function parse_lockfile(string $path, string $ecosystem): array {
-        if (!file_exists($path) || !is_readable($path)) {
+        if (is_link($path) || !file_exists($path) || !is_readable($path)) {
             return ['packages' => [], 'suspicious_scripts' => []];
         }
-
-        $raw = @file_get_contents($path);
-        if (!$raw) {
+        $raw = \WebCareProScanner\Core\MemoryGuard::assert_safe_file_read($path, 8388608);
+        if (!is_string($raw) || $raw === '') {
             return ['packages' => [], 'suspicious_scripts' => []];
         }
 
@@ -419,9 +418,8 @@ class LockfileAuditEngine {
             return false;
         }
 
-        // Clean any metadata suffix (e.g. 1.2.3+build)
+        // Strip only build metadata (e.g. 1.2.3+build); preserve SemVer pre-release tags (-alpha, -beta, -rc).
         $clean_inst = explode('+', $installed)[0];
-        $clean_inst = explode('-', $clean_inst)[0];
 
         $clauses = explode('||', $range_spec);
 

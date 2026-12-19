@@ -340,15 +340,37 @@ class SbomSentinelEngine {
             ];
         }
 
-        // 4. NinjaFirewall
+        // 4. NinjaFirewall (verify authentic bootstrap signature or active plugin; never trust path substring alone)
         if ($basename === 'ninjafirewall.php' || str_contains($norm, 'ninjafirewall')) {
+            $is_authentic_nf = false;
+            if ($exists) {
+                $content = @file_get_contents($target_path, false, null, 0, 16384);
+                if (is_string($content) && (str_contains($content, 'NFW_ENGINE_DIR') || str_contains($content, 'ninjafirewall/lib/firewall.php') || str_contains($content, 'nfw_firewall'))) {
+                    $is_authentic_nf = true;
+                }
+            }
+            $active_plugins = (array) get_option('active_plugins', []);
+            $is_nf_active = str_contains(strtolower(implode(' ', $active_plugins)), 'ninjafirewall.php');
+
+            if ($is_authentic_nf && $is_nf_active) {
+                return [
+                    'is_recognized' => true,
+                    'is_trusted'    => true,
+                    'provider'      => 'NinjaFirewall',
+                    'label'         => 'Verified Security WAF (NinjaFirewall)',
+                    'risk_level'    => 'none',
+                    'description'   => __('Official NinjaFirewall PHP pre-boot engine active.', 'webcare-pro-security'),
+                    'sha256'        => $sha256,
+                ];
+            }
+
             return [
                 'is_recognized' => true,
-                'is_trusted'    => true,
+                'is_trusted'    => false,
                 'provider'      => 'NinjaFirewall',
-                'label'         => 'Verified Security WAF (NinjaFirewall)',
-                'risk_level'    => 'none',
-                'description'   => __('Official NinjaFirewall PHP pre-boot engine active.', 'webcare-pro-security'),
+                'label'         => 'Unverified NinjaFirewall Script',
+                'risk_level'    => 'medium',
+                'description'   => __('Target path references NinjaFirewall, but the active plugin or authentic bootstrap directives could not be verified.', 'webcare-pro-security'),
                 'sha256'        => $sha256,
             ];
         }

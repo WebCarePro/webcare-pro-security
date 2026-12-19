@@ -309,11 +309,24 @@ class WebAuthnManager {
             ];
         }
 
-        $expected_host      = (string) wp_parse_url(home_url(), PHP_URL_HOST);
-        $client_origin_host = (string) wp_parse_url($client_origin, PHP_URL_HOST);
-        $is_local_site      = in_array(strtolower($expected_host), ['localhost', '127.0.0.1'], true)
-            && in_array(strtolower($client_origin_host), ['localhost', '127.0.0.1'], true);
-        $origin_matches     = ($norm_client_origin === $norm_home_origin || $norm_client_origin === $norm_site_origin || $is_local_site);
+        $home_parts = wp_parse_url($norm_home_origin);
+        $site_parts = wp_parse_url($norm_site_origin);
+        $cli_parts  = wp_parse_url($norm_client_origin);
+        $loopback_hosts = ['localhost', '127.0.0.1', '::1', '[::1]'];
+        $cli_host   = strtolower((string) ($cli_parts['host'] ?? ''));
+        $is_local_site = false;
+        if (in_array($cli_host, $loopback_hosts, true)) {
+            foreach ([$home_parts, $site_parts] as $exp_parts) {
+                $exp_host = strtolower((string) ($exp_parts['host'] ?? ''));
+                if (in_array($exp_host, $loopback_hosts, true)
+                    && strtolower((string) ($cli_parts['scheme'] ?? '')) === strtolower((string) ($exp_parts['scheme'] ?? ''))
+                    && (int) ($cli_parts['port'] ?? 0) === (int) ($exp_parts['port'] ?? 0)) {
+                    $is_local_site = true;
+                    break;
+                }
+            }
+        }
+        $origin_matches = ($norm_client_origin === $norm_home_origin || $norm_client_origin === $norm_site_origin || $is_local_site);
 
         if (!$origin_matches) {
             return [
@@ -633,11 +646,24 @@ class WebAuthnManager {
             ];
         }
 
-        $expected_host      = (string) wp_parse_url(home_url(), PHP_URL_HOST);
-        $client_origin_host = (string) wp_parse_url($client_origin, PHP_URL_HOST);
-        $is_local_site      = in_array(strtolower($expected_host), ['localhost', '127.0.0.1'], true)
-            && in_array(strtolower($client_origin_host), ['localhost', '127.0.0.1'], true);
-        $origin_matches     = ($norm_client_origin === $norm_home_origin || $norm_client_origin === $norm_site_origin || $is_local_site);
+        $home_parts = wp_parse_url($norm_home_origin);
+        $site_parts = wp_parse_url($norm_site_origin);
+        $cli_parts  = wp_parse_url($norm_client_origin);
+        $loopback_hosts = ['localhost', '127.0.0.1', '::1', '[::1]'];
+        $cli_host   = strtolower((string) ($cli_parts['host'] ?? ''));
+        $is_local_site = false;
+        if (in_array($cli_host, $loopback_hosts, true)) {
+            foreach ([$home_parts, $site_parts] as $exp_parts) {
+                $exp_host = strtolower((string) ($exp_parts['host'] ?? ''));
+                if (in_array($exp_host, $loopback_hosts, true)
+                    && strtolower((string) ($cli_parts['scheme'] ?? '')) === strtolower((string) ($exp_parts['scheme'] ?? ''))
+                    && (int) ($cli_parts['port'] ?? 0) === (int) ($exp_parts['port'] ?? 0)) {
+                    $is_local_site = true;
+                    break;
+                }
+            }
+        }
+        $origin_matches = ($norm_client_origin === $norm_home_origin || $norm_client_origin === $norm_site_origin || $is_local_site);
 
         if (!$origin_matches) {
             return [
@@ -757,9 +783,17 @@ class WebAuthnManager {
             ];
         }
 
-        // Update credential last used timestamp and monotonic counter
+        // Update credential last used timestamp and monotonic counter with re-verification after re-read
         $user_creds = self::get_user_credentials($matched_user_id);
-        if (isset($user_creds[$matched_cred_idx])) {
+        if (isset($user_creds[$matched_cred_idx])
+            && self::credential_ids_match((string) ($user_creds[$matched_cred_idx]['credential_id'] ?? ''), $credential_id)) {
+            $fresh_stored_count = (int) ($user_creds[$matched_cred_idx]['sign_count'] ?? 0);
+            if ($fresh_stored_count > 0 && $incoming_sign_count > 0 && $incoming_sign_count <= $fresh_stored_count) {
+                return [
+                    'success' => false,
+                    'message' => __('Authentication rejected: Authenticator sequence anomaly detected (potential clone).', 'webcare-pro-security'),
+                ];
+            }
             $user_creds[$matched_cred_idx]['last_used'] = time();
             // Synced passkeys (Apple iCloud Keychain, Google Password Manager) legitimately emit sign_count = 0.
             // Only update stored sign_count when incoming is strictly > 0 to comply with W3C standards.

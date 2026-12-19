@@ -181,7 +181,7 @@ final class RouteRegistry {
 
         self::$pillar_index = $pillar_index;
         return self::$cached_schema = [
-            'version' => sanitize_text_field($decoded['version'] ?? '3.26.0'),
+            'version' => sanitize_text_field($decoded['version'] ?? (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1')),
             'pillars' => $validated_pillars,
         ];
     }
@@ -339,7 +339,7 @@ final class RouteRegistry {
      */
     private static function get_fallback_schema(): array {
         return [
-            'version' => '3.26.0',
+            'version' => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'pillars' => [
                 [
                     'id'          => 'webcare-pro-security',

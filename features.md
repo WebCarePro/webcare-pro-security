@@ -808,7 +808,7 @@ The Firewall Logs screen and its export routes require the WordPress `manage_opt
 - **Recovery.** Keep a separate site backup. Review eligible data-file snapshots before restoring. Managed and executable files require independent recovery.
 Administrator exports and hosting backups are separate copies. Deleting local incident partitions does not delete copies already downloaded or retained by a hosting backup system.
 - **Outbound controls.** PrivacyGate applies channel permissions and records outbound decisions locally. Review each provider’s purpose and the data the integration can send in [readme.txt](readme.txt).
-- **Clean 6-Table Database Purge on Uninstall (`uninstall.php`):** When "Auto-Remove All Data on Uninstall" is active (default), deleting the plugin automatically drops all 6 custom database tables (`webcareproscan_scans`, `webcareproscan_scan_issues`, `webcareproscan_scan_files`, `webcareproscan_quarantine`, `webcareproscan_firewall_logs`, `webcareproscan_login_history`), purges user meta, clears transients, deletes options, removes crons, and purges upload storage folders.
+- **Opt-In Owned Data Purge on Uninstall (`uninstall.php`):** "Auto-Remove All Data on Uninstall" defaults to `false` (preserving data on uninstall). When explicitly enabled by the owner, deleting the plugin removes only WebCare Pro-owned `webcareproscan_` options, user meta, transients, scheduled cron hooks, and isolated storage folders (zero custom MySQL tables exist).
 
 ---
 ## 49. CrashGuard Zero-Downtime Circuit Breaker & Safe Mode Self-Preservation

@@ -38,11 +38,11 @@ final class PasskeyWebAuthn {
 
     /**
      * Validate W3C WebAuthn Level 2/3 signature counter rules:
-     * - Synced passkeys may legitimately emit `0` on both sides (allow without incrementing).
-     * - If either counter is non-zero, incoming counter must strictly exceed stored counter.
+     * - Synced passkeys may legitimately emit `0` (allow without incrementing).
+     * - When both stored and incoming counters are non-zero, incoming counter must strictly exceed stored counter.
      */
     public static function validateSignCounter(int $storedCounter, int $incomingCounter): bool {
-        if ($storedCounter === 0 && $incomingCounter === 0) {
+        if ($storedCounter === 0 || $incomingCounter === 0) {
             return true;
         }
         return $incomingCounter > $storedCounter;

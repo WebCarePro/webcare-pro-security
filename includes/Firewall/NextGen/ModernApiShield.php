@@ -58,7 +58,7 @@ class ModernApiShield implements SecurityModuleInterface, WafEvaluatorInterface 
             'title'       => did_action('init') ? __('GraphQL, Headless & Interactivity API Shield', 'webcare-pro-security') : 'GraphQL, Headless & Interactivity API Shield',
             'description' => did_action('init') ? __('Blocks unauthenticated GraphQL schema introspection, deep nested query DoS, alias amplification, and batched mutation floods.', 'webcare-pro-security') : 'Blocks unauthenticated GraphQL schema introspection, deep nested query DoS, alias amplification, and batched mutation floods.',
             'category'    => 'nextgen',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'enable_key'  => 'waf_nextgen_modern_api_enabled',
             'deep_link'   => 'admin.php?page=webcare-pro-firewall&tab=waf-rules',

@@ -34,6 +34,7 @@ final class McpOAuthServer {
     private const int PENDING_CLIENT_TTL = 3600;
     public const string OPTION_BUILTIN       = 'webcareproscan_mcp_oauth_builtin_client';
     public const string OPTION_TOKENS        = 'webcareproscan_mcp_oauth_tokens';
+    public const string OPTION_CONSUMED_REFRESH = 'webcareproscan_mcp_oauth_consumed_rt';
     public const string TRANSIENT_CODE_PREFIX = 'webcare_mcp_oauth_code_';
 
     private const int ACCESS_TOKEN_TTL_SECONDS  = 3600;
@@ -690,6 +691,17 @@ final class McpOAuthServer {
         $client_id     = sanitize_text_field((string) ($params['client_id'] ?? ''));
         $redirect_uri  = trim((string) ($params['redirect_uri'] ?? ''));
         $scope         = sanitize_text_field((string) ($params['scope'] ?? 'mcp'));
+        $scope         = trim($scope) !== '' ? trim($scope) : 'mcp';
+        $scope_tokens  = preg_split('/\s+/', $scope) ?: [];
+        if (empty($scope_tokens) || !empty(array_diff($scope_tokens, ['mcp']))) {
+            return [
+                'action'      => 'error',
+                'status'      => 400,
+                'error'       => 'invalid_scope',
+                'description' => __('Only the "mcp" OAuth scope is supported.', 'webcare-pro-security'),
+            ];
+        }
+        $scope         = 'mcp';
         $resource      = trim((string) ($params['resource'] ?? ''));
         $challenge     = trim((string) ($params['code_challenge'] ?? ''));
         $challenge_m   = strtoupper(sanitize_text_field((string) ($params['code_challenge_method'] ?? '')));
@@ -1076,6 +1088,23 @@ final class McpOAuthServer {
         $tokens = self::prune_expired_tokens(get_option(self::OPTION_TOKENS, []));
         $now    = time();
 
+        // Reuse detection: if a rotated refresh token is replayed, revoke its entire token family immediately.
+        $consumed_raw = get_option(self::OPTION_CONSUMED_REFRESH, []);
+        $consumed = is_array($consumed_raw) ? array_filter($consumed_raw, static fn($e) => is_array($e) && (int) ($e['expires_at'] ?? 0) > $now) : [];
+        if (isset($consumed[$digest])) {
+            $compromised_family = (string) ($consumed[$digest]['family_id'] ?? '');
+            if ($compromised_family !== '') {
+                $remaining = array_values(array_filter(
+                    $tokens,
+                    static fn($rec) => is_array($rec) && !hash_equals($compromised_family, (string) ($rec['family_id'] ?? ''))
+                ));
+                update_option(self::OPTION_TOKENS, $remaining, false);
+            }
+            update_option(self::OPTION_CONSUMED_REFRESH, $consumed, false);
+            AuditLogger::log_operational('mcp_oauth_refresh_reuse_detected', ['client_id' => $client_id]);
+            return self::oauth_error_response('invalid_grant', 'Refresh token reuse detected; token family revoked.', 400);
+        }
+
         $matched_idx = null;
         $matched_rec = null;
         foreach ($tokens as $idx => $rec) {
@@ -1101,14 +1130,25 @@ final class McpOAuthServer {
             return self::oauth_error_response('access_denied', 'User privileges revoked.', 403);
         }
 
+        $family_id = (string) ($matched_rec['family_id'] ?? bin2hex(random_bytes(16)));
+        $consumed[$digest] = [
+            'family_id'  => $family_id,
+            'expires_at' => (int) ($matched_rec['refresh_expires_at'] ?? ($now + self::REFRESH_TOKEN_TTL_SECONDS)),
+        ];
+        if (count($consumed) > 250) {
+            uasort($consumed, static fn($a, $b) => ((int) ($a['expires_at'] ?? 0)) <=> ((int) ($b['expires_at'] ?? 0)));
+            $consumed = array_slice($consumed, -250, null, true);
+        }
+        update_option(self::OPTION_CONSUMED_REFRESH, $consumed, false);
+
         unset($tokens[$matched_idx]);
-        return self::issue_token_pair($client_id, $uid, (string) ($matched_rec['scope'] ?? 'mcp'), array_values($tokens));
+        return self::issue_token_pair($client_id, $uid, (string) ($matched_rec['scope'] ?? 'mcp'), array_values($tokens), $family_id);
     }
 
     /**
      * Mint a new CSPRNG access token + refresh token and persist digests in non-autoloaded option storage.
      */
-    private static function issue_token_pair(string $client_id, int $user_id, string $scope, ?array $tokens = null): \WP_REST_Response {
+    private static function issue_token_pair(string $client_id, int $user_id, string $scope, ?array $tokens = null, ?string $family_id = null): \WP_REST_Response {
         $access_token  = 'wcp_oauth_at_' . bin2hex(random_bytes(32));
         $refresh_token = 'wcp_oauth_rt_' . bin2hex(random_bytes(32));
         $now           = time();
@@ -1118,6 +1158,7 @@ final class McpOAuthServer {
             'client_id'          => $client_id,
             'user_id'            => $user_id,
             'scope'              => $scope,
+            'family_id'          => $family_id ?? bin2hex(random_bytes(16)),
             'access_digest'      => self::hash_token($access_token),
             'refresh_digest'     => self::hash_token($refresh_token),
             'access_expires_at'  => $now + self::ACCESS_TOKEN_TTL_SECONDS,

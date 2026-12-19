@@ -862,7 +862,7 @@ final class SystemDoctor {
         $raw_bundle = [
             'report_meta' => [
                 'plugin'      => 'WebCare Pro Security & Firewall',
-                'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '3.1.0',
+                'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
                 'author'      => 'Mir Alamin (WebCare Pro)',
                 'exported_at' => gmdate('c'),
                 'php_version' => PHP_VERSION,

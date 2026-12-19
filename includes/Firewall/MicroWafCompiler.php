@@ -267,17 +267,27 @@ class MicroWafCompiler {
         if (!empty($raw_blocked_text)) {
             $lines = explode("\n", $raw_blocked_text);
             foreach ($lines as $line) {
-                $ip = trim($line);
-                if (!empty($ip) && !str_starts_with($ip, '#')) {
-                    $meta = class_exists(FirewallEngine::class) ? FirewallEngine::get_ip_block_meta($ip) : null;
-                    $include_in_preload = true;
-                    if (is_array($meta)) {
-                        $source = (string) ($meta['source'] ?? '');
-                        $include_in_preload = ($source === 'manual_admin' && empty($meta['expires_at']));
-                    }
-                    if ($include_in_preload) {
-                        $blocked_ips[] = $ip;
-                    }
+                $clean_line = trim((string) preg_replace('/\s+#.*$/', '', trim($line)));
+                if ($clean_line === '' || str_starts_with($clean_line, '#')) {
+                    continue;
+                }
+                $is_valid_ip_or_cidr = (bool) filter_var($clean_line, FILTER_VALIDATE_IP);
+                if (!$is_valid_ip_or_cidr && str_contains($clean_line, '/')) {
+                    [$b_sub, $b_mask] = explode('/', $clean_line, 2);
+                    $is_valid_ip_or_cidr = (bool) filter_var($b_sub, FILTER_VALIDATE_IP) && ctype_digit($b_mask);
+                }
+                if (!$is_valid_ip_or_cidr) {
+                    continue;
+                }
+                $ip = $clean_line;
+                $meta = class_exists(FirewallEngine::class) ? FirewallEngine::get_ip_block_meta($ip) : null;
+                $include_in_preload = true;
+                if (is_array($meta)) {
+                    $source = (string) ($meta['source'] ?? '');
+                    $include_in_preload = ($source === 'manual_admin' && empty($meta['expires_at']));
+                }
+                if ($include_in_preload) {
+                    $blocked_ips[] = $ip;
                 }
             }
         }
@@ -347,8 +357,16 @@ class MicroWafCompiler {
         $raw_wl_ips = !empty($settings['waf_whitelisted_ips']) ? (string) $settings['waf_whitelisted_ips'] : '';
         if ($raw_wl_ips !== '') {
             foreach (explode("\n", str_replace("\r", '', $raw_wl_ips)) as $wl_line) {
-                $wl_ip = trim($wl_line);
-                if ($wl_ip !== '' && !str_starts_with($wl_ip, '#')) {
+                $wl_ip = trim((string) preg_replace('/\s+#.*$/', '', trim($wl_line)));
+                if ($wl_ip === '' || str_starts_with($wl_ip, '#')) {
+                    continue;
+                }
+                $is_valid_wl = (bool) filter_var($wl_ip, FILTER_VALIDATE_IP);
+                if (!$is_valid_wl && str_contains($wl_ip, '/')) {
+                    [$w_sub, $w_mask] = explode('/', $wl_ip, 2);
+                    $is_valid_wl = (bool) filter_var($w_sub, FILTER_VALIDATE_IP) && ctype_digit($w_mask);
+                }
+                if ($is_valid_wl) {
                     $whitelisted_ips[] = $wl_ip;
                 }
             }
@@ -358,7 +376,7 @@ class MicroWafCompiler {
         $raw_wl_urls = !empty($settings['waf_whitelisted_urls']) ? (string) $settings['waf_whitelisted_urls'] : '';
         if ($raw_wl_urls !== '') {
             foreach (explode("\n", str_replace("\r", '', $raw_wl_urls)) as $u_line) {
-                $u_clean = trim($u_line);
+                $u_clean = trim((string) preg_replace('/\s+#.*$/', '', trim($u_line)));
                 if ($u_clean !== '' && !str_starts_with($u_clean, '#')) {
                     $u_path = (string) wp_parse_url($u_clean, PHP_URL_PATH);
                     $whitelisted_urls[] = strtolower($u_path !== '' ? $u_path : $u_clean);
@@ -652,8 +670,8 @@ class MicroWafCompiler {
             return false;
         }
 
-        // phpcs:disable WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink
-        if (!@rename($temp_file, $caf_file)) {
+        // phpcs:disable WordPress.WP.AlternativeFunctions.file_system_operations_chmod, WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink
+        if (!@chmod($temp_file, 0600) || !@rename($temp_file, $caf_file)) {
             if (function_exists('wp_delete_file')) {
                 wp_delete_file($temp_file);
             } else {
@@ -662,9 +680,6 @@ class MicroWafCompiler {
             return false;
         }
         // phpcs:enable
-
-        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_chmod
-        @chmod($caf_file, 0600);
 
         // When running as root CLI, align ownership to the detected PHP-FPM execution owner
         self::align_web_ownership($caf_file);

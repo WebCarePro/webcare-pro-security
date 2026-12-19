@@ -68,7 +68,7 @@ class IntentChainSentinel implements SecurityModuleInterface, WafEvaluatorInterf
             'title'       => did_action('init') ? __('AI Agent Kill-Chain Sentinel', 'webcare-pro-security') : 'AI Agent Kill-Chain Sentinel',
             'description' => did_action('init') ? __('Tracks 15-minute multi-stage intent bitmasks per IP to neutralize autonomous LLM exploit runners that evade per-minute rate limits.', 'webcare-pro-security') : 'Tracks 15-minute multi-stage intent bitmasks per IP to neutralize autonomous LLM exploit runners that evade per-minute rate limits.',
             'category'    => 'nextgen',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'enable_key'  => 'waf_nextgen_intent_chain_enabled',
             'deep_link'   => 'admin.php?page=webcare-pro-firewall&tab=waf-rules',

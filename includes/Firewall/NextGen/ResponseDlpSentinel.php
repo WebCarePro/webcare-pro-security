@@ -39,7 +39,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             'title'       => did_action('init') ? __('Outbound Response DLP & Secret Redactor', 'webcare-pro-security') : 'Outbound Response DLP & Secret Redactor',
             'description' => did_action('init') ? __('Scans unauthenticated HTTP and REST responses to block leaked wp-config credentials, AWS keys, PEM private keys, and /etc/passwd before egress.', 'webcare-pro-security') : 'Scans unauthenticated HTTP and REST responses to block leaked wp-config credentials, AWS keys, PEM private keys, and /etc/passwd before egress.',
             'category'    => 'nextgen',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'enable_key'  => 'waf_nextgen_response_dlp_enabled',
             'deep_link'   => 'admin.php?page=webcare-pro-firewall&tab=waf-rules',
@@ -206,8 +206,11 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
             || str_starts_with($head, '%PDF-')
             || (strlen($head) >= 12 && str_starts_with($head, 'RIFF') && str_contains(substr($head, 8, 4), 'WEBP'))
             || str_starts_with($head, "PK\x03\x04")
+            || str_starts_with($head, "PK\x05\x06")
+            || str_starts_with($head, "PK\x07\x08")
             || str_starts_with($head, "\x1F\x8B")
-            || str_contains($head, 'ftyp');
+            || str_starts_with($head, "\x00asm")
+            || (strlen($head) >= 8 && substr($head, 4, 4) === 'ftyp');
     }
 
     /**
@@ -270,7 +273,7 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
                 'replacement' => '[REDACTED_AWS_KEY]',
             ],
             'PRIVATE_CRYPTO_PEM_KEY' => [
-                'pattern'     => '/-----BEGIN ((?:RSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY)-----[\s\S]*?(?:-----END \1-----|$)/',
+                'pattern'     => '/-----BEGIN ((?:RSA |DSA |OPENSSH |EC |PGP |ENCRYPTED )?PRIVATE KEY)-----(?:(?!-----BEGIN )[\s\S])*?(?:-----END \1-----|$)/',
                 'replacement' => '[REDACTED_PRIVATE_KEY_BY_WEBCARE_DLP]',
             ],
             'RAW_DB_AUTH_ERROR_DUMP' => [
@@ -579,7 +582,8 @@ class ResponseDlpSentinel implements SecurityModuleInterface {
         $uri = (isset($_SERVER['REQUEST_URI']) && is_string($_SERVER['REQUEST_URI']))
             ? sanitize_text_field(wp_unslash($_SERVER['REQUEST_URI']))
             : '/';
-        $uri_key = 'webcareproscan_dlp_trunc_' . md5($uri . '|' . $policy);
+        // Use a single bounded transient key per policy so attacker-supplied query strings cannot spam wp_options rows.
+        $uri_key = 'webcareproscan_dlp_trunc_' . md5($policy);
 
         // Throttle persistent disk logs per URI+policy while always invoking active unit test hooks immediately.
         $hook_active = class_exists('\\WebCareProScanner\\System\\AuditLogger')

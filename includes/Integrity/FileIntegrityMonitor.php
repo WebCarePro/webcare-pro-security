@@ -1197,8 +1197,8 @@ class FileIntegrityMonitor {
             ];
         }
 
-        // Simple optimized LCS table for files under 2,000 lines
-        if ($n < 2500 && $m < 2500) {
+        // Bounded LCS table (600x600 max ~360k cells) to stay strictly under shared-hosting memory ceilings.
+        if ($n <= 600 && $m <= 600) {
             $lcs = [];
             for ($i = 0; $i <= $n; $i++) {
                 $lcs[$i][0] = 0;

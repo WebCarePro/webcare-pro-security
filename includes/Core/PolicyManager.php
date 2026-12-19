@@ -352,12 +352,24 @@ final class PolicyManager {
         // Strip secret/destructive keys (static + dynamic regex) unconditionally on import
         $safe = self::strip_secret_and_destructive_keys($settings);
 
+        // Tighten-only privacy boundary: an imported bundle can narrow consent, never broaden it.
+        $current = class_exists(\WebCareProScanner\System\SettingsManager::class)
+            ? \WebCareProScanner\System\SettingsManager::get_settings()
+            : [];
+        if (array_key_exists('privacy_strict_local_mode', $safe) && $safe['privacy_strict_local_mode'] !== true) {
+            unset($safe['privacy_strict_local_mode']);
+        }
+        foreach (self::PRIVACY_TIGHTEN_ONLY_ALLOW_KEYS as $privacy_key) {
+            if (array_key_exists($privacy_key, $safe) && $safe[$privacy_key] !== false) {
+                unset($safe[$privacy_key]);
+            }
+        }
+
         // Enforce wp-config.php air-gap lock so an imported bundle can never weaken strict local mode
         if (defined('WEBCAREPROSCAN_STRICT_LOCAL_ONLY') && WEBCAREPROSCAN_STRICT_LOCAL_ONLY) {
             $safe['privacy_strict_local_mode'] = true;
         }
         if (class_exists(\WebCareProScanner\System\SettingsManager::class)) {
-            $current = \WebCareProScanner\System\SettingsManager::get_settings();
             \WebCareProScanner\System\SettingsManager::save_settings(array_merge($current, $safe));
         }
 

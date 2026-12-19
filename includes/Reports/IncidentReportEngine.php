@@ -46,6 +46,7 @@ class IncidentReportEngine {
         ];
         $status_ledger = [
             'open'        => 0,
+            'repaired'    => 0,
             'remediated'  => 0,
             'quarantined' => 0,
             'patched'     => 0,
@@ -206,7 +207,7 @@ class IncidentReportEngine {
             'report_id'    => $report_id,
             'generated_at' => gmdate('c'),
             'date_human'   => gmdate('F j, Y g:i A \U\T\C'),
-            'version'      => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '1.15.0',
+            'version'      => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'client'       => [
                 'name'     => $site_name,
                 'site_url' => $site_url,
@@ -247,6 +248,8 @@ class IncidentReportEngine {
             'persistence'        => $persistence_data,
             'virtual_patches'    => $virtual_patches,
             'issues_ledger'      => array_slice($issues, 0, 150), // Cap at 150 items for performant printable rendering
+            'issues_total'       => count($issues),
+            'issues_truncated'   => count($issues) > 150,
             'recommendations'    => self::generate_actionable_recommendations($issues, $attack_chains, $persistence_data, $active_patches_count, $server_info),
         ];
     }
@@ -395,10 +398,11 @@ class IncidentReportEngine {
             $sev_bg = $sev === 'critical' ? '#fee2e2' : ($sev === 'high' ? '#ffedd5' : ($sev === 'medium' ? '#fef3c7' : '#ecfdf5'));
 
             $st = strtolower($issue['status'] ?? 'open');
-            $st_badge = $st === 'remediated' ? '<span class="status-badge st-green">Remediated</span>' :
+            $st_badge = ($st === 'remediated' || $st === 'repaired') ? '<span class="status-badge st-green">Repaired</span>' :
                         ($st === 'quarantined' ? '<span class="status-badge st-purple">Quarantined</span>' :
                         ($st === 'patched' ? '<span class="status-badge st-blue">Virtual Patched</span>' :
-                        '<span class="status-badge st-amber">Open Finding</span>'));
+                        ($st === 'ignored' ? '<span class="status-badge st-blue">Ignored</span>' :
+                        '<span class="status-badge st-amber">Open Finding</span>')));
 
             $path = $issue['file_path'] ?? ($issue['resource'] ?? 'System Core');
             $line = !empty($issue['line_number']) ? ' : Line ' . (int) $issue['line_number'] : '';

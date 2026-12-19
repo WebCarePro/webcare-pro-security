@@ -428,6 +428,18 @@ final class CompiledStackManifest {
         }
 
         // phpcs:disable WordPress.WP.AlternativeFunctions.rename_rename, WordPress.WP.AlternativeFunctions.unlink_unlink, WordPress.WP.AlternativeFunctions.file_system_operations_chmod
+        if (!@chmod($temp_file, 0600)) {
+            if (function_exists('wp_delete_file')) {
+                wp_delete_file($temp_file);
+            } else {
+                @unlink($temp_file);
+            }
+            return [
+                'success' => false,
+                'path'    => $target_file,
+                'message' => 'Failed to restrict temporary site manifest permissions.',
+            ];
+        }
         if (!rename($temp_file, $target_file)) {
             if (function_exists('wp_delete_file')) {
                 wp_delete_file($temp_file);
@@ -441,7 +453,6 @@ final class CompiledStackManifest {
             ];
         }
 
-        @chmod($target_file, 0600);
         self::align_web_ownership($target_file);
         // phpcs:enable
 
@@ -544,11 +555,13 @@ final class CompiledStackManifest {
                         ];
                     }
                 } catch (\Throwable $e) {
-                    // Fall back to default metadata if instantiation fails during compile
+                    $is_expected_req = isset(self::EXPECTED_REQUIRED_EVALUATORS[$class_name]);
                     $metadata[$class_name] = [
                         'module_id'      => sanitize_key(basename(str_replace('\\', '/', $class_name))),
-                        'required'       => false,
-                        'failure_policy' => \WebCareProScanner\Contracts\EvaluatorFailurePolicy::DegradedLog->value,
+                        'required'       => $is_expected_req,
+                        'failure_policy' => $is_expected_req
+                            ? \WebCareProScanner\Contracts\EvaluatorFailurePolicy::FailClosedRoute->value
+                            : \WebCareProScanner\Contracts\EvaluatorFailurePolicy::DegradedLog->value,
                         'capabilities'   => [],
                         'route_classes'  => [],
                     ];
@@ -625,6 +638,9 @@ final class CompiledStackManifest {
 
         // Fail-closed 1: Missing stored HMAC indicates corruption or tampering
         if ($stored_hmac === '') {
+            if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                \WebCareProScanner\System\AuditLogger::log_operational('stack_manifest_hmac_missing', ['path' => basename($path)]);
+            }
             if (!$auto_compile) {
                 return [];
             }
@@ -639,10 +655,13 @@ final class CompiledStackManifest {
 
         $expected = hash_hmac('sha256', $content, $secret_key);
         if (!hash_equals($expected, $stored_hmac)) {
+            if (class_exists('\\WebCareProScanner\\System\\AuditLogger')) {
+                \WebCareProScanner\System\AuditLogger::log_operational('stack_manifest_tamper_detected', ['path' => basename($path)]);
+            }
             if (!$auto_compile) {
                 return [];
             }
-            // Tampering detected: attempt recompilation
+            // Tampering detected: record alert before attempting clean recompilation
             $compile_res = self::compile();
             if (empty($compile_res['success'])) {
                 // Fail closed immediately; never execute tampered PHP artifact

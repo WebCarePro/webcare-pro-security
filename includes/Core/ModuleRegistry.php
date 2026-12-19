@@ -427,7 +427,7 @@ class ModuleRegistry {
                 'title'        => (string) ($manifest['title'] ?? $id),
                 'description'  => (string) ($manifest['description'] ?? ''),
                 'category'     => (string) ($manifest['category'] ?? 'security'),
-                'version'      => (string) ($manifest['version'] ?? '2.12.0'),
+                'version'      => (string) ($manifest['version'] ?? (defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1')),
                 'author'       => (string) ($manifest['author'] ?? 'Mir Alamin (WebCare Pro)'),
                 'enable_key'   => $enable_key,
                 'enabled'      => $enable_key !== '' ? !empty($settings[$enable_key]) : true,

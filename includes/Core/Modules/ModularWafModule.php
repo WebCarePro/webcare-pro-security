@@ -55,7 +55,7 @@ class ModularWafModule implements SecurityModuleInterface, WafEvaluatorInterface
             'title'       => did_action('init') ? __('Modular Behavioral WAF & Custom Firewall Rules', 'webcare-pro-security') : 'Modular Behavioral WAF & Custom Firewall Rules',
             'description' => did_action('init') ? __('Autonomous AST-synthesized firewall rules paired with custom condition & Wirefilter rules.', 'webcare-pro-security') : 'Autonomous AST-synthesized firewall rules paired with custom condition & Wirefilter rules.',
             'category'    => 'waf',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'deep_link'   => 'admin.php?page=webcare-pro-firewall&tab=custom-waf-rules',
             'badge'       => 'Core WAF',

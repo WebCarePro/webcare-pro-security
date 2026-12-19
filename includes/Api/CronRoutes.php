@@ -248,7 +248,7 @@ class CronRoutes {
             'webcare_export_type'=> 'cron_manager_telemetry',
             'exported_at_gmt'    => gmdate('c'),
             'site_url'           => get_site_url(),
-            'version'            => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'            => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'health'             => $overview['health'],
             'tasks'              => $overview['tasks'],
             'logs'               => $logs['items'],

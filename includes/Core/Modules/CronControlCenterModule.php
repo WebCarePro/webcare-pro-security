@@ -27,7 +27,7 @@ class CronControlCenterModule implements SecurityModuleInterface {
             'title'       => did_action('init') ? __('Centralized Cron & Task Control Center', 'webcare-pro-security') : 'Centralized Cron & Task Control Center',
             'description' => did_action('init') ? __('Unified governance, recurrence control, manual run triggers, and execution audit logs across all scheduled security jobs.', 'webcare-pro-security') : 'Unified governance, recurrence control, manual run triggers, and execution audit logs across all scheduled security jobs.',
             'category'    => 'operations',
-            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+            'version'     => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
             'author'      => 'Mir Alamin (WebCare Pro)',
             'deep_link'   => 'admin.php?page=webcare-pro-settings&tab=cron',
             'badge'       => 'Core Module',

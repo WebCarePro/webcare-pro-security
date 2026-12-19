@@ -2127,55 +2127,65 @@ class SettingsManager {
             ? $merged['ai_provider'] 
             : 'openai';
 
-        // Preserve existing keys if incoming is masked or empty, and securely encrypt for database storage
-        $in_openai = trim($input['openai_api_key'] ?? '');
-        $old_openai_val = \WebCareProScanner\Security\SecretVault::decrypt($current['openai_api_key'] ?? '');
-        $openai_val = ($in_openai === '' || str_contains($in_openai, '••'))
-            ? $old_openai_val
-            : sanitize_text_field($in_openai);
-        $clean['openai_api_key'] = ($openai_val === $old_openai_val && !empty($current['openai_api_key']))
-            ? $current['openai_api_key']
-            : \WebCareProScanner\Security\SecretVault::encrypt($openai_val);
+        // Preserve existing keys if incoming is masked or empty (unless explicitly cleared), and securely encrypt for database storage
+        $in_openai = isset($input['openai_api_key']) && is_string($input['openai_api_key']) ? trim($input['openai_api_key']) : '';
+        $old_openai_val = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['openai_api_key'] ?? '') ?: '');
+        $openai_val = !empty($input['clear_openai_api_key'])
+            ? ''
+            : (($in_openai === '' || str_contains($in_openai, '••')) ? $old_openai_val : sanitize_text_field($in_openai));
+        $clean['openai_api_key'] = $openai_val === ''
+            ? ''
+            : (($openai_val === $old_openai_val && !empty($current['openai_api_key']))
+                ? $current['openai_api_key']
+                : \WebCareProScanner\Security\SecretVault::encrypt($openai_val));
         $clean['openai_model'] = sanitize_text_field($merged['openai_model'] ?? 'gpt-6.1-sol');
 
-        $in_gemini = trim($input['gemini_api_key'] ?? '');
-        $old_gemini_val = \WebCareProScanner\Security\SecretVault::decrypt($current['gemini_api_key'] ?? '');
-        $gemini_val = ($in_gemini === '' || str_contains($in_gemini, '••'))
-            ? $old_gemini_val
-            : sanitize_text_field($in_gemini);
-        $clean['gemini_api_key'] = ($gemini_val === $old_gemini_val && !empty($current['gemini_api_key']))
-            ? $current['gemini_api_key']
-            : \WebCareProScanner\Security\SecretVault::encrypt($gemini_val);
+        $in_gemini = isset($input['gemini_api_key']) && is_string($input['gemini_api_key']) ? trim($input['gemini_api_key']) : '';
+        $old_gemini_val = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['gemini_api_key'] ?? '') ?: '');
+        $gemini_val = !empty($input['clear_gemini_api_key'])
+            ? ''
+            : (($in_gemini === '' || str_contains($in_gemini, '••')) ? $old_gemini_val : sanitize_text_field($in_gemini));
+        $clean['gemini_api_key'] = $gemini_val === ''
+            ? ''
+            : (($gemini_val === $old_gemini_val && !empty($current['gemini_api_key']))
+                ? $current['gemini_api_key']
+                : \WebCareProScanner\Security\SecretVault::encrypt($gemini_val));
         $clean['gemini_model'] = sanitize_text_field($merged['gemini_model'] ?? 'gemini-3.5-flash-lite');
 
-        $in_claude = trim($input['claude_api_key'] ?? '');
-        $old_claude_val = \WebCareProScanner\Security\SecretVault::decrypt($current['claude_api_key'] ?? '');
-        $claude_val = ($in_claude === '' || str_contains($in_claude, '••'))
-            ? $old_claude_val
-            : sanitize_text_field($in_claude);
-        $clean['claude_api_key'] = ($claude_val === $old_claude_val && !empty($current['claude_api_key']))
-            ? $current['claude_api_key']
-            : \WebCareProScanner\Security\SecretVault::encrypt($claude_val);
+        $in_claude = isset($input['claude_api_key']) && is_string($input['claude_api_key']) ? trim($input['claude_api_key']) : '';
+        $old_claude_val = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['claude_api_key'] ?? '') ?: '');
+        $claude_val = !empty($input['clear_claude_api_key'])
+            ? ''
+            : (($in_claude === '' || str_contains($in_claude, '••')) ? $old_claude_val : sanitize_text_field($in_claude));
+        $clean['claude_api_key'] = $claude_val === ''
+            ? ''
+            : (($claude_val === $old_claude_val && !empty($current['claude_api_key']))
+                ? $current['claude_api_key']
+                : \WebCareProScanner\Security\SecretVault::encrypt($claude_val));
         $clean['claude_model'] = sanitize_text_field($merged['claude_model'] ?? 'claude-sonnet-5-5');
 
-        $in_deepseek = trim($input['deepseek_api_key'] ?? '');
-        $old_deepseek_val = \WebCareProScanner\Security\SecretVault::decrypt($current['deepseek_api_key'] ?? '');
-        $deepseek_val = ($in_deepseek === '' || str_contains($in_deepseek, '••'))
-            ? $old_deepseek_val
-            : sanitize_text_field($in_deepseek);
-        $clean['deepseek_api_key'] = ($deepseek_val === $old_deepseek_val && !empty($current['deepseek_api_key']))
-            ? $current['deepseek_api_key']
-            : \WebCareProScanner\Security\SecretVault::encrypt($deepseek_val);
+        $in_deepseek = isset($input['deepseek_api_key']) && is_string($input['deepseek_api_key']) ? trim($input['deepseek_api_key']) : '';
+        $old_deepseek_val = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['deepseek_api_key'] ?? '') ?: '');
+        $deepseek_val = !empty($input['clear_deepseek_api_key'])
+            ? ''
+            : (($in_deepseek === '' || str_contains($in_deepseek, '••')) ? $old_deepseek_val : sanitize_text_field($in_deepseek));
+        $clean['deepseek_api_key'] = $deepseek_val === ''
+            ? ''
+            : (($deepseek_val === $old_deepseek_val && !empty($current['deepseek_api_key']))
+                ? $current['deepseek_api_key']
+                : \WebCareProScanner\Security\SecretVault::encrypt($deepseek_val));
         $clean['deepseek_model'] = sanitize_text_field($merged['deepseek_model'] ?? 'deepseek-chat');
 
-        $in_openrouter = trim($input['openrouter_api_key'] ?? '');
-        $old_openrouter_val = \WebCareProScanner\Security\SecretVault::decrypt($current['openrouter_api_key'] ?? '');
-        $openrouter_val = ($in_openrouter === '' || str_contains($in_openrouter, '••'))
-            ? $old_openrouter_val
-            : sanitize_text_field($in_openrouter);
-        $clean['openrouter_api_key'] = ($openrouter_val === $old_openrouter_val && !empty($current['openrouter_api_key']))
-            ? $current['openrouter_api_key']
-            : \WebCareProScanner\Security\SecretVault::encrypt($openrouter_val);
+        $in_openrouter = isset($input['openrouter_api_key']) && is_string($input['openrouter_api_key']) ? trim($input['openrouter_api_key']) : '';
+        $old_openrouter_val = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['openrouter_api_key'] ?? '') ?: '');
+        $openrouter_val = !empty($input['clear_openrouter_api_key'])
+            ? ''
+            : (($in_openrouter === '' || str_contains($in_openrouter, '••')) ? $old_openrouter_val : sanitize_text_field($in_openrouter));
+        $clean['openrouter_api_key'] = $openrouter_val === ''
+            ? ''
+            : (($openrouter_val === $old_openrouter_val && !empty($current['openrouter_api_key']))
+                ? $current['openrouter_api_key']
+                : \WebCareProScanner\Security\SecretVault::encrypt($openrouter_val));
         $clean['openrouter_model'] = sanitize_text_field($merged['openrouter_model'] ?? 'auto');
 
         $clean['ai_temperature']           = max(0.0, min(1.0, floatval($merged['ai_temperature'] ?? 0.2)));
@@ -2463,13 +2473,16 @@ class SettingsManager {
 
         // 11. DevSecOps Chat & Automation Webhooks (Slack, Discord, ClickUp, Asana, Zapier, Make, n8n - Encrypted with SecretVault)
         $clean['slack_enabled']                 = !empty($merged['slack_enabled']);
-        $in_slack                               = isset($input['slack_webhook_url']) ? trim($input['slack_webhook_url']) : null;
+        $in_slack                               = (isset($input['slack_webhook_url']) && is_string($input['slack_webhook_url'])) ? trim($input['slack_webhook_url']) : null;
         if ($in_slack === '') {
             $clean['slack_webhook_url'] = '';
         } elseif ($in_slack !== null) {
             $is_masked_slack = strpos($in_slack, '••') !== false;
-            $old_slack_val   = \WebCareProScanner\Security\SecretVault::decrypt($current['slack_webhook_url'] ?? '');
-            $slack_val       = $is_masked_slack ? $old_slack_val : esc_url_raw($in_slack);
+            $old_slack_val   = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['slack_webhook_url'] ?? '') ?: '');
+            $slack_val       = $is_masked_slack ? $old_slack_val : esc_url_raw($in_slack, ['https']);
+            if (!$is_masked_slack && !str_starts_with(strtolower($slack_val), 'https://')) {
+                $slack_val = '';
+            }
             $clean['slack_webhook_url'] = (!empty($slack_val))
                 ? (($slack_val === $old_slack_val && !empty($current['slack_webhook_url'])) ? $current['slack_webhook_url'] : \WebCareProScanner\Security\SecretVault::encrypt($slack_val))
                 : '';
@@ -2478,13 +2491,16 @@ class SettingsManager {
         }
 
         $clean['discord_enabled']               = !empty($merged['discord_enabled']);
-        $in_discord                             = isset($input['discord_webhook_url']) ? trim($input['discord_webhook_url']) : null;
+        $in_discord                             = (isset($input['discord_webhook_url']) && is_string($input['discord_webhook_url'])) ? trim($input['discord_webhook_url']) : null;
         if ($in_discord === '') {
             $clean['discord_webhook_url'] = '';
         } elseif ($in_discord !== null) {
             $is_masked_discord = strpos($in_discord, '••') !== false;
-            $old_discord_val   = \WebCareProScanner\Security\SecretVault::decrypt($current['discord_webhook_url'] ?? '');
-            $discord_val       = $is_masked_discord ? $old_discord_val : esc_url_raw($in_discord);
+            $old_discord_val   = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['discord_webhook_url'] ?? '') ?: '');
+            $discord_val       = $is_masked_discord ? $old_discord_val : esc_url_raw($in_discord, ['https']);
+            if (!$is_masked_discord && !str_starts_with(strtolower($discord_val), 'https://')) {
+                $discord_val = '';
+            }
             $clean['discord_webhook_url'] = (!empty($discord_val))
                 ? (($discord_val === $old_discord_val && !empty($current['discord_webhook_url'])) ? $current['discord_webhook_url'] : \WebCareProScanner\Security\SecretVault::encrypt($discord_val))
                 : '';
@@ -2493,13 +2509,16 @@ class SettingsManager {
         }
 
         $clean['clickup_enabled']               = !empty($merged['clickup_enabled']);
-        $in_clickup                             = isset($input['clickup_webhook_url']) ? trim($input['clickup_webhook_url']) : null;
+        $in_clickup                             = (isset($input['clickup_webhook_url']) && is_string($input['clickup_webhook_url'])) ? trim($input['clickup_webhook_url']) : null;
         if ($in_clickup === '') {
             $clean['clickup_webhook_url'] = '';
         } elseif ($in_clickup !== null) {
             $is_masked_clickup = strpos($in_clickup, '••') !== false;
-            $old_clickup_val   = \WebCareProScanner\Security\SecretVault::decrypt($current['clickup_webhook_url'] ?? '');
-            $clickup_val       = $is_masked_clickup ? $old_clickup_val : esc_url_raw($in_clickup);
+            $old_clickup_val   = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['clickup_webhook_url'] ?? '') ?: '');
+            $clickup_val       = $is_masked_clickup ? $old_clickup_val : esc_url_raw($in_clickup, ['https']);
+            if (!$is_masked_clickup && !str_starts_with(strtolower($clickup_val), 'https://')) {
+                $clickup_val = '';
+            }
             $clean['clickup_webhook_url'] = (!empty($clickup_val))
                 ? (($clickup_val === $old_clickup_val && !empty($current['clickup_webhook_url'])) ? $current['clickup_webhook_url'] : \WebCareProScanner\Security\SecretVault::encrypt($clickup_val))
                 : '';
@@ -2508,13 +2527,16 @@ class SettingsManager {
         }
 
         $clean['asana_enabled']                 = !empty($merged['asana_enabled']);
-        $in_asana                               = isset($input['asana_webhook_url']) ? trim($input['asana_webhook_url']) : null;
+        $in_asana                               = (isset($input['asana_webhook_url']) && is_string($input['asana_webhook_url'])) ? trim($input['asana_webhook_url']) : null;
         if ($in_asana === '') {
             $clean['asana_webhook_url'] = '';
         } elseif ($in_asana !== null) {
             $is_masked_asana = strpos($in_asana, '••') !== false;
-            $old_asana_val   = \WebCareProScanner\Security\SecretVault::decrypt($current['asana_webhook_url'] ?? '');
-            $asana_val       = $is_masked_asana ? $old_asana_val : esc_url_raw($in_asana);
+            $old_asana_val   = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['asana_webhook_url'] ?? '') ?: '');
+            $asana_val       = $is_masked_asana ? $old_asana_val : esc_url_raw($in_asana, ['https']);
+            if (!$is_masked_asana && !str_starts_with(strtolower($asana_val), 'https://')) {
+                $asana_val = '';
+            }
             $clean['asana_webhook_url'] = (!empty($asana_val))
                 ? (($asana_val === $old_asana_val && !empty($current['asana_webhook_url'])) ? $current['asana_webhook_url'] : \WebCareProScanner\Security\SecretVault::encrypt($asana_val))
                 : '';
@@ -2523,13 +2545,16 @@ class SettingsManager {
         }
 
         $clean['generic_webhook_enabled']       = !empty($merged['generic_webhook_enabled']);
-        $in_generic                             = isset($input['generic_webhook_url']) ? trim($input['generic_webhook_url']) : null;
+        $in_generic                             = (isset($input['generic_webhook_url']) && is_string($input['generic_webhook_url'])) ? trim($input['generic_webhook_url']) : null;
         if ($in_generic === '') {
             $clean['generic_webhook_url'] = '';
         } elseif ($in_generic !== null) {
             $is_masked_generic = strpos($in_generic, '••') !== false;
-            $old_generic_val   = \WebCareProScanner\Security\SecretVault::decrypt($current['generic_webhook_url'] ?? '');
-            $generic_val       = $is_masked_generic ? $old_generic_val : esc_url_raw($in_generic);
+            $old_generic_val   = (string) (\WebCareProScanner\Security\SecretVault::decrypt($current['generic_webhook_url'] ?? '') ?: '');
+            $generic_val       = $is_masked_generic ? $old_generic_val : esc_url_raw($in_generic, ['https']);
+            if (!$is_masked_generic && !str_starts_with(strtolower($generic_val), 'https://')) {
+                $generic_val = '';
+            }
             $clean['generic_webhook_url'] = (!empty($generic_val))
                 ? (($generic_val === $old_generic_val && !empty($current['generic_webhook_url'])) ? $current['generic_webhook_url'] : \WebCareProScanner\Security\SecretVault::encrypt($generic_val))
                 : '';
@@ -2539,7 +2564,7 @@ class SettingsManager {
 
         // 12. Cloudflare Edge Defense Integration (Encrypted with SecretVault)
         $clean['cloudflare_enabled']        = !empty($merged['cloudflare_enabled']);
-        $in_cf_token                        = trim($input['cloudflare_api_token'] ?? '');
+        $in_cf_token                        = (isset($input['cloudflare_api_token']) && is_string($input['cloudflare_api_token'])) ? trim($input['cloudflare_api_token']) : '';
         $is_disconnect                      = !empty($input['cloudflare_disconnect']) || !empty($input['cloudflare_clear']) || (array_key_exists('cloudflare_api_token', $input) && $in_cf_token === '' && empty($clean['cloudflare_enabled']));
 
         if ($is_disconnect) {
@@ -2559,7 +2584,7 @@ class SettingsManager {
                 ? $current['cloudflare_api_token']
                 : (!empty($cf_token_val) ? \WebCareProScanner\Security\SecretVault::encrypt($cf_token_val) : '');
 
-            $in_zone_id                         = trim($input['cloudflare_zone_id'] ?? '');
+            $in_zone_id                         = (isset($input['cloudflare_zone_id']) && is_string($input['cloudflare_zone_id'])) ? trim($input['cloudflare_zone_id']) : '';
             $is_masked_zone                     = $in_zone_id === '' || strpos($in_zone_id, '••') !== false;
             $old_zone_id_val                    = \WebCareProScanner\Security\SecretVault::decrypt($current['cloudflare_zone_id'] ?? '');
             $zone_id_val                        = $is_masked_zone
@@ -2603,7 +2628,7 @@ class SettingsManager {
         $clean['mcp_enabled']           = !empty($merged['mcp_enabled']);
         $clean['mcp_dcr_enabled']       = !empty($merged['mcp_dcr_enabled']);
         $clean['mcp_dcr_pairing_until'] = max(0, (int) ($merged['mcp_dcr_pairing_until'] ?? 0));
-        $mcp_tok = trim($input['mcp_token'] ?? '');
+        $mcp_tok = (isset($input['mcp_token']) && is_string($input['mcp_token'])) ? trim($input['mcp_token']) : '';
         $is_masked_mcp = (strpos($mcp_tok, '••••') !== false);
         $token_rotated = false;
         if ((empty($mcp_tok) || $is_masked_mcp) && !empty($current['mcp_token'])) {
@@ -2684,9 +2709,15 @@ class SettingsManager {
             if ($ret_days !== 0 && $ret_days < 7) {
                 $ret_days = 7; // Minimum 7-day forensic immutability
             }
+            $raw_tamper_wh = (isset($input['activity_log_settings']['tamper_webhook_url']) && is_string($input['activity_log_settings']['tamper_webhook_url']))
+                ? esc_url_raw(trim($input['activity_log_settings']['tamper_webhook_url']), ['https'])
+                : '';
+            if ($raw_tamper_wh !== '' && !str_starts_with(strtolower($raw_tamper_wh), 'https://')) {
+                $raw_tamper_wh = '';
+            }
             $pending_act_settings = [
                 'retention_days'      => $ret_days,
-                'tamper_webhook_url'  => isset($input['activity_log_settings']['tamper_webhook_url']) ? esc_url_raw($input['activity_log_settings']['tamper_webhook_url']) : '',
+                'tamper_webhook_url'  => $raw_tamper_wh,
             ];
         }
 

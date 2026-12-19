@@ -178,10 +178,9 @@ class ReinfectionWatchdog {
                     );
                 }
             } elseif ($expected === 'cleaned') {
-                if (file_exists($path)) {
-                    $content = @file_get_contents($path);
-                    if ($content !== false) {
-                        $current_hash = hash('sha256', $content);
+                if (file_exists($path) && !is_link($path)) {
+                    $current_hash = @hash_file('sha256', $path);
+                    if (is_string($current_hash)) {
                         if (!empty($watch['clean_hash']) && !hash_equals($watch['clean_hash'], $current_hash)) {
                             $reinfection_triggered = true;
                             $trigger_reason = sprintf(
@@ -282,10 +281,17 @@ class ReinfectionWatchdog {
         }
         unset($watch);
 
-        // Clean up expired entries older than 7 days
-        $pruned_watches = [];
+        // Re-read fresh watches/alerts before saving so entries registered during quarantine_file() are never clobbered.
+        $fresh_watches = get_option(self::OPTION_WATCHES, []);
+        $merged_watches = is_array($fresh_watches) ? $fresh_watches : [];
         foreach ($watches as $k => $w) {
-            if ($now < ($w['expires_at'] + (4 * DAY_IN_SECONDS))) {
+            if (is_array($w) && (!isset($merged_watches[$k]) || !empty($w['is_reinfected']))) {
+                $merged_watches[$k] = $w;
+            }
+        }
+        $pruned_watches = [];
+        foreach ($merged_watches as $k => $w) {
+            if (is_array($w) && $now < ((int) ($w['expires_at'] ?? 0) + (4 * DAY_IN_SECONDS))) {
                 $pruned_watches[$k] = $w;
             }
         }

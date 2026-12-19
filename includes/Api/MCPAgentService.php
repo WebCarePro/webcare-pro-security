@@ -3384,7 +3384,7 @@ class MCPAgentService {
                         ],
                         'serverInfo'      => [
                             'name'    => 'webcare-pro-security',
-                            'version' => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '2.12.0',
+                            'version' => defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1',
                         ],
                     ],
                 ];
