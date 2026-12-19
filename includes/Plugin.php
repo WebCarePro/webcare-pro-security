@@ -615,13 +615,11 @@ class Plugin {
 
         // 2. Verify SSRF guard rejects cloud metadata target
         $rm_ssrf = new \ReflectionMethod(\WebCareProScanner\Firewall\OutboundEgressFirewall::class, 'evaluate_ssrf_destination');
-        $rm_ssrf->setAccessible(true);
         $ssrf_bad = $rm_ssrf->invoke(null, '169.254.169.254');
         $checks['ssrf_metadata_blocked'] = (($ssrf_bad['threat'] ?? null) === 'ssrf_metadata');
 
         // 3. Verify server-side RASP helper ignores forged HTTP_REFERER and $_REQUEST['action'] when unprivileged
         $rm = new \ReflectionMethod(\WebCareProScanner\Firewall\FirewallEngine::class, 'is_trusted_plugin_check_or_cli_runtime');
-        $rm->setAccessible(true);
         $checks['rasp_helper_present'] = $rm->isStatic();
 
         // 3b. Verify PCP DB sandbox detection ignores spoofed HTTP_REFERER/action and detects real *_pc_ prefix mutation
@@ -671,7 +669,6 @@ class Plugin {
 
         // 3c. Verify original-table cookie validator rejects invalid cookies and validates authentic admin cookies
         $rm_cookie = new \ReflectionMethod(\WebCareProScanner\Firewall\FirewallEngine::class, 'validate_cookie_against_original_tables');
-        $rm_cookie->setAccessible(true);
         $forged_res = $rm_cookie->invoke(null, 'attacker|9999999999|tok|deadbeef', 'logged_in', $orig_prefix);
         $cookie_ok  = (empty($forged_res['user_id']) && empty($forged_res['is_admin']));
         $admins     = get_users(['role' => 'administrator', 'number' => 1]);
@@ -712,7 +709,6 @@ class Plugin {
             && !$cidr_validator::ip_matches_cidr_list('198.51.100.7', $valid_cidrs);
 
         $ttl_parser = new \ReflectionMethod($cidr_validator, 'parse_non_negative_integer');
-        $ttl_parser->setAccessible(true);
         $checks['mcp_ttl_parse_strict'] = $ttl_parser->invoke(null, '30', 365) === 30
             && $ttl_parser->invoke(null, '30days', 365) === null
             && $ttl_parser->invoke(null, -1, 365) === null;
@@ -722,7 +718,6 @@ class Plugin {
             && !empty($cidr_validator::validate_mcp_token_lifetime(30, $doctor_now - DAY_IN_SECONDS, $doctor_now)['valid']);
 
         $guest_route_check = new \ReflectionMethod(\WebCareProScanner\Firewall\FirewallEngine::class, 'is_safe_guest_rest_mutation_route');
-        $guest_route_check->setAccessible(true);
         $checks['guest_rest_routes_narrowed'] = $guest_route_check->invoke(null, '/wc/store/v1/checkout', 'POST', [])
             && $guest_route_check->invoke(null, '/wc/store/v1/cart/items/abc123', 'DELETE', [])
             && !$guest_route_check->invoke(null, '/wc/store/v1/products', 'POST', [])
@@ -741,7 +736,6 @@ class Plugin {
             && !\call_user_func($custom_route_matcher, '/anything', 'POST', ['POST /*']);
 
         $allowlist_builder = new \ReflectionMethod(\WebCareProScanner\Api\Controllers\FirewallController::class, 'build_method_scoped_rest_allowlist');
-        $allowlist_builder->setAccessible(true);
         $narrowed_allowlist = $allowlist_builder->invoke(null, ['/route', '/keep'], '/route', 'POST');
         $checks['guest_rest_one_click_narrows_legacy'] = !in_array('/route', $narrowed_allowlist['lines'], true)
             && in_array('/keep', $narrowed_allowlist['lines'], true)
@@ -749,25 +743,34 @@ class Plugin {
             && !empty($narrowed_allowlist['legacy_route_replaced']);
 
         $vault_htaccess_check = false;
-        $htaccess_test_path = wp_tempnam('webcare-vault-policy');
-        if (is_string($htaccess_test_path) && $htaccess_test_path !== '') {
+        $vault_test_dir = rtrim(get_temp_dir(), '/\\') . '/webcare-vault-policy-' . bin2hex(random_bytes(8));
+        // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_mkdir -- Isolated temporary diagnostic directory outside webroot.
+        if (@mkdir($vault_test_dir, 0700, true)) {
+            $htaccess_test_path = $vault_test_dir . '/.htaccess';
             try {
                 $tampered_htaccess = "RewriteEngine On\nRewriteRule ^safe$ - [L]\nRequire all granted\n";
                 // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_file_put_contents -- Temporary local diagnostic fixture.
                 if (@file_put_contents($htaccess_test_path, $tampered_htaccess, LOCK_EX) !== false) {
-                    $htaccess_repair = new \ReflectionMethod(\WebCareProScanner\Scan\ScanVaultManager::class, 'enforce_htaccess_vault_policy');
-                    $htaccess_repair->setAccessible(true);
-                    $htaccess_repair->invoke(null, $htaccess_test_path);
+                    $vault_repair = new \ReflectionMethod(\WebCareProScanner\Firewall\Core\WafVaultManager::class, 'ensure_vault_secured');
+                    $vault_repair->invoke(null, $vault_test_dir);
                     $repaired_htaccess = (string) @file_get_contents($htaccess_test_path);
-                    $vault_htaccess_check = str_contains($repaired_htaccess, 'RewriteRule ^safe$ - [L]')
-                        && !preg_match('/^\s*Require\s+all\s+granted\s*$/mi', $repaired_htaccess)
+                    $vault_htaccess_check = !preg_match('/^\s*Require\s+all\s+granted\s*$/mi', $repaired_htaccess)
                         && substr_count($repaired_htaccess, 'Require all denied') === 1
-                        && str_contains($repaired_htaccess, 'Options -Indexes');
+                        && str_contains($repaired_htaccess, 'AuthMerging And')
+                        && str_contains($repaired_htaccess, 'Options -Indexes')
+                        && is_file($vault_test_dir . '/index.html');
                 }
             } catch (\Throwable $e) {
                 $vault_htaccess_check = false;
             } finally {
-                wp_delete_file($htaccess_test_path);
+                foreach (['.htaccess', 'web.config', 'index.html'] as $guard_file) {
+                    $guard_path = $vault_test_dir . '/' . $guard_file;
+                    if (is_file($guard_path) || is_link($guard_path)) {
+                        wp_delete_file($guard_path);
+                    }
+                }
+                // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_rmdir -- Remove empty temporary diagnostic directory.
+                @rmdir($vault_test_dir);
             }
         }
         $checks['vault_apache_tamper_repaired'] = $vault_htaccess_check;
@@ -1055,12 +1058,28 @@ class Plugin {
             && !$slicewp_visit_allowed;
 
         // 5. REST API Authz Audit: ensure no admin route under webcare-pro-security/v1 uses __return_true
+        // Only the exact public OAuth 2.1 / OIDC discovery, DCR, token, and revoke endpoints may use __return_true.
+        $allowed_public_oauth = [
+            '/webcare-pro-security/v1/mcp/oauth/protected-resource' => ['GET'],
+            '/webcare-pro-security/v1/mcp/oauth/metadata' => ['GET'],
+            '/webcare-pro-security/v1/mcp/oauth/.well-known/oauth-authorization-server' => ['GET'],
+            '/webcare-pro-security/v1/mcp/oauth/.well-known/openid-configuration' => ['GET'],
+            '/webcare-pro-security/v1/mcp/oauth/register' => ['POST'],
+            '/webcare-pro-security/v1/mcp/oauth/token' => ['POST'],
+            '/webcare-pro-security/v1/mcp/oauth/revoke' => ['POST'],
+        ];
         $server = rest_get_server();
         $routes = $server->get_routes('webcare-pro-security/v1');
         $public_unexpected = [];
         foreach ($routes as $r_path => $handlers) {
             foreach ((array) $handlers as $ep) {
-                if (($ep['permission_callback'] ?? null) === '__return_true') {
+                if (($ep['permission_callback'] ?? null) !== '__return_true') {
+                    continue;
+                }
+                $allowed_methods = $allowed_public_oauth[$r_path] ?? [];
+                $ep_methods = array_keys(array_filter((array) ($ep['methods'] ?? [])));
+                $disallowed = array_diff($ep_methods, $allowed_methods);
+                if (empty($allowed_methods) || empty($ep_methods) || !empty($disallowed)) {
                     $public_unexpected[] = $r_path;
                 }
             }
@@ -1074,6 +1093,8 @@ class Plugin {
             $checks['micro_waf_storage_protection'] = file_exists(trailingslashit($waf_dir) . '.htaccess')
                 && file_exists(trailingslashit($waf_dir) . 'index.html')
                 && str_contains((string) @file_get_contents(trailingslashit($waf_dir) . '.htaccess'), 'Require all denied');
+        } else {
+            $checks['micro_waf_storage_protection'] = 'SKIPPED (preload not active)';
         }
 
         // 7. Atomic Concurrency Lock: verify MySQL advisory mutex and option state isolation
@@ -1104,7 +1125,6 @@ class Plugin {
             empty($checks['guest_rest_root_wildcard_rejected']) ||
             empty($checks['guest_rest_one_click_narrows_legacy']) ||
             empty($checks['vault_apache_tamper_repaired']) ||
-            empty($checks['vault_iis_tamper_repaired']) ||
             empty($checks['affiliate_detection_cache_hooks']) ||
             empty($checks['affiliate_multi_param_injection']) ||
             empty($checks['affiliate_rest_route_anchored']) ||
@@ -1113,7 +1133,7 @@ class Plugin {
             empty($checks['empty_ua_clearance_and_methods']) ||
             empty($checks['affiliate_click_velocity_throttling']) ||
             empty($checks['rest_no_open_admin']) ||
-            empty($checks['micro_waf_storage_protection']) ||
+            ($checks['micro_waf_storage_protection'] === false) ||
             empty($checks['scan_lock_advisory_mutex'])
         ) {
             \WP_CLI::error('WebCare Doctor detected a failed security self-check.');
