@@ -1193,7 +1193,7 @@ class WebAuthnManager {
         ];
 
         $ver = defined('WEBCAREPROSCAN_VERSION') ? WEBCAREPROSCAN_VERSION : '0.0.1';
-        wp_register_script('webcareproscan-webauthn-login', '', [], $ver, ['in_footer' => true]);
+        wp_register_script('webcareproscan-webauthn-login', false, [], $ver, ['in_footer' => true]);
         wp_enqueue_script('webcareproscan-webauthn-login');
 
         $js = '(function() {' . "\n"

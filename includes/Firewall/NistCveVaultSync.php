@@ -1728,7 +1728,7 @@ class NistCveVaultSync {
         int $depth
     ): array {
         if ($depth > 16) {
-            return ['state' => 'unknown', 'fixed_in' => '', 'ranges' => [], 'unfixed' => false];
+            return ['state' => 'neutral', 'fixed_in' => '', 'ranges' => [], 'unfixed' => false];
         }
 
         $operator = strtoupper((string) ($node['operator'] ?? 'OR'));

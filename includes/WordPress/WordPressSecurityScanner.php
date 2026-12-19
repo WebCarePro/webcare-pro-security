@@ -40,7 +40,7 @@ class WordPressSecurityScanner {
 
         $findings = [];
         $monitor = new ResourceMonitor(65, 20);
-        $step = (int) ($cursor['step'] ?? 0);
+        $step = max(0, (int) ($cursor['step'] ?? 0));
         while ($step < 5) {
             if ($monitor->is_nearing_limits(4194304)) {
                 if ($cursor === null) {

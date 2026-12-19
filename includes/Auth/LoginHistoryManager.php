@@ -733,11 +733,11 @@ class LoginHistoryManager {
             return "{$seconds}s";
         }
 
-        $days    = floor($seconds / 86400);
+        $days    = intdiv($seconds, 86400);
         $seconds = $seconds % 86400;
-        $hours   = floor($seconds / 3600);
+        $hours   = intdiv($seconds, 3600);
         $seconds = $seconds % 3600;
-        $minutes = floor($seconds / 60);
+        $minutes = intdiv($seconds, 60);
         $secs    = $seconds % 60;
 
         $parts = [];

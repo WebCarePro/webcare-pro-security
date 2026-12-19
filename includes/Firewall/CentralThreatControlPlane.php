@@ -178,7 +178,13 @@ final class CentralThreatControlPlane {
 
         if (is_wp_error($response)) {
             if ($response->get_error_code() === 'webcare_privacy_blocked') {
-                return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+                return [
+                    'success'  => false,
+                    'count'    => 0,
+                    'message'  => $response->get_error_message(),
+                    'status'   => 'blocked_by_privacy_gate',
+                    'ingested' => 0,
+                ];
             }
             return [
                 'success' => false,
@@ -300,7 +306,13 @@ final class CentralThreatControlPlane {
 
         if (is_wp_error($response)) {
             if ($response->get_error_code() === 'webcare_privacy_blocked') {
-                return ['status' => 'blocked_by_privacy_gate', 'ingested' => 0];
+                return [
+                    'success'  => false,
+                    'count'    => 0,
+                    'message'  => $response->get_error_message(),
+                    'status'   => 'blocked_by_privacy_gate',
+                    'ingested' => 0,
+                ];
             }
             return [
                 'success' => false,

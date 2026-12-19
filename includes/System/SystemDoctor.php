@@ -387,9 +387,11 @@ final class SystemDoctor {
             $path = CompiledStackManifest::get_manifest_path();
             $stored_hmac = (string) get_option(CompiledStackManifest::OPTION_MANIFEST_HMAC, '');
             if (file_exists($path) && $stored_hmac !== '') {
-                $secret_key = class_exists('\\WebCareProScanner\\Security\\SecretVault')
-                    ? \WebCareProScanner\Security\SecretVault::get_key()
-                    : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
+                $secret_key = class_exists('\\WebCareProScanner\\Vault\\SecretVault')
+                    ? \WebCareProScanner\Vault\SecretVault::deriveSubkey('compiled_stack_manifest_hmac_v1')
+                    : (class_exists('\\WebCareProScanner\\Security\\SecretVault')
+                        ? hash_hkdf('sha256', \WebCareProScanner\Security\SecretVault::get_key(), 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1')
+                        : (defined('AUTH_KEY') && AUTH_KEY !== '' ? hash_hkdf('sha256', AUTH_KEY, 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1') : ''));
                 if ($secret_key !== '') {
                     $content = (string) @file_get_contents($path);
                     $expected = hash_hmac('sha256', $content, $secret_key);

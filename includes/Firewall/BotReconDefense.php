@@ -693,7 +693,7 @@ class BotReconDefense {
         $lock_value = ($now + $ttl) . ':' . bin2hex(random_bytes(16));
 
         return RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $now, $lock_value): ?string {
-            if (add_option(self::OPTION_DNS_QUEUE_LOCK, $lock_value, '', 'no')) {
+            if (add_option(self::OPTION_DNS_QUEUE_LOCK, $lock_value, '', false)) {
                 return $lock_value;
             }
 

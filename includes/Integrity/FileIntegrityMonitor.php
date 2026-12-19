@@ -1513,12 +1513,6 @@ class FileIntegrityMonitor {
     public static function schedule_immediate_baseline_sync(array $hook_extra = []): void {
         if (function_exists('delete_transient')) {
             delete_transient('webcareproscan_fim_custom_components_v1');
-            delete_transient('webcareproscan_custom_components_v2');
-        }
-        if (function_exists('wp_next_scheduled') && function_exists('wp_schedule_single_event')) {
-            if (!wp_next_scheduled('webcareproscan_fim_baseline_sync')) {
-                wp_schedule_single_event(time() + 15, 'webcareproscan_fim_baseline_sync', [$hook_extra]);
-            }
         }
     }
 }

@@ -493,12 +493,30 @@ export default function DatabaseBackupVault() {
     }
   };
 
-  // Download an existing backup
-  const handleDownloadBackup = (filename: string) => {
+  // Download an existing backup using X-WP-Nonce header (never exposing nonce in query string)
+  const handleDownloadBackup = async (filename: string) => {
     const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
     const nonce = (window as any).webcareScannerSettings?.nonce || '';
-    const url = `${root}/backup/download?filename=${encodeURIComponent(filename)}&_wpnonce=${nonce}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const url = `${root}/backup/download?filename=${encodeURIComponent(filename)}`;
+    try {
+      const res = await fetch(url, { headers: { 'X-WP-Nonce': nonce } });
+      if (!res.ok) {
+        await showAlert('Could not download backup file.', 'Download Error');
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = filename.replace(/[\\/]/g, '_');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    } catch (e) {
+      console.error('Failed to download backup', e);
+      await showAlert('Could not download backup file.', 'Download Error');
+    }
   };
 
   const copyToClipboard = (text: string) => {

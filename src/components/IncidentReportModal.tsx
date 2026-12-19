@@ -55,15 +55,17 @@ export default function IncidentReportModal({
   useEffect(() => {
     if (!isOpen) return;
 
+    const controller = new AbortController();
     let isMounted = true;
     setLoading(true);
     setError(null);
 
     const nonce = (window as any).webcareScannerSettings?.nonce || '';
-    const rootUrl = (window as any).webcareScannerSettings?.restUrl || '/wp-json/';
+    const rootUrl = (window as any).webcareScannerSettings?.restUrl || (window as any).webcareScannerSettings?.root?.replace(/webcare-pro-security\/v1\/?$/, '') || '/wp-json/';
     const endpoint = `${rootUrl}webcare-pro-security/v1/reports/incident-response?format=json`;
 
     fetch(endpoint, {
+      signal: controller.signal,
       headers: {
         'X-WP-Nonce': nonce,
       },
@@ -82,7 +84,7 @@ export default function IncidentReportModal({
         }
       })
       .catch((err) => {
-        if (isMounted) {
+        if (isMounted && err?.name !== 'AbortError') {
           setError(err.message || 'Error loading report metrics.');
           setLoading(false);
         }
@@ -90,24 +92,34 @@ export default function IncidentReportModal({
 
     return () => {
       isMounted = false;
+      controller.abort();
     };
   }, [isOpen]);
 
   if (!isOpen) return null;
 
   const nonce = (window as any).webcareScannerSettings?.nonce || '';
-  const rootUrl = (window as any).webcareScannerSettings?.restUrl || '/wp-json/';
+  const rootUrl = (window as any).webcareScannerSettings?.restUrl || (window as any).webcareScannerSettings?.root?.replace(/webcare-pro-security\/v1\/?$/, '') || '/wp-json/';
 
-  // Handle Open & Print PDF
-  const handleOpenPrintHtml = () => {
+  // Handle Open & Print PDF via X-WP-Nonce header (never exposing nonce in query string)
+  const handleOpenPrintHtml = async () => {
     const params = new URLSearchParams({
       format: 'html',
       client_name: clientName || '',
       auditor_notes: auditorNotes || '',
-      _wpnonce: nonce,
     });
     const url = `${rootUrl}webcare-pro-security/v1/reports/incident-response?${params.toString()}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    try {
+      const res = await fetch(url, { headers: { 'X-WP-Nonce': nonce } });
+      if (!res.ok) throw new Error('Failed to generate HTML report');
+      const htmlText = await res.text();
+      const blob = new Blob([htmlText], { type: 'text/html;charset=utf-8' });
+      const blobUrl = URL.createObjectURL(blob);
+      window.open(blobUrl, '_blank', 'noopener,noreferrer');
+      setTimeout(() => URL.revokeObjectURL(blobUrl), 60000);
+    } catch (err: any) {
+      setError(err?.message || 'Error opening HTML report.');
+    }
   };
 
   // Handle SIEM JSON Download

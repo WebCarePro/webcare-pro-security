@@ -248,7 +248,7 @@ final class BehavioralCampaignEngine {
         $lock_value = ($now + $ttl) . ':' . bin2hex(random_bytes(16));
 
         return \WebCareProScanner\Firewall\NextGen\RuntimeSqlRaspEngine::run_internal_query(static function () use ($wpdb, $lock_option, $now, $lock_value): ?string {
-            if (add_option($lock_option, $lock_value, '', 'no')) {
+            if (add_option($lock_option, $lock_value, '', false)) {
                 return $lock_value;
             }
 

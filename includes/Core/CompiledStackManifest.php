@@ -457,7 +457,9 @@ final class CompiledStackManifest {
         // phpcs:enable
 
         // Store HMAC signature with fail-closed key derivation
-        $secret_key = class_exists(SecretVault::class) ? SecretVault::get_key() : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
+        $secret_key = class_exists(\WebCareProScanner\Vault\SecretVault::class)
+            ? \WebCareProScanner\Vault\SecretVault::deriveSubkey('compiled_stack_manifest_hmac_v1')
+            : (class_exists(SecretVault::class) ? hash_hkdf('sha256', SecretVault::get_key(), 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1') : (defined('AUTH_KEY') && AUTH_KEY !== '' ? hash_hkdf('sha256', AUTH_KEY, 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1') : ''));
         if ($secret_key === '') {
             return [
                 'success' => false,
@@ -627,7 +629,9 @@ final class CompiledStackManifest {
         }
 
         $stored_hmac = (string) get_option(self::OPTION_MANIFEST_HMAC, '');
-        $secret_key = class_exists(SecretVault::class) ? SecretVault::get_key() : (defined('AUTH_KEY') && AUTH_KEY !== '' ? AUTH_KEY : '');
+        $secret_key = class_exists(\WebCareProScanner\Vault\SecretVault::class)
+            ? \WebCareProScanner\Vault\SecretVault::deriveSubkey('compiled_stack_manifest_hmac_v1')
+            : (class_exists(SecretVault::class) ? hash_hkdf('sha256', SecretVault::get_key(), 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1') : (defined('AUTH_KEY') && AUTH_KEY !== '' ? hash_hkdf('sha256', AUTH_KEY, 32, 'webcare-pro-security:compiled_stack_manifest_hmac_v1') : ''));
         if ($secret_key === '') {
             if ($auto_compile) {
                 self::record_degraded('Secret key unavailable for verifying compiled stack manifest HMAC.');

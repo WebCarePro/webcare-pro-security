@@ -1316,7 +1316,12 @@ class DistributedVelocityShield {
         // (Zero wp_options / transient reads on WAF hot path)
         $file_metrics = self::get_file_sliding_metrics($cache_key);
 
-        return $file_metrics;
+        return [
+            'count'      => (int) ($file_metrics['count'] ?? 0),
+            'unique_ips' => (int) ($file_metrics['unique_ips'] ?? 0),
+            'complete'   => array_key_exists('complete', $file_metrics) ? (bool) $file_metrics['complete'] : true,
+            'degraded'   => array_key_exists('degraded', $file_metrics) ? (bool) $file_metrics['degraded'] : false,
+        ];
     }
 
     /**

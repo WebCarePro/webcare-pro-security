@@ -2900,11 +2900,29 @@ Source Code,${escapeCsv(code)}
     });
   };
 
-  const handleDownloadBackup = (filename: string) => {
+  const handleDownloadBackup = async (filename: string) => {
     const root = (window as any).webcareScannerSettings?.root || '/wp-json/webcare-pro-security/v1';
     const nonce = (window as any).webcareScannerSettings?.nonce || '';
-    const url = `${root}/backup/download?filename=${encodeURIComponent(filename)}&_wpnonce=${nonce}`;
-    window.open(url, '_blank', 'noopener,noreferrer');
+    const url = `${root}/backup/download?filename=${encodeURIComponent(filename)}`;
+    try {
+      const res = await fetch(url, { headers: { 'X-WP-Nonce': nonce } });
+      if (!res.ok) {
+        showGlobalToast('error', 'Could not download backup file.');
+        return;
+      }
+      const blob = await res.blob();
+      const objUrl = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = objUrl;
+      a.download = filename.replace(/[\\/]/g, '_');
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objUrl), 1000);
+    } catch (e) {
+      console.error('Failed to download backup', e);
+      showGlobalToast('error', 'Error downloading backup.');
+    }
   };
 
   // 4. Load Server Info

@@ -104,7 +104,7 @@ class AdminMenu {
 
         // Register legacy / alias hidden slug 'webcare-pro-wizard' redirecting or mapping to 'webcare-pro-setup'
         add_submenu_page(
-            null,
+            '',
             __('Protection Quickstart Setup Studio', 'webcare-pro-security'),
             __('Quick Setup', 'webcare-pro-security'),
             'manage_options',

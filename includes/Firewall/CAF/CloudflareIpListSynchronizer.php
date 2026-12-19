@@ -855,7 +855,7 @@ class CloudflareIpListSynchronizer {
             while ((microtime(true) - $start) < 2.5) {
                 $lock_val = $token . '|' . (time() + 5);
                 // phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
-                if (add_option($mutex_key, $lock_val, '', 'no')) {
+                if (add_option($mutex_key, $lock_val, '', false)) {
                     $acquired = true;
                     break;
                 }
@@ -992,7 +992,7 @@ class CloudflareIpListSynchronizer {
             $lock_key = 'webcare_cf_sync_atomic_lock';
 
             // 1. Fast-path: Atomic DB insertion via add_option (fails if option already exists)
-            if (add_option($lock_key, $token, '', 'no')) {
+            if (add_option($lock_key, $token, '', false)) {
                 return $token;
             }
 
