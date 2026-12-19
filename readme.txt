@@ -306,5 +306,5 @@ To build the plugin from the repository, follow these steps.
 
 == Changelog ==
 = 0.0.1 =
-* Initial 0.0.1 pre-release baseline for single-site WordPress 7.0-7.2 and PHP 8.3+ (64-bit Linux, OpenSSL 3.0+, libsodium).
+* Baseline release.
 

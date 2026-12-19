@@ -1,7 +1,7 @@
 {
   "plugin": "webcare-pro-security",
   "version": "0.0.1",
-  "generated_at": "2026-12-19T18:50:56.335Z",
+  "generated_at": "2026-12-19T19:08:47.387Z",
   "algorithm": "sha256",
   "files": {
     "assets/crashguard-copy.js": {
@@ -1889,8 +1889,8 @@
       "size": 28
     },
     "readme.txt": {
-      "sha256": "af6ecf5b04b48a149863c41bef9354bdd6244efcd4eb7938c8126f2b9be5c06b",
-      "size": 26242
+      "sha256": "e5914143a6fb7643c7453ce35683ff6b7ff105e407cfaf9e0928a490170dbeb9",
+      "size": 26137
     },
     "uninstall.php": {
       "sha256": "2f9c32edcfd03e51c6b28fe1cd3dd7f1a833aae885ce13dc5af4b2f2e5490aae",

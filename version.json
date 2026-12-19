@@ -12,7 +12,7 @@
   "homepage": "https://github.com/WebCarePro/webcare-pro-security",
   "sections": {
     "description": "Enterprise-grade WordPress security scanner, Web Application Firewall, file integrity watchdog, and Cloudflare edge armor engineered by Mir Alamin.",
-    "changelog": "v:0.0.1 - 2026-12-20\n- Update frontend dependencies to the latest WordPress 7.2 / React 18 compatible releases (`lucide-react` `1.94.0`, `@wordpress/scripts` `38.0.1`, `@wordpress/element` `8.8.0`, `@wordpress/api-fetch` `8.4.1`, `@wordpress/i18n` `7.4.1`, `@types/react` `18.3.33`) with `0` npm audit vulnerabilities.\n- Complete WordPress.org review cleanup: add defense-in-depth `PrivacyGate` guards inside `DomainReputationMonitor::check_dns_records()` and `check_dnsbl_status()`, use `PathValidator::get_wordpress_roots()` in `ScanController::get_component_changelog()` for relocated theme roots, standardize remaining Cloudflare/OAuth/DNS/upgrade options, transients, and cron hooks on the `webcareproscan_` prefix (removing the dead `webcare_caf_stack_snapshot` fallback read), key and `chmod 0600` the `WafFileLogger` surge-window file, remove the JSON-LD `<script>` tag from email alerts in `NotificationDispatcher`, clarify `core.svn.wordpress.org`, `downloads.wordpress.org`, and the currently unpublished `advisory-feed` branch in `readme.txt`, fix the `PulseHealthCheck` User-Agent domain and duplicate `SystemDoctor` translator comment, and soften owner-slot wording in `CloudflareSlotVisualizer`."
+    "changelog": "v:0.0.1 - 2026-12-20\n- Baseline release."
   },
   "previous_versions": []
 }
